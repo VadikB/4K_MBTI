@@ -4,6 +4,7 @@ import re
 import threading
 
 from Api.assessment_configuration import definition_checksum
+from Api.m6_assessment_package_v2 import SUPPORTED_REFS
 from Api.m6_repository import claim, finish
 from Api.m6_evidence_service_v2 import evaluate
 
@@ -70,7 +71,7 @@ def recover_pending(connection_factory=None, *, gateway=None):
         run_evidence(evidence["id"], connection_factory=connection_factory, gateway=gateway)
         return True
     if assessment:
-        if assessment["mechanism_ref"] == "m6_indicator_assessment/1.0.1":
+        if assessment["mechanism_ref"] in SUPPORTED_REFS:
             from Api.m6_assessment_worker_v2 import run_request as run_assessment
         else:
             from Api.m6_assessment_worker import run_request as run_assessment

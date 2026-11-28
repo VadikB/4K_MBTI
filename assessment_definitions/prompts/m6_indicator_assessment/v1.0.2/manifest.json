@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "m6_indicator_assessment",
+  "version": "1.0.2",
+  "status": "draft",
+  "scope": "m6_indicator_assessment_qa",
+  "owner": "PM-05",
+  "source": {
+    "id": "M6",
+    "version": "1.8",
+    "sha256": "2e5f60a5f1c430458a253ec0bb4638555de1bec704ea02f1e5c2127a3abd39b4",
+    "sections": [
+      "M6.6.1–6.6.9",
+      "M6.8.1–8.3"
+    ],
+    "m2": "exact frozen criteria in M6-A input"
+  },
+  "input_contract": "M6.IndicatorAssessmentInput/1",
+  "output_contract": "M6.IndicatorAssessment/1",
+  "supersedes": "m6_indicator_assessment/1.0.1",
+  "change_reason": "Explain the existing target-owned basis for final L1–L3 and repeat it on validation retry. New final assessments only.",
+  "artifacts": [
+    {
+      "name": "prompt.md",
+      "sha256": "14dbfe9991a2d67647e795232aa0c06ff040056833e598bcc351e23131a5bd4a"
+    },
+    {
+      "name": "retry.md",
+      "sha256": "2a3971a9c38c1e24b01c1756e90732928d04147d2e8f491c55281f3707f7a072"
+    }
+  ],
+  "execution": {
+    "temperature": 0,
+    "timeout_seconds": 120,
+    "max_tokens": 12000,
+    "max_input_bytes": 300000,
+    "lease_seconds": 300,
+    "validation_attempts": 2
+  }
+}

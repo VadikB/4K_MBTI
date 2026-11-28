@@ -1331,12 +1331,31 @@ def _drain_product_pipeline(factory):
     raise AssertionError("product pipeline did not reach report_ready")
 
 
-def test_s10_a_owner_path_reaches_versioned_report_without_admin_finalization(product_db):
+@pytest.mark.parametrize("final_mechanism", ["1.0.1", "1.0.2"])
+def test_s10_a_owner_path_reaches_versioned_report_without_admin_finalization(product_db, monkeypatch, final_mechanism):
+    from Api import cycle_execution_manifest, m5_cycle_runtime, m6_assessment_repository, m6_worker_v2
+
     factory=product_db
     with factory() as connection:
         assert connection.execute("SELECT status FROM m5_case_versions WHERE case_id='CASE-TDISC-01'").fetchone()["status"]=="FROZEN"
-        started=start_or_resume(connection,user_id=99,key="s10-a")
+        dependency = cycle_execution_manifest.M6_FINAL_ASSESSMENT_DEPENDENCY
+        with monkeypatch.context() as cycle_creation:
+            if final_mechanism == "1.0.1":
+                dependencies = dict(cycle_execution_manifest.DEFAULT_DEPENDENCIES)
+                dependencies.pop(dependency)
+
+                def build_old_manifest(**kwargs):
+                    return cycle_execution_manifest.build_manifest(**kwargs, dependencies=dependencies)
+
+                cycle_creation.setattr(m5_cycle_runtime, "build_manifest", build_old_manifest)
+            started=start_or_resume(connection,user_id=99,key="s10-a")
         cycle_id=str(started["plan"]["cycle_id"])
+        cycle = connection.execute("SELECT * FROM m5_cycles WHERE cycle_id=%s", (cycle_id,)).fetchone()
+        assert cycle_execution_manifest.resolve_cycle_dependency(cycle, "m6_indicator_assessment").name == "v1.0.1"
+        if final_mechanism == "1.0.2":
+            assert cycle_execution_manifest.resolve_cycle_dependency(cycle, dependency).name == "v1.0.2"
+        else:
+            assert dependency not in cycle["execution_manifest_json"]["dependencies"]
         assert connection.execute("SELECT display_snapshot_json->>'program_name' AS name FROM m5_cycles WHERE cycle_id=%s",
             (cycle_id,)).fetchone()["name"] == "Synthetic configuration"
         connection.execute("UPDATE assessment_configurations SET name='Название после старта' WHERE id=1")
@@ -1368,7 +1387,7 @@ def test_s10_a_owner_path_reaches_versioned_report_without_admin_finalization(pr
     run_evidence(evidence["id"],connection_factory=factory,gateway=EvidenceGateway())
     assert m10_orchestration.advance_once(connection_factory=factory, gateway=RecordedAdmissionGateway())
     with factory() as connection:
-        assessment=connection.execute("SELECT id,synthetic_confirmed FROM m6_assessment_requests").fetchone()
+        assessment=connection.execute("SELECT id,synthetic_confirmed,mechanism_json FROM m6_assessment_requests").fetchone()
         diagnostics = {
             'processing': connection.execute("SELECT status FROM m6_processing_requests").fetchall(),
             'attempts': connection.execute("SELECT status,error_code,trace_json FROM m6_processing_attempts").fetchall(),
@@ -1376,10 +1395,16 @@ def test_s10_a_owner_path_reaches_versioned_report_without_admin_finalization(pr
         }
         assert assessment is not None, diagnostics
         assert assessment["synthetic_confirmed"] is False
-    run_assessment(assessment["id"],connection_factory=factory,gateway=AssessmentGateway())
+        assert assessment["mechanism_json"]["ref"] == f"m6_indicator_assessment/{final_mechanism}"
+    assert m6_worker_v2.recover_pending(factory, gateway=AssessmentGateway())
+    assert not m6_worker_v2.recover_pending(factory, gateway=AssessmentGateway())
     assert m10_orchestration.advance_once(connection_factory=factory, gateway=RecordedAdmissionGateway())
 
     with factory() as connection:
+        accepted = m6_assessment_repository.read_request(connection, assessment["id"])
+        first = m6_assessment_repository.read_result(connection, accepted["assessment_revision_id"])
+        assert first == m6_assessment_repository.read_result(connection, accepted["assessment_revision_id"])
+        assert first["c54"]["payload"]["evidence_revision_id"] == first["input"]["evidence_revision_id"]
         report=read_latest_report(connection,cycle_id,"assessee")
         assert report["program_name"] == "Synthetic configuration"
         assert report["c67"]["display"]["program_name"] == "Synthetic configuration"

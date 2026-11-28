@@ -10,12 +10,12 @@ from Api import m7_clarification, m7_completion, m8_results
 from Api.database import get_connection
 from Api import preparation_observation as observation
 from Api.m6_admission import VERSION as ADMISSION_VERSION
-from Api.m6_assessment_package_v2 import load_mechanism as load_assessment_mechanism
+from Api.m6_assessment_package_v2 import FINAL_REF, INTERIM_REF, load_mechanism as load_assessment_mechanism
 from Api.m10_input_resolver import resolve
 from Api.m10_product_queue import enqueue_assessment, enqueue_evidence
 from Api.m6_package_v2 import load_mechanism as load_evidence_mechanism
 from Api.qa_orchestration import sql_scope
-from Api.cycle_execution_manifest import resolve_cycle_dependency
+from Api.cycle_execution_manifest import M6_FINAL_ASSESSMENT_DEPENDENCY, resolve_cycle_dependency
 
 logger = logging.getLogger(__name__)
 PROCESSING_CONTRACT_VERSION = "m10-processing-recovery/1.0.0"
@@ -186,7 +186,7 @@ def _queue_outbox(connection) -> bool:
 
 def _queue_assessment(connection) -> bool:
     # Claim the owning Cycle before enqueue_assessment locks the AS.
-    row = connection.execute(f"""SELECT a.id,a.as_db_id,r.created_by,s.cycle_db_id FROM m6_analysis_revisions a
+    row = connection.execute(f"""SELECT a.id,r.mode,r.created_by,s.cycle_db_id FROM m6_analysis_revisions a
         JOIN m6_processing_requests r ON r.id=a.request_id
         JOIN m5_assessment_situations s ON s.id=a.as_db_id JOIN m5_cycles c ON c.id=s.cycle_db_id
         WHERE {sql_scope('c')} AND NOT EXISTS(
@@ -196,11 +196,14 @@ def _queue_assessment(connection) -> bool:
         return False
     cycle = connection.execute("SELECT * FROM m5_cycles WHERE id=%s", (row["cycle_db_id"],)).fetchone()
     cycle = dict(cycle)
+    pinned = (cycle.get("execution_manifest_json") or {}).get("dependencies", {})
+    final_pinned = row["mode"] in {"final", "final_as"} and M6_FINAL_ASSESSMENT_DEPENDENCY in pinned
+    dependency = M6_FINAL_ASSESSMENT_DEPENDENCY if final_pinned else "m6_indicator_assessment"
     request = enqueue_assessment(
         connection, evidence_revision_id=str(row["id"]), key=f"product-assessment:{row['id']}",
         mechanism=load_assessment_mechanism(
-            "m6_indicator_assessment/1.0.1",
-            resolve_cycle_dependency(cycle, "m6_indicator_assessment"),
+            FINAL_REF if final_pinned else INTERIM_REF,
+            resolve_cycle_dependency(cycle, dependency),
             resolve_cycle_dependency(cycle, "source_set") / "manifest.json",
             resolve_cycle_dependency(cycle, "provider_contract"),
         ), created_by=int(row["created_by"]),

@@ -1,7 +1,9 @@
-"""Worker for the versioned M6 Indicator Assessment 1.0.1 mechanism."""
+"""Worker for the versioned M6 Indicator Assessment mechanisms."""
 from Api.assessment_configuration import definition_checksum
+from Api.m6_assessment_package_v2 import FINAL_REF
 from Api.m6_assessment_repository import claim, finish
 from Api.m6_assessment_service_v2 import evaluate
+from Api.m6_validation_retry import validation_failure
 
 
 def run_request(request_id, *, connection_factory=None, gateway=None):
@@ -21,7 +23,7 @@ def run_request(request_id, *, connection_factory=None, gateway=None):
     except Exception as exc:
         output = None
         trace = getattr(exc, "ai_trace", {})
-        error = type(exc).__name__
+        error = validation_failure(exc)[0] if job["mechanism_json"]["ref"] == FINAL_REF else type(exc).__name__
     else:
         error = None
     with connection_factory() as connection:

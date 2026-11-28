@@ -8,7 +8,9 @@ from pydantic import ValidationError
 from Api.assessment_configuration import definition_checksum
 from Api.m6_assessment_contracts import validate_assessment
 from Api.m6_assessment_package import load_mechanism, verify_mechanism
+from Api.m6_assessment_package_v2 import FINAL_REF, load_mechanism as load_versioned_mechanism
 from Api.m6_assessment_service import evaluate
+from Api.m6_assessment_service_v2 import evaluate as evaluate_versioned
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[2]
@@ -177,3 +179,86 @@ def test_current_mechanism_retries_rejected_json_without_coercion():
     result, trace = evaluate_current(value, mechanism, definition_checksum(mechanism), gateway=gateway)
     assert result["mode"] == "final" and gateway.calls == 2
     assert [x["status"] for x in trace["validation_attempts"]] == ["rejected", "accepted"]
+
+
+class FinalReplies:
+    enabled = True
+
+    def __init__(self, *responses):
+        self.responses = iter(responses)
+        self.requests = []
+
+    def chat(self, messages, **_kwargs):
+        self.requests.append(messages)
+        response = next(self.responses)
+        return response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("first_response", ["valid", "invalid_json", "missing_own_reference", "missing_descriptor"])
+def test_final_mechanism_preserves_target_basis_and_outcomes_through_retry(first_response):
+    value = assessment_input()
+    expected = final_output(value)
+    observed, nonperformance, no_opportunity = expected["targets"][:3]
+    turn = value["material"]["turns"][0]["turn_id"]
+    observed.update(outcome="L2", refs=[{"kind": "evidence", "id": "ev2", "meaning": "specific manifestation"}])
+    nonperformance.update(outcome="L0", descriptor_basis="nonperformance", uncertainty=None,
+                          refs=[{"kind": "turn", "id": turn, "meaning": "checked nonperformance boundary"}])
+    no_opportunity.update(status="NO_ASSESSMENT", outcome=None, opportunity="ABSENT")
+    only_turn = copy.deepcopy(expected)
+    only_turn["targets"][0]["refs"] = [{"kind": "turn", "id": turn, "meaning": "context"}]
+    missing_descriptor = copy.deepcopy(expected)
+    missing_descriptor["targets"][0]["descriptor_basis"] = None
+    responses = {"valid": (expected,), "invalid_json": ("{", expected),
+                 "missing_own_reference": (only_turn, expected), "missing_descriptor": (missing_descriptor, expected)}
+    gateway = FinalReplies(*responses[first_response])
+    mechanism = load_versioned_mechanism(FINAL_REF)
+    result, trace = evaluate_versioned(value, mechanism, definition_checksum(mechanism), gateway=gateway)
+
+    assert result == expected
+    assert len(gateway.requests) == len(responses[first_response])
+    assert "evidence_analysis.bundles" in gateway.requests[0][0]["content"]
+    assert json.loads(gateway.requests[0][1]["content"]) == value
+    if first_response != "valid":
+        assert gateway.requests[1][:2] == gateway.requests[0]
+        feedback = gateway.requests[1][-1]["content"]
+        assert mechanism["retry_instruction"] in feedback
+        rejected = trace["validation_attempts"][0]
+        if first_response == "invalid_json":
+            assert rejected["error_code"] == "M6_INVALID_JSON"
+        elif first_response == "missing_descriptor":
+            assert rejected["validation_errors"] == [{
+                "code": "M6_DESCRIPTOR_BASIS_REQUIRED", "indicator_id": observed["indicator_id"], "path": "targets.0",
+            }]
+        else:
+            assert rejected["validation_errors"] == [{
+                "code": "M6_LEVEL_REQUIRES_EVIDENCE", "indicator_id": observed["indicator_id"],
+                "path": "targets.0.refs", "reason": "missing_own_reference",
+            }]
+            assert observed["indicator_id"] in feedback
+    assert trace["validation_attempts"][-1]["status"] == "accepted"
+
+
+@pytest.mark.parametrize(("ref_kind", "ref_id", "target_index", "code"), [
+    ("turn", None, 0, "M6_LEVEL_REQUIRES_EVIDENCE"),
+    ("evidence", "ev1", 0, "M6_CROSS_TARGET_REFERENCE"),
+    ("bundle", "K1.I16", 0, "M6_CROSS_TARGET_REFERENCE"),
+    ("evidence", "invented", 0, "M6_ASSESSMENT_REFERENCE"),
+    ("bundle", "K1.I16", 1, "M6_LEVEL_REQUIRES_EVIDENCE"),
+])
+def test_final_mechanism_rejects_persistent_invalid_bases(ref_kind, ref_id, target_index, code):
+    value = assessment_input()
+    rejected = final_output(value)
+    target = rejected["targets"][target_index]
+    refs = [{"kind": ref_kind, "id": ref_id or value["material"]["turns"][0]["turn_id"], "meaning": "test"}]
+    if ref_kind == "turn":
+        refs.append({"kind": "material", "id": value["material"]["materials"][0]["material_id"], "meaning": "test"})
+    target.update(outcome="L2", descriptor_basis="synthetic descriptor", uncertainty=None, refs=refs)
+    gateway = FinalReplies(rejected, rejected)
+    mechanism = load_versioned_mechanism(FINAL_REF)
+    with pytest.raises(ValueError, match=code) as failure:
+        evaluate_versioned(value, mechanism, definition_checksum(mechanism), gateway=gateway)
+    assert len(gateway.requests) == 2
+    for attempt in failure.value.ai_trace["validation_attempts"]:
+        assert attempt["status"] == "rejected"
+        assert attempt["validation_errors"][0]["indicator_id"] == target["indicator_id"]
+    assert code in gateway.requests[1][-1]["content"]

@@ -215,7 +215,8 @@ def _quote_feedback(issues: list[dict], *, addressed_repair: bool = False) -> st
 def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing_key: str,
                       validate: Callable[[dict], dict], max_attempts: int,
                       response_contract: dict | None = None,
-                      evidence_material: dict | None = None, addressed_repair: bool = False) -> tuple[dict, dict]:
+                      evidence_material: dict | None = None, addressed_repair: bool = False,
+                      retry_instruction: str = "") -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
     attempts: list[dict] = []
     provider_attempts: list[dict] = []
@@ -303,6 +304,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     + preservation_hints
                     + context_hints
                     + attribution_hints
+                    + ("\n" + retry_instruction if retry_instruction else "")
                 )},
             ]
             continue
