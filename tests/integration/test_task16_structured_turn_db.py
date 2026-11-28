@@ -17,25 +17,36 @@ from tests.integration.test_specialist_pilot_release_db import opened_specialist
 pytestmark = pytest.mark.integration
 ARCHIVE = json.loads((Path(__file__).parents[1] / "fixtures/m5/spec03_assignment_39.json").read_text())
 REPLY = "Сверю первую часть по актуальной вводной в своём рабочем окне."
+AUDIENCE_COMPLETION = "SCENARIO_AUDIENCE_COMPLETION"
+SPLIT_QUESTIONS = {
+    "C1": "Коллега 1, сможете сверить журнал с 10:00 до 12:00? Какие данные вам нужны?",
+    "C3": "Коллега 3, сможете проверить итоговый свод? В какую папку загрузить результат?",
+}
 
 
 class ReplayGateway(TurnGateway):
     def __init__(self):
         super().__init__({"E03_REPLY": matched(speaker_ids=["C1"])}, control="CONTINUE", responses={"C1": REPLY})
         self.archived_responses = dict(ARCHIVE["provider_responses"])
+        self.completion_fragments = None
         self.marked = False
         self.call_count = 0
 
     def chat(self, messages, **kwargs):
         self.call_count += 1
         request = json.loads(messages[-1]["content"])
+        condition = request.get("condition")
         if request.get("message") == ARCHIVE["command"]["content"]:
-            condition = request["condition"]
             if isinstance(condition, str):
                 return self.archived_responses["SCENARIO_AUDIENCE"]
-            if "finish" in condition:
+            if isinstance(condition, dict) and "finish" in condition:
                 return self.archived_responses["SCENARIO_CONTROL"]
-        raw = super().chat(messages, **kwargs)
+        if isinstance(condition, dict) and "audience_completion" in condition:
+            assert self.completion_fragments is not None
+            raw = json.dumps({"basis": "Синтетические полные границы адресованных фрагментов",
+                              **matched(fragments=self.completion_fragments)}, ensure_ascii=False)
+        else:
+            raw = super().chat(messages, **kwargs)
         if self.marked and "response_contract" in request:
             return json.dumps({"type": "json_object", **json.loads(raw)}, ensure_ascii=False)
         return raw
@@ -73,13 +84,19 @@ def _trace(release_db, as_id):
         return runtime.trace(db, as_id)
 
 
+def _sent(attempt):
+    return json.loads(attempt["sent_json"]["messages"][-1]["content"])
+
+
 @pytest.mark.parametrize("with_marker", [True, False], ids=["archive", "canonical"])
-def test_archived_spec03_turn_has_the_same_private_reply(
+def test_archived_spec03_turn_routes_the_full_private_question(
     release_db, opened_specialist_pilot, spec03_replay, with_marker,
 ):
     as_id, path, gateway = spec03_replay
     http = opened_specialist_pilot.client
     command = ARCHIVE["command"]
+    gateway.marked = with_marker
+    gateway.completion_fragments = [{"text": command["content"], "recipient_ids": ["C1"]}]
     if not with_marker:
         audience = json.loads(gateway.archived_responses["SCENARIO_AUDIENCE"])
         del audience["type"]
@@ -94,11 +111,22 @@ def test_archived_spec03_turn_has_the_same_private_reply(
     assert reply["payload_json"]["recipient_ids"] == ["assessee"]
     call, = gateway.character_calls
     assert call["character"]["character_id"] == "C1"
-    assert call["assessee_turn"] == {"turn_id": command["turn_id"], "content": "Коллега 1"}
+    assert call["assessee_turn"] == {"turn_id": command["turn_id"], "content": command["content"]}
 
     saved = _trace(release_db, as_id)
     audits = [row for row in saved["ai_attempts"] if row["action_type"] == "semantic_decision"]
-    assert [row["validation_json"]["rule_id"] for row in audits[:2]] == ["SCENARIO_CONTROL", "SCENARIO_AUDIENCE"]
+    rules = [row["validation_json"]["rule_id"] for row in audits]
+    assert rules[:3] == ["SCENARIO_CONTROL", "SCENARIO_AUDIENCE", AUDIENCE_COMPLETION]
+    assert all(rules.count(rule) == 1 for rule in rules[:3])
+    assert _sent(audits[1])["message"] == command["content"]
+    completion = _sent(audits[2])
+    assert completion["message"] == command["content"]
+    assert completion["condition"]["audience_completion"] == [{"text": "Коллега 1", "recipient_ids": ["C1"]}]
+    completion_response = json.loads(audits[2]["response_json"]["content"])
+    assert completion_response["details"]["fragments"] == gateway.completion_fragments
+    assert ("type" in completion_response) is with_marker
+    character_attempt, = (row for row in saved["ai_attempts"] if row["action_type"] == "character_response")
+    assert _sent(character_attempt) == call
     for row in audits:
         validation = row["validation_json"]
         assert validation["rule_version"] == "1.8.4"
@@ -113,19 +141,125 @@ def test_archived_spec03_turn_has_the_same_private_reply(
 
     gateway.recipients = ["C3"]
     gateway.rules = {"E03_REPLY": matched(speaker_ids=["C3"])}
-    _send(http, path, _command("Коллега 3, назовите своё время проверки."))
+    observer_command = _command("Коллега 3, назовите своё время проверки.")
+    _send(http, path, observer_command)
     observer = gateway.character_calls[-1]
     assert observer["character"]["character_id"] == "C3"
+    assert observer["assessee_turn"] == {"turn_id": observer_command["turn_id"], "content": observer_command["content"]}
+    observer_attempt = [row for row in _trace(release_db, as_id)["ai_attempts"]
+                        if row["action_type"] == "character_response"][-1]
+    assert _sent(observer_attempt) == observer
     private_ids = {command["turn_id"], reply["cause_json"]["character_turn_id"]}
     assert not private_ids.intersection(turn["turn_id"] for turn in observer["context"]["dialogue_history"])
 
 
-def test_marked_reaction_delivery_and_transfer_keep_scope_and_idempotency(
-    release_db, opened_specialist_pilot, spec03_replay,
+@pytest.mark.parametrize("with_marker", [True, False], ids=["marked", "canonical"])
+@pytest.mark.parametrize("opening_quotes", [False, True], ids=["full-fragments", "opening-quotes"])
+def test_spec03_routes_each_colleague_only_their_own_questions(
+    release_db, opened_specialist_pilot, spec03_replay, with_marker, opening_quotes,
 ):
     as_id, path, gateway = spec03_replay
     http = opened_specialist_pilot.client
-    gateway.marked = True
+    gateway.marked = with_marker
+    gateway.fragments = [
+        {"text": question.split(",", 1)[0] if opening_quotes else question, "recipient_ids": [speaker]}
+        for speaker, question in SPLIT_QUESTIONS.items()
+    ]
+    gateway.completion_fragments = [
+        {"text": question, "recipient_ids": [speaker]} for speaker, question in SPLIT_QUESTIONS.items()
+    ]
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=list(SPLIT_QUESTIONS))}
+    command = _command("\n\n".join(SPLIT_QUESTIONS.values()))
+
+    applied = _send(http, path, command)
+    replies = {event["payload_json"]["speaker_id"]: event for event in applied["events"]}
+    assert len(applied["events"]) == 2 and replies.keys() == SPLIT_QUESTIONS.keys()
+    assert all(reply["payload_json"]["recipient_ids"] == ["assessee"] for reply in replies.values())
+    saved = _trace(release_db, as_id)
+    sent = [_sent(row) for row in saved["ai_attempts"] if row["action_type"] == "character_response"]
+    assert len(sent) == 2
+    assert {call["character"]["character_id"]: call["assessee_turn"] for call in sent} == {
+        speaker: {"turn_id": command["turn_id"], "content": question} for speaker, question in SPLIT_QUESTIONS.items()
+    }
+    audience_attempt, = (row for row in saved["ai_attempts"]
+                          if row["validation_json"].get("rule_id") == "SCENARIO_AUDIENCE")
+    assert ("type" in json.loads(audience_attempt["response_json"]["content"])) is with_marker
+    completion_attempts = [row for row in saved["ai_attempts"]
+                           if row["validation_json"].get("rule_id") == AUDIENCE_COMPLETION]
+    if opening_quotes:
+        completion, = completion_attempts
+        assert _sent(completion)["condition"]["audience_completion"] == gateway.fragments
+    else:
+        assert not completion_attempts
+
+    calls = gateway.call_count
+    assert _send(http, path, command) == {**applied, "idempotent": True}
+    assert gateway.call_count == calls and _trace(release_db, as_id) == saved
+
+    for speaker, colleague in (("C1", "Коллега 1"), ("C3", "Коллега 3")):
+        gateway.fragments = None
+        gateway.recipients = [speaker]
+        gateway.rules = {"E03_REPLY": matched(speaker_ids=[speaker])}
+        _send(http, path, _command(f"{colleague}, остались ли вопросы?"))
+        observer = gateway.character_calls[-1]
+        assert observer["character"]["character_id"] == speaker
+        history = {turn["turn_id"]: turn["content_text"] for turn in observer["context"]["dialogue_history"]}
+        assert history[command["turn_id"]] == SPLIT_QUESTIONS[speaker]
+        for other, reply in replies.items():
+            assert (reply["cause_json"]["character_turn_id"] in history) is (other == speaker)
+
+
+def test_spec03_recovery_stops_before_an_unclassified_addressee(
+    release_db, opened_specialist_pilot, spec03_replay,
+):
+    as_id, path, gateway = spec03_replay
+    gateway.fragments = [{"text": "Коллега 1", "recipient_ids": ["C1"]}]
+    gateway.completion_fragments = [{"text": SPLIT_QUESTIONS["C1"], "recipient_ids": ["C1"]}]
+    command = _command(" ".join(SPLIT_QUESTIONS.values()))
+
+    applied = _send(opened_specialist_pilot.client, path, command)
+    reply, = applied["events"]
+    assert reply["payload_json"]["speaker_id"] == "C1"
+    saved = _trace(release_db, as_id)
+    attempt, = (row for row in saved["ai_attempts"] if row["action_type"] == "character_response")
+    sent = _sent(attempt)
+    assert sent["character"]["character_id"] == "C1"
+    assert sent["assessee_turn"] == {"turn_id": command["turn_id"], "content": SPLIT_QUESTIONS["C1"]}
+
+
+@pytest.mark.parametrize("unsafe_change", ["recipients", "overlap"])
+def test_spec03_rejects_unsafe_completion_and_keeps_original_routing(
+    release_db, opened_specialist_pilot, spec03_replay, unsafe_change,
+):
+    as_id, path, gateway = spec03_replay
+    clipped = {"text": "Коллега 1", "recipient_ids": ["C1"]}
+    gateway.fragments = [clipped, {"text": SPLIT_QUESTIONS["C3"], "recipient_ids": ["C3"]}]
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C1", "C3"])}
+    command = _command("\n\n".join(SPLIT_QUESTIONS.values()))
+    if unsafe_change == "recipients":
+        gateway.completion_fragments = [{"text": SPLIT_QUESTIONS["C1"], "recipient_ids": ["C1", "C2"]}]
+    else:
+        gateway.completion_fragments = [{"text": command["content"], "recipient_ids": ["C1"]}]
+
+    applied = _send(opened_specialist_pilot.client, path, command)
+    assert [event["payload_json"]["speaker_id"] for event in applied["events"]] == ["C1", "C3"]
+    saved = _trace(release_db, as_id)
+    completion, = (row for row in saved["ai_attempts"] if row["validation_json"].get("rule_id") == AUDIENCE_COMPLETION)
+    assert _sent(completion)["condition"]["audience_completion"] == [clipped]
+    sent = [_sent(row) for row in saved["ai_attempts"] if row["action_type"] == "character_response"]
+    assert len(sent) == 2
+    assert {call["character"]["character_id"]: call["assessee_turn"]["content"] for call in sent} == {
+        "C1": clipped["text"], "C3": SPLIT_QUESTIONS["C3"],
+    }
+
+
+@pytest.mark.parametrize("with_marker", [True, False], ids=["marked", "canonical"])
+def test_reaction_delivery_and_transfer_keep_scope_and_idempotency(
+    release_db, opened_specialist_pilot, spec03_replay, with_marker,
+):
+    as_id, path, gateway = spec03_replay
+    http = opened_specialist_pilot.client
+    gateway.marked = with_marker
     recipients = ["C1", "C2", "C3"]
     gateway.recipients = recipients
     gateway.rules = {"E03_REPLY": matched(speaker_ids=recipients), "E01_UPDATE": matched(speaker_ids=recipients)}

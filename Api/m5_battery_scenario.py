@@ -11,6 +11,12 @@ from Api.m5_rule_engine import CharacterReply, Decision, RuleOutcome, evaluate_r
 
 _LINK_MARKER = re.compile(r"[a-z][a-z0-9+.-]*://|\bwww\.", re.I)
 _OPENING_LINK_MARKER = re.compile(_LINK_MARKER.pattern + r"|\bm5-material:/", re.I)
+_AUDIENCE_FRAGMENT_INSTRUCTION = (
+    " В details.fragments укажи дословно весь текст, адресованный указанным получателям, включая все вопросы,"
+    " условия и сроки до следующего обращения. Не ограничивай цитату именем или приветствием."
+    " Для длинного фрагмента можно указать точные начало в text и конец в end_text."
+    " Если адресаты меняются, выдели отдельные непересекающиеся фрагменты."
+)
 
 
 def scenario_contract(payload: dict) -> dict | None:
@@ -62,6 +68,47 @@ def _private_history(state: dict, speaker: str, current_turn: str) -> list[dict]
         elif speaker == item["speaker_id"] or speaker in audiences.get(turn_id, []):
             history.append(item)
     return history
+
+
+def _complete_addressed_fragments(fragments: list[dict], text: str, names: dict[str, set[str]], decide) -> list[dict]:
+    quotes = [{"text": text[item["start"]:item["end"]], "recipient_ids": item["recipient_ids"]} for item in fragments]
+    shared = {recipient for item in fragments if len(item["recipient_ids"]) > 1 for recipient in item["recipient_ids"]}
+    clipped = {}
+    for index, (item, quote) in enumerate(zip(fragments, quotes)):
+        end_limit = fragments[index + 1]["start"] if index + 1 < len(fragments) else len(text)
+        name = quote["text"].rstrip(" \t,:")
+        owners = [role for role, labels in names.items() if name.casefold() in labels]
+        tail = text[item["start"] + len(name):end_limit].lstrip(" \t")
+        if (len(owners) == 1 and item["recipient_ids"] == owners and owners[0] not in shared
+                and tail.startswith((",", ":")) and tail[1:].strip()):
+            clipped[item["start"]] = index, end_limit
+    if not clipped:
+        return fragments
+
+    completion = decide("SCENARIO_AUDIENCE_COMPLETION", {
+        "audience_completion": [quotes[index] for index, _ in clipped.values()],
+        "verified_fragments": quotes,
+        "instruction": "Уточни только границы указанных обращений. Для каждого сохрани исходное начало и адресата."
+                       " Включи все адресованные ему вопросы, условия и сроки дословно. Остановись перед любым"
+                       " обращением к другому адресату, даже если его нет в разметке. При сомнении верни UNKNOWN."
+                       " Для MATCH верни в details.fragments только уточняемые фрагменты."
+                       + _AUDIENCE_FRAGMENT_INSTRUCTION,
+    }, shape={"MATCH": {"required": ["fragments"]}}, allow_error=True)
+    if (completion.code, completion.outcome) != ("MATCH", RuleOutcome.TRUE):
+        return fragments
+    completed = _fragment_bounds((completion.details or {}).get("fragments"), text, set(names))
+    if len(completed) != len(clipped):
+        return fragments
+    result = fragments.copy()
+    for item in completed:
+        if item["start"] not in clipped:
+            return fragments
+        index, end_limit = clipped[item["start"]]
+        original = fragments[index]
+        if original["recipient_ids"] != item["recipient_ids"] or not original["end"] < item["end"] <= end_limit:
+            return fragments
+        result[index] = item
+    return result
 
 
 def _restrict_quote(fragments: list[dict], text: str, quote: str, recipients: list[str],
@@ -146,10 +193,13 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         return plan
 
     if len(roles) > 1:
-        route = decide("SCENARIO_AUDIENCE", design["instructions"]["audience"],
+        route = decide("SCENARIO_AUDIENCE", design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION,
                        shape={"MATCH": {"required": ["fragments"]}})
         if (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE):
-            plan.fragments = _fragment_bounds((route.details or {}).get("fragments"), text, roles)
+            fragments = _fragment_bounds((route.details or {}).get("fragments"), text, roles)
+            names = {key: {name.strip().casefold() for name in (key, role["public_label"], context["roles"][key]["name"])
+                           if name.strip()} for key, role in design["roles"].items()}
+            plan.fragments = _complete_addressed_fragments(fragments, text, names, decide)
     else:
         plan.fragments = [{"start": 0, "end": len(text), "recipient_ids": sorted(speakers)}]
     mapping = {speaker: _character_text(text, plan.fragments, speaker) for speaker in sorted(speakers)}
