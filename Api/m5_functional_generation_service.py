@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -891,6 +894,31 @@ def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
                                    "parse_failures": parse_failures, "calls": calls}}
 
 
+def _run_review_batches(tester_batches, challenger_batches):
+    futures = {"tester": [], "challenger": []}
+    executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="m5-review")
+    try:
+        # Both roles can start immediately. A worker owns its batch through any
+        # JSON retry or scoped clarification, sharing the same two slots.
+        for pair in zip_longest(tester_batches, challenger_batches):
+            for reviewer, batch in zip(futures, pair):
+                if batch is not None:
+                    futures[reviewer].append(executor.submit(batch))
+
+        reviews = {}
+        for reviewer, pending in futures.items():
+            checks, operations = [], []
+            for future in pending:
+                rows, operation = future.result()
+                checks.extend(rows)
+                operations.append(operation)
+            reviews[reviewer] = (checks, operations)
+        return reviews
+    finally:
+        # Quiesce this round even on failure, before a retry can start.
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
 def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway: Any, *,
                    review_round: int = 1) -> dict[str, Any]:
     plan = snapshot.get("applicability_plan") or build_applicability_plan(snapshot["case"])
@@ -1015,8 +1043,7 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
     if grounding_ref := snapshot["refs"].get("participant_grounding"):
         grounding_review = _frozen_file({"refs": grounding_ref}, "review").read_text(encoding="utf-8")
         response_instructions.append({"role": "system", "content": grounding_review})
-    tester_operations = []
-    tester_raw_checks = []
+    tester_batches = []
     required_checks = reviewer_checks(plan, "tester")
     for batch_no, offset in enumerate(range(0, len(required_checks), batch_size), start=1):
         batch_checks = required_checks[offset:offset + batch_size]
@@ -1034,16 +1061,13 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
                       if adaptation_contract else []),
                     *response_instructions,
                     _review_message(payload, batch_checks, passport=passport_basis is not None)]
-        rows, batch = _review_batch(
+        tester_batches.append(partial(
+            _review_batch,
             gateway, messages, plan=batch_plan, review_basis=review_basis, snapshot=snapshot,
             reviewer="tester", batch_no=batch_no, context=context, review_ref=review_ref,
             candidate_checksum=candidate_checksum, echo_checksum=echo_checksum, instruction=instruction,
             grounding_review=grounding_review,
-        )
-        tester_raw_checks.extend(rows)
-        tester_operations.append(batch)
-    checks = [{**item, "reviewer": "tester", "candidate_checksum": generation["candidate_checksum"]}
-              for item in normalize_results(plan, tester_raw_checks, **review_basis)]
+        ))
     challenge_definitions = reviewer_checks(plan, "challenger")
     challenge_payload = {
         **(passport_basis if passport_basis is not None else {
@@ -1084,8 +1108,7 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
         }
     if battery_review:
         challenge_payload = {**payload_base, "protected_checks": challenge_definitions}
-    challenger_operations = []
-    challenger_raw_checks = []
+    challenger_batches = []
     for batch_no, offset in enumerate(range(0, len(challenge_definitions), batch_size), start=1):
         batch_checks = challenge_definitions[offset:offset + batch_size]
         batch_payload = {**challenge_payload, "protected_checks": batch_checks}
@@ -1103,14 +1126,18 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
             *response_instructions,
             _review_message(batch_payload, batch_checks, passport=passport_basis is not None),
         ]
-        rows, batch = _review_batch(
+        challenger_batches.append(partial(
+            _review_batch,
             gateway, challenge_messages, plan={**plan, "required_checks": batch_checks, "not_applicable_checks": []},
             review_basis=review_basis, snapshot=snapshot, reviewer="challenger", batch_no=batch_no,
             context=context, review_ref=review_ref, candidate_checksum=candidate_checksum,
             echo_checksum=echo_checksum, instruction=instruction, grounding_review=grounding_review,
-        )
-        challenger_raw_checks.extend(rows)
-        challenger_operations.append(batch)
+        ))
+    reviews = _run_review_batches(tester_batches, challenger_batches)
+    tester_raw_checks, tester_operations = reviews["tester"]
+    challenger_raw_checks, challenger_operations = reviews["challenger"]
+    checks = [{**item, "reviewer": "tester", "candidate_checksum": generation["candidate_checksum"]}
+              for item in normalize_results(plan, tester_raw_checks, **review_basis)]
     challenge_plan = {**plan, "required_checks": challenge_definitions, "not_applicable_checks": []}
     challenge_checks = [{**item, "reviewer": "challenger", "candidate_checksum": generation["candidate_checksum"]}
                         for item in normalize_results(challenge_plan, challenger_raw_checks, reviewer="challenger", **review_basis)]
