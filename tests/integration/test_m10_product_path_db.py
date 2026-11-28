@@ -5,6 +5,7 @@ import copy
 import json
 import time
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -562,11 +563,14 @@ def test_functional_catalog_builds_a_separate_product_cycle_without_legacy_cases
         enabled = True
         call_count = 0
         transaction_probes = []
+        transaction_probe_lock = Lock()
         cycle_closed = False
         crash_injected = False
         def chat_with_trace(self, messages, **kwargs):
-            type(self).call_count += 1
-            with product_db() as probe:
+            # Concurrent reviews can reach this fixture together. Probes must
+            # hold the row one at a time so NOWAIT still detects leaked server locks.
+            with self.transaction_probe_lock, product_db() as probe:
+                type(self).call_count += 1
                 probe_pid = probe.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
                 observed_at = probe.execute("SELECT clock_timestamp() AS value").fetchone()["value"]
                 # The provider boundary must not inherit a transaction or a row lock
