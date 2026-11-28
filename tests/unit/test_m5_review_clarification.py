@@ -1,6 +1,7 @@
 """Controlled SPEC.02 replies and replay of receipts for scoped M5 clarification."""
 from copy import deepcopy
 import json
+from threading import Event, Lock
 from time import sleep
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
@@ -11,6 +12,7 @@ from Api.assessment_start_readiness import functional_gate
 from Api.cycle_execution_manifest import (
     BATTERY_V04_SCENARIO_CURRENT, M5_BATTERY_PILOT_REVIEW_PACKAGES, M5_REVIEW_RESPONSE_PACKAGE, ROOT,
 )
+from Api.llm.contracts import LlmGatewayError
 from Api.llm.deepseek_gateway import OperationBudget
 from Api.m5_functional_generation_service import build_passport_snapshot, build_persistence_trace, checksum, prepare
 from Api.m5_review_clarification import CLARIFICATION_SUFFIX
@@ -196,7 +198,10 @@ def test_bad_clarification_remains_incomplete(fixed_spec02, outcome):
     assert [error["code"] for error in result["tester"]["aggregation"]["verification_errors"]] == ["STATUS_FINDINGS_CONFLICT"]
     if outcome == "budget-json":
         assert "clarification" not in batch and batch["parse_failures"][0]["attempt"] == 1
-        assert gateway.calls[2][0].endswith(":json-retry")
+        request_id = batch["operation_id"]
+        assert [key for key, _, _ in gateway.calls if key.startswith(request_id)] == [
+            request_id, request_id + ":json-retry",
+        ]
     else:
         assert batch["clarification"]["accepted_check_ids"] == []
 
@@ -217,6 +222,115 @@ def test_exhausted_transport_keeps_the_initial_conflict(fixed_spec02):
     batch = result["tester"]["provider_operation"]["batches"][0]
     assert len(batch["calls"]) == 1
     assert batch["clarification"]["error"] == "REVIEW_CLARIFICATION_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_two_slots_include_clarification_and_collect_in_plan_order(fixed_spec02, timeout):
+    class OverlappingGateway(ClarifyingGateway):
+        def __init__(self):
+            super().__init__("tester", "pass")
+            self.challenger_batch_two = Event()
+            self.clarification = Event()
+            self.lock = Lock()
+            self.active = set()
+            self.finished = []
+            self.peak = 0
+
+        def chat_with_trace(self, messages, **kwargs):
+            if ":generation:" in kwargs["routing_key"]:
+                return super().chat_with_trace(messages, **kwargs)
+            payload = json.loads(messages[-1]["content"])
+            dispatch = payload["review_dispatch"]
+            clarifying = kwargs["routing_key"].endswith(CLARIFICATION_SUFFIX)
+            call = (dispatch["reviewer"], dispatch["batch_no"], clarifying)
+            with self.lock:
+                assert call not in self.active and call not in self.finished
+                self.active.add(call)
+                self.peak = max(self.peak, len(self.active))
+            try:
+                if call == ("tester", 1, False):
+                    assert self.challenger_batch_two.wait(5)
+                if call == ("challenger", 2, False):
+                    self.challenger_batch_two.set()
+                    assert self.clarification.wait(5)
+                if clarifying:
+                    with self.lock:
+                        assert self.active == {call, ("challenger", 2, False)}
+                        self.clarification.set()
+                    if timeout:
+                        raise LlmGatewayError("Синтетический тайм-аут", sent={"messages": messages},
+                                              provider={"transport_attempts": [{"outcome": "timeout"}]})
+                return super().chat_with_trace(messages, **kwargs)
+            finally:
+                with self.lock:
+                    self.active.remove(call)
+                    self.finished.append(call)
+
+    gateway = OverlappingGateway()
+    prepared = prepare(fixed_spec02, gateway)
+    tested = prepared["tester"]
+    assert gateway.peak == 2
+    assert not gateway.active
+    assert gateway.finished[0] == ("challenger", 1, False)
+    assert len(gateway.finished) == len(set(gateway.finished)) == 7
+    for role, trace_key in ROLE_TRACE.items():
+        batches = tested[trace_key]["batches"]
+        assert [batch["batch_no"] for batch in batches] == [1, 2, 3]
+        assert [row["check_id"] for row in tested["independent_checks"][role]] == [
+            check_id for batch in batches for check_id in batch["required_check_ids"]
+        ]
+    clarification = tested["provider_operation"]["batches"][0]["clarification"]
+    if timeout:
+        assert clarification["error"] == "REVIEW_CLARIFICATION_UNAVAILABLE"
+        assert tested["aggregation"]["status"] == "INCOMPLETE"
+        assert not prepared["admitted_for_participant"]
+    else:
+        assert clarification["accepted_check_ids"] == [CLARITY]
+        functional_gate(build_persistence_trace(fixed_spec02, prepared), operation_id=fixed_spec02["operation_id"])
+
+
+def test_late_reply_from_original_round_cannot_admit_repaired_candidate(fixed_spec02):
+    class LateReplyGateway(ClarifyingGateway):
+        def __init__(self):
+            super().__init__(role=None)
+            self.old_reply = None
+
+        def chat_with_trace(self, messages, **kwargs):
+            reply = super().chat_with_trace(messages, **kwargs)
+            route = kwargs["routing_key"]
+            if ":generation:repair:" in route:
+                candidate = json.loads(reply.content)
+                candidate["Название"] += " · исправленная редакция"
+                reply.content = json.dumps(candidate, ensure_ascii=False)
+            elif ":challenger:01:" in route:
+                dispatch = json.loads(messages[-1]["content"])["review_dispatch"]
+                if dispatch["round"] == 2:
+                    return self.old_reply
+                self.old_reply = reply
+            return reply
+
+        def review_response(self, routing, payload, checks):
+            if payload["review_dispatch"]["round"] == 1 and ":tester:01:" in routing:
+                row = next(row for row in checks if row["check_id"] == AUTHORITY)
+                row.update(status="FAIL", reason="Синтетический блокер полномочий.", findings=[{
+                    "code": "AUTHORITY_BLOCKER", "severity": "blocking", "requirement_ref": AUTHORITY,
+                    "reason": "Ролевой мандат в этой ситуации отсутствует.", "paths": row["evidence_paths"],
+                }])
+            return super().review_response(routing, payload, checks)
+
+    result = prepare(fixed_spec02, LateReplyGateway())
+    assert result["candidate_checksum"] != result["repair"]["original_candidate_checksum"]
+    assert result["repair"]["original_tester"]["aggregation"]["status"] == "FAIL"
+    assert result["tester"]["aggregation"]["status"] == "INCOMPLETE"
+    assert not result["admitted_for_participant"]
+    first_batch = result["tester"]["challenger_operation"]["batches"][0]
+    call, = first_batch["calls"]
+    assert call["review_dispatch"]["round"] == 2
+    assert call["review_dispatch"]["candidate_sha256"] == result["candidate_checksum"]
+    assert call["review_binding_matches"] is False
+    assert {problem["code"] for problem in result["tester"]["aggregation"]["verification_errors"]} == {
+        "REVIEW_DISPATCH_MISMATCH",
+    }
 
 
 @pytest.mark.parametrize("field", ["reviewer", "candidate_sha256", "round", "response"])

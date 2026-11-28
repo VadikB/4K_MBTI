@@ -140,7 +140,7 @@ def test_passport_provider_inputs_bind_exact_checks_and_candidate(number, count,
     assert len(expected_ids) == count
     assert [item["check_id"] for item in result["tester"]["checks"] if item["status"] != "NOT_APPLICABLE"] == expected_ids
     final_checksum = result["candidate_checksum"]
-    assert [item["check_id"] for route, _, payload in gateway.calls
+    assert [item["check_id"] for route, _, payload in sorted(gateway.calls, key=lambda call: call[0])
             if ":tester:" in route and payload["candidate_checksum"] == final_checksum
             for item in payload["applicability_plan"]["required_checks"]] == expected_ids
     for route, messages, payload in gateway.calls:
