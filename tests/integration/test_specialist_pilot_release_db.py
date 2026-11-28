@@ -180,12 +180,7 @@ def pin_original_evidence_mechanism(monkeypatch):
 
 
 @pytest.fixture
-def pilot_program_version():
-    return "2.0"
-
-
-@pytest.fixture
-def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_version, tmp_path):
+def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -195,6 +190,8 @@ def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_vers
     from Api.preparation_observation import read as observation_read
     from tests.integration.test_m5_battery_v04_db import V04Gateway
 
+    controls = getattr(request, "param", None)
+    program_version = "2.1" if controls == "2.1" else "2.0"
     with release_db() as connection:
         publisher, _, org, _, _ = seed_baseline(connection)
         # Use a fresh participant so that no pre-existing Cycle can satisfy the test.
@@ -211,7 +208,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_vers
             VALUES(%s,%s,'admin','admin_add',FALSE)""", (org, administrator_id))
         published = release(connection, directory=RELEASE_DIR, publisher=publisher, principal="fixture-deployer")
 
-    if pilot_program_version == "2.1":
+    if program_version == "2.1":
         from scripts.release_specialist_pilot import publish_v06_program
 
         publish_v06_fixture(publisher, tmp_path)
@@ -227,12 +224,12 @@ def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_vers
     monkeypatch.setattr(sessions, "get_connection", release_db)
     monkeypatch.setattr(auth_service, "get_connection", release_db)
     auth_service.auth_service.ensure_schema()
-    if pilot_program_version == "2.1":
+    if program_version == "2.1":
         from tests.integration.test_m5_battery_v06_scenarios_db import ControlledV06Gateway
 
         controls = ControlledV06Gateway
-    else:
-        controls = getattr(request, "param", V04Gateway)
+    elif controls is None:
+        controls = V04Gateway
     if isinstance(controls, tuple):
         gateway_factory, legacy_cycle = controls
     else:
@@ -311,7 +308,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_vers
         assert readiness["can_start"] is True and readiness["reasons"] == [], readiness
         assert readiness["plan_revision_id"] == plan["revision_id"]
         assert readiness["cycle_id"] == cycle_id
-        assert readiness["pilot_admission"]["program_ref"]["version"] == pilot_program_version
+        assert readiness["pilot_admission"]["program_ref"]["version"] == program_version
         with release_db() as connection:
             before = read_cycle(connection, cycle_id)
             assert before["started_at"] is None and before["consumed_seconds"] == 0
@@ -332,7 +329,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_vers
         yield SimpleNamespace(
             client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
             first=first, started_at=started_at, participant_id=participant, start_request=request, gateway=gateway,
-            publisher=publisher, legacy_cycle=legacy_cycle,
+            publisher=publisher, legacy_cycle=legacy_cycle, program_version=program_version,
         )
 
 
@@ -353,12 +350,12 @@ def test_synthetic_assignment_opens_the_prepared_v7_card_and_keeps_start_time(re
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("pilot_program_version,rule_version,closing_code", [
-    ("2.0", "1.8.4", "FINAL"),
+@pytest.mark.parametrize("opened_specialist_pilot,rule_version,closing_code", [
+    (None, "1.8.4", "FINAL"),
     ("2.1", "1.10.4", "STOP"),
-])
+], indirect=["opened_specialist_pilot"], ids=["2.0-final", "2.1-stop"])
 def test_spec03_saved_turn_uses_the_pinned_control_and_delivers_m04_once(
-    release_db, opened_specialist_pilot, monkeypatch, pilot_program_version, rule_version, closing_code,
+    release_db, opened_specialist_pilot, monkeypatch, rule_version, closing_code,
 ):
     from Api import m5_scenario_runtime as runtime
     from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
@@ -436,7 +433,7 @@ def test_spec03_saved_turn_uses_the_pinned_control_and_delivers_m04_once(
                "content": "Коллеги, сможете сверить свои части и затем обновить общий свод?"}
     identity = {key: command[key] for key in ("request_id", "turn_id")}
     invalid = ('{"code":"CONTINUE","basis":"Синтетическое предложение","type":"FINAL"}'
-               if pilot_program_version == "2.0" else
+               if pilot.program_version == "2.0" else
                '{"code":"UNLISTED","basis":"Синтетическое предложение","type":"json_object"}')
     gateway.raw = invalid
     rejected = client.post(situation_path + "/turns", json=command)
