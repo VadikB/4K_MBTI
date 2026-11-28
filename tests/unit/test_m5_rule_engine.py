@@ -176,3 +176,77 @@ def test_semantic_adapter_requires_structured_transfer_details(details, expected
         assert decision.details == {"recipient_ids": ["COLLEAGUE_3"], "text": "Новая граница"}
     else:
         assert decision.code == "SEMANTIC_OUTPUT_INVALID"
+
+
+SCENARIO_CONTROL = {
+    "rule_id": "SCENARIO_CONTROL",
+    "allowed_codes": ["CONTINUE", "FINAL", "STOP", "UNKNOWN"],
+    "true_codes": ["CONTINUE"],
+    "details_by_code": {},
+}
+
+
+class _SemanticGateway:
+    enabled = True
+
+    def __init__(self, response):
+        self.response = response
+        self.requests = []
+
+    def chat(self, messages, **kwargs):
+        self.requests.append(json.loads(messages[-1]["content"]))
+        return self.response
+
+
+@pytest.mark.parametrize("code,outcome", [
+    ("CONTINUE", RuleOutcome.TRUE), ("FINAL", RuleOutcome.FALSE),
+    ("STOP", RuleOutcome.FALSE), ("UNKNOWN", RuleOutcome.UNKNOWN),
+])
+def test_scenario_control_json_marker_has_no_decision_meaning(code, outcome):
+    canonical = {"code": code, "basis": "синтетическая проверка"}
+    for response in (canonical, {"type": "json_object", **canonical}):
+        raw = json.dumps(response, ensure_ascii=False)
+        gateway = _SemanticGateway(raw)
+        decision = DeepSeekSemanticAdapter(gateway).decide(
+            rule=SCENARIO_CONTROL, text="Продолжим?", turn_id="turn", context={},
+        )
+        assert (decision.code, decision.basis, decision.outcome, decision.details) == (
+            code, canonical["basis"], outcome, None,
+        )
+        assert decision.turn_ids == ("turn",)
+        assert decision.ai_trace["response"]["content"] == raw
+        request, = gateway.requests
+        contract = request["response_contract"]
+        assert set(contract["required"]) == {"code", "basis"}
+        assert contract["optional"]["type"] == {"const": "json_object"}
+        assert "Поле type опусти" in contract["instruction"]
+
+
+@pytest.mark.parametrize("raw", [
+    '{"code":"GO","basis":"ok","type":"json_object"}',
+    '{"code":"CONTINUE","basis":"ok","type":"FINAL"}',
+    '{"code":"CONTINUE","basis":"ok","type":{"type":"json_object"}}',
+    '{"code":"CONTINUE","basis":"ok","type":"STOP","type":"json_object"}',
+    '{"code":"CONTINUE","basis":"ok","type":"json_object","recipient_ids":["C3"]}',
+    '{"code":"CONTINUE","basis":"ok","type":"json_object","details":{"material_id":"M04"}}',
+])
+def test_scenario_control_keeps_invalid_responses_rejected(raw):
+    gateway = _SemanticGateway(raw)
+    result = DeepSeekSemanticAdapter(gateway).decide(
+        rule=SCENARIO_CONTROL, text="Продолжим?", turn_id="turn", context={},
+    )
+    assert (result.outcome, result.code) == (RuleOutcome.ERROR, "SEMANTIC_OUTPUT_INVALID")
+    assert result.ai_trace["response"]["content"] == raw
+    assert len(gateway.requests) == 1
+
+
+def test_scenario_control_marker_is_not_allowed_in_audience_response():
+    raw = '{"code":"MATCH","basis":"ok","type":"json_object","details":{"fragments":[]}}'
+    gateway = _SemanticGateway(raw)
+    result = DeepSeekSemanticAdapter(gateway).decide(
+        rule={"rule_id": "SCENARIO_AUDIENCE", "allowed_codes": ["MATCH"],
+              "details_by_code": {"MATCH": {"required": ["fragments"]}}},
+        text="Продолжим?", turn_id="turn", context={},
+    )
+    assert (result.outcome, result.code) == (RuleOutcome.ERROR, "SEMANTIC_OUTPUT_INVALID")
+    assert len(gateway.requests) == 1

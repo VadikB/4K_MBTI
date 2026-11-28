@@ -180,7 +180,12 @@ def pin_original_evidence_mechanism(monkeypatch):
 
 
 @pytest.fixture
-def opened_specialist_pilot(release_db, monkeypatch, request):
+def pilot_program_version():
+    return "2.0"
+
+
+@pytest.fixture
+def opened_specialist_pilot(release_db, monkeypatch, request, pilot_program_version, tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -205,6 +210,15 @@ def opened_specialist_pilot(release_db, monkeypatch, request):
             (organization_id,user_id,role,admission_source,is_participant)
             VALUES(%s,%s,'admin','admin_add',FALSE)""", (org, administrator_id))
         published = release(connection, directory=RELEASE_DIR, publisher=publisher, principal="fixture-deployer")
+
+    if pilot_program_version == "2.1":
+        from scripts.release_specialist_pilot import publish_v06_program
+
+        publish_v06_fixture(publisher, tmp_path)
+        with release_db() as connection:
+            published = publish_v06_program(connection, publisher=publisher, principal="fixture-deployer")
+
+    with release_db() as connection:
         assessment_programs.connect(connection, organization_id=org, program_definition_id=published["program_id"],
                                     actor_user_id=publisher, operation_id="v7-start-connect")
 
@@ -213,7 +227,12 @@ def opened_specialist_pilot(release_db, monkeypatch, request):
     monkeypatch.setattr(sessions, "get_connection", release_db)
     monkeypatch.setattr(auth_service, "get_connection", release_db)
     auth_service.auth_service.ensure_schema()
-    controls = getattr(request, "param", V04Gateway)
+    if pilot_program_version == "2.1":
+        from tests.integration.test_m5_battery_v06_scenarios_db import ControlledV06Gateway
+
+        controls = ControlledV06Gateway
+    else:
+        controls = getattr(request, "param", V04Gateway)
     if isinstance(controls, tuple):
         gateway_factory, legacy_cycle = controls
     else:
@@ -292,11 +311,11 @@ def opened_specialist_pilot(release_db, monkeypatch, request):
         assert readiness["can_start"] is True and readiness["reasons"] == [], readiness
         assert readiness["plan_revision_id"] == plan["revision_id"]
         assert readiness["cycle_id"] == cycle_id
-        assert readiness["pilot_admission"]["program_ref"]["version"] == "2.0"
+        assert readiness["pilot_admission"]["program_ref"]["version"] == pilot_program_version
         with release_db() as connection:
             before = read_cycle(connection, cycle_id)
             assert before["started_at"] is None and before["consumed_seconds"] == 0
-            assert before["catalog_ref_json"]["version"] == "1.4.4"
+            assert before["catalog_ref_json"]["version"] == published["catalog_version"]
             assert observation_read(connection, "cycle", operation_id)["status"] == "completed"
 
         request = {"cycle_id": cycle_id, "idempotency_key": "v7-start-click"}
@@ -331,6 +350,166 @@ def test_synthetic_assignment_opens_the_prepared_v7_card_and_keeps_start_time(re
         assert connection.execute("""SELECT count(*) AS n FROM m5_cycle_time_intervals
             WHERE cycle_db_id=%s AND interval_type='collecting'""", (pilot.cycle_db_id,)).fetchone()["n"] == 1
     assert {call[0].split(":")[1] for call in pilot.gateway.calls} == {"generation", "tester", "challenger"}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("pilot_program_version,rule_version,closing_code", [
+    ("2.0", "1.8.4", "FINAL"),
+    ("2.1", "1.10.4", "STOP"),
+])
+def test_spec03_saved_turn_uses_the_pinned_control_and_delivers_m04_once(
+    release_db, opened_specialist_pilot, monkeypatch, pilot_program_version, rule_version, closing_code,
+):
+    from Api import m5_scenario_runtime as runtime
+    from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
+    from tests.integration.test_m5_battery_scenario_db import TurnGateway, matched, submit
+    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+
+    pilot = opened_specialist_pilot
+    first = pilot.first["assessment_situation_id"]
+    submit(release_db, first, "Сдаю итоговую рекомендацию.", {}, control="FINAL")
+    with release_db() as connection:
+        _resolve_interim_for_finish(connection, release_db, first, user_id=pilot.participant_id)
+
+    client = pilot.client
+    cycle_path = f"/users/assessment/cycles/{pilot.cycle_id}"
+    next_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+    closed = client.post(next_path + "/finish-situation", json={"idempotency_key": "task16-finish-first"})
+    assert closed.status_code == 200, closed.text
+    next_key = "next:" + first
+    queued = client.post(next_path + "/next", json={
+        "idempotency_key": next_key, "after_assessment_situation_id": first,
+    })
+    assert queued.status_code == 201, queued.text
+    pilot.worker._process(pilot.worker._claim())
+    ready = client.get(cycle_path + "/runtime").json()["next_presentation"]
+    presented = client.post(next_path + "/present-next", json=ready)
+    assert presented.status_code == 201, presented.text
+    as_id = ready["assessment_situation_id"]
+    situation_path = f"/users/assessment/m5/situations/{as_id}"
+    with release_db() as connection:
+        opening = runtime.trace(connection, as_id)
+        situation = runtime._as_row(connection, as_id)
+        assert situation["snapshot_json"]["case_ref"]["id"] == "CASE.SPEC.03"
+        design = situation["execution_payload_json"]["runtime_rules"]["battery_scenario"]
+        m04 = design["concrete_materials"]["M04"]
+
+    class Gateway(TurnGateway):
+        controls = []
+        raw = ""
+
+        def chat(self, messages, **kwargs):
+            sent = json.loads(messages[-1]["content"])
+            condition = sent.get("condition")
+            if isinstance(condition, dict) and "finish" in condition:
+                self.controls.append(sent)
+                return self.raw
+            return super().chat(messages, **kwargs)
+
+    colleagues = ["C1", "C2", "C3"]
+    gateway = Gateway({"E01_UPDATE": matched(speaker_ids=colleagues), "E03_REPLY": matched(speaker_ids=colleagues)},
+                      control="CONTINUE", recipients=colleagues)
+    monkeypatch.setattr(runtime, "DeepSeekSemanticAdapter",
+                        lambda *, operation: DeepSeekSemanticAdapter(gateway, operation=operation))
+    monkeypatch.setattr(runtime, "DeepSeekCharacterAdapter",
+                        lambda *, operation: DeepSeekCharacterAdapter(gateway, operation=operation))
+
+    def snapshot():
+        with release_db() as connection:
+            return runtime.trace(connection, as_id)
+
+    def send(key, text):
+        return client.post(situation_path + "/turns", json={
+            "request_id": key, "turn_id": str(uuid4()), "content": text,
+        })
+
+    assert not any(event["material_id"] == "M04" for event in client.get(situation_path + "/trace").json()["events"])
+    gateway.raw = '{"code":"CONTINUE","basis":"Синтетическое предложение"}'
+    gateway.rules["E01_UPDATE"] = matched(speaker_ids="C2")
+    invalid_delivery = send("task16-invalid-delivery", "Коллеги, когда сможете сверить общий свод?")
+    assert invalid_delivery.status_code == 502 and invalid_delivery.json()["detail"] == "SEMANTIC_OUTPUT_INVALID"
+    before_retry = snapshot()
+    assert before_retry["events"] == opening["events"] and not gateway.character_calls
+    gateway.rules["E01_UPDATE"] = matched(speaker_ids=colleagues)
+
+    command = {"request_id": "task16-proposal", "turn_id": str(uuid4()),
+               "content": "Коллеги, сможете сверить свои части и затем обновить общий свод?"}
+    identity = {key: command[key] for key in ("request_id", "turn_id")}
+    invalid = ('{"code":"CONTINUE","basis":"Синтетическое предложение","type":"FINAL"}'
+               if pilot_program_version == "2.0" else
+               '{"code":"UNLISTED","basis":"Синтетическое предложение","type":"json_object"}')
+    gateway.raw = invalid
+    rejected = client.post(situation_path + "/turns", json=command)
+    assert (rejected.status_code, rejected.json()["detail"]) == (502, "SEMANTIC_OUTPUT_INVALID")
+    saved = snapshot()
+    assert saved["events"] == before_retry["events"] and len(saved["turns"]) == len(before_retry["turns"]) + 1
+    for _ in range(2):
+        readback = client.get(situation_path + "/answer-status", params=identity).json()
+        assert readback["status"] == "accepted" and readback["processing_status"] == "failed"
+        assert readback["turn"]["content_text"] == command["content"]
+    assert snapshot() == saved and len(gateway.controls) == 2 and not gateway.character_calls
+
+    marked = '{"type":"json_object","code":"CONTINUE","basis":"Синтетическое предложение"}'
+    gateway.raw = marked
+    response = client.post(situation_path + "/turns", json=command)
+    assert response.status_code == 200, response.text
+    applied = response.json()
+    update, = [event for event in applied["events"] if event["material_id"] == "M04"]
+    assert update["event_type"] == "mandatory_update"
+    assert update["payload_json"]["recipient_ids"] == ["assessee"]
+    assert len(gateway.controls) == 3 and len(gateway.character_calls) == 3
+    assert all(m04 not in call["character"]["known_facts"] for call in gateway.character_calls)
+    processed = snapshot()
+    assert client.post(situation_path + "/turns", json=command).json() == {**applied, "idempotent": True}
+    assert client.get(situation_path + "/answer-status", params=identity).json()["processing_status"] == "applied"
+    assert snapshot() == processed and len(gateway.controls) == 3 and len(gateway.character_calls) == 3
+    assert sum(str(turn["turn_id"]) == command["turn_id"] for turn in processed["turns"]) == 1
+    assert len(processed["turns"]) - len(saved["turns"]) == 3
+    assert sum(event["material_id"] == "M04" for event in processed["events"]) == 1
+    assert sum(event["material_id"] == "M04" for event in client.get(situation_path + "/trace").json()["events"]) == 1
+    attempts = [row for row in processed["ai_attempts"] if row["action_key"] == "task16-proposal:SCENARIO_CONTROL"]
+    assert [row["outcome"] for row in attempts] == ["rejected", "accepted"]
+    assert [row["response_json"]["content"] for row in attempts] == [invalid, marked]
+    assert [row["attempt_no"] for row in attempts] == [1, 2]
+    for attempt in attempts:
+        validation = attempt["validation_json"]
+        assert validation["rule_version"] == rule_version and validation["turn_id"] == command["turn_id"]
+        assert validation["request_id"] == command["request_id"]
+        assert attempt["boundary_sequence"] == saved["turns"][-1]["sequence_no"]
+    assert attempts[1]["accepted_result_ref"] and attempts[1]["validation_json"]["result"]["code"] == "CONTINUE"
+
+    gateway.raw = '{"code":"CONTINUE","basis":"Синтетический вопрос"}'
+    gateway.recipients = ["OUTSIDE_AS"]
+    invalid_audience = send("task16-invalid-audience", "Коллега 3, можно уточнить ваш вклад?")
+    assert invalid_audience.status_code == 200 and invalid_audience.json()["events"] == []
+    assert len(gateway.character_calls) == 3
+
+    gateway.recipients = ["C3"]
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C3"])}
+    private = send("task16-private", "Коллега 3, когда сможете сверить свою часть?")
+    assert private.status_code == 200 and len(private.json()["events"]) == 1
+    assert gateway.character_calls[-1]["character"]["character_id"] == "C3"
+    assert m04 not in gateway.character_calls[-1]["character"]["known_facts"]
+
+    gateway.recipients = ["C2"]
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C2"])}
+    owner = send("task16-m04-owner", "Коллега 2, когда сможете обновить свод?")
+    assert owner.status_code == 200 and len(owner.json()["events"]) == 1
+    assert gateway.character_calls[-1]["character"]["character_id"] == "C2"
+    assert m04 in gateway.character_calls[-1]["character"]["known_facts"]
+
+    gateway.raw = '{"type":"json_object","code":"UNKNOWN","basis":"Смысл неясен"}'
+    unclear = send("task16-unclear", "Может быть.")
+    assert unclear.status_code == 200
+    assert [event["payload_json"]["speaker_id"] for event in unclear.json()["events"]] == ["FACILITATOR"]
+    gateway.raw = json.dumps({"type": "json_object", "code": closing_code, "basis": "Синтетическое завершение"})
+    closing = send("task16-closing", "Это мой итог." if closing_code == "FINAL" else "Останавливаю диалог.")
+    assert closing.status_code == 200
+    end, = closing.json()["events"]
+    assert end["event_type"] == "scenario_completed"
+    assert end["cause_json"]["reason"] == (
+        "participant_final_submission" if closing_code == "FINAL" else "participant_ended_scenario"
+    )
 
 
 @pytest.mark.integration

@@ -339,6 +339,13 @@ def _semantic_details(value: dict, schema: dict) -> dict | None:
     return details
 
 
+def _unique_response_fields(pairs: list[tuple[str, Any]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate response fields")
+    return fields
+
+
 class DeepSeekSemanticAdapter:
     def __init__(self, gateway: DeepSeekGateway | None = None, *, operation: dict | None = None):
         self.operation = operation or build_m5_ai_operations_snapshot()["semantic_decision"]
@@ -364,6 +371,9 @@ class DeepSeekSemanticAdapter:
         ai_trace = None
         system_prompt = self.prompt
         details_by_code = rule.get("details_by_code")
+        response_fields = {"code", "basis", "details"}
+        allow_format_marker = (details_by_code is not None and rule.get("rule_id") == "SCENARIO_CONTROL"
+                               and self.operation.get("response_format") == "json_object")
         if details_by_code is not None:
             system_prompt = _structured_semantic_prompt(self.prompt)
             fields = {name for shape in details_by_code.values() for names in shape.values() for name in names}
@@ -375,6 +385,16 @@ class DeepSeekSemanticAdapter:
                 "instruction": "Соблюдай обязательные и необязательные поля details для выбранного code. "
                                "Если поля для кода не заданы, опусти details или оставь пустой объект.",
             }
+            if allow_format_marker:
+                response_fields.add("type")
+                prompt["response_contract"]["optional"] = {
+                    "details": "объект по details_by_code",
+                    "type": {"const": "json_object"},
+                }
+                prompt["response_contract"]["instruction"] += (
+                    " На верхнем уровне верни только code, basis и details при необходимости. "
+                    "Поле type опусти. Если формат JSON продублирован в type, допустима только строка json_object."
+                )
         try:
             raw, ai_trace = _call_with_trace(
                 self.gateway, [{"role": "system", "content": system_prompt},
@@ -387,7 +407,7 @@ class DeepSeekSemanticAdapter:
                                 (turn_id,), adapter="deepseek", model=self.operation["model"],
                                 prompt_ref=self.prompt_ref, ai_trace=ai_trace)
             try:
-                value = json.loads(raw)
+                value = json.loads(raw, object_pairs_hook=_unique_response_fields if allow_format_marker else None)
                 if not isinstance(value, dict):
                     raise ValueError("response must be an object")
                 code = value.get("code", "UNKNOWN") if details_by_code is None else value.get("code")
@@ -395,7 +415,8 @@ class DeepSeekSemanticAdapter:
                     raise ValueError("code outside enum")
                 details = None
                 if details_by_code is not None:
-                    if not isinstance(value.get("basis"), str) or set(value) - {"code", "basis", "details"}:
+                    if (not isinstance(value.get("basis"), str) or value.keys() - response_fields
+                            or ("type" in value and value["type"] != "json_object")):
                         raise ValueError("response fields do not match the response contract")
                     details = _semantic_details(value, details_by_code.get(code, {}))
             except ValueError as exc:
