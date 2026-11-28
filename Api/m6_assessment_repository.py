@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from Api.assessment_configuration import definition_checksum
 from Api.m6_assessment_contracts import validate_assessment
+from Api.m6_assessment_package_v2 import SUPPORTED_REFS
 
 
 def ensure_schema(connection):
@@ -157,7 +158,7 @@ def finish(connection, job, output, trace, error=None):
     if output is not None:
         output = validate_assessment(
             output, row["input_json"],
-            require_current_bases=row["mechanism_json"].get("ref") == "m6_indicator_assessment/1.0.1",
+            require_current_bases=row["mechanism_json"]["ref"] in SUPPORTED_REFS,
         )
         revision = uuid4()
         connection.execute("""INSERT INTO m6_assessment_revisions
@@ -219,13 +220,15 @@ def read_request(connection, request_id):
 
 
 def read_result(connection, revision_id):
-    row=connection.execute("""SELECT a.*,r.input_json,r.input_hash,c.id AS c54_id,c.payload_json,c.payload_hash
+    row=connection.execute("""SELECT a.*,r.input_json,r.input_hash,r.mechanism_json->>'ref' AS mechanism_ref,
+        c.id AS c54_id,c.payload_json,c.payload_hash
         FROM m6_assessment_revisions a JOIN m6_assessment_requests r ON r.id=a.request_id
         JOIN m6_c54_revisions c ON c.assessment_revision_id=a.id WHERE a.id=%s""",(UUID(str(revision_id)),)).fetchone()
     if not row: raise ValueError("M6_ASSESSMENT_NOT_FOUND")
     if definition_checksum(row["input_json"])!=row["input_hash"] or definition_checksum(row["output_json"])!=row["output_hash"] or definition_checksum(row["payload_json"])!=row["payload_hash"]:
         raise ValueError("CHECKSUM_MISMATCH")
-    validate_assessment(row["output_json"],row["input_json"])
+    validate_assessment(row["output_json"], row["input_json"],
+                        require_current_bases=row["mechanism_ref"] in SUPPORTED_REFS)
     ia=connection.execute("""SELECT i.indicator_id,r.id AS revision_id,r.content_json FROM m6_indicator_assessment_revisions r
         JOIN m6_indicator_assessments i ON i.id=r.indicator_assessment_id WHERE r.assessment_revision_id=%s""",(row["id"],)).fetchall()
     absent=connection.execute("SELECT indicator_id,id AS revision_id,content_json FROM m6_no_assessment_revisions WHERE assessment_revision_id=%s",(row["id"],)).fetchall()

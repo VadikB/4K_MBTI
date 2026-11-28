@@ -81,13 +81,14 @@ def test_shared_service_admits_only_after_deterministic_and_independent_checks()
     assert "Предыдущая версия AS" in gateway.generation_requirements[0]["required_top_level_fields_exact"]
     assert gateway.generation_requirements[0]["omit_empty_required_fields"] is False
     assert result_a["tester"]["aggregation"]["status"] == "PASS"
-    assert gateway.tester_payloads[0]["required_output"]["checks"][0]["check_id"].startswith("exact id")
+    tester = next(payload for payload in gateway.tester_payloads if "applicability_plan" in payload)
+    assert tester["required_output"]["checks"][0]["check_id"].startswith("exact id")
     assert all(len((payload.get("applicability_plan") or {}).get("required_checks")
                    or payload.get("protected_checks", [])) <= 8
                for payload in gateway.tester_payloads)
     assert result_a["tester"]["provider_operation"]["kind"] == "independent_tester_v2_batched"
     assert len(result_a["tester"]["provider_operation"]["batches"]) > 1
-    tester_rules = gateway.tester_payloads[0]["protocol_rules"]
+    tester_rules = tester["protocol_rules"]
     assert tester_rules["never_require_mutating_immutable_author_layer"] is True
     assert "hidden fact IDs are forbidden" in tester_rules["reference_namespaces_are_closed"]["material_refs"]
     challenger = next(payload for payload in gateway.tester_payloads if "protected_checks" in payload)

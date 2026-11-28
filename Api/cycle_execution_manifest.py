@@ -29,6 +29,7 @@ M5_PARTICIPANT_GROUNDING_PACKAGES = {
     "2.0.0": M5_PARTICIPANT_GROUNDING_PACKAGE,
 }
 M5_PARTICIPANT_GROUNDING_DEPENDENCY = "m5_participant_grounding"
+M6_FINAL_ASSESSMENT_DEPENDENCY = "m6_final_indicator_assessment"
 PROJECT_ROLE_PROMPT = "assessment_definitions/prompts/m5_educational_role_interactions/v1/prompt.md"
 BATTERY_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization/0.7"
 BATTERY_RULE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.5.0"
@@ -73,6 +74,7 @@ DEFAULT_DEPENDENCIES: dict[str, str] = {
     "m5_technical_c45": "assessment_definitions/prompts/m5_technical_c45/v1",
     "m6_evidence": "assessment_definitions/prompts/m6_evidence/v1.0.3",
     "m6_indicator_assessment": "assessment_definitions/prompts/m6_indicator_assessment/v1.0.1",
+    M6_FINAL_ASSESSMENT_DEPENDENCY: "assessment_definitions/prompts/m6_indicator_assessment/v1.0.2",
     "m6_substantive_admission": "assessment_definitions/prompts/m6_substantive_admission/v2",
     "m6_cycle_aggregation": "assessment_definitions/aggregation/m6_cycle_aggregation/v1",
     "m7_cycle_plan": "assessment_definitions/planning/m7_cycle_plan/v1",

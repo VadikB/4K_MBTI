@@ -382,6 +382,48 @@ def test_m6_b_final_ia_c54_transactional_readback_and_replay(database):
         assert c.execute('SELECT count(*) AS n FROM m6_assessment_attempts').fetchone()['n']==1
 
 
+def test_final_assessment_rejection_persists_diagnosis_without_indicator_results(database):
+    from Api import m6_assessment_repository as assessments
+    from Api.m6_assessment_package_v2 import FINAL_REF, load_mechanism as load_assessment_mechanism
+    from Api.m6_worker_v2 import recover_pending
+
+    factory, handoff = database
+    with factory() as connection:
+        evidence = enqueue(connection, handoff)
+        job = repo.claim(connection, evidence["id"])
+        repo.finish(connection, job, empty_output(job["input_json"]), {})
+        revision = repo.read_request(connection, evidence["id"])["analysis_revision_id"]
+        request = assessments.enqueue(
+            connection, evidence_revision_id=str(revision), key="empty-bundle-final",
+            mechanism=load_assessment_mechanism(FINAL_REF), created_by=99,
+        )
+
+    class EmptyBundleReplies:
+        enabled = True
+
+        def chat(self, messages, **_kwargs):
+            output = _assessment_output(json.loads(messages[1]["content"]))
+            for target in output["targets"]:
+                target["outcome"] = "L2"
+            return json.dumps(output)
+
+    assert recover_pending(factory, gateway=EmptyBundleReplies())
+    assert not recover_pending(factory, gateway=EmptyBundleReplies())
+    with factory() as connection:
+        status = assessments.read_request(connection, request["id"])
+        assert status["status"] == "failed"
+        assert status["assessment_revision_id"] is None and status["c54_revision_id"] is None
+        assert connection.execute("SELECT count(*) AS n FROM m6_indicator_assessment_revisions").fetchone()["n"] == 0
+        attempt = connection.execute("SELECT error_code,trace_json FROM m6_assessment_attempts").fetchone()
+        assert attempt["error_code"] == "M6_LEVEL_REQUIRES_EVIDENCE"
+        validations = attempt["trace_json"]["validation_attempts"]
+        assert [item["status"] for item in validations] == ["rejected", "rejected"]
+        targets = {item["indicator_id"] for item in request["input_json"]["material"]["indicator_targets"]}
+        for validation in validations:
+            assert {item["indicator_id"] for item in validation["validation_errors"]} == targets
+            assert {item["reason"] for item in validation["validation_errors"]} == {"empty_own_bundle"}
+
+
 def test_m6_cycle_calculation_persists_c56_and_reconciles_c46(database):
     from Api import m6_assessment_repository as assessments
     from Api.m6_assessment_package import load_mechanism as load_assessment_mechanism
