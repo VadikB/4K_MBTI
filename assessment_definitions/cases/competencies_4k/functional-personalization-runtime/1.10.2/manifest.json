@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "id": "m5-battery-scenario",
+  "version": "1.10.2",
+  "artifacts": [
+    {
+      "name": "scenario-rules.json",
+      "sha256": "e7ffb91730cf54656ef8aaad72ad960623e4ddaf14da25deabe98339e77f21d4"
+    },
+    {
+      "name": "case-content-contract.json",
+      "sha256": "7ddc4917f5d11e74ebac4fcb80e7f4f78b9a1ddcb3e0ccfba33f7ade71465cf8"
+    }
+  ]
+}
