@@ -276,7 +276,7 @@ def test_spec02_provider_requests_and_admission(tmp_path, control, profession, r
     assert plan["protocol"]["checksum"] == snapshot["refs"]["tester_protocol"]["sha256"]
 
     reviewed = {}
-    for call in gateway.calls:
+    for call in sorted(gateway.calls, key=lambda call: call["routing_key"]):
         role = call["role"]
         payload = json.loads(call["messages"][-1]["content"])
         assert payload["m2_indicator_descriptors"] == {"K1.I09": descriptor}

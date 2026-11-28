@@ -101,8 +101,9 @@ def test_repaired_candidate_repeats_all_review_batches(spec03):
     result = service.prepare(snapshot, gateway)
     assert result["admitted_for_participant"] and result["repair"]
     expected = result["tester"]["independent_checks"]
+    calls_in_batch_order = sorted(gateway.calls, key=lambda call: call[0])
     for role in ("tester", "challenger"):
-        batches = [payload for route, _, payload in gateway.calls
+        batches = [payload for route, _, payload in calls_in_batch_order
                    if f":{role}:" in route and payload["candidate_checksum"] == result["candidate_checksum"]]
         reviews = [(batch["applicability_plan"]["required_checks"] if role == "tester" else batch["protected_checks"])
                    for batch in batches]
