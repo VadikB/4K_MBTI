@@ -184,7 +184,8 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
                             runtime_rule_ref: dict | None = None, package_ref: dict | None = None,
                             project_role: dict | None = None,
                             project_role_prompt: Path | None = None,
-                            battery_scenario_package: Path | None = None, battery_pilot: bool = False) -> dict:
+                            battery_scenario_package: Path | None = None, battery_pilot: bool = False,
+                            battery_profile_fit: dict | None = None) -> dict:
     from Api import m5_battery_contract
 
     contract, contract_ref, refs = passport_generation.read_as_package(as_package)
@@ -225,11 +226,17 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
             "participant_grounding": participant_grounding.build(profile_view, case["CaseID"], rules),
             "participant_grounding_rules": rules,
         }
+    fit = None
     if battery:
         battery_design = m5_battery_contract.load_scenario(projected, battery_scenario_package, pilot=battery_pilot)
-        m5_battery_contract.validate_profile(
-            profile, battery_design, has_work_evidence=bool(grounding) and participant_grounding.has_work_evidence(profile_view),
+        fit = m5_battery_contract.validate_profile(
+            profile, battery_design, battery_profile_fit,
+            has_work_evidence=bool(grounding) and participant_grounding.has_work_evidence(profile_view),
         )
+        if fit is not None:
+            if fit["status"] != "applicable":
+                raise ValueError(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:18/{fit['criterion']}: {fit['message']}")
+            refs["battery_profile_fit_checksum"] = runtime_checksum(fit)
         contract = m5_battery_contract.candidate_contract(contract)
         refs["battery_scenario"] = battery_design["ref"]
         package_ref = {**(package_ref or {}), "compiler": {"source_schema_profile": "functional-passport-v1.2"}}
@@ -257,6 +264,11 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
             "sha256": checksum(project_role_prompt.read_bytes()),
         }
         refs["project_role"] = {key: project_role[key] for key in ("code", "version", "checksum", "snapshot_checksum")}
+    if fit is not None:
+        from Api.m5_battery_profile import FIELDS
+
+        profile_view["user_context"].update({key: profile["user_context"][key] for key in FIELDS
+                                              if key in profile["user_context"]})
     snapshot = {
         "schema_version": 2, "operation_id": operation_id, "synthetic": synthetic,
         "created_at": datetime.now(timezone.utc).isoformat(), "case": case, "case_version": projected,
@@ -968,14 +980,24 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
         )
     if instruction is not None:
         payload_base["required_output"] = review_clarification.response_forms(payload_base["required_output"])
-    if server_bound and generation["deterministic_validation"]["status"] != "PASS":
-        return {
-            "protocol": plan["protocol"], "checks": [], "review_skipped": "INVALID_CANDIDATE_STRUCTURE",
-            "aggregation": aggregate(generation["deterministic_validation"], [], scoped_findings=True),
-            "candidate_checksum": generation["candidate_checksum"], "reviewed_candidate_checksum": None,
-            "review_source": review_ref, "independent_checks": {"tester": [], "challenger": []},
-            "provider_operation": {"batches": []}, "challenger_operation": {"batches": []},
-        }
+    deterministic = generation["deterministic_validation"]
+    if server_bound and deterministic["status"] != "PASS":
+        failures = {row["check"] for row in deterministic["errors"]}
+        source_calculation_only = (
+            snapshot.get("battery_scenario", {}).get("quantity_basis_calculation_materials")
+            and failures
+            and failures <= {"battery_division_basis", "battery_division_result"}
+        )
+        # A readable AS can contain another material defect alongside bad arithmetic.
+        # Collect both sets of findings before the single repair attempt.
+        if not source_calculation_only:
+            return {
+                "protocol": plan["protocol"], "checks": [], "review_skipped": "INVALID_CANDIDATE_STRUCTURE",
+                "aggregation": aggregate(deterministic, [], scoped_findings=True),
+                "candidate_checksum": generation["candidate_checksum"], "reviewed_candidate_checksum": None,
+                "review_source": review_ref, "independent_checks": {"tester": [], "challenger": []},
+                "provider_operation": {"batches": []}, "challenger_operation": {"batches": []},
+            }
 
     def review_context(reviewer, batch_no, batch_checks):
         if not server_bound:
@@ -1377,7 +1399,9 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
                           else battery_pilot_review_path(package))
         scenario_ref = refs["battery_scenario"]
         scenario_path = ROOT / battery_scenario_path(
-            refs["package"]["version"], scenario_ref if scenario_ref["version"] in BATTERY_V04_SCENARIO_REFS else None,
+            refs["package"]["version"],
+            scenario_ref if scenario_ref["version"] in BATTERY_V04_SCENARIO_REFS
+            or refs["package"]["version"].removesuffix(m5_battery_contract.PILOT_CASE_SUFFIX) == "0.9" else None,
         )
         m2_path = passport_generation.M2
         pilot = projected["version"].endswith(m5_battery_contract.PILOT_CASE_SUFFIX)
