@@ -11,6 +11,8 @@ from Api.assessment_case_contracts import PreparedCaseV4
 from Api.m5_package import digest
 from Api.m5_passport import missing
 from Api.m5_passport_v12 import SCENARIO_FIELDS
+from Api.m5_source_calculations import division_findings, quantity_basis_division_checks, window_duration_findings
+from Api.m5_schedule_dependencies import handoff_finding
 from scripts.build_m5_sales_package import _participant_presentation, _ref
 
 RULE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.6.0"
@@ -35,9 +37,19 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
     raw = (directory / "scenario-rules.json").read_bytes()
     checksum = digest(raw)
     package = json.loads(raw)
+    artifacts = [{"name": "scenario-rules.json", "sha256": checksum}]
+    revision = package.get("schema_version")
+    review_content = None
+    if revision == 2:
+        review_raw = (directory / "case-content-contract.json").read_bytes()
+        review_sha = digest(review_raw)
+        if package.get("review_content_sha256") != review_sha:
+            raise ValueError("M5_BATTERY_REVIEW_CONTENT_CHECKSUM_MISMATCH")
+        artifacts.append({"name": "case-content-contract.json", "sha256": review_sha})
+        review_content = {"contract": json.loads(review_raw), "checksum": review_sha}
     if (manifest["id"], manifest["version"], manifest["artifacts"]) != (
-        package["id"], package["version"], [{"name": "scenario-rules.json", "sha256": checksum}],
-    ) or package["schema_version"] != 1 or package["scope"] != "isolated_qa":
+        package["id"], package["version"], artifacts,
+    ) or revision not in {1, 2} or package["scope"] != "isolated_qa":
         raise ValueError("M5_BATTERY_SCENARIO_PACKAGE_INVALID")
     case_id, version = case["case_id"], case["version"]
     overlay = package["cases"].get(case_id)
@@ -64,6 +76,21 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
                 or row["kind"] not in {"reply", "delivery", "transfer", "forward", "transfer_reply"}):
             raise missing(case_id, version, f"17.3/{row['id']}→scenario rule")
     material_by_id = {row["ID"]: row for row in materials}
+    source_checks = {}
+    for key in ("explicit_calculation_materials", "quantity_basis_calculation_materials", "explicit_window_duration_materials"):
+        checked = overlay.get(key, [])
+        if (not isinstance(checked, list) or any(not isinstance(item, str) for item in checked)
+                or len(set(checked)) != len(checked) or not set(checked) <= material_ids - fact_ids):
+            raise missing(case_id, version, f"17.2→{key}")
+        if checked:
+            source_checks[key] = checked
+    handoff_materials = overlay.get("explicit_handoff_materials", {})
+    if (not isinstance(handoff_materials, dict)
+            or not handoff_materials.keys() <= material_ids.intersection(start["Последовательность предъявления"]) - fact_ids
+            or any(not isinstance(role, str) or role not in roles for role in handoff_materials.values())):
+        raise missing(case_id, version, "17.2→explicit_handoff_materials")
+    if handoff_materials:
+        source_checks["explicit_handoff_materials"] = handoff_materials
     material_sections = overlay.get("material_sections", {})
     for material_id, headings in material_sections.items():
         if (material_id not in material_ids - fact_ids or not isinstance(headings, list) or not headings
@@ -80,6 +107,11 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
                 raise missing(case_id, version, f"17.2/{material_id}/{key}/sections")
     material_source = overlay.get("material_source")
     generation_addendum = overlay.get("generation_addendum")
+    numbered = overlay.get("number_initial_materials")
+    if "number_initial_materials" in overlay and (
+            numbered is not True or any(re.fullmatch(r"M\d{2}", item) is None
+                                        for item in start["Последовательность предъявления"] if item != "P00")):
+        raise missing(case_id, version, "17.1→participant material numbers")
     if material_source is not None:
         material_id, heading = material_source["material_id"], material_source["section"]
         readers = material_source["reader_ids"]
@@ -134,17 +166,41 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
             "knowledge_limits": {item: material_by_id[item]["Кому известно до начала"]
                                  for item in role.get("partial_material_ids", [])},
         }
+    applicability = passport["18 Правила персонализации и ролевой адаптации"]
+    if revision == 2 and (not isinstance(applicability, dict) or not applicability or any(
+        not isinstance(key, str) or not key.strip() or not value for key, value in applicability.items()
+    )):
+        raise missing(case_id, version, "18→adaptation sections")
+    fit_criteria = overlay.get("profile_fit")
+    if fit_criteria is not None:
+        from Api.m5_battery_profile import FIELDS
+
+        if (overlay["profile_capability"] is not None or not isinstance(fit_criteria, dict) or not fit_criteria
+                or not isinstance(package.get("profile_fit_instruction"), str) or not package["profile_fit_instruction"].strip()
+                or any(not isinstance(row, dict) or row.keys() != {
+                    "source", "fields", "requirement", "question", "incompatibility"
+                } or row["source"] not in applicability or not isinstance(row["fields"], list) or not row["fields"]
+                    or not set(row["fields"]) <= set(FIELDS)
+                    or not all(isinstance(row[key], str) and row[key].strip()
+                               for key in ("requirement", "question", "incompatibility")) for row in fit_criteria.values())):
+            raise missing(case_id, version, "18→profile fit")
     return {
         "ref": {"id": package["id"], "version": package["version"], "checksum": checksum},
         "start_ids": start["Последовательность предъявления"], "material_ids": sorted(material_ids - fact_ids),
         "fact_ids": sorted(fact_ids), "finish": finish, "opening": opening,
-        "applicability": passport["18 Правила персонализации и ролевой адаптации"],
+        "applicability": applicability,
+        **({"review_content": review_content} if review_content is not None else {}),
+        **({"profile_fit": {"case_id": case_id, "criteria": fit_criteria,
+                            "instruction": package["profile_fit_instruction"]}} if fit_criteria else {}),
         "profile_capability": overlay["profile_capability"], "control": package["control"],
         "instructions": package["instructions"],
         "observability_references": locations,
         "roles": role_sources,
         **({"material_sections": material_sections} if material_sections else {}),
-        **({"material_source": material_source, "generation_addendum": generation_addendum} if material_source else {}),
+        **({"material_source": material_source} if material_source else {}),
+        **({"generation_addendum": generation_addendum} if generation_addendum else {}),
+        **({"number_initial_materials": True} if numbered else {}),
+        **source_checks,
         "events": [
             {**row, "passport": event_by_id[row["id"]],
              "source": case["passport_sources"][f"17.3/{row['id']}"]}
@@ -194,10 +250,15 @@ def _normalized_text(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
-def validate_profile(profile: dict, design: dict) -> None:
+def validate_profile(profile: dict, design: dict, reviewed: dict | None = None, *,
+                     has_work_evidence: bool = False) -> dict | None:
+    if "profile_fit" in design:
+        from Api.m5_battery_profile import verified_receipt
+
+        return verified_receipt(profile, design, reviewed)
     context = profile.get("user_context") or {}
     role = profile.get("role_profile") or {}
-    if not context.get("regular_tasks") and not role.get("card", {}).get("regular_tasks"):
+    if not (has_work_evidence or context.get("regular_tasks") or role.get("card", {}).get("regular_tasks")):
         raise ValueError("M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/рабочая функция")
     if capability := design["profile_capability"]:
         confirmation = (context.get("additional_information") or {}).get(capability)
@@ -328,6 +389,42 @@ def validate_candidate(snapshot: dict, value: dict, check, *, detailed: bool = F
                      "Запись должна содержать поля контракта и непустой текст.")
             record_missing(row_path, expected_fields, row)
     documents = indexed["Материалы"]
+    for material_id in design.get("explicit_calculation_materials", ()):
+        text = documents.get(material_id, {}).get("Текст")
+        if isinstance(text, str):
+            path = f"candidate_as/Материалы/{material_id}/Текст"
+            for finding in division_findings(text):
+                validate(finding["code"], False, path, finding,
+                         {"operands": "явно описаны отдельно от выражения", "result": "сверен в указанной точности"},
+                         "Укажите основания числителя и знаменателя отдельно от формулы и сверьте результат деления.")
+    quantity_basis_materials = design.get("quantity_basis_calculation_materials", ())
+    if quantity_basis_materials:
+        visible_texts = {key: documents[key]["Текст"] for key in design["start_ids"]
+                         if isinstance(documents.get(key, {}).get("Текст"), str)}
+        for material_id in quantity_basis_materials:
+            path = f"candidate_as/Материалы/{material_id}/Текст"
+            for finding in quantity_basis_division_checks(material_id, visible_texts):
+                validate(finding["code"], finding["status"] != "FAIL", path, finding,
+                         {"basis": "доступные источники сопоставимых величин",
+                          "result": "вычислен в заявленной единице и точности"},
+                         "Сверьте единицы и основания деления. Неясные основания проверяются по смыслу материалов.")
+    for material_id in design.get("explicit_window_duration_materials", ()):
+        text = documents.get(material_id, {}).get("Текст")
+        if isinstance(text, str):
+            path = f"candidate_as/Материалы/{material_id}/Текст"
+            for finding in window_duration_findings(text):
+                validate(finding["code"], False, path, finding,
+                         {"available_minutes": finding["available_minutes"]},
+                         "Длительность действия должна укладываться в рабочее окно той же роли.")
+    for material_id, role in design.get("explicit_handoff_materials", {}).items():
+        text = documents.get(material_id, {}).get("Текст")
+        finding = handoff_finding(text, role) if isinstance(text, str) else None
+        if finding:
+            validate(finding["code"], False, f"candidate_as/Материалы/{material_id}/Текст", finding,
+                     {"latest_handoff": finding["latest_handoff"], "required_minutes": finding["duration_minutes"]},
+                     "Согласуйте окно, оба входа и длительность итоговой работы. "
+                     "Если передача позднее, отделите предложение согласовать перенос или допустимый "
+                     "предварительный статус от обещания итоговой работы к прежнему сроку.")
     for material_id, headings in design.get("material_sections", {}).items():
         text = documents.get(material_id, {}).get("Текст")
         sections = _material_sections(text, headings) if isinstance(text, str) else {}
@@ -464,10 +561,17 @@ def compile_candidate(snapshot: dict, candidate: dict, checksum: str) -> tuple[d
                                              "Заголовок участнику": candidate["Название"]},
         {"path": Path(filename), "sha256": checksum}, case["materials"],
     )
+    if design.get("number_initial_materials"):
+        case["participant_presentation"]["number_initial_materials"] = True
     prepared = PreparedCaseV4.model_validate(case).model_dump(exclude_unset=True)
     runtime = {
         "case_version": case["version"], "characters": case["characters"], "materials": [], "scenario": [],
         "battery_scenario": {**design, "concrete_materials": {key: row for key, (_, row) in materials.items()},
+                             **({"facilitator_grounding": {
+                                 "profile": snapshot["profile"],
+                                 "participant_grounding": snapshot["participant_grounding"],
+                                 **snapshot["participant_grounding_rules"]["facilitator"],
+                             }} if "participant_grounding" in snapshot else {}),
                              **({"scoped_materials": scoped_materials} if scoped_materials else {}),
                              **({"linked_material": source} if source else {}),
                              "concrete_facts": {row["FactID"]: row["Текст"] for row in candidate["Закрытые фиксированные факты"]}},

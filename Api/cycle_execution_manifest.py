@@ -23,6 +23,12 @@ M5_BATTERY_PILOT_REVIEW_PACKAGES = {
 M5_BATTERY_REVIEW_PACKAGE = "assessment_definitions/prompts/m5_functional_passport/v4"
 M5_REVIEW_RESPONSE_PACKAGE = "assessment_definitions/prompts/m5_review_response/v1"
 M5_REVIEW_RESPONSE_DEPENDENCY = "m5_review_response"
+M5_PARTICIPANT_GROUNDING_PACKAGE = "assessment_definitions/prompts/m5_participant_grounding/v2"
+M5_PARTICIPANT_GROUNDING_PACKAGES = {
+    "1.0.0": "assessment_definitions/prompts/m5_participant_grounding/v1",
+    "2.0.0": M5_PARTICIPANT_GROUNDING_PACKAGE,
+}
+M5_PARTICIPANT_GROUNDING_DEPENDENCY = "m5_participant_grounding"
 PROJECT_ROLE_PROMPT = "assessment_definitions/prompts/m5_educational_role_interactions/v1/prompt.md"
 BATTERY_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization/0.7"
 BATTERY_RULE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.5.0"
@@ -36,6 +42,21 @@ BATTERY_V04_SCENARIO_CURRENT = "assessment_definitions/cases/competencies_4k/fun
 BATTERY_V04_SCENARIO_REFS = {
     "1.8.1": BATTERY_V04_SCENARIO_PATCH, "1.8.2": BATTERY_V04_SCENARIO_182,
     "1.8.3": BATTERY_V04_SCENARIO_183, "1.8.4": BATTERY_V04_SCENARIO_CURRENT,
+}
+
+BATTERY_V06_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization/0.9"
+BATTERY_V06_RULE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.9.0"
+BATTERY_V06_SCENARIO_INITIAL = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.10.0"
+BATTERY_V06_SCENARIO_ARITHMETIC = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.10.1"
+BATTERY_V06_SCENARIO_TIMING = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.10.2"
+BATTERY_V06_SCENARIO_DOCUMENTS = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.10.3"
+BATTERY_V06_SCENARIO_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.10.4"
+BATTERY_V06_SCENARIO_REFS = {
+    "1.10.0": BATTERY_V06_SCENARIO_INITIAL,
+    "1.10.1": BATTERY_V06_SCENARIO_ARITHMETIC,
+    "1.10.2": BATTERY_V06_SCENARIO_TIMING,
+    "1.10.3": BATTERY_V06_SCENARIO_DOCUMENTS,
+    "1.10.4": BATTERY_V06_SCENARIO_PACKAGE,
 }
 
 # Logical names are part of the persisted contract. Paths always identify an
@@ -136,12 +157,16 @@ def battery_scenario_path(package_version: str, ref: Mapping[str, Any] | None = 
     from Api.m5_battery_contract import PILOT_CASE_SUFFIX, RULE_PACKAGE
 
     source_version = package_version.removesuffix(PILOT_CASE_SUFFIX)
-    paths = {"0.7": RULE_PACKAGE, "0.8": BATTERY_V04_SCENARIO_PACKAGE}
+    paths = {"0.7": RULE_PACKAGE, "0.8": BATTERY_V04_SCENARIO_PACKAGE, "0.9": BATTERY_V06_SCENARIO_PACKAGE}
     if source_version not in paths:
         raise ValueError("M5_BATTERY_PACKAGE_VERSION_INVALID")
     if ref is not None:
-        path = BATTERY_V04_SCENARIO_REFS.get(str(ref.get("version"))) if isinstance(ref, Mapping) else None
-        if source_version != "0.8" or not path or ref != battery_scenario_ref(path, root=root):
+        accepted_refs = {
+            "0.8": BATTERY_V04_SCENARIO_REFS,
+            "0.9": BATTERY_V06_SCENARIO_REFS,
+        }
+        path = accepted_refs.get(source_version, {}).get(str(ref.get("version"))) if isinstance(ref, Mapping) else None
+        if not path or ref != battery_scenario_ref(path, root=root):
             raise ValueError("M5_BATTERY_SCENARIO_REF_INVALID")
         return path
     return paths[source_version]
@@ -159,27 +184,33 @@ def build_manifest(
     dependencies: Mapping[str, str] = DEFAULT_DEPENDENCIES,
 ) -> tuple[dict[str, Any], str]:
     if catalog_ref and (catalog_ref.get("diagnostic_only") is True or catalog_ref.get("battery_pilot") is True):
+        from Api.m5_battery_contract import PILOT_CASE_SUFFIX
+
         pilot = catalog_ref.get("battery_pilot") is True
         package_version = catalog_ref["package_version"]
         scenario_path = battery_scenario_path(package_version, catalog_ref.get("scenario_ref"), root=root)
-        v04 = scenario_path == BATTERY_V04_SCENARIO_PACKAGE or scenario_path in BATTERY_V04_SCENARIO_REFS.values()
-        dependencies = {
-            **dependencies,
-            "m5_functional_package": BATTERY_V04_CASE_PACKAGE if v04 else BATTERY_CASE_PACKAGE,
-            "m5_functional_runtime": BATTERY_V04_RULE_PACKAGE if v04 else BATTERY_RULE_PACKAGE,
-        }
+        source_version = package_version.removesuffix(PILOT_CASE_SUFFIX)
+        case_path, runtime_path = {
+            "0.7": (BATTERY_CASE_PACKAGE, BATTERY_RULE_PACKAGE),
+            "0.8": (BATTERY_V04_CASE_PACKAGE, BATTERY_V04_RULE_PACKAGE),
+            "0.9": (BATTERY_V06_CASE_PACKAGE, BATTERY_V06_RULE_PACKAGE),
+        }[source_version]
+        requires_v7_review = source_version in {"0.8", "0.9"}
+        dependencies = {**dependencies, "m5_functional_package": case_path, "m5_functional_runtime": runtime_path}
         if pilot or catalog_ref.get("scenario_test_route"):
-            review_v04 = M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]
+            review_v7 = M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]
             if pilot:
                 review_path = (battery_pilot_review_path(catalog_ref["review_package"], root=root)
                                if "review_package" in catalog_ref else M5_BATTERY_PILOT_REVIEW_PACKAGE)
-                if v04 != (review_path == review_v04):
+                if requires_v7_review != (review_path == review_v7):
                     raise ValueError("M5_BATTERY_PILOT_REVIEW_PACKAGE_INVALID")
             else:
-                review_path = review_v04 if v04 else M5_BATTERY_REVIEW_PACKAGE
+                review_path = review_v7 if requires_v7_review else M5_BATTERY_REVIEW_PACKAGE
             dependencies.update(m5_battery_scenario=scenario_path, m5_functional_as=review_path)
-            if review_path == review_v04:
+            if review_path == review_v7:
                 dependencies[M5_REVIEW_RESPONSE_DEPENDENCY] = M5_REVIEW_RESPONSE_PACKAGE
+                if pilot:
+                    dependencies[M5_PARTICIPANT_GROUNDING_DEPENDENCY] = M5_PARTICIPANT_GROUNDING_PACKAGE
     if project_role is not None:
         dependencies = {**dependencies, "m5_educational_role_interactions": PROJECT_ROLE_PROMPT}
     snapshot = deepcopy(_dependency_snapshot(root, tuple(sorted(dependencies.items()))))
@@ -206,6 +237,13 @@ def resolve_review_response(cycle: Mapping[str, Any]) -> Path | None:
     if M5_REVIEW_RESPONSE_DEPENDENCY not in manifest.get("dependencies", {}):
         return None
     return resolve_cycle_dependency(cycle, M5_REVIEW_RESPONSE_DEPENDENCY)
+
+
+def resolve_participant_grounding(cycle: Mapping[str, Any]) -> Path | None:
+    manifest = cycle.get("execution_manifest_json") or {}
+    if M5_PARTICIPANT_GROUNDING_DEPENDENCY not in manifest.get("dependencies", {}):
+        return None
+    return resolve_cycle_dependency(cycle, M5_PARTICIPANT_GROUNDING_DEPENDENCY)
 
 
 def validate_manifest(manifest: Mapping[str, Any], expected_checksum: str) -> None:

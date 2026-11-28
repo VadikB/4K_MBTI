@@ -21,6 +21,7 @@ from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from Api.schema_bootstrap import bootstrap_base
 from scripts.plan_specialist_program_release import PACKAGE_DIR, build_admitted_materials
 from scripts.release_specialist_pilot import RELEASE_DIR, ROOT, load_release, release, release_configuration
+from tests.unit.test_m5_participant_grounding import FUNCTION_SUBSTITUTION, GroundingGateway
 from tests.unit.test_m5_review_clarification import CLARITY, ClarifyingGateway
 
 
@@ -103,6 +104,16 @@ def seed_baseline(connection):
     return publisher, participant, org, program, cycle_id
 
 
+def assert_running_cycle_unchanged(before: dict, after: dict) -> None:
+    # read_cycle derives these counters from the live collection clock.
+    assert after["consumed_seconds"] >= before["consumed_seconds"]
+    assert after["remaining_seconds"] <= before["remaining_seconds"]
+    clock_fields = {"consumed_seconds", "remaining_seconds"}
+    assert {key: value for key, value in after.items() if key not in clock_fields} == {
+        key: value for key, value in before.items() if key not in clock_fields
+    }
+
+
 @pytest.mark.integration
 def test_authorized_release_without_human_forms_is_idempotent_and_preserves_started_cycle(release_db, tmp_path):
     with release_db() as connection:
@@ -123,7 +134,7 @@ def test_authorized_release_without_human_forms_is_idempotent_and_preserves_star
         assert first["result"] == "published"
         assert first["catalog_version"] == "1.4.4"
         assert connection.execute("SELECT count(*) AS n FROM m5_qa_evidence").fetchone()["n"] == 0
-        assert read_cycle(connection, cycle_id) == previous_cycle
+        assert_running_cycle_unchanged(previous_cycle, read_cycle(connection, cycle_id))
         assert connection.execute("SELECT count(*) AS n FROM organization_assessment_program_connections").fetchone()["n"] == 0
         program = connection.execute("SELECT * FROM assessment_program_definitions WHERE id=%s",
                                      (first["program_id"],)).fetchone()
@@ -138,13 +149,13 @@ def test_authorized_release_without_human_forms_is_idempotent_and_preserves_star
                                   catalog_db_id=first["catalog_db_id"])["admitted"]
         assessment_programs.connect(connection, organization_id=org, program_definition_id=first["program_id"],
                                     actor_user_id=publisher, operation_id="isolated-connect")
-        assert read_cycle(connection, cycle_id) == previous_cycle
+        assert_running_cycle_unchanged(previous_cycle, read_cycle(connection, cycle_id))
     with release_db() as connection:
         repeat = release(connection, directory=RELEASE_DIR, publisher=publisher, principal="fixture-deployer")
         assert repeat == {**first, "result": "existing"}
         rows = assessment_programs.list_published(connection)
         assert [(row["id"], row["version"]) for row in rows] == [(baseline["id"], "1.2"), (first["program_id"], "2.0")]
-        assert read_cycle(connection, cycle_id) == previous_cycle
+        assert_running_cycle_unchanged(previous_cycle, read_cycle(connection, cycle_id))
 
 
 def _pin_evidence_mechanism(monkeypatch, version):
@@ -202,7 +213,19 @@ def opened_specialist_pilot(release_db, monkeypatch, request):
     monkeypatch.setattr(sessions, "get_connection", release_db)
     monkeypatch.setattr(auth_service, "get_connection", release_db)
     auth_service.auth_service.ensure_schema()
-    gateway = getattr(request, "param", V04Gateway)()
+    controls = getattr(request, "param", V04Gateway)
+    if isinstance(controls, tuple):
+        gateway_factory, legacy_cycle = controls
+    else:
+        gateway_factory, legacy_cycle = controls, False
+    gateway = gateway_factory()
+    if legacy_cycle:
+        def build_legacy_manifest(**kwargs):
+            manifest, _ = cycle_execution_manifest.build_manifest(**kwargs)
+            del manifest["dependencies"][cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_DEPENDENCY]
+            return manifest, cycle_execution_manifest.checksum(manifest)
+
+        monkeypatch.setattr(m5_cycle_runtime, "build_manifest", build_legacy_manifest)
     monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
     sessions.web_session_service.ensure_schema()
     app = FastAPI()
@@ -290,6 +313,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request):
         yield SimpleNamespace(
             client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
             first=first, started_at=started_at, participant_id=participant, start_request=request, gateway=gateway,
+            publisher=publisher, legacy_cycle=legacy_cycle,
         )
 
 
@@ -310,8 +334,13 @@ def test_synthetic_assignment_opens_the_prepared_v7_card_and_keeps_start_time(re
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("opened_specialist_pilot", [ClarifyingGateway], indirect=True)
-def test_first_and_next_on_published_program_replay_targeted_clarification(release_db, opened_specialist_pilot, monkeypatch):
+@pytest.mark.parametrize("opened_specialist_pilot", [
+    pytest.param(ClarifyingGateway, id="current-manifest"),
+    pytest.param((ClarifyingGateway, True), id="persisted-2.0-manifest"),
+], indirect=True)
+def test_first_and_next_on_published_program_replay_targeted_clarification(
+    release_db, opened_specialist_pilot, monkeypatch, tmp_path,
+):
     from Api import assessment_start_readiness
     from tests.integration.test_m5_battery_scenario_db import submit
     from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
@@ -344,6 +373,19 @@ def test_first_and_next_on_published_program_replay_targeted_clarification(relea
             )
 
     verify_saved(as_id, "v7-start-preparation", "CASE.SPEC.02")
+    if pilot.legacy_cycle:
+        from scripts.release_specialist_pilot import publish_v06_program
+
+        publish_v06_fixture(pilot.publisher, tmp_path)
+        with release_db() as connection:
+            candidate = publish_v06_program(connection, publisher=pilot.publisher, principal="fixture-deployer")
+            assert candidate["program_version"] == "2.1" and candidate["catalog_version"] == "1.4.5"
+            old_cycle = read_cycle(connection, pilot.cycle_id)
+            assert old_cycle["catalog_ref_json"]["version"] == "1.4.4"
+            assert cycle_execution_manifest.resolve_participant_grounding(old_cycle) is None
+        returned = pilot.client.get(runtime_path)
+        assert returned.status_code == 200
+        assert returned.json()["current_situation"] == pilot.first
     submit(release_db, as_id, "Сопоставляю подтверждённые сроки и сообщаю предел проверки.", {}, control="FINAL")
     with release_db() as connection:
         _resolve_interim_for_finish(connection, release_db, as_id, user_id=pilot.participant_id)
@@ -373,3 +415,178 @@ def test_first_and_next_on_published_program_replay_targeted_clarification(relea
     presented = pilot.client.post(next_path + "/present-next", json=ready)
     assert presented.status_code == 201, presented.text
     assert presented.json()["runtime"]["current_situation"]["assessment_situation_id"] == next_as
+    if pilot.legacy_cycle:
+        with release_db() as connection:
+            continued = read_cycle(connection, pilot.cycle_id)
+        assert continued["execution_manifest_checksum"] == old_cycle["execution_manifest_checksum"]
+        assert continued["catalog_ref_json"] == old_cycle["catalog_ref_json"]
+
+
+def publish_v06_fixture(publisher, tmp_path):
+    from Api.cycle_execution_manifest import BATTERY_V06_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES
+    from Api.m5_battery_contract import load_scenario
+    from Api.m5_case_runtime import checksum
+    from Api.m5_passport_generation import read_as_package
+    from scripts.plan_specialist_program_release import (
+        ADMISSION_EVIDENCE, BATTERY_V06_PACKAGE, BATTERY_V06_RUNTIME, build_trace, publish_admitted_catalog,
+    )
+
+    bank = json.loads((BATTERY_V06_PACKAGE / "case-package.json").read_bytes())
+    source = build_trace(BATTERY_V06_PACKAGE, BATTERY_V06_RUNTIME)
+    _, prepared_contract, review = read_as_package(ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"])
+    proof = tmp_path / "synthetic-v06-publication.json"
+    proof.write_text(json.dumps({
+        "human_review_ref": "SYNTHETIC isolated publication contract fixture",
+        "as_contract_ref": bank["as_contract_ref"],
+        "prepared_as_contract_ref": prepared_contract,
+        "review_package": review["protocol_package"],
+        "scenario_ref": load_scenario(bank["cases"][0], ROOT / BATTERY_V06_SCENARIO_PACKAGE)["ref"],
+        "runtime_rule_ref": {key: source["runtime"][key] for key in ("id", "version", "manifest_checksum")},
+        "scopes": dict.fromkeys(ADMISSION_EVIDENCE, "PASS"),
+        "cases": {case["case_id"]: checksum(case) for case in bank["cases"]},
+    }))
+    return publish_admitted_catalog(
+        source, published_by=publisher, decision_basis="SYNTHETIC isolated publication contract fixture",
+        catalog_id="specialist-pilot", catalog_version="1.4.5", idempotency_key="fixture-v06",
+        organization_id=None, package_dir=BATTERY_V06_PACKAGE, runtime_dir=BATTERY_V06_RUNTIME, evidence_path=proof,
+    )
+
+
+@pytest.mark.integration
+def test_v06_release_binds_an_admitted_catalog_without_switching_existing_cycle(release_db, tmp_path):
+    from scripts.release_specialist_pilot import publish_v06_program
+
+    with release_db() as connection:
+        publisher, _, org, _, cycle_id = seed_baseline(connection)
+        old_program = release(connection, directory=RELEASE_DIR, publisher=publisher, principal="fixture-deployer")
+        assessment_programs.connect(connection, organization_id=org, program_definition_id=old_program["program_id"],
+                                    actor_user_id=publisher, operation_id="v06-fixture-old-program")
+        old_cycle = read_cycle(connection, cycle_id)
+        with pytest.raises(ValueError, match="PILOT_PLAN_RELEASE_ADMITTED_CATALOG_REQUIRED"):
+            publish_v06_program(connection, publisher=publisher, principal="fixture-deployer")
+
+    admitted = publish_v06_fixture(publisher, tmp_path)
+    with release_db() as connection:
+        result = publish_v06_program(connection, publisher=publisher, principal="fixture-deployer")
+        assert result["catalog_db_id"] == admitted["catalog"]["catalog_db_id"]
+        assert result["catalog_version"] == "1.4.5" and result["program_version"] == "2.1"
+        assert publish_v06_program(connection, publisher=publisher, principal="fixture-deployer") == {
+            **result, "result": "existing",
+        }
+        assert_running_cycle_unchanged(old_cycle, read_cycle(connection, cycle_id))
+        row = connection.execute("""SELECT program_definition_id FROM organization_assessment_program_connections
+            WHERE organization_id=%s AND is_current""", (org,)).fetchone()
+        assert row["program_definition_id"] == old_program["program_id"]
+        program = connection.execute("SELECT * FROM assessment_program_definitions WHERE id=%s",
+                                     (result["program_id"],)).fetchone()
+        design = pilot_plan_binding.validate_published_program(connection, program)["review"]["payload"]
+        assert design["route_requirements"] == {
+            "minimum_target_count": 39, "required_target_ids": design["proposed_target_ids"],
+        }
+        assert len(design["cases"]) == 9 and design["catalog_ref"]["catalog_version"] == "1.4.5"
+
+
+def _role_repair_gateway():
+    return GroundingGateway(defects=(("P00", FUNCTION_SUBSTITUTION),))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [_role_repair_gateway], indirect=True)
+def test_first_and_next_preserve_confirmed_m4_after_profile_edit(release_db, opened_specialist_pilot):
+    from Api import assessment_start_readiness
+    from Api.m5_battery_contract import FACILITATOR
+    from tests.integration.test_m5_battery_scenario_db import matched, submit
+    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+
+    pilot = opened_specialist_pilot
+    first_id = pilot.first["assessment_situation_id"]
+    runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+    next_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+
+    def trace(connection, as_id):
+        row = connection.execute(
+            """SELECT personalized_profile_id,
+                      execution_payload_json #>'{ai_operations,functional_personalization}' AS trace
+               FROM m5_assessment_situations WHERE assessment_situation_id=%s AND cycle_db_id=%s""",
+            (as_id, pilot.cycle_db_id),
+        ).fetchone()
+        return row["personalized_profile_id"], row["trace"]
+
+    assert len(pilot.gateway.calls) == 14
+    pilot.gateway.defects = ()
+    with release_db() as connection:
+        cycle = read_cycle(connection, pilot.cycle_id)
+        frozen_profile_id, saved_first = trace(connection, first_id)
+        assert saved_first["repair"]["outcome"] == "PASS"
+        assert any(FUNCTION_SUBSTITUTION in row["Текст"] for row in saved_first["repair"]["original_candidate_as"]["Материалы"])
+        expected_start = saved_first["source_snapshot"]["participant_grounding"]["p00"]["task_opening"]
+        assert pilot.first["participant_payload"]["introduction"].startswith(expected_start)
+        assert cycle_execution_manifest.resolve_participant_grounding(cycle) == (
+            ROOT / cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_PACKAGE
+        )
+        before = saved_first["source_snapshot"]["grounded_profile"]
+        user = before["user_context"]
+        assert user["position_or_status"] == ""
+        assert user["decision_situations"] == "Готовлю рекомендации, решение согласовывает руководитель."
+        assert user["constraints_and_interactions"] == "Использую карточки задач и материалы проверок."
+        source_ids = saved_first["source_snapshot"]["refs"]["profile"]["sources"]
+        context_id = assessment_contexts.create_user_context_draft(
+            connection, user_id=pilot.participant_id, identity={"full_name": "Синтетический участник"},
+            professional={**user, "position_or_status": "Эксперт по складской логистике",
+                          "decision_situations": "Утверждаю график только собственной смены."},
+        )
+        assessment_contexts.confirm_user_context(connection, version_id=context_id, user_id=pilot.participant_id)
+        configuration = connection.execute(
+            "SELECT assessment_configuration_id FROM assessment_personalized_profiles WHERE id=%s",
+            (frozen_profile_id,),
+        ).fetchone()
+        new_profile = assessment_contexts.create_personalized_profile(
+            connection, user_id=pilot.participant_id, assessment_configuration_id=configuration["assessment_configuration_id"],
+            organization_context_version_id=source_ids["organization_context"], role_profile_version_id=source_ids["role_profile"],
+            user_context_version_id=context_id,
+        )
+        assert new_profile["id"] != frozen_profile_id and len(pilot.gateway.calls) == 14
+
+    returned = pilot.client.get(runtime_path)
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["current_situation"] == pilot.first
+
+    inappropriate_reply = "Как инженер внедрения, вы сами утверждаете срок за обе команды."
+    events, character_calls = submit(
+        release_db, first_id, "Что означает оговорка в M05?", {
+            "E01_FACT": matched(speaker_ids=[FACILITATOR]),
+            "@accepted": {"code": "NO_MATCH", "details": {"text": inappropriate_reply}},
+        }, responses={FACILITATOR: inappropriate_reply}, replay=True,
+    )
+    assert character_calls[0]["reaction_constraint"]["profile"] == before
+    reply = next(item["payload_json"] for item in events if item["event_type"] == "character_response")
+    assert reply["scenario_event_ids"] == []
+    assert inappropriate_reply not in reply["response"]
+
+    submit(release_db, first_id, "Сопоставляю варианты и сдаю рекомендацию.", {}, control="FINAL")
+    with release_db() as connection:
+        _resolve_interim_for_finish(connection, release_db, first_id, user_id=pilot.participant_id)
+    closed = pilot.client.post(next_path + "/finish-situation", json={"idempotency_key": "task11-close"})
+    assert closed.status_code == 200, closed.text
+    operation_id = "next:" + first_id
+    queued = pilot.client.post(next_path + "/next", json={
+        "idempotency_key": operation_id, "after_assessment_situation_id": first_id,
+    })
+    assert queued.status_code == 201, queued.text
+    pilot.worker._process(pilot.worker._claim())
+    assert len(pilot.gateway.calls) == 21
+    ready = pilot.client.get(runtime_path).json()["next_presentation"]
+    presented = pilot.client.post(next_path + "/present-next", json=ready)
+    assert presented.status_code == 201, presented.text
+
+    with release_db() as connection:
+        current_cycle = read_cycle(connection, pilot.cycle_id)
+        old_profile, saved_next = trace(connection, ready["assessment_situation_id"])
+        assert old_profile == frozen_profile_id
+        assert trace(connection, first_id)[1] == saved_first
+        assert current_cycle["profile_ref_json"] == cycle["profile_ref_json"]
+        source = saved_next["source_snapshot"]
+        assert source["case_version"]["case_id"] == "CASE.SPEC.03"
+        assert source["grounded_profile"] == before and source["refs"]["profile"]["sources"] == source_ids
+        assessment_start_readiness.functional_gate(saved_next, operation_id=operation_id,
+                                                   cycle=current_cycle, case_version=source["case_version"])
