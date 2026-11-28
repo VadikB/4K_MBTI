@@ -104,6 +104,16 @@ def seed_baseline(connection):
     return publisher, participant, org, program, cycle_id
 
 
+def assert_running_cycle_unchanged(before: dict, after: dict) -> None:
+    # read_cycle derives these counters from the live collection clock.
+    assert after["consumed_seconds"] >= before["consumed_seconds"]
+    assert after["remaining_seconds"] <= before["remaining_seconds"]
+    clock_fields = {"consumed_seconds", "remaining_seconds"}
+    assert {key: value for key, value in after.items() if key not in clock_fields} == {
+        key: value for key, value in before.items() if key not in clock_fields
+    }
+
+
 @pytest.mark.integration
 def test_authorized_release_without_human_forms_is_idempotent_and_preserves_started_cycle(release_db, tmp_path):
     with release_db() as connection:
@@ -124,7 +134,7 @@ def test_authorized_release_without_human_forms_is_idempotent_and_preserves_star
         assert first["result"] == "published"
         assert first["catalog_version"] == "1.4.4"
         assert connection.execute("SELECT count(*) AS n FROM m5_qa_evidence").fetchone()["n"] == 0
-        assert read_cycle(connection, cycle_id) == previous_cycle
+        assert_running_cycle_unchanged(previous_cycle, read_cycle(connection, cycle_id))
         assert connection.execute("SELECT count(*) AS n FROM organization_assessment_program_connections").fetchone()["n"] == 0
         program = connection.execute("SELECT * FROM assessment_program_definitions WHERE id=%s",
                                      (first["program_id"],)).fetchone()
@@ -139,13 +149,13 @@ def test_authorized_release_without_human_forms_is_idempotent_and_preserves_star
                                   catalog_db_id=first["catalog_db_id"])["admitted"]
         assessment_programs.connect(connection, organization_id=org, program_definition_id=first["program_id"],
                                     actor_user_id=publisher, operation_id="isolated-connect")
-        assert read_cycle(connection, cycle_id) == previous_cycle
+        assert_running_cycle_unchanged(previous_cycle, read_cycle(connection, cycle_id))
     with release_db() as connection:
         repeat = release(connection, directory=RELEASE_DIR, publisher=publisher, principal="fixture-deployer")
         assert repeat == {**first, "result": "existing"}
         rows = assessment_programs.list_published(connection)
         assert [(row["id"], row["version"]) for row in rows] == [(baseline["id"], "1.2"), (first["program_id"], "2.0")]
-        assert read_cycle(connection, cycle_id) == previous_cycle
+        assert_running_cycle_unchanged(previous_cycle, read_cycle(connection, cycle_id))
 
 
 @pytest.fixture
@@ -454,7 +464,7 @@ def test_v06_release_binds_an_admitted_catalog_without_switching_existing_cycle(
         assert publish_v06_program(connection, publisher=publisher, principal="fixture-deployer") == {
             **result, "result": "existing",
         }
-        assert read_cycle(connection, cycle_id) == old_cycle
+        assert_running_cycle_unchanged(old_cycle, read_cycle(connection, cycle_id))
         row = connection.execute("""SELECT program_definition_id FROM organization_assessment_program_connections
             WHERE organization_id=%s AND is_current""", (org,)).fetchone()
         assert row["program_definition_id"] == old_program["program_id"]
