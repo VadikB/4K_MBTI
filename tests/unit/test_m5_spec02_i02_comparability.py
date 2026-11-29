@@ -10,6 +10,7 @@ from Api.assessment_start_readiness import functional_gate
 from Api.cycle_execution_manifest import (
     M5_PARTICIPANT_GROUNDING_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES, ROOT,
 )
+from Api.m5_spec02_period import cited_period
 from tests.unit.test_m5_pilot_review import PilotGateway
 from tests.unit.test_m5_spec02_acceptance import ADVANTAGE, CONSISTENCY, SCENARIO, ControlledMaterials, snapshot_for_scenario
 from tests.unit.test_m5_spec02_comparison_binding import (
@@ -494,3 +495,75 @@ def test_one_repair_retains_v21_measurement_and_uses_documented_alternative(snap
             assert _materials(request["candidate_as"])["M03"] == documents["M03"]
     assert prepared["author_content_binding"]["preserved_materials"] == ["M03"]
     _assert_participant_open(snapshot, prepared, {**documents, "M06": m06})
+
+
+@pytest.mark.parametrize("label", ["01.07–31.07.2026", "01.07.2026–31.07.2026", "июль 2026 года"])
+def test_july_calendar_notation_preserves_endpoints(label):
+    assert cited_period(label).bounds == ((2026, 7, 1), (2026, 7, 31))
+    assert cited_period("01.07–11.07.2026").bounds == ((2026, 7, 1), (2026, 7, 11))
+
+
+def _july_grouped_packet(*, a_owner="A", value_period_b=None):
+    july_a, july_b = "01.07–31.07.2026", "июль 2026 года"
+    may = "01.05–31.05.2026"
+    metric = "Полнота подтверждённых заключений"
+    basis = "Число заявок с подтверждённым заключением делится на общее число заявок потока."
+    status = "плановая оценка, не подтверждена замером"
+    status_quote = f"Статус: {status}."
+    requirement = f"{metric} — не менее 90 % заявок."
+    a = f"{metric}: план 94 % заявок. {basis}"
+    b = f"{metric}: план 88 % заявок. {basis}"
+    override = f" Период: {value_period_b}." if value_period_b else ""
+    m06 = ("Рекомендую A. По полноте подтверждённых заключений у A плановые 94 %, у B плановые 88 %. "
+           "Оба плана на июль 2026 года, фактическое значение B неизвестно.")
+    documents = {
+        "M01": f"Запрос. {requirement} {basis}",
+        "M03": f"Средний срок одной заявки: 3,6 рабочих дня за {may}. Статус: подтверждённый замер.\n\n"
+               f"Плановые показатели {a_owner} на период {july_a}:\n"
+               f"- Полнота комплекта: 96 %. {status_quote}\n- {a} {status_quote}",
+        "M04": f"Плановые показатели B на период {july_b}:\n- {b} {status_quote}{override}",
+        "M06": m06,
+    }
+    proof = _i02_proof(requirement, metric,
+                       _source("M03", a, "94", status, july_a, basis, status_quote=status_quote),
+                       _source("M04", b, "88", status, july_b, basis, status_quote=status_quote), m06)
+    return documents, proof, may
+
+
+def test_i02_accepts_period_separately_cited_from_each_values_heading(snapshot):
+    documents, proof, _ = _july_grouped_packet()
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.initial_documents, review_round=1)
+    assert all(_row(prepared["tester"], role)["status"] == "PASS" for role in ROLES)
+    _assert_participant_open(snapshot, prepared, documents)
+
+
+def test_i02_rejects_may_from_the_other_metric_in_the_same_m03(snapshot):
+    documents, proof, may = _july_grouped_packet()
+    assert may in documents["M03"]
+    proof["a"]["period"] = may
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    assert not prepared["admitted_for_participant"]
+    for role in ROLES:
+        assert _row(prepared["tester"], role)["status"] == "TECHNICAL_ERROR"
+
+
+@pytest.mark.parametrize(("wrong_owner", "partial_period", "code"), [
+    ("B", None, "STATUS_INCONSISTENCY"),
+    ("A", "01.07–11.07.2026", "INCOMPARABLE_ADVANTAGE"),
+])
+def test_i02_binds_grouped_values_to_the_documented_owner_and_specific_period(snapshot, wrong_owner, partial_period, code):
+    documents, proof, _ = _july_grouped_packet(a_owner=wrong_owner, value_period_b=partial_period)
+    repaired = {**documents, "M06": documents["M06"] + " "}
+    gateway = ReviewGateway(documents, repaired=repaired,
+                            proofs={documents["M06"]: proof, repaired["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert not prepared["admitted_for_participant"]
+    for role in ROLES:
+        check = _row(prepared["repair"]["original_tester"], role)
+        assert check["status"] == "FAIL"
+        assert [item["code"] for item in check["findings"]] == [code]

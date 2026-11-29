@@ -289,8 +289,9 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
     materials = candidate.get("Материалы")
     if not all((requirement, metric, unit, m06_quote)) or not isinstance(materials, list):
         return None
-    documents = {row["MaterialID"]: _text(row.get("Текст")) for row in materials
-                 if isinstance(row, dict) and isinstance(row.get("MaterialID"), str)}
+    originals = {row["MaterialID"]: row["Текст"] for row in materials if isinstance(row, dict)
+                 and isinstance(row.get("MaterialID"), str) and isinstance(row.get("Текст"), str)}
+    documents = {key: _text(text) for key, text in originals.items()}
     m06 = documents.get("M06", "")
     m01 = documents.get("M01", "")
     metric_label = _metric_label(metric)
@@ -342,8 +343,14 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
         kind = _status(status)
         if kind not in {"plan", "measured"}:
             return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
-        source_period = value_period(document, len(before_quote), len(before_quote) + len(quote), amounts)
-        proof_period = cited_period(period) if period in quote else None
+        source_period = value_period(document, len(before_quote), len(before_quote) + len(quote), amounts,
+                                     source_text=originals[side["material_id"]])
+        if source_period:
+            owners = {_attribution(label, "") for label in _ROLE.findall(source_period.heading)}
+            if owners and role not in owners:
+                return "STATUS_INCONSISTENCY"
+        proof_period = (cited_period(period) if source_period and any(period in field for field in source_period.evidence)
+                        else None)
         sources[role] = (value, kind, source_period, proof_period, criterion if criterion in quote else None)
 
     a, a_status, a_period, a_proof, a_scope = sources["a"]
