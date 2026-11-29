@@ -5,7 +5,7 @@ import json
 import pytest
 
 from Api import m5_functional_generation_service as service
-from Api.cycle_execution_manifest import M5_PARTICIPANT_GROUNDING_PACKAGE, M5_SPEC02_MATERIAL_RULES, ROOT
+from Api.cycle_execution_manifest import M5_PARTICIPANT_GROUNDING_PACKAGE, M5_SPEC02_MATERIAL_RULES_V1, ROOT
 from tests.unit.test_m5_spec02_acceptance import (
     M03, M04, M06, ComparisonGateway, SCENARIO, advantage_verdicts, snapshot_for_scenario,
 )
@@ -37,7 +37,7 @@ def comparison(a, b, *, period=PERIOD):
 def snapshot():
     return snapshot_for_scenario(
         SCENARIO, participant_grounding_package=ROOT / M5_PARTICIPANT_GROUNDING_PACKAGE,
-        spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES,
+        spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES_V1,
     )
 
 

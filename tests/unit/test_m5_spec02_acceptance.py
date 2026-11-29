@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from Api import m5_functional_generation_service as service
-from Api.cycle_execution_manifest import M5_BATTERY_PILOT_REVIEW_PACKAGES, M5_SPEC02_MATERIAL_RULES, ROOT
+from Api.cycle_execution_manifest import M5_BATTERY_PILOT_REVIEW_PACKAGES, M5_SPEC02_MATERIAL_RULES_V1, ROOT
 from Api.m5_battery_contract import load_scenario
 from Api.m5_battery_profile import review
 from Api.m5_source_calculations import quantity_basis_division_checks
@@ -232,7 +232,7 @@ def test_repair_rechecks_both_materials_and_keeps_refusal_if_contradiction_persi
 
 @pytest.fixture(scope="module")
 def comparison_snapshot():
-    return snapshot_for_scenario(SCENARIO, spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES)
+    return snapshot_for_scenario(SCENARIO, spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES_V1)
 
 
 def comparison_documents(previous, current, other, a_completeness, b_completeness):

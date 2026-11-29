@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
+from Api.m5_spec02_advantage import verified_advantage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -426,6 +427,30 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                             not isinstance(path, str) or not path.strip() for path in conflicts
                         )))):
                     status, reason = "TECHNICAL_ERROR", "PASS защищённой проверки с неполным adversarial review не допускается."
+        i02_basis = None
+        if status == "PASS" and definition.get("i02_basis_required"):
+            basis = item.get("i02_basis")
+            advantage = verified_advantage(candidate_as, basis)
+            if not reason or advantage is None:
+                status = "TECHNICAL_ERROR"
+                reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
+                protocol_errors.append({
+                    "error_class": "verification_protocol", "code": "I02_BASIS_REQUIRED",
+                    "check_id": definition["check_id"], "path": "i02_basis", "reason": reason,
+                })
+            else:
+                i02_basis = basis
+                if not advantage:
+                    status = "FAIL"
+                    reason = "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."
+                    findings = [{
+                        "code": "I02_NO_ADVANTAGE", "severity": "blocking", "reason": reason,
+                        "requirement_ref": definition["check_id"],
+                        "paths": [f"candidate_as/Материалы/{material}/Текст"
+                                  for material in ("M01", basis["a"]["material_id"], "M04", "M06")],
+                        "actual": {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]},
+                        "expected": basis["requirement"],
+                    }]
         evidence_paths = item.get("evidence_paths") if isinstance(item.get("evidence_paths"), list) else []
         if updated_paths and candidate_as is not None and not protocol_errors:
             def pointer(path):
@@ -441,6 +466,7 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                 finding["paths"] = [pointer(path) for path in finding["paths"]]
         normalized.append({
             **deepcopy(definition), "status": status, "reason": reason,
+            **({"i02_basis": i02_basis} if i02_basis is not None else {}),
             "evidence_paths": evidence_paths,
             "findings": [finding for finding in findings if isinstance(finding, dict)],
             "adversarial_review": adversarial,

@@ -10,6 +10,7 @@ from Api.m5_battery_contract import source_case_version
 from Api.m5_functional_tester import checksum
 from Api.m5_participant_grounding import CASE_AUTHORITY, CHECK_IDS
 from Api.m5_passport_v12 import INVARIANT_LINKS, REFERENCE_ID
+from Api.m5_spec02_advantage import I02
 
 
 def _source_field(label: str) -> str:
@@ -138,10 +139,13 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
         ))
 
     if material_rules:
-        for check_id in ("common.professional_consistency", "invariant:CASE.SPEC.02.I02"):
+        for check_id in ("common.professional_consistency", I02):
             item = by_id[check_id]
             item["requirement"]["spec02_materials"] = material_rules["review"]
             item["source_ref"]["spec02_material_rules"] = snapshot["refs"]["spec02_material_rules"]
+        if "i02_basis" in material_rules:
+            by_id[I02]["i02_basis_required"] = True
+            by_id[I02]["requirement"]["i02_basis"] = material_rules["i02_basis"]
 
     if basis := snapshot.get("participant_grounding"):
         source_paths = sorted({CASE_AUTHORITY, *(path for paths in basis["sources"].values() for path in paths)})

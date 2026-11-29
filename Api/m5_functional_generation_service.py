@@ -824,7 +824,12 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     if "spec02_material_rules" not in snapshot["refs"]:
         return None
     rules = _read(_frozen_file(snapshot, "spec02_material_rules"))
-    if (not isinstance(rules, dict) or rules.keys() != {"generation", "repair", "review"}
+    from Api.cycle_execution_manifest import M5_SPEC02_MATERIAL_RULES_V1
+
+    fields = {"generation", "repair", "review"}
+    if snapshot["refs"]["spec02_material_rules"]["path"] != M5_SPEC02_MATERIAL_RULES_V1:
+        fields.add("i02_basis")
+    if (not isinstance(rules, dict) or rules.keys() != fields
             or any(not isinstance(text, str) or not text.strip() for text in rules.values())):
         raise ValueError("M5_SPEC02_MATERIAL_RULES_INVALID")
     return rules
@@ -1442,7 +1447,8 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     """Rebuild applicability for pre-existing traces using only pinned server inputs."""
     from Api import m5_battery_contract, m5_battery_review
     from Api.cycle_execution_manifest import (
-        BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES,
+        BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
+        M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
         resolve_review_response, resolve_spec02_material_rules,
     )
@@ -1465,7 +1471,9 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         response_path = ROOT / M5_REVIEW_RESPONSE_PACKAGE if "review_response" in refs else None
         grounding_ref = refs.get("participant_grounding")
         grounding_path = participant_grounding.package_path(grounding_ref["version"]) if grounding_ref else None
-        material_rules_path = ROOT / M5_SPEC02_MATERIAL_RULES if "spec02_material_rules" in refs else None
+        material_rules_ref = refs.get("spec02_material_rules") or {}
+        path = material_rules_ref.get("path")
+        material_rules_path = ROOT / path if path in (M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES) else None
     else:
         as_path = resolve_cycle_dependency(cycle, "m5_functional_as")
         scenario_path = resolve_cycle_dependency(cycle, "m5_battery_scenario")
