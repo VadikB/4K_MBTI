@@ -11,7 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
-from Api.m5_spec02_advantage import PeriodMismatch, SourcePeriodConflict, verified_advantage, verified_source_advantage
+from Api.m5_spec02_advantage import (
+    PeriodMismatch, SourceBasisMismatch, SourceBasisMissing, SourcePeriodConflict,
+    verified_advantage, verified_source_advantage,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -442,15 +445,20 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
             basis_version = definition.get("i02_basis_version")
             advantage = None
             if not conflicting_basis:
-                advantage = (verified_source_advantage(candidate_as, basis, separate_status=basis_version in (4, 5))
-                             if basis_version in (3, 4, 5) else verified_advantage(candidate_as, basis))
-            if conflicting_basis or not reason or advantage is None:
+                advantage = (verified_source_advantage(candidate_as, basis, separate_status=basis_version in (4, 5, 6))
+                             if basis_version in (3, 4, 5, 6) else verified_advantage(candidate_as, basis))
+            if conflicting_basis or not reason or advantage is None or isinstance(advantage, SourceBasisMissing):
                 status = "TECHNICAL_ERROR"
-                reason = ("Две копии основания I02 в одной строке проверки различаются." if conflicting_basis else
-                          "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06.")
+                code = "I02_BASIS_REQUIRED"
+                reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
+                if conflicting_basis:
+                    code, reason = "I02_BASIS_CONFLICT", "Две копии основания I02 в одной строке проверки различаются."
+                elif isinstance(advantage, SourceBasisMissing):
+                    missing = " и ".join(advantage.parts)
+                    reason = f"Для {advantage.side} в записи показателя {advantage.material_id} нужно однозначно определить {missing}."
                 protocol_errors.append({
                     "error_class": "verification_protocol",
-                    "code": "I02_BASIS_CONFLICT" if conflicting_basis else "I02_BASIS_REQUIRED",
+                    "code": code,
                     "check_id": definition["check_id"], "path": "i02_basis", "reason": reason,
                 })
             else:
@@ -464,7 +472,7 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                         "UNSUPPORTED_ADVANTAGE": ("UNSUPPORTED_ADVANTAGE", "Источник не подтверждает действующее значение или план."),
                         "INCOMPARABLE_ADVANTAGE": ("INCOMPARABLE_ADVANTAGE", "Периоды или базы подсчёта A и B различаются."),
                         "COMPARISON_LIMITS_MISSING": ("COMPARISON_LIMITS_MISSING", "В M06 укажи, где замер и где план, и границу вывода по плану."),
-                    }.get(advantage, ("I02_NO_ADVANTAGE",
+                    }.get(advantage if isinstance(advantage, str) else None, ("I02_NO_ADVANTAGE",
                         "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
                     actual = {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]}
                     if isinstance(advantage, PeriodMismatch):
@@ -476,6 +484,11 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                                   f"не совпадает с датами «{advantage.period.dates}» для величины из довода M06.")
                         actual["period_conflict"] = {"material_id": advantage.material_id,
                                                      **advantage.period._asdict()}
+                    elif isinstance(advantage, SourceBasisMismatch):
+                        code = "INCOMPARABLE_ADVANTAGE"
+                        details = ", ".join(f"{source} «{definition}»" for source, definition in advantage.sources.items())
+                        reason = f"Различается {advantage.component} доли: {details}."
+                        actual["basis_conflict"] = {"component": advantage.component, "sources": advantage.sources}
                     elif code == "INCOMPARABLE_ADVANTAGE":
                         actual["periods"] = {role.upper(): basis[role]["period"] for role in ("a", "b")}
                     findings = [{

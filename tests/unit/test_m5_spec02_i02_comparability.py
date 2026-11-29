@@ -707,3 +707,106 @@ def test_i02_sends_conflicting_quarter_and_dates_to_one_repair(snapshot):
             "material_id": "M02", "quarter": wrong_quarter, "dates": _Q4_DATES,
         }
     _assert_participant_open(snapshot, prepared, gateway.repaired_documents)
+
+
+_JUNE_SCOPE = "проверенные заявки за июнь 2025 года"
+_JUNE_NUMERATOR = "заявки с полным комплектом подтверждённых заключений"
+
+
+def _source_formula_packet(*, group_a=_JUNE_SCOPE, group_b=_JUNE_SCOPE, numerator_b=_JUNE_NUMERATOR,
+                           base_in_heading=False, section_a="", section_b="", declared_status=""):
+    metric = "Полнота комплекта подтверждённых заключений"
+    month = "июнь 2025 года"
+    status = "плановое значение, не подтверждённое замером"
+    status_quote = f"Статус: {status}."
+    requirement = f"{metric} за {month} — не менее 95 %."
+    m06 = (f"Предлагаю A. По полноте комплекта подтверждённых заключений у A план 96 % за {month}, "
+           f"у B план 88 % за тот же период. Фактическое значение B неизвестно. {declared_status}").strip()
+    documents = {
+        "M01": f"{requirement} Числитель — {_JUNE_NUMERATOR}; знаменатель — {_JUNE_SCOPE}.",
+        "M03": ("Владелец варианта A. Средний срок заявки — 3,4 рабочих дня по журналу. "
+                "Статус: подтверждённый замер. Период 01.06.2025–27.06.2025. "
+                "План полноты комплекта 96 % сохраняет силу."),
+        "M06": m06,
+    }
+    sources = []
+    for role, material, value, numerator, group, section in (
+        ("A", "M02", "96", _JUNE_NUMERATOR, group_a, section_a),
+        ("B", "M04", "88", numerator_b, group_b, section_b),
+    ):
+        formula = f"Числитель — {numerator}; знаменатель — {group}." if group else ""
+        heading = f"Плановые показатели {role}{section} за {month}"
+        if base_in_heading:
+            heading = f"{heading}. {formula.rstrip('.')}"
+            formula = ""
+        quote = f"{metric} — план {value} % за {month}."
+        documents[material] = (f"{heading}:\n- {quote} {formula} {status_quote}\n"
+                               "- Доля повторных проверок — 12 % за июнь 2025 года. "
+                               "Числитель — заявки с повторной проверкой; знаменатель — отобранные заявки.")
+        sources.append(_source(material, quote, value, status, month,
+                               "Комплекты от проверок за месяц", status_quote=status_quote))
+    return documents, _i02_proof(requirement, metric, *sources, m06)
+
+
+@pytest.mark.parametrize("base_in_heading", [False, True])
+def test_i02_takes_formula_from_scoped_source_and_accepts_explanation_without_all(snapshot, base_in_heading):
+    documents, proof = _source_formula_packet(base_in_heading=base_in_heading)
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    assert prepared["admitted_for_participant"]
+    for role in ROLES:
+        assert _row(prepared["tester"], role)["status"] == "PASS"
+    _assert_participant_open(snapshot, prepared, gateway.initial_documents)
+
+
+@pytest.mark.parametrize(("override", "component", "quotes"), [
+    ({"group_a": "проверенные заявки одного филиала за июнь 2025 года",
+      "group_b": "проверенные заявки всей организации за июнь 2025 года"},
+     "знаменатель", {"M02": "одного филиала", "M04": "всей организации"}),
+    ({"section_a": " филиала № 1", "section_b": " всей организации"},
+     "знаменатель", {"M02": "филиала № 1", "M04": "организации"}),
+    ({"group_a": "отобранные проверенные заявки за июнь 2025 года",
+      "group_b": "все проверенные заявки за июнь 2025 года"},
+     "знаменатель", {"M02": "отобранные", "M04": "все проверенные"}),
+    ({"numerator_b": "заявки с черновиком заключения"},
+     "числитель", {"M02": "полным комплектом", "M04": "черновиком"}),
+])
+def test_i02_sends_documented_formula_difference_to_one_repair(snapshot, override, component, quotes):
+    documents, proof = _source_formula_packet(**override)
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert not prepared["admitted_for_participant"]
+    assert _materials(prepared["candidate_as"])["M06"] == documents["M06"]
+    assert _materials(prepared["candidate_as"])["M03"] == documents["M03"]
+    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert len(request["blocking_failures"]) == 2
+    for failure in request["blocking_failures"]:
+        [finding] = failure["findings"]
+        assert finding["code"] == "INCOMPARABLE_ADVANTAGE"
+        evidence = finding["actual"]["basis_conflict"]
+        assert evidence["component"] == component
+        assert all(fragment in evidence["sources"][source] for source, fragment in quotes.items())
+
+
+def test_i02_missing_bases_do_not_borrow_the_next_indicators_denominator(snapshot):
+    documents, proof = _source_formula_packet(group_b=None)
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    assert not prepared["admitted_for_participant"]
+    for role in ROLES:
+        check = _row(prepared["tester"], role)
+        assert check["status"] == "TECHNICAL_ERROR"
+        assert "Для B" in check["reason"] and "M04" in check["reason"] and "знаменатель" in check["reason"]
+
+
+def test_i02_separate_status_sentence_cannot_call_a_plan_a_measurement(snapshot):
+    documents, proof = _source_formula_packet(declared_status="У A подтверждённый замер, у B заявленный план.")
+    proof["m06_quote"] = documents["M06"].split("У A подтверждённый замер")[0].strip()
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert not prepared["admitted_for_participant"]
+    for role in ROLES:
+        check = _row(prepared["repair"]["original_tester"], role)
+        assert [item["code"] for item in check["findings"]] == ["STATUS_INCONSISTENCY"]

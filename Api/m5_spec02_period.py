@@ -34,6 +34,10 @@ _PERIOD = re.compile(
 _SENTENCE = re.compile(r"\.(?=\s|$)|[!?]")
 _PERIOD_FIELD = re.compile(r"\s*(?:период|горизонт|интервал|срок наблюдения)\b", re.IGNORECASE)
 _VALUE_FIELD = re.compile(r"\s*(?:статус|предмет|замер охватывает|план рассчитан на)\b", re.IGNORECASE)
+_CALCULATION_FIELD = re.compile(
+    r"\s*(?:числитель|знаменатель|критерий|база|формула|единица|доля|число|"
+    r"способ подсч[её]та|доля рассчитана)\b", re.IGNORECASE,
+)
 _LIST_ITEM = re.compile(r"^(?:[-–—•]|\d+[.)])\s+")
 
 
@@ -42,6 +46,7 @@ class DatedPeriod(NamedTuple):
     bounds: tuple[tuple[int, int, int], tuple[int, int, int]]
     evidence: tuple[str, ...] = ()
     heading: str = ""
+    record: tuple[str, ...] = ()
 
 
 class PeriodConflict(NamedTuple):
@@ -117,6 +122,10 @@ def cited_period(text: str) -> DatedPeriod | None:
     return period if isinstance(period, DatedPeriod) else None
 
 
+def without_periods(text: str) -> str:
+    return _PERIOD.sub(" ", text)
+
+
 def _list_scope(source_text: str, offset: int) -> tuple[int, int, str, str] | None:
     lines = []
     position = 0
@@ -125,7 +134,7 @@ def _list_scope(source_text: str, offset: int) -> tuple[int, int, str, str] | No
         if position <= offset < position + len(line) and _LIST_ITEM.match(line):
             while lines and _LIST_ITEM.match(lines[-1]):
                 lines.pop()
-            heading = lines[-1] if lines and lines[-1].endswith(":") and _PERIOD.search(lines[-1]) else ""
+            heading = lines[-1] if lines and lines[-1].endswith(":") else ""
             context = next((line for line in reversed(lines[:-1]) if line), "") if heading else ""
             return position, position + len(line), heading, context
         lines.append(line)
@@ -156,6 +165,12 @@ def value_period(document: str, quote_start: int, quote_end: int, amounts: re.Pa
             after = _SENTENCE.split(document[match.end():right])
             fields = [before[-1] + match[0] + after[0]]
             continuation = after[1:]
+        # Follow named fields of the same quantity, stopping before the next record.
+        record = fields[:]
+        for field in continuation:
+            if not (_PERIOD_FIELD.match(field) or _VALUE_FIELD.match(field) or _CALCULATION_FIELD.match(field)):
+                break
+            record.append(field)
         for field in continuation:
             if not (_PERIOD_FIELD.match(field) or _VALUE_FIELD.match(field)):
                 break
@@ -174,7 +189,8 @@ def value_period(document: str, quote_start: int, quote_end: int, amounts: re.Pa
         if isinstance(period, PeriodConflict):
             return period
         if period:
-            periods.append(period._replace(evidence=tuple(fields), heading=heading))
+            periods.append(period._replace(evidence=tuple(fields), heading=heading,
+                                           record=tuple(record + ([heading] if heading else []))))
     if len({period.bounds for period in periods}) != 1:
         return None
     return periods[0]._replace(evidence=tuple(field for period in periods for field in period.evidence))

@@ -7,7 +7,9 @@ from copy import deepcopy
 from pathlib import Path
 
 from Api.m5_battery_contract import source_case_version
-from Api.cycle_execution_manifest import M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES_V4
+from Api.cycle_execution_manifest import (
+    M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5,
+)
 from Api.m5_functional_tester import STUDENT_BATTERY_REVIEW_PROTOCOL, STUDENT_BATTERY_REVIEW_SCOPE, checksum
 from Api.m5_participant_grounding import CASE_AUTHORITY, CHECK_IDS
 from Api.m5_passport_v12 import INVARIANT_LINKS, REFERENCE_ID, student_location_keys
@@ -165,9 +167,10 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
         if "i02_basis" in material_rules:
             by_id[I02]["i02_basis_required"] = True
             by_id[I02]["requirement"]["i02_basis"] = material_rules["i02_basis"]
-            version = {M5_SPEC02_MATERIAL_RULES_V3: 3, M5_SPEC02_MATERIAL_RULES_V4: 4, M5_SPEC02_MATERIAL_RULES: 5}.get(
-                snapshot["refs"]["spec02_material_rules"]["path"],
-            )
+            version = {
+                M5_SPEC02_MATERIAL_RULES_V3: 3, M5_SPEC02_MATERIAL_RULES_V4: 4,
+                M5_SPEC02_MATERIAL_RULES_V5: 5, M5_SPEC02_MATERIAL_RULES: 6,
+            }.get(snapshot["refs"]["spec02_material_rules"]["path"])
             if version:
                 by_id[I02]["i02_basis_version"] = version
 

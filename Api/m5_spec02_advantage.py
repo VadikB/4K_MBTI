@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 from typing import NamedTuple
 
-from Api.m5_spec02_period import PeriodConflict, cited_period, value_period
+from Api.m5_spec02_period import PeriodConflict, cited_period, value_period, without_periods
 
 
 I02 = "invariant:CASE.SPEC.02.I02"
@@ -34,6 +34,11 @@ _WORK_DAY = r"рабоч(?:ий|ие|их|им|ими|его|ему|ем)\s+(?:�
 _PERCENT_UNIT = r"(?:%|процент(?:а|ов)?)"
 _PERCENT = rf"{_PERCENT_UNIT}(?!\s+(?:пункт\w*|п\.\s*п\.))"
 _STATUS_FIELD = re.compile(r"\bстатус(?:\s+значения)?\s*[:—–-]", re.IGNORECASE)
+_DECLARED_M06_STATUS = re.compile(
+    r"\bу\s+([ABАВ])\s+(подтвержд[её]нный\s+(?:прямой\s+)?замер|"
+    r"фактический\s+замер|плановое\s+значение|заявленный\s+план)(?=\s*(?:[,;.!?]|$))",
+    re.IGNORECASE,
+)
 _CONFIRMED_MEASUREMENT = re.compile(
     r"(?<!не )(?<!без )\b(?:подтвержденн\w*\s+(?:прямой\s+)?(?:замер\w*|измерени\w*)|"
     r"фактический замер|(?:статус:\s*|проведен\s+)прямой замер)\b"
@@ -53,16 +58,29 @@ _MIXED_OVERCLAIM = re.compile(
     r"\b(?:оба (?:значения|показателя|результата)|фактическ\w*\s+(?:\w+\s+){0,3}[bв])\b"
     r"[^.!?;]{0,48}\b(?<!не )(?:подтвержден\w*|измерен\w*)"
 )
-_DENOMINATOR = re.compile(r"\b(?:знаменател\w*|среди|от|из)\b[\s:—–-]*(.*)")
-_NUMERATOR = re.compile(r"\bчислител\w*\b[\s:—–-]*(.*?)(?=\bзнаменател\w*\b|$)")
+_DENOMINATOR = re.compile(r"\bзнаменател\w*\b[\s:—–=-]+([^;!?()]+)", re.IGNORECASE)
+_NUMERATOR = re.compile(r"\bчислител\w*\b[\s:—–=-]+([^;!?()]+)", re.IGNORECASE)
+_DIVISION = re.compile(r"\s+(?:/|делится на|под[её]лен\w* на)\s+", re.IGNORECASE)
+_GROUP = re.compile(r"\b(?:среди|от|из)\s+([^;!?()]+)", re.IGNORECASE)
+_APPLICATION = r"\b(?:заявк\w*|заявок)\b"
 _POPULATIONS = {
     "closed": r"\b(?:заверш\w*|закрыт\w*)",
     "included": r"\b(?:включ\w*|вошедш\w*)",
     "received": r"\b(?:поступ\w*|получен\w*|подан\w*)",
-    "checked": r"\b(?:проверенн\w*)",
+    "checked": r"\b(?:проверенн\w*|прошедш\w*\s+проверк\w*)",
+    "accepted": r"\bпринят\w*\s+(?:(?:все\w*|заявк\w*|заявок)\s+)?(?:в|к)\s+проверк\w*",
 }
 _SELECTED = re.compile(r"\b(?:отобран\w*|выборк\w*|выборочн\w*|част[ьи])\b")
-_ALL = re.compile(r"\b(?:вс(?:е|ех|ей|я|ю|ем|ему|ими)|общ(?:ее|его|ему|ей|ую) числ\w*|весь|полный состав)\b")
+_GROUP_WORDS = re.compile(
+    rf"{_APPLICATION}|\b(?:за (?:указанн\w* |тот же )?период\w*|для сверк\w*|для проверк\w*|"
+    r"проверк\w*|вс(?:е|ех|ей|я|ю|ем|ему|ими)|весь|общ\w*|числ\w*|количеств\w*|"
+    r"отобран\w*|выборк\w*|выборочн\w*|част[ьи]|поток\w*|сери[яиюе]|в|во|на|за|по|из)\b"
+)
+_GEOGRAPHY = {
+    "branch": r"\bфилиал\w*\b",
+    "organization": r"\bорганизаци\w*\b",
+}
+_HEADING_GEOGRAPHY = re.compile(r"\b(?:филиал\w*|организаци\w*)(?:\s+(?:№\s*\d+|«[^»]+»))?")
 
 
 def _text(value: object) -> str:
@@ -177,40 +195,58 @@ def _status(text: str) -> str | None:
     return None
 
 
-def _denominator(text: str) -> tuple[str, frozenset[str]] | None:
-    clause = _fold(text)
-    for match in _DENOMINATOR.finditer(clause):
-        remainder = re.split(r"\.(?!\d)|[;!?]", match[1], maxsplit=1)[0]
-        if _SELECTED.search(remainder) or _ALL.search(remainder):
-            clause = remainder
-            break
-    scope = "selected" if _SELECTED.search(clause) else "all" if _ALL.search(clause) else None
-    if scope is None:
+class FormulaTerm(NamedTuple):
+    text: str
+    meaning: str | tuple
+
+
+def _denominator(text: str) -> tuple | None:
+    text = _fold(text)
+    if not re.search(_APPLICATION, text):
         return None
-    return scope, frozenset(group for group, expression in _POPULATIONS.items() if re.search(expression, clause))
+    scope = "selected" if _SELECTED.search(text) else "whole"
+    population = frozenset(kind for kind, pattern in _POPULATIONS.items() if re.search(pattern, text))
+    geography = frozenset(kind for kind, pattern in _GEOGRAPHY.items() if re.search(pattern, text))
+    remainder = re.split(r",?\s+(?:умноженн\w*|умножить) на\b", without_periods(text), maxsplit=1)[0]
+    for pattern in (*_POPULATIONS.values(), *_GEOGRAPHY.values()):
+        remainder = re.sub(pattern, " ", remainder)
+    qualifiers = tuple(re.findall(r"\w+", _GROUP_WORDS.sub(" ", remainder)))
+    return scope, population, geography, qualifiers
 
 
 def _numerator(text: str) -> str | None:
     text = _fold(text)
-    explicit = _NUMERATOR.search(text)
-    if explicit:
-        text = explicit[1]
-    else:
-        text = _DENOMINATOR.split(text, maxsplit=1)[0]
     if "подтвержд" in text and "заключен" in text:
-        return "confirmed_conclusion"
+        return "complete_conclusions" if "комплект" in text else "confirmed_conclusion"
     if "полн" in text and "след" in text:
         return "complete_trace"
-    return text.strip(" ,.;") if explicit else None
+    if "повтор" in text and "независим" in text:
+        return "independent_recheck"
+    return None
 
 
-def _same_basis(a: str, b: str, unit: str) -> bool:
-    if unit == "%":
-        denominator = _denominator(a)
-        numerators = {key for text in (a, b) if (key := _numerator(text))}
-        # For a percentage comparison an unspecified denominator cannot establish comparability.
-        return denominator is not None and denominator == _denominator(b) and len(numerators) <= 1
-    return _fold(a).rstrip(".") == _fold(b).rstrip(".")
+def _unique_term(phrases, interpretation) -> FormulaTerm | None:
+    terms = [FormulaTerm(phrase, meaning) for phrase in phrases if (meaning := interpretation(phrase)) is not None]
+    return terms[0] if len({term.meaning for term in terms}) == 1 else None
+
+
+def _formula(fields: tuple[str, ...], metric: str, heading: str = "") -> tuple[FormulaTerm | None, FormulaTerm | None]:
+    clauses = [clause.strip() for field in fields
+               for clause in re.split(r"[;!?()]|\.(?!\d)", field) if clause.strip()]
+    explicit_n = [match[1].strip() for clause in clauses for match in _NUMERATOR.finditer(clause)]
+    explicit_d = [match[1].strip() for clause in clauses for match in _DENOMINATOR.finditer(clause)]
+    ratios = [parts for clause in clauses if len(parts := _DIVISION.split(clause, maxsplit=1)) == 2]
+    groups = [m[1].strip() for clause in clauses for m in _GROUP.finditer(clause)]
+    denominator = _unique_term(explicit_d or [parts[1] for parts in ratios] or groups, _denominator)
+    if denominator and not denominator.meaning[2] and (coverage := _HEADING_GEOGRAPHY.search(_fold(heading))):
+        suffix = heading[coverage.start():coverage.end()]
+        text = f"{denominator.text} ({suffix})"
+        denominator = FormulaTerm(text, _denominator(text))
+    if explicit_n:
+        numerator = _unique_term(explicit_n, lambda phrase: _numerator(phrase) or _fold(phrase).strip())
+    else:
+        numerator = _unique_term([parts[0] for parts in ratios] or [metric], _numerator)
+    return numerator, denominator
 
 
 class PeriodMismatch(NamedTuple):
@@ -221,6 +257,20 @@ class PeriodMismatch(NamedTuple):
 class SourcePeriodConflict(NamedTuple):
     material_id: str
     period: PeriodConflict
+
+
+class SourceBasisMissing(NamedTuple):
+    side: str
+    material_id: str
+    parts: tuple[str, ...]
+
+
+class SourceBasisMismatch(NamedTuple):
+    component: str
+    sources: dict[str, str]
+
+
+SourceAdvantage = bool | str | PeriodMismatch | SourcePeriodConflict | SourceBasisMissing | SourceBasisMismatch | None
 
 
 def _role_anchors(text: str):
@@ -293,8 +343,7 @@ def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal,
     return values
 
 
-def verified_source_advantage(candidate: dict | None, basis: object, *,
-                              separate_status: bool = False) -> bool | str | PeriodMismatch | SourcePeriodConflict | None:
+def verified_source_advantage(candidate: dict | None, basis: object, *, separate_status: bool = False) -> SourceAdvantage:
     """Verify separately cited material evidence without changing the authored comparison."""
     if not isinstance(basis, dict) or not isinstance(candidate, dict):
         return None
@@ -332,9 +381,11 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
             return None
         document = documents.get(side["material_id"], "")
         quote, status, period, criterion = (_text(side.get(key)) for key in ("quote", "status", "period", "basis"))
-        before_quote, matched, _ = document.partition(quote) if quote else ("", "", "")
-        if not all((matched, status, period, criterion)):
+        before_quote, matched, after_quote = document.partition(quote) if quote else ("", "", "")
+        if not all((matched, status, period)):
             return None
+        if unit == "%" and quote in after_quote:
+            return SourceBasisMissing(role.upper(), side["material_id"], ("запись с величиной и её базой",))
         preceding_label = re.search(rf"{metric_label}[\s.:;—–-]*$", _fold(before_quote))
         if not re.search(metric_label, _fold(quote)) and not preceding_label:
             return None
@@ -383,14 +434,27 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
         return PeriodMismatch(a_period.text, b_period.text)
     if a_proof is None or b_proof is None or a_proof.bounds != a_period.bounds or b_proof.bounds != b_period.bounds:
         return None
-    if a_scope is None or b_scope is None:
-        return None
-    if not _same_basis(a_scope, b_scope, unit):
-        return "INCOMPARABLE_ADVANTAGE"
     if unit == "%":
         requirement_section = requirement + re.split(r"\s+(?=\d+\.\s+[А-ЯЁ])", m01.partition(requirement)[2], 1)[0]
-        m01_scope = _denominator(requirement_section)
-        if m01_scope is not None and m01_scope != _denominator(a_scope):
+        formulas = {role: _formula(source_period.record, metric, source_period.heading)
+                    for role, source_period in (("a", a_period), ("b", b_period))}
+        expected = _formula((requirement_section,), metric)
+        components = ("числитель", "знаменатель")
+        for role, formula in formulas.items():
+            if missing := tuple(component for component, term in zip(components, formula) if term is None):
+                return SourceBasisMissing(role.upper(), basis[role]["material_id"], missing)
+        for index, component in enumerate(components):
+            left, right = formulas["a"][index], formulas["b"][index]
+            m01_term = expected[index]
+            evidence = {basis["a"]["material_id"]: left.text, "M04": right.text}
+            if left.meaning != right.meaning:
+                return SourceBasisMismatch(component, evidence)
+            if m01_term is not None and left.meaning != m01_term.meaning:
+                return SourceBasisMismatch(component, {"M01": m01_term.text, **evidence})
+    else:
+        if not a_scope or not b_scope:
+            return None
+        if _fold(a_scope).rstrip(".") != _fold(b_scope).rstrip("."):
             return "INCOMPARABLE_ADVANTAGE"
     if a_status != b_status:
         if (any(_status(displayed[role][1]) != sources[role][1] for role in sources)
@@ -398,4 +462,8 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
             return "COMPARISON_LIMITS_MISSING"
     elif any(_status(phrase) not in {None, a_status} for _, phrase in displayed.values()):
         return "STATUS_INCONSISTENCY"
+    for declared in _DECLARED_M06_STATUS.finditer(m06):
+        role = "a" if declared[1].upper() in _A_LABELS else "b"
+        if _status(declared[2]) != sources[role][1]:
+            return "STATUS_INCONSISTENCY"
     return a < b if directions[0] in _LOWER else a > b

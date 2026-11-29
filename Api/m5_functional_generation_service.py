@@ -621,8 +621,8 @@ def _trace(response: Any, *, operation_id: str, kind: str, input_checksum: str) 
 
 
 def _review_batches(checks: list[dict], batch_size: int):
-    source_review = [row for row in checks if row.get("i02_basis_version") in (3, 4, 5)]
-    others = [row for row in checks if row.get("i02_basis_version") not in (3, 4, 5)] if source_review else checks
+    source_review = [row for row in checks if row.get("i02_basis_version") in (3, 4, 5, 6)]
+    others = [row for row in checks if row.get("i02_basis_version") not in (3, 4, 5, 6)] if source_review else checks
     yield from (others[offset:offset + batch_size] for offset in range(0, len(others), batch_size))
     if source_review:
         yield source_review
@@ -635,12 +635,12 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
         dispatch = {**payload["review_dispatch"], "check_ids": [item["check_id"] for item in batch_checks]}
         payload = {**payload, "required_output": required_output, "review_dispatch": dispatch}
     basis_version = batch_checks[0].get("i02_basis_version")
-    if basis_version in (3, 4, 5):
+    if basis_version in (3, 4, 5, 6):
         fields = ("candidate_as", "profile", "participant_grounding", "protocol", "review_dispatch",
                   "applicability_plan", "protected_checks")
         sample_source = {"material_id": "M03", "quote": "дословно", "value": "89",
                          "status": "дословно", "period": "дословно", "basis": "дословно"}
-        if basis_version in (4, 5):
+        if basis_version in (4, 5, 6):
             sample_source.update(
                 quote="Дословная запись числа, периода и базы из своего документа.",
                 status_quote="Статус: подтверждённый замер по журналу заявок.",
@@ -651,12 +651,15 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
                         "status": "заявленный план, фактическое значение неизвестно"}
         else:
             sample_b = {**sample_source, "material_id": "M04", "value": "85"}
-        if basis_version == 5:
+        if basis_version in (5, 6):
             for source in (sample_source, sample_b):
                 source.update(
                     quote="Дословная запись показателя, числа и базы из своего документа.",
                     period="Дословный период из этой записи или заголовка её таблицы.",
                 )
+        if basis_version == 6:
+            for source in (sample_source, sample_b):
+                source["basis"] = "Для доли поясни базу своими словами. Для иной единицы скопируй базу из quote."
         row = {
             "check_id": batch_checks[0]["check_id"], "status": "PASS|FAIL", "reason": "Одно короткое обоснование.",
             "evidence_paths": ["/candidate_as/Материалы/1/Текст", "/candidate_as/Материалы/3/Текст",
@@ -674,15 +677,20 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
             "Используй реальные пути и цитаты, числа в образце только показывают форму. При FAIL опусти i02_basis "
             "и приложи blocking finding с code, severity, reason, paths и requirement_ref."
         )
-        if basis_version in (4, 5):
+        if basis_version in (4, 5, 6):
             payload["response_rules"] += (
                 " Для каждой стороны скопируй значение и статус из её источника: quote и status_quote. "
                 "Само поле status дословно находится в status_quote."
             )
-        if basis_version == 5:
+        if basis_version in (5, 6):
             payload["response_rules"] += (
                 " period можно скопировать отдельно из записи этой величины или из заголовка её таблицы. "
                 "Для каждой стороны сверь, что период относится к тому же показателю и числу."
+            )
+        if basis_version == 6:
+            payload["response_rules"] += (
+                " Для доли укажи дословную запись с числителем и знаменателем, если формула в самой записи. "
+                "Если формула в заголовке её таблицы, сверяй её там. basis для доли — пояснение к источнику."
             )
     elif any(item.get("i02_basis_required") for item in batch_checks):
         required_output = deepcopy(payload["required_output"])
@@ -1302,10 +1310,12 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
 
 
 def _fixed_measurement_source(snapshot: dict, candidate: dict, aggregation: dict) -> dict | None:
-    from Api.cycle_execution_manifest import M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V4
+    from Api.cycle_execution_manifest import (
+        M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5,
+    )
 
     if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") not in (
-        M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES,
+        M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES,
     ):
         return None
     materials = candidate.get("Материалы") if isinstance(candidate, dict) else None
@@ -1573,7 +1583,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     from Api.cycle_execution_manifest import (
         BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
         M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES_V3,
-        M5_SPEC02_MATERIAL_RULES_V4,
+        M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5,
         STUDENT_BATTERY_BANK_VERSION,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
         resolve_review_response, resolve_spec02_material_rules,
@@ -1602,7 +1612,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         path = material_rules_ref.get("path")
         material_rules_path = ROOT / path if path in (
             M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES_V3,
-            M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES,
+            M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES,
         ) else None
     else:
         as_path = resolve_cycle_dependency(cycle, "m5_functional_as")
