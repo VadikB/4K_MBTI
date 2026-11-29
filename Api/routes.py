@@ -4564,6 +4564,7 @@ def assign_organization_assessment(
                 actor_user_id=int(current_user.id), operation_id=payload.operation_id, request=command)
             connection.commit()
             return AssessmentAssignmentBatchResponse(**saved)
+        connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
         readiness = questionnaire_sources.assignment_readiness(
             connection, organization_id=organization_id, assignment_ref=assignment_ref,
         )
@@ -4615,6 +4616,11 @@ def assign_organization_assessment(
                 status_code=409,
                 detail="PROGRAM_SOURCE_SELECTION_STALE",
             )
+        if program_binding.get('role_code') == 'student' and (
+            (readiness.get('briefing') or {}).get(questionnaire_sources.STUDENT_QUESTIONNAIRE_REF)
+            != questionnaire_sources.student_participant_context_ref()
+        ):
+            raise HTTPException(409, detail='ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED')
         for user_id in recipient_ids:
             member = connection.execute(
                 """SELECT om.user_id
@@ -4669,7 +4675,8 @@ def assign_organization_assessment(
                         configuration_id=int(program_binding['assessment_configuration_id']),
                         role_version_id=int(program_binding['role_profile_version_id']),
                         questionnaire_revision_id=readiness['questionnaire_revision_id'],
-                        actor_user_id=int(current_user.id), operation_id=payload.operation_id)
+                        actor_user_id=int(current_user.id), operation_id=payload.operation_id,
+                        program_binding=program_binding)
                 except ValueError as exc:
                     raise HTTPException(409, detail=str(exc)) from exc
         response = AssessmentAssignmentBatchResponse(items=results)
@@ -5278,6 +5285,11 @@ def add_admin_organization_member(organization_id: int, payload: AdminOrganizati
         raise HTTPException(status_code=400, detail="Valid member email is required")
     with get_connection() as connection:
         scope = _require_organization_admin(connection, user, organization_id)
+        if not str(payload.role_description or '').strip():
+            connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
+            program = assessment_programs.current_connection(connection, organization_id=organization_id)
+            if not questionnaire_sources.is_student_program(program):
+                raise HTTPException(status_code=422, detail='Укажите должность участника.')
         _attach_user_to_organization(
             connection,
             organization_id=organization_id,
@@ -5623,6 +5635,9 @@ def import_admin_organization_members(
     errors: list[str] = []
     with get_connection() as connection:
         scope = _require_organization_admin(connection, user, organization_id)
+        connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
+        program = assessment_programs.current_connection(connection, organization_id=organization_id)
+        position_optional = questionnaire_sources.is_student_program(program)
         reader = csv.DictReader(io.StringIO(csv_text))
         if not reader.fieldnames:
             raise HTTPException(status_code=400, detail="CSV header is required")
@@ -5639,9 +5654,9 @@ def import_admin_organization_members(
             role_description = _csv_value(
                 row, "role_description", "position", "job_title", "role", "должность", "роль"
             )
-            if not full_name or not role_description:
+            if not full_name or (not role_description and not position_optional):
                 skipped_count += 1
-                missing = "ФИО и должность" if not full_name and not role_description else (
+                missing = "ФИО и должность" if not full_name and not role_description and not position_optional else (
                     "ФИО" if not full_name else "должность"
                 )
                 errors.append(f"Строка {line_number}: не указаны обязательные поля: {missing}")
@@ -5814,13 +5829,13 @@ def confirm_admin_organization_questionnaire(
             ).fetchone()
             if candidate is None:
                 raise ValueError("QUESTIONNAIRE_REVISION_NOT_FOUND")
-            assessment_programs.validate_questionnaire_assignment(
+            program = assessment_programs.validate_questionnaire_assignment(
                 connection, organization_id=organization_id,
                 assignment_ref=str(candidate['assignment_ref']),
             )
             result = questionnaire_sources.confirm(
                 connection, revision_id=revision_id, organization_id=organization_id,
-                confirmed_by=int(user.id),
+                confirmed_by=int(user.id), program=program,
             )
             connection.commit()
             confirmed = questionnaire_sources.public_revision(result)

@@ -228,6 +228,8 @@ def resolve_configuration_catalog(connection, *, configuration_id: int, usage_sc
                    runtime_rule_ref=row["catalog_manifest"]["runtime_rule_ref"])
         if "review_package" in row["catalog_manifest"]:
             ref["review_package"] = row["catalog_manifest"]["review_package"]
+        if "case_sources" in row["catalog_manifest"]:
+            ref["case_sources"] = row["catalog_manifest"]["case_sources"]
     if "scenario_ref" in row["catalog_manifest"] and (ref.get("diagnostic_only") or ref.get("battery_pilot")):
         if checksum(row["catalog_manifest"]) != row["manifest_checksum"]:
             raise ValueError("M5_BATTERY_SCENARIO_REF_INVALID")
@@ -258,6 +260,17 @@ def publication_plan(
     ).fetchall() if selected else []
     if len(cases) != len(selected):
         raise ValueError("M5_CATALOG_CASE_OUTSIDE_PACKAGE")
+    from Api.cycle_execution_manifest import STUDENT_BATTERY_BANK_VERSION
+    from Api.m5_battery_contract import PILOT_CASE_SUFFIX
+
+    if package["package_version"] == STUDENT_BATTERY_BANK_VERSION + PILOT_CASE_SUFFIX:
+        if not battery_pilot:
+            raise ValueError("M5_STUDENT_BATTERY_SOURCE_INVALID")
+        case_versions = {row["case_id"]: row["case_version"] for row in cases}
+        if case_versions != {f"CASE.STUD.{number:02d}": "v0.2" + PILOT_CASE_SUFFIX for number in range(1, 6)} or any(
+            row["content_json"]["base_role"] != "student" for row in cases
+        ):
+            raise ValueError("M5_BATTERY_PILOT_CATALOG_CASE_SET_MISMATCH")
     case_types = load_case_type_catalog()
     if runtime_rule_version_id is None and any(row["content_json"].get("schema_version") == 4 for row in cases):
         raise ValueError("M5_PASSPORT_RUNTIME_BINDING_REQUIRED")
@@ -341,16 +354,41 @@ def publish_catalog(
     if plan.get("battery_pilot"):
         from Api.cycle_execution_manifest import (
             BATTERY_V04_SCENARIO_PACKAGE, BATTERY_V06_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES,
+            STUDENT_BATTERY_REVIEW_PACKAGE, STUDENT_BATTERY_SCENARIO_PACKAGE,
             battery_pilot_review_path, battery_scenario_path,
         )
 
         scenario = battery_scenario_path(plan["package_version"])
+        student = scenario == STUDENT_BATTERY_SCENARIO_PACKAGE
         requires_v7_review = scenario in {BATTERY_V04_SCENARIO_PACKAGE, BATTERY_V06_SCENARIO_PACKAGE}
         path = battery_pilot_review_path(review_package) if review_package is not None else None
-        if requires_v7_review != (path == M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]):
+        if student != (path == STUDENT_BATTERY_REVIEW_PACKAGE) or requires_v7_review != (
+            path == M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]
+        ):
             raise ValueError("M5_BATTERY_PILOT_REVIEW_PACKAGE_INVALID")
-        if scenario == BATTERY_V06_SCENARIO_PACKAGE and scenario_ref is None:
+        if (student or scenario == BATTERY_V06_SCENARIO_PACKAGE) and scenario_ref is None:
             raise ValueError("M5_BATTERY_SCENARIO_REF_INVALID")
+        if student:
+            from Api.cycle_execution_manifest import ROOT
+            from Api.m5_battery_contract import load_scenario
+            from Api.m5_runtime_rules import resolve_preparation_binding
+
+            members = connection.execute(
+                "SELECT id,content_json,content_checksum FROM m5_case_versions WHERE id=ANY(%s) ORDER BY case_id",
+                (plan["case_version_ids"],),
+            ).fetchall()
+            case_sources = {}
+            for member in members:
+                content = member["content_json"]
+                load_scenario(content, ROOT / scenario, pilot=True)
+                binding = resolve_preparation_binding(connection, {**member, "runtime_rule_version_id": runtime_rule_version_id})
+                if binding["version"] != "1.11.1" or checksum(content) != member["content_checksum"]:
+                    raise ValueError("M5_STUDENT_BATTERY_SOURCE_INVALID")
+                case_sources[content["case_id"]] = {
+                    "case_version": content["version"], "case_version_db_id": int(member["id"]),
+                    "case_checksum": member["content_checksum"], "runtime_rule_ref": binding,
+                }
+            plan["case_sources"] = case_sources
         if review_package is not None:
             plan["review_package"] = review_package
     elif review_package is not None:
@@ -398,6 +436,8 @@ def publish_catalog(
         manifest["battery_pilot"] = True
         if review_package is not None:
             manifest["review_package"] = review_package
+    if "case_sources" in plan:
+        manifest["case_sources"] = plan["case_sources"]
     if runtime_rule_version_id is not None:
         runtime = connection.execute(
             "SELECT artifact_id,artifact_version,manifest_checksum,rules_checksum "

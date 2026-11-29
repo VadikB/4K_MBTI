@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import pwd
 
 from Api import assessment_programs, pilot_plan_binding
 from Api.assessment_authoring_service import assessment_authoring_service
@@ -371,6 +370,8 @@ def publish_v06_program(connection, *, publisher: int, principal: str) -> dict:
 
 
 def main() -> int:
+    import pwd
+
     from Api.database import get_connection
 
     parser = argparse.ArgumentParser(description=__doc__)

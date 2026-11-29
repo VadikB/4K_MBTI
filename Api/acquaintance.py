@@ -10,15 +10,19 @@ from Api import participant_profile
 from Api import assessment_assignment_sources as assignment_sources
 from Api import acquaintance_state_store as state_store
 from Api.m7_parameter_resolution import resolve as resolve_parameters
-from Api.questionnaire_sources import assignment_readiness
-from Api.questionnaire_sources import PARTICIPANT_QUESTION_SCHEMA
+from Api.questionnaire_sources import (
+    PARTICIPANT_QUESTION_SCHEMA, STUDENT_QUESTIONNAIRE_REF, assignment_readiness,
+    student_context_fields, student_organization_kind, student_participant_context_ref,
+    student_question_schema,
+)
 
 
 REQUIRED_BRIEFING_FIELDS = ("purpose", "results_usage")
 
 
 def _participant_fields(connection, *, user_id: int, organization_id: int,
-                        assignment_ref: str, questionnaire_revision_id: int | None) -> list[dict]:
+                        assignment_ref: str, questionnaire_revision_id: int | None,
+                        student: bool = False) -> list[dict]:
     row = connection.execute("""SELECT to_jsonb(u)->>'full_name' AS full_name,
         to_jsonb(u)->>'email' AS email,to_jsonb(u)->>'job_description' AS position
         FROM users u WHERE u.id=%s""", (user_id,)).fetchone() or {}
@@ -41,7 +45,7 @@ def _participant_fields(connection, *, user_id: int, organization_id: int,
         ('email', 'Email', row.get('email'), 'organization_participant_record'),
         ('position', 'Должность', row.get('position'), 'organization_participant_record'),
         ('role', 'Роль в оценке', role_name, 'assessment_assignment'),
-    )]
+    ) if not student or key != 'position']
 
 
 def _checksum(value: dict) -> str:
@@ -112,12 +116,16 @@ def early_readiness(connection, *, user_id: int) -> dict:
         )
         if assignment["status"] == "ready":
             briefing = assignment["briefing"]
+            schema_ref = briefing.get(STUDENT_QUESTIONNAIRE_REF)
+            student = schema_ref is not None and schema_ref == student_participant_context_ref()
+            organization_kind = student_organization_kind(briefing.get('organization_type')) if student else 'organization'
             provided = _participant_fields(connection, user_id=user_id,
                 organization_id=int(organization['id']), assignment_ref=assignment['assignment_ref'],
-                questionnaire_revision_id=assignment.get('questionnaire_revision_id'))
+                questionnaire_revision_id=assignment.get('questionnaire_revision_id'), student=student)
             missing = [item['key'] for item in provided if item['key'] == 'full_name' and not item['value']]
-            if briefing.get('participant_question_schema') == PARTICIPANT_QUESTION_SCHEMA and missing:
-                waiting = _waiting('participant_fields:' + ','.join(missing), university=False, organization=organization)
+            if missing and (student or briefing.get('participant_question_schema') == PARTICIPANT_QUESTION_SCHEMA):
+                waiting = _waiting('participant_fields:' + ','.join(missing),
+                                   university=organization_kind == 'university', organization=organization)
                 return waiting
             safe_briefing = {key: briefing[key] for key in REQUIRED_BRIEFING_FIELDS}
             if briefing.get("organizer"):
@@ -137,7 +145,7 @@ def early_readiness(connection, *, user_id: int) -> dict:
                 "assignment_ref": assignment["assignment_ref"],
                 "assignment_id": int(binding["assignment_id"]) if binding else None,
                 "questionnaire_revision_id": assignment.get("questionnaire_revision_id"),
-                "organization_kind": "organization",
+                "organization_kind": organization_kind,
                 "responsible_contact": None,
                 "briefing": safe_briefing, "briefing_checksum": _checksum(safe_briefing),
             }
@@ -344,7 +352,7 @@ def mandatory_complete(readiness: dict, state: dict) -> bool:
     return bool(readiness.get('status') == 'ready' and state.get('consent_accepted_at')
         and state.get('consent_version') == (readiness.get('briefing') or {}).get('consent_version')
         and state.get('answers_confirmed_at')
-        and all(str(answers.get(f'answer_{index}') or '').strip() for index in (1, 2, 3)))
+        and (_optional_answers(readiness) or all(str(answers.get(f'answer_{index}') or '').strip() for index in (1, 2, 3))))
 
 
 def resolve_display_timing(connection, *, personalized_profile_id: int | None) -> dict:
@@ -400,9 +408,11 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
     readiness = early_readiness(connection, user_id=user_id)
     if readiness["status"] != "ready":
         raise ValueError("W02_ACQUAINTANCE_NOT_READY")
-    allowed = {"answer_1", "answer_2", "answer_3"}
+    optional = _optional_answers(readiness)
+    count = len(student_question_schema()['questions']) if optional else 3
+    allowed = {f"answer_{index}" for index in range(1, count + 1)}
     normalized = {key: str(value) for key, value in answers.items() if key in allowed}
-    if not normalized or any(not value.strip() for value in normalized.values()):
+    if (not normalized and not (optional and confirm)) or (not optional and any(not value.strip() for value in normalized.values())):
         raise ValueError("W02_ANSWER_REQUIRED")
     existing = state_store.activate(connection, user_id=user_id, readiness=readiness)
     if existing and (existing['organization_id'] != readiness['organization_id']
@@ -428,7 +438,7 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         if merged != existing['answers_json']:
             raise ValueError('W02_ANSWERS_FROZEN: Ответы уже подтверждены; для изменения нужно новое назначение.')
         return dict(existing)  # Transport replay must not unconfirm an already frozen profile.
-    if confirm and (set(merged) != allowed or any(not merged[key] for key in allowed)):
+    if confirm and not optional and (set(merged) != allowed or any(not merged[key] for key in allowed)):
         raise ValueError("W02_THREE_ANSWERS_REQUIRED")
     row = state_store.write(connection, user_id=user_id, readiness=readiness, state={
         **existing, 'status': 'answers_confirmed' if confirm else 'in_progress',
@@ -444,27 +454,39 @@ def _question_schema(readiness: dict) -> dict | None:
     schema = (readiness.get("briefing") or {}).get("question_schema")
     if schema == PARTICIPANT_QUESTION_SCHEMA:
         return schema
+    if _optional_answers(readiness):
+        return schema
     questions = (readiness.get("briefing") or {}).get("questions")
     if questions == [item["text"] for item in PARTICIPANT_QUESTION_SCHEMA["questions"]]:
         return PARTICIPANT_QUESTION_SCHEMA
     return None
 
 
+def _optional_answers(readiness: dict) -> bool:
+    schema = (readiness.get("briefing") or {}).get("question_schema")
+    return bool(schema and schema.get('variant') == 'student' and schema == student_question_schema())
+
+
 def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answers: dict,
                             bind_profile: bool = True) -> dict:
     """Persist provenance and, when M3/M4 inputs are unambiguous, freeze a profile."""
     schema = _question_schema(readiness)
-    if schema is None or readiness.get("organization_kind") != "organization":
+    student = _optional_answers(readiness)
+    if schema is None or (not student and readiness.get("organization_kind") != "organization"):
         return {"status": "waiting_for_supported_question_schema"}
     items = []
     for index, question in enumerate(schema["questions"], 1):
-        raw = str(answers[f"answer_{index}"])
+        raw = str(answers.get(f"answer_{index}", ""))
+        if student and not raw.strip():
+            continue
         items.append({"key": question["key"], "question_version": schema["version"],
                       "question_text": question["text"], "raw_answer": raw,
                       "normalized": raw, "normalization_source": "identity/1.0"})
     answer_set = {"schema_variant": schema["variant"], "schema_version": schema["version"],
                   "assignment_ref": readiness["assignment_ref"],
                   "questionnaire_revision_id": readiness.get('questionnaire_revision_id'), "items": items}
+    if student:
+        answer_set[STUDENT_QUESTIONNAIRE_REF] = student_participant_context_ref()
     legacy_checksum = _checksum(answer_set)
     binding = assignment_sources.current_binding(connection, user_id=user_id,
         organization_id=readiness['organization_id'], assignment_ref=readiness['assignment_ref'],
@@ -521,7 +543,7 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
         if not mandatory_complete(readiness, state) or state.get('answers_json') != answers:
             raise ValueError('W02_CONFIRMATION_REQUIRED')
     user = connection.execute("SELECT full_name,to_jsonb(users)->>'job_description' AS position FROM users WHERE id=%s", (user_id,)).fetchone()
-    professional = {
+    professional = {"acquaintance_answers": answer_set, **student_context_fields(items)} if student else {
         "position_or_status": str((user or {}).get('position') or '').strip(),
         "regular_tasks": items[0]["raw_answer"],
         "decision_situations": items[1]["raw_answer"],
@@ -595,7 +617,18 @@ def resolve_confirmed_profile(connection, *, user_id: int) -> dict:
     if not confirmation:
         raise ValueError('W02_CONFIRMATION_REQUIRED')
     items = confirmation['answers_json']['items']
-    answers = {f'answer_{index}': item['raw_answer'] for index, item in enumerate(items, 1)}
+    if _optional_answers(readiness):
+        answers = dict(state['answers_json'] or {})
+        # A skipped question has no confirmation item. Read by the immutable
+        # question key so a later voluntary answer keeps its original position.
+        stored = {item['key']: item['raw_answer'] for item in items}
+        provided = {question['key']: answers[f'answer_{index}']
+                    for index, question in enumerate(student_question_schema()['questions'], 1)
+                    if str(answers.get(f'answer_{index}') or '').strip()}
+        if stored != provided:
+            raise ValueError('W02_CONFIRMATION_REQUIRED')
+    else:
+        answers = {f'answer_{index}': item['raw_answer'] for index, item in enumerate(items, 1)}
     return _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness, answers=answers)
 
 

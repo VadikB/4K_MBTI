@@ -38,6 +38,16 @@ test('local operation key separates account, tenant, assignment generation and q
   assert.notEqual(first, onboardingScopeKey(1, { ...original, assignment_id: 42 }));
 });
 
+test('optional answers retain skipped questions and reopen a confirmed neutral profile', () => {
+  const current = model({ answer_1: '', answer_2: 'Синтетический учебный опыт' });
+  current.readiness.briefing.question_schema = { variant: 'student', answers_optional: true };
+  assert.equal(resumeOnboardingIndex(current), 4);
+  current.state.answers_json = {};
+  current.mandatory_complete = true;
+  assert.equal(resumeOnboardingIndex(current), 6);
+  assert.equal(resumeOnboardingIndex(current, { status: 'completed' }), 8);
+});
+
 test('prepared plan survives reload even when a stale briefing projection disagrees on consent', () => {
   const prepared = model({}, {
     mandatory_complete: true,

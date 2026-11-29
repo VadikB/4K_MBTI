@@ -28,7 +28,7 @@ def validate_package_cases(package: dict) -> list[CaseVersionV2 | CaseVersionV3 
 def verify_package_directory(destination: Path) -> dict:
     manifest = json.loads((destination / "manifest.json").read_text())
     expected = {"manifest.json"} | {item["name"] for item in manifest["artifacts"]}
-    actual = {str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file()}
+    actual = {path.relative_to(destination).as_posix() for path in destination.rglob("*") if path.is_file()}
     if actual != expected:
         raise ValueError(f"Package inventory mismatch: {sorted(actual ^ expected)}")
     for artifact in manifest["artifacts"]:

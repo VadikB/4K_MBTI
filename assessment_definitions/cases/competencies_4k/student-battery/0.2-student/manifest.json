@@ -1,0 +1,124 @@
+{
+  "artifacts": [
+    {
+      "name": "case-package.json",
+      "sha256": "b5e117516935fbbe50b0bd20eae6ccb4e45de50da245c60ac3ff132debc8e4d2"
+    },
+    {
+      "name": "case.schema.json",
+      "sha256": "1d40767cc8cd2119057bcb6cdd576b8330f2df7f742e3ec5beeb4a08f3619fb4"
+    },
+    {
+      "name": "execution-rules.json",
+      "sha256": "068e3634ff759e10bd30cdf558f087078fbef00104283242940df9c360d04399"
+    },
+    {
+      "name": "passport-index.json",
+      "sha256": "ea7760d4efe5a38784bdae1ff8336b6744fcbcae84d8100f1488346c7137c114"
+    },
+    {
+      "name": "sources/Excel/Case_STUD_01_v0.2_WORKING.xlsx",
+      "sha256": "33bba69c708518a2b26181ef565256c82daa0ed0ece3514fbedf7c186d299d4b"
+    },
+    {
+      "name": "sources/Excel/Case_STUD_02_v0.2_WORKING.xlsx",
+      "sha256": "278cb32fdd78eb5c67990f2d67cf269443ab577a03779c5404550a9c2dd91e84"
+    },
+    {
+      "name": "sources/Excel/Case_STUD_03_v0.2_WORKING.xlsx",
+      "sha256": "93db7ca441d7e93ff1c69937f243a957d9d40d90bd0321a005cb9dd6f579377c"
+    },
+    {
+      "name": "sources/Excel/Case_STUD_04_v0.2_WORKING.xlsx",
+      "sha256": "1adf20909c7d21c3134e7f63a28dfba9533b4c7279aa8e1a3a5350b29ad72729"
+    },
+    {
+      "name": "sources/Excel/Case_STUD_05_v0.2_WORKING.xlsx",
+      "sha256": "115bb43e107cdcb52550f6f181bb1de1d39765d1faa842f3ee8f0774f3e5ca80"
+    },
+    {
+      "name": "sources/JSON/Case_STUD_01_v0.2_WORKING.json",
+      "sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531"
+    },
+    {
+      "name": "sources/JSON/Case_STUD_02_v0.2_WORKING.json",
+      "sha256": "bf6109787535ebff49f5aad7ed5a3a9310f195659a636f714c878304b3f5ed91"
+    },
+    {
+      "name": "sources/JSON/Case_STUD_03_v0.2_WORKING.json",
+      "sha256": "2661d95b907798bd0b68916aba2322df53b26789529d7f18b4cf19a32c08f293"
+    },
+    {
+      "name": "sources/JSON/Case_STUD_04_v0.2_WORKING.json",
+      "sha256": "d9069d5d22be493452440a02989681dc5455b7584b1a2d12088138fd3d8be221"
+    },
+    {
+      "name": "sources/JSON/Case_STUD_05_v0.2_WORKING.json",
+      "sha256": "ee56cf7972ea50c3ae879832f67e18046baf27d9f753237761774c8c61b163ea"
+    },
+    {
+      "name": "sources/M5_Student_Battery_v02.zip",
+      "sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a"
+    },
+    {
+      "name": "sources/README.md",
+      "sha256": "cfd28529ac871fe26d35c15142036ce97a5930163ff13189fe4a1a525b48a85f"
+    },
+    {
+      "name": "sources/manifest.json",
+      "sha256": "7d0f178f006cba48e13e063638954679ad346e9df6d7bb4b991427d6efcbc73c"
+    },
+    {
+      "name": "verification-report.json",
+      "sha256": "a5f819d0023b36899c450bffcdcaa21042dd05c778ba87b3c61634dac7f5b75c"
+    }
+  ],
+  "as_contract_ref": {
+    "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+    "id": "m5-functional-as",
+    "version": "2.0.0"
+  },
+  "battery_source": {
+    "file": "sources/manifest.json",
+    "provenance": {
+      "battery_archive": "M5_Student_Battery_v02.zip",
+      "battery_archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+      "battery_manifest_sha256": "7d0f178f006cba48e13e063638954679ad346e9df6d7bb4b991427d6efcbc73c",
+      "battery_readme_sha256": "cfd28529ac871fe26d35c15142036ce97a5930163ff13189fe4a1a525b48a85f",
+      "current": false,
+      "passport_template": {
+        "current": false,
+        "library_file_id": "libfile_fde3_f-1a61093c228c81919c856b2eeaa0af01_d45b765f9f6c8191a5c71b065febd7de",
+        "library_version": "4",
+        "status": "FROZEN",
+        "version": "v1.2"
+      },
+      "source_date": "2026-11-28",
+      "source_status": "WORKING"
+    },
+    "sha256": "7d0f178f006cba48e13e063638954679ad346e9df6d7bb4b991427d6efcbc73c"
+  },
+  "compiler": {
+    "id": "m5-functional-json-compiler",
+    "source_schema_profile": "functional-passport-v1.2-student",
+    "version": "0.8.0"
+  },
+  "dependencies": {
+    "m2": "ac2914422dbce427616d489821db98572b702a8e491879b6758d9387eebc511c",
+    "m3": "a3dbd62940b3c79baa123c5c2b4fff960b20c71e558304ba41007c2a205571d7"
+  },
+  "diagnostic_only": true,
+  "id": "m5-functional-personalization-cases",
+  "prompt_package": {
+    "checksum": "692c7704fe0cc028778c21d555dd262e8c31030bb0227f2f1016490cff54b273",
+    "id": "m5-functional-passport",
+    "path": "assessment_definitions/prompts/m5_functional_passport/v3",
+    "version": "3.0.0"
+  },
+  "runtime_enabled": false,
+  "runtime_rule_version": "1.11.0",
+  "schema_version": 5,
+  "source_status": "WORKING",
+  "status": "draft",
+  "version": "0.2-student"
+}

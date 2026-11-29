@@ -1,0 +1,45 @@
+{
+  "cases": [
+    {
+      "base_role": "student",
+      "case_id": "CASE.STUD.01",
+      "path": "sources/JSON/Case_STUD_01_v0.2_WORKING.json",
+      "sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531",
+      "source_sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531",
+      "version": "v0.2"
+    },
+    {
+      "base_role": "student",
+      "case_id": "CASE.STUD.02",
+      "path": "sources/JSON/Case_STUD_02_v0.2_WORKING.json",
+      "sha256": "bf6109787535ebff49f5aad7ed5a3a9310f195659a636f714c878304b3f5ed91",
+      "source_sha256": "bf6109787535ebff49f5aad7ed5a3a9310f195659a636f714c878304b3f5ed91",
+      "version": "v0.2"
+    },
+    {
+      "base_role": "student",
+      "case_id": "CASE.STUD.03",
+      "path": "sources/JSON/Case_STUD_03_v0.2_WORKING.json",
+      "sha256": "2661d95b907798bd0b68916aba2322df53b26789529d7f18b4cf19a32c08f293",
+      "source_sha256": "2661d95b907798bd0b68916aba2322df53b26789529d7f18b4cf19a32c08f293",
+      "version": "v0.2"
+    },
+    {
+      "base_role": "student",
+      "case_id": "CASE.STUD.04",
+      "path": "sources/JSON/Case_STUD_04_v0.2_WORKING.json",
+      "sha256": "d9069d5d22be493452440a02989681dc5455b7584b1a2d12088138fd3d8be221",
+      "source_sha256": "d9069d5d22be493452440a02989681dc5455b7584b1a2d12088138fd3d8be221",
+      "version": "v0.2"
+    },
+    {
+      "base_role": "student",
+      "case_id": "CASE.STUD.05",
+      "path": "sources/JSON/Case_STUD_05_v0.2_WORKING.json",
+      "sha256": "ee56cf7972ea50c3ae879832f67e18046baf27d9f753237761774c8c61b163ea",
+      "source_sha256": "ee56cf7972ea50c3ae879832f67e18046baf27d9f753237761774c8c61b163ea",
+      "version": "v0.2"
+    }
+  ],
+  "schema_version": 1
+}

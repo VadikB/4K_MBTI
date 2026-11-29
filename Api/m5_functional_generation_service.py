@@ -193,7 +193,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
 
     contract, contract_ref, refs = passport_generation.read_as_package(as_package)
     if review_response_package is not None:
-        if refs["protocol_package"]["version"] != "7.0.0":
+        if refs["protocol_package"]["version"] not in {"7.0.0", "8.0.0"}:
             raise ValueError("M5_REVIEW_RESPONSE_CONTRACT_PROTOCOL_MISMATCH")
         refs["review_response"] = review_clarification.load_response_contract(review_response_package)
     case_contract_ref = contract.pop("case_as_contract_ref", contract_ref)
@@ -1413,6 +1413,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     from Api import m5_battery_contract, m5_battery_review
     from Api.cycle_execution_manifest import (
         BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
+        STUDENT_BATTERY_BANK_VERSION,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
         resolve_review_response,
     )
@@ -1428,7 +1429,8 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         scenario_path = ROOT / battery_scenario_path(
             refs["package"]["version"],
             scenario_ref if scenario_ref["version"] in BATTERY_V04_SCENARIO_REFS
-            or refs["package"]["version"].removesuffix(m5_battery_contract.PILOT_CASE_SUFFIX) == "0.9" else None,
+            or refs["package"]["version"].removesuffix(m5_battery_contract.PILOT_CASE_SUFFIX)
+            in {"0.9", STUDENT_BATTERY_BANK_VERSION} else None,
         )
         m2_path = passport_generation.M2
         pilot = projected["version"].endswith(m5_battery_contract.PILOT_CASE_SUFFIX)
@@ -1457,7 +1459,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     if scenario["ref"] != refs["battery_scenario"] or m2_ref != refs["m2"]:
         raise ValueError("PILOT_PLAN_REVIEW_SOURCE_MISMATCH")
     response_contract = review_clarification.load_response_contract(response_path) if response_path else None
-    if refs.get("review_response") != response_contract or (response_contract and package["version"] != "7.0.0"):
+    if refs.get("review_response") != response_contract or (response_contract and package["version"] not in {"7.0.0", "8.0.0"}):
         raise ValueError("PILOT_PLAN_REVIEW_RESPONSE_CONTRACT_MISMATCH")
     grounded_profile = source.get("grounded_profile")
     basis = source.get("participant_grounding")

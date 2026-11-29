@@ -13,6 +13,14 @@ PILOT_PACKAGE_VERSION = "0.9-pilot.1"
 STRING_ONLY_RULES = frozenset({"1.10.0", "1.10.1", "1.10.2", "1.10.3"})
 
 
+def validate_student_profile(profile: dict) -> None:
+    """The student role is sufficient for a neutral educational situation."""
+    role = profile.get("role_profile") or {}
+    base_role = role.get("base_role_code") or profile.get("base_role_code") or profile.get("base_role") or role.get("code")
+    if base_role != "student":
+        raise ValueError("M5_STUDENT_BATTERY_ROLE_REQUIRED")
+
+
 def _sources(profile: dict, *, allow_lists: bool) -> dict[str, str | list[str]]:
     context = profile.get("user_context") or {}
     sources = {}
