@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from Api import routes
+from Api import questionnaire_sources, routes
 from Api.org_access import AdminScope
 from Api.schemas import AdminOrganizationsResponse
 
@@ -22,6 +22,8 @@ class _Connection:
         self.rowcount = 0
         self.delete_rowcount = delete_rowcount
         self.is_active = False
+        self.program = None
+        self.program_roles = []
 
     def execute(self, query, params=None):
         self.queries.append((" ".join(query.split()), params))
@@ -38,7 +40,15 @@ class _Connection:
             return {"user_id": 18}
         if "JOIN user_platform_roles" in query:
             return None
+        if "FROM organization_assessment_program_connections c" in query:
+            return self.program
         return {"id": 3, "code": "synthetic-org", "is_active": self.is_active}
+
+    def fetchall(self):
+        query = self.queries[-1][0]
+        if "FROM assessment_program_allowed_roles ar" in query or "FROM assessment_role_profiles profile" in query:
+            return self.program_roles
+        raise AssertionError(f"Unexpected list query: {query}")
 
     def commit(self):
         self.committed = True
@@ -138,8 +148,18 @@ def test_member_requires_full_name_and_position_before_database_write(membership
     assert connection.queries == []
 
 
-def test_member_csv_skips_rows_without_name_or_position(monkeypatch, membership_http):
+@pytest.mark.parametrize("base_role", [None, "specialist_expert", "student"], ids=["unconnected", "corporate", "student"])
+def test_member_csv_skips_rows_without_name_or_position(monkeypatch, membership_http, base_role):
     http, connection = membership_http
+    student = base_role == "student"
+    if base_role:
+        connection.program = {
+            "program_definition_id": 7,
+            "program_status": "published",
+            "source_refs_json": {questionnaire_sources.STUDENT_QUESTIONNAIRE_REF:
+                                 questionnaire_sources.student_participant_context_ref()} if student else {},
+        }
+        connection.program_roles = [{"version_id": 9, "code": base_role, "version": "1", "name": "Тестовая роль"}]
     monkeypatch.setattr(
         routes,
         "_require_organization_admin",
@@ -158,13 +178,18 @@ def test_member_csv_skips_rows_without_name_or_position(monkeypatch, membership_
     )
 
     assert response.status_code == 200
-    assert response.json()["imported_count"] == 0
-    assert response.json()["skipped_count"] == 2
-    assert response.json()["errors"] == [
-        "Строка 2: не указаны обязательные поля: ФИО",
-        "Строка 3: не указаны обязательные поля: должность",
-    ]
-    assert attached == []
+    result = response.json()
+    missing_name = "Строка 2: не указаны обязательные поля: ФИО"
+    if student:
+        assert (result["imported_count"], result["skipped_count"], result["errors"]) == (1, 1, [missing_name])
+        member, = attached
+        assert (member["email"], member["full_name"], member["role_description"], member["admission_source"]) == (
+            "missing-position@example.test", "Иван Иванов", None, "csv_import",
+        )
+    else:
+        assert (result["imported_count"], result["skipped_count"]) == (0, 2)
+        assert result["errors"] == [missing_name, "Строка 3: не указаны обязательные поля: должность"]
+        assert attached == []
     assert connection.committed
 
 

@@ -1127,23 +1127,28 @@ def _apply_battery_plan(connection, row, saved, state, turn, plan, decisions):
     follow_up = material_source.get("opening_follow_up")
     opening_evidence = material_source.get("opening_reply_evidence")
     events = []
-    def record_transfer(rule_id, transfer):
+    def record_transfer(rule_id, transfer, *, document: dict | None = None):
         binding = next(rule for rule in design["events"] if rule["id"] == rule_id)
         link = plan.link_deliveries.get(rule_id)
+        material_id = link["source"]["material_id"] if link else binding["requires_material_id"]
+        payload = {"scenario_event_id": binding.get("record_as", rule_id), "sender_id": transfer.sender_id,
+                   "recipient_ids": list(transfer.recipient_ids), "text": transfer.text,
+                   **({"addressed_source": link["source"]} if link else {})}
+        if document is not None:
+            material_id = document["material_id"]
+            payload.update(content=document, author_id=binding["author_id"])
         message = turn
         if transfer.sender_id != "assessee":
             message = _append_character_turn(connection, row=row, speaker_id=transfer.sender_id,
                                              content=transfer.text, request_id=f"forward:{turn['request_id']}:{rule_id}")
             audiences[str(message["turn_id"])] = list(transfer.recipient_ids)
+        decision_key = rule_id if transfer.sender_id == "assessee" or document is not None else f"{rule_id}:accepted"
         event = append_event(
             connection, as_db_id=row["id"], event_type="information_transferred", event_key=f"transfer:{turn_id}:{rule_id}",
-            material_id=link["source"]["material_id"] if link else binding["requires_material_id"],
+            material_id=material_id,
             cause={"turn_id": turn_id, "message_turn_id": str(message["turn_id"]),
-                   "decision_id": str(decisions[rule_id if transfer.sender_id == "assessee"
-                                               else f"{rule_id}:accepted"]["decision_id"])},
-            payload={"scenario_event_id": binding.get("record_as", rule_id), "sender_id": transfer.sender_id,
-                     "recipient_ids": list(transfer.recipient_ids), "text": transfer.text,
-                     **({"addressed_source": link["source"]} if link else {})},
+                   "decision_id": str(decisions[decision_key]["decision_id"])},
+            payload=payload,
         )
         events.append(event)
         if follow_up and link:
@@ -1208,18 +1213,28 @@ def _apply_battery_plan(connection, row, saved, state, turn, plan, decisions):
         content = design["concrete_materials"][material_id]
         speaker_id = rule["speaker_ids"][0]
         recipients = rule.get("recipient_ids", ["assessee"])
-        event = _apply_material(
-            connection, row=row, saved=saved, state=state,
-            material={"material_id": material_id, "participant_payload": content,
-                      "disclosure_condition": {"type": "mandatory"}},
-            decision_row=decisions[rule["id"]], turn_id=turn_id, event_type="mandatory_update",
-            delivery={"scenario_event_id": rule["id"], "speaker_id": speaker_id, "author_id": rule["author_id"],
-                      "recipient_ids": recipients, "content": m5_battery_scenario.delivery_content(material_id, content)},
-        )
-        if event:
+        document = m5_battery_scenario.delivery_content(material_id, content)
+        addressed_delivery = rule.get("addressed_delivery")
+        previous = m5_battery_scenario.material_recipients(state, material_id) if addressed_delivery else set()
+        if addressed_delivery and set(recipients) <= previous:
+            continue
+        if previous:
+            record_transfer(rule["id"], m5_addressed_scenario.Transfer(speaker_id, tuple(recipients), document["text"]),
+                            document=document)
+        else:
+            event = _apply_material(
+                connection, row=row, saved=saved, state=state,
+                material={"material_id": material_id, "participant_payload": content,
+                          "disclosure_condition": {"type": "mandatory"}},
+                decision_row=decisions[rule["id"]], turn_id=turn_id, event_type="mandatory_update",
+                delivery={"scenario_event_id": rule["id"], "speaker_id": speaker_id, "author_id": rule["author_id"],
+                          "recipient_ids": recipients, "content": document},
+            )
+            if not event:
+                continue
             events.append(event)
-            if rule.get("addressed_delivery"):
-                state.setdefault("student_material_audiences", {})[material_id] = recipients
+        if addressed_delivery:
+            state.setdefault("student_material_audiences", {})[material_id] = sorted(previous.union(recipients))
     return events
 
 

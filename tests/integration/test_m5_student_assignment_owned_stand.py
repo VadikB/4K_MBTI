@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import pytest
 
@@ -40,6 +42,111 @@ def test_student_assignment_and_acquaintance_on_owned_stand(test_database_url, t
 def _ok(response, status=200):
     assert response.status_code == status, response.text
     return response.json()
+
+
+def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, user_id, email):
+    from fastapi.testclient import TestClient
+    from Api import m5_scenario_runtime as runtime
+    from Api.database import get_connection
+    from Api.product_cycle_preparation_queue import product_cycle_preparation_queue as worker
+    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+    from tests.unit.test_m5_student_battery_runtime import ScenarioAdapter
+
+    adapter = ScenarioAdapter()
+    submit = runtime.submit_turn_detached
+    cycle_path = f'/users/assessment/m7/cycles/{cycle_id}'
+    runtime_path = f'/users/assessment/cycles/{cycle_id}/runtime'
+
+    def controlled_submit(**kwargs):
+        return submit(**{**kwargs, 'semantic_adapter': adapter, 'character_adapter': adapter})
+
+    def send(client, situation_id, text):
+        command = {'request_id': str(uuid4()), 'turn_id': str(uuid4()), 'content': text}
+        response = _ok(client.post(f'/users/assessment/m5/situations/{situation_id}/turns', json=command))
+        return command, response
+
+    def address(text, recipient, answers):
+        adapter.answers = {
+            'SCENARIO_CONTROL': ('CONTINUE', None),
+            'SCENARIO_AUDIENCE': ('MATCH', {'fragments': [{'text': text, 'recipient_ids': [recipient]}]}),
+            **answers,
+        }
+
+    def deliveries(result):
+        return [event for event in result['events'] if event['material_id'] == 'M06']
+
+    with patch.object(runtime, 'submit_turn_detached', controlled_submit):
+        # Traverse the released student route using the same commands as the participant.
+        situation_id = first_card
+        for completed_case in ('STUD.01', 'STUD.02'):
+            adapter.answers = {'SCENARIO_CONTROL': ('FINAL', None)}
+            send(participant, situation_id, 'Передаю окончательный вывод и указываю пределы проверки.')
+            with get_connection() as db:
+                _resolve_interim_for_finish(db, get_connection, situation_id, user_id=user_id)
+            _ok(participant.post(cycle_path + '/finish-situation', json={'idempotency_key': 'finish-' + completed_case}))
+            operation_id = 'next:' + situation_id
+            job = worker._claim()
+            assert job['operation_id'] == operation_id
+            worker._process(job)
+            operation = _ok(participant.get(f'/users/assessment/cycles/preparation/{operation_id}'))
+            assert operation['status'] == 'completed', operation
+            ready = _ok(participant.get(runtime_path))['next_presentation']
+            _ok(participant.post(cycle_path + '/present-next', json=ready), 201)
+            situation_id = ready['assessment_situation_id']
+        with get_connection() as db:
+            case = db.execute('''SELECT v.case_id, v.case_version FROM m5_case_versions v
+                JOIN m5_assessment_situations s ON s.case_version_id=v.id WHERE s.assessment_situation_id=%s''',
+                (situation_id,)).fetchone()
+        assert case == {'case_id': 'CASE.STUD.03', 'case_version': 'v0.2-pilot.1'}
+
+        private_request = 'Артём, пришли мне лично всю исправленную сводку.'
+        address(private_request, 'ARTEM', {'R03': ('MATCH', {'recipient_ids': ['assessee']})})
+        private, = deliveries(send(participant, situation_id, private_request)[1])
+        assert private['event_type'] == 'mandatory_update'
+        assert private['payload_json']['author_id'] == 'ARTEM'
+        assert private['payload_json']['recipient_ids'] == ['assessee']
+        document = private['payload_json']['content']
+
+        dasha_request = 'Даша, видишь ли ты исправленную сводку целиком?'
+        address(dasha_request, 'DASHA', {'R02': ('MATCH', {'speaker_ids': ['DASHA']})})
+        assert not deliveries(send(participant, situation_id, dasha_request)[1])
+        assert 'M06' not in {fact['MaterialID'] for fact in adapter.cards['DASHA']['known_facts']}
+        assert private_request not in {turn['content_text'] for turn in adapter.histories['DASHA']}
+
+        public_request = 'Артём, отправь эту же сводку в общий чат.'
+        public_answers = {
+            'R03': ('MATCH', {'recipient_ids': ['assessee', 'DASHA'], 'text': public_request}),
+            'R03:delivery_audience': ('MATCH', None),
+        }
+        address(public_request, 'ARTEM', public_answers)
+        command, result = send(participant, situation_id, public_request)
+        shared, = deliveries(result)
+        assert shared['event_type'] == 'information_transferred'
+        assert shared['payload_json']['author_id'] == 'ARTEM'
+        assert shared['payload_json']['recipient_ids'] == ['assessee', 'DASHA']
+        assert shared['payload_json']['content'] == document
+        replay = _ok(participant.post(f'/users/assessment/m5/situations/{situation_id}/turns', json=command))
+        assert replay['idempotent'] and deliveries(replay) == [shared]
+        assert not deliveries(send(participant, situation_id, public_request)[1])
+
+        with TestClient(app) as returning:
+            _ok(returning.post('/users/auth/email/password-login', json={'email': email, 'password': 'SyntheticPass1!'}))
+            trace = _ok(returning.get(runtime_path))['trace']
+            assert trace['assessment_situation_id'] == situation_id
+            assert [event['payload_json']['content'] for event in deliveries(trace)] == [document]
+            assert [turn['content_text'] for turn in trace['turns'] if turn['speaker_id'] == 'ARTEM'] == [document['text']]
+            address(dasha_request, 'DASHA', {'R02': ('MATCH', {'speaker_ids': ['DASHA']})})
+            send(returning, situation_id, dasha_request)
+            assert [fact['Текст'] for fact in adapter.cards['DASHA']['known_facts']
+                    if fact['MaterialID'] == 'M06'] == [document['text']]
+            assert [turn['content_text'] for turn in adapter.histories['DASHA']
+                    if turn['speaker_id'] == 'ARTEM'] == [document['text']]
+
+    with get_connection() as db:
+        trace = runtime.trace(db, situation_id)
+    assert [str(event['event_id']) for event in deliveries(trace)] == [private['event_id'], shared['event_id']]
+    assert trace['state']['state_json']['student_material_audiences']['M06'] == ['DASHA', 'assessee']
+    print('STUD.03: M06 private to student, shared unchanged with Dasha, persisted after login, no duplicate', flush=True)
 
 
 def _internal():
@@ -101,7 +208,23 @@ def _internal():
                 assert [(role['code'], role['version_id']) for role in connection['roles']] == [
                     ('student', program['role_ref']['id']),
                 ]
-                _ok(admin.post(base + '/members', json=member))
+                if kind == 'college':
+                    csv_result = _ok(admin.post(base + '/members/import', json={'csv_text': (
+                        'email,full_name,role_description\n'
+                        f'{email},{full_name},\n'
+                        'student-without-name@example.test, ,Студент\n'
+                    )}))
+                    assert (csv_result['imported_count'], csv_result['skipped_count']) == (1, 1)
+                    assert csv_result['errors'] == ['Строка 3: не указаны обязательные поля: ФИО']
+                    with get_connection() as db:
+                        imported = db.execute('''SELECT u.full_name, m.admission_source FROM users u
+                            JOIN organization_memberships m ON m.user_id=u.id
+                            WHERE u.email=%s AND m.organization_id=%s''', (email, organization_id)).fetchone()
+                        assert imported == {'full_name': full_name, 'admission_source': 'csv_import'}
+                        assert db.execute("SELECT 1 FROM users WHERE email='student-without-name@example.test'").fetchone() is None
+                    print('college: CSV accepted a named student without position and rejected a blank name', flush=True)
+                else:
+                    _ok(admin.post(base + '/members', json=member))
                 with get_connection() as db:
                     user_id = db.execute('SELECT id FROM users WHERE email=%s', (email,)).fetchone()['id']
                 questionnaire = questionnaire_sources.parse_csv(Path(
@@ -217,6 +340,9 @@ def _internal():
                 receipt = _ok(participant.get(f'/users/assessment/cycles/{cycle_id}/runtime'))
                 assert receipt['current_situation']['participant_payload'] == card['participant_payload']
                 print(f'{kind}: cycle={cycle_id}, first_card={card["assessment_situation_id"]}', flush=True)
+                if kind == 'college':
+                    _check_stud03_addressed_delivery(app, participant, cycle_id=cycle_id,
+                                                     first_card=card['assessment_situation_id'], user_id=user_id, email=email)
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--internal']:

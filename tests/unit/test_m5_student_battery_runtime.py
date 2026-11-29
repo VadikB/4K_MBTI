@@ -154,6 +154,7 @@ class ScenarioAdapter:
     def __init__(self):
         self.answers = {}
         self.cards = {}
+        self.histories = {}
 
     def decide(self, *, rule, text, turn_id, context):
         code, details = self.answers.get(rule["rule_id"], ("NO_MATCH", None))
@@ -163,6 +164,7 @@ class ScenarioAdapter:
     def respond(self, *, material, character, text, turn_id, context):
         speaker = character["character_id"]
         self.cards[speaker] = character
+        self.histories[speaker] = context["dialogue_history"]
         return CharacterReply("COMPLETED", "Уточнение в пределах полученного вопроса.", "controlled")
 
 
@@ -222,6 +224,17 @@ def test_case03_distinguishes_a_partial_answer_from_a_delivered_document():
     assert [(rule["delivery_id"], rule["recipient_ids"]) for rule in delivered.deliveries] == [
         ("M06", ["assessee", "DASHA"]),
     ]
+
+
+@pytest.mark.parametrize("outcome", ["NO_MATCH", "UNKNOWN"])
+def test_case03_requires_explicit_permission_to_share_a_private_document(outcome):
+    text = "Артём, пришли мне сводку лично."
+    plan, _ = turn(3, text, {
+        "SCENARIO_AUDIENCE": ("MATCH", {"fragments": [{"text": text, "recipient_ids": ["ARTEM"]}]}),
+        "R03": ("MATCH", {"recipient_ids": ["assessee", "DASHA"], "text": text}),
+        "R03:delivery_audience": (outcome, None),
+    })
+    assert not plan.deliveries
 
 
 def test_case04_conditional_opportunity_requires_a_concrete_reaction():

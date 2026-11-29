@@ -38,6 +38,12 @@ def delivery_content(material_id: str, material: dict) -> dict:
     return {"material_id": material_id, "title": material["Название"], "text": material["Текст"]}
 
 
+def material_recipients(state: dict, material_id: str) -> set[str]:
+    audiences = state.get("student_material_audiences", {})
+    default = ("assessee",) if material_id in state["disclosed_materials"] else ()
+    return set(audiences.get(material_id, default))
+
+
 @dataclass(frozen=True)
 class Reply:
     speaker: str
@@ -283,7 +289,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             continue
         if event["requires_material_id"] and event["requires_material_id"] not in disclosed:
             continue
-        delivered = event["delivery_id"] in disclosed
+        addressed_delivery = event.get("addressed_delivery")
+        delivered = not addressed_delivery and event["delivery_id"] in disclosed
         if delivered and not event.get("repeat_message"):
             continue
         eligible = roles if event.get("requires_prior_replies") else event["speaker_ids"]
@@ -301,12 +308,26 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         if rule_id == receipt_id:
             condition["instruction"] += " Для ссылки укажи её точный адрес без окружающего текста."
         delivery_condition = event.get("delivery_condition")
+        decision_text = text
         codes, true = ("MATCH", "NO_MATCH", "UNKNOWN"), ("MATCH",)
         if delivery_condition:
             condition["delivery_condition"] = delivery_condition
             condition["instruction"] += " MATCH — выдать весь документ. REPLY — ответить в пределах запрошенной части или сообщить об отсутствии доступа."
             codes, true = ("MATCH", "REPLY", "NO_MATCH", "UNKNOWN"), ("MATCH", "REPLY")
             shape = {"MATCH": {"required": ["recipient_ids"]}, "REPLY": {"required": ["speaker_ids"]}}
+            if addressed_delivery:
+                sender, = event["speaker_ids"]
+                decision_text = mapping[sender]
+                allowed_recipients = {"assessee"} | (roles - {sender})
+                previous_recipients = material_recipients(state, event["delivery_id"])
+                condition["allowed_delivery_recipients"] = sorted(allowed_recipients)
+                condition["material_already_delivered_to"] = sorted(previous_recipients)
+                condition["instruction"] += (
+                    " Различай адресатов обращения и получателей запрошенной передачи документа."
+                    " Для получателей вне аудитории обращения приведи в details.text дословную просьбу"
+                    " об отправке документа этим получателям или в указанный общий канал."
+                )
+                shape["MATCH"]["optional"] = ["text"]
         elif kind == "delivery":
             shape = {"MATCH": {"required": ["speaker_ids"]}} if event.get("requires_prior_replies") else {}
         elif kind in {"transfer", "transfer_reply"}:
@@ -315,7 +336,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             shape = {"MATCH": {"required": ["recipient_ids", "text"]}}
         else:
             shape = {"MATCH": {"required": ["speaker_ids"], "optional": ["fact_ids"]}}
-        result = decide(rule_id, condition, shape=shape, codes=codes, true=true)
+        result = decide(rule_id, condition, input_text=decision_text, shape=shape, codes=codes, true=true)
         if result.outcome != RuleOutcome.TRUE:
             continue
         details = result.details or {}
@@ -328,13 +349,28 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                     pending_replies.setdefault(speaker, []).append((event, []))
         elif kind == "delivery":
             required = details.get("speaker_ids") if event.get("requires_prior_replies") else []
-            if event.get("addressed_delivery"):
-                sender = event["speaker_ids"][0]
+            if addressed_delivery:
                 audience = {"assessee", *(key for fragment in plan.fragments if sender in fragment["recipient_ids"]
                                           for key in fragment["recipient_ids"] if key != sender)}
                 recipients = details.get("recipient_ids")
-                if not _ids(recipients, audience) or "assessee" not in recipients:
+                if not _ids(recipients, allowed_recipients) or "assessee" not in recipients:
                     continue
+                requested = set(recipients)
+                if requested <= previous_recipients:
+                    continue
+                outside = requested - audience
+                if outside:
+                    quote = details.get("text")
+                    if not isinstance(quote, str) or not quote.strip() or _unique_start(decision_text, quote) < 0:
+                        continue
+                    authorization = decide(f"{rule_id}:delivery_audience", {
+                        "passport_rule": event["passport"], "request_quote": quote,
+                        "additional_recipients": {key: context["roles"][key]["name"] for key in sorted(outside)},
+                        "instruction": "MATCH только если цитата прямо просит передать этот документ всем указанным"
+                                       " дополнительным получателям или в общий канал, к которому они относятся.",
+                    }, input_text=decision_text, allow_error=True)
+                    if authorization.outcome != RuleOutcome.TRUE:
+                        continue
                 event = {**event, "recipient_ids": recipients}
             if not event.get("requires_prior_replies") or _ids(required, selected):
                 pending_deliveries.append((event, required))
