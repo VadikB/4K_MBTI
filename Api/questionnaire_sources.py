@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from Api.assessment_contexts import create_organization_context_draft, publish_organization_context
@@ -166,6 +167,70 @@ def _load_participant_question_schema() -> dict:
 PARTICIPANT_QUESTION_SCHEMA = _load_participant_question_schema()
 PARTICIPANT_QUESTIONS = [item["text"] for item in PARTICIPANT_QUESTION_SCHEMA["questions"]]
 PROVIDED_PARTICIPANT_FIELDS = ["role", "position", "duties"]
+STUDENT_QUESTIONNAIRE_REF = "participant_context_questionnaire"
+
+
+@lru_cache(maxsize=1)
+def _student_questionnaire() -> tuple[dict, dict, dict]:
+    package = (Path(__file__).resolve().parents[1] / "assessment_definitions" / "questionnaires"
+               / "participant_context" / "student" / "1.0")
+    content = (package / "definition.json").read_bytes()
+    checksum = hashlib.sha256(content).hexdigest()
+    definition = json.loads(content)
+    manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    identity = {"artifact_id": "participant-context-student", "version": "1.0", "status": "draft"}
+    if any(definition.get(key) != value or manifest.get(key) != value for key, value in identity.items()):
+        raise ValueError("PARTICIPANT_CONTEXT_ARTIFACT_IDENTITY_INVALID")
+    if manifest.get("artifacts") != [{"name": "definition.json", "sha256": checksum}]:
+        raise ValueError("PARTICIPANT_CONTEXT_ARTIFACT_CHECKSUM_INVALID")
+
+    questions = definition["questions"]
+    if (definition.get("variant") != "student" or definition.get("answers_optional") is not True
+            or len(questions) != 8 or len({question["key"] for question in questions}) != 8
+            or any(not question["text"].strip() for question in questions)):
+        raise ValueError("PARTICIPANT_CONTEXT_ARTIFACT_QUESTIONS_INVALID")
+    schema = {"variant": "student", "version": identity["version"], "answers_optional": True,
+              "questions": [{key: question[key] for key in ("key", "text")} for question in questions]}
+    ref = {"artifact_id": identity["artifact_id"], "version": identity["version"], "sha256": checksum}
+    return definition, schema, ref
+
+
+def student_participant_context_ref() -> dict:
+    return dict(_student_questionnaire()[2])
+
+
+def student_question_schema() -> dict:
+    return _student_questionnaire()[1]
+
+
+def student_context_fields(items: list[dict]) -> dict:
+    questions = {question["key"]: question for question in _student_questionnaire()[0]["questions"]}
+    values: dict[str, list[str]] = {}
+    for item in items:
+        question = questions[item["key"]]
+        answer = item["raw_answer"].strip()
+        if question.get("label"):
+            answer = question["label"] + "\n" + answer
+        values.setdefault(question["m4_field"], []).append(answer)
+    return {field: "\n\n".join(parts) for field, parts in values.items()}
+
+
+def student_organization_kind(value: object) -> str | None:
+    normalized = str(value or "").strip().casefold()
+    return next((kind for kind, names in _student_questionnaire()[0]["organization_types"].items()
+                 if normalized in names), None)
+
+
+def is_student_program(program: dict | None, assignment_ref: str | None = None) -> bool:
+    if (not program or program["program_status"] != "published"
+            or (assignment_ref is not None and program["assignment_ref"] != assignment_ref)
+            or (program.get("source_refs_json") or {}).get(STUDENT_QUESTIONNAIRE_REF)
+            != student_participant_context_ref()):
+        return False
+    roles = program.get("roles") or []
+    admitted = (item["version_id"] for item in program.get("role_capabilities") or []
+                if item["code"] == "student" and item["is_available"])
+    return len(roles) == 1 and roles[0]["code"] == "student" and roles[0]["version_id"] in admitted
 
 
 def _digest(value: object) -> str:
@@ -304,7 +369,8 @@ def save_preview(connection, *, organization_id: int, assignment_ref: str, chann
     return dict(row)
 
 
-def confirm(connection, *, revision_id: int, organization_id: int, confirmed_by: int) -> dict:
+def confirm(connection, *, revision_id: int, organization_id: int, confirmed_by: int,
+            program: dict | None = None) -> dict:
     candidate = connection.execute(
         "SELECT assignment_ref FROM questionnaire_response_revisions WHERE id=%s AND organization_id=%s",
         (revision_id, organization_id),
@@ -335,6 +401,14 @@ def confirm(connection, *, revision_id: int, organization_id: int, confirmed_by:
     if normalized["errors"] or normalized["missing"]:
         raise ValueError("QUESTIONNAIRE_NOT_READY_FOR_CONFIRMATION")
     answers = normalized["answers"]
+    question_schema = PARTICIPANT_QUESTION_SCHEMA
+    questionnaire_ref = (program.get("source_refs_json") or {}).get(STUDENT_QUESTIONNAIRE_REF) if program else None
+    if questionnaire_ref is not None:
+        if not is_student_program(program, str(row["assignment_ref"])):
+            raise ValueError("PARTICIPANT_CONTEXT_PROGRAM_NOT_ADMITTED")
+        if student_organization_kind(answers["C01"]["organization_type"]) is None:
+            raise ValueError("STUDENT_ORGANIZATION_TYPE_REQUIRED")
+        question_schema = student_question_schema()
     organization = connection.execute(
         "SELECT name FROM organizations WHERE id=%s FOR UPDATE", (organization_id,),
     ).fetchone()
@@ -366,9 +440,9 @@ def confirm(connection, *, revision_id: int, organization_id: int, confirmed_by:
         "organizer": answers.get("C21", {}).get("organizer", ""),
         "results_usage": answers["C03"]["participant_text"],
         "organization_type": answers["C01"]["organization_type"],
-        "provided_participant_fields": PROVIDED_PARTICIPANT_FIELDS,
-        "participant_questions": PARTICIPANT_QUESTIONS,
-        "participant_question_schema": PARTICIPANT_QUESTION_SCHEMA,
+        "provided_participant_fields": ["role"] if questionnaire_ref else PROVIDED_PARTICIPANT_FIELDS,
+        "participant_questions": [item["text"] for item in question_schema["questions"]],
+        "participant_question_schema": question_schema,
         "consent_version": 1,
         "consent_text": "Подтвердите согласие на использование указанных сведений в рамках оценки.",
         "questionnaire_revision_id": int(row["id"]),
@@ -378,6 +452,9 @@ def confirm(connection, *, revision_id: int, organization_id: int, confirmed_by:
     source_manifest = {"questionnaire_revision_id": int(row["id"]), "channel": row["channel"],
                        "template_variant": row["template_variant"], "template_version": row["template_version"],
                        "source_checksum": row["source_checksum"]}
+    if questionnaire_ref:
+        participant_briefing[STUDENT_QUESTIONNAIRE_REF] = questionnaire_ref
+        source_manifest[STUDENT_QUESTIONNAIRE_REF] = questionnaire_ref
     source_manifest.update(normalized["applied_policy"])
     version_id = create_organization_context_draft(
         connection, organization_id=organization_id, definition=definition,
@@ -421,10 +498,27 @@ def assignment_readiness(connection, *, organization_id: int, assignment_ref: st
     if row["organization_context_version_id"] is None:
         return {"status": "draft", "reason": "organization_context_version", "missing": ["context"]}
     briefing = dict(row["briefing_json"] or {})
-    if str(briefing.get("organization_type") or "").strip().lower() in {
-        "университет", "вуз", "university",
-    }:
+    organization_kind = student_organization_kind(briefing.get("organization_type"))
+    schema_ref = briefing.get(STUDENT_QUESTIONNAIRE_REF)
+    student_briefing = (
+        organization_kind is not None and schema_ref == student_participant_context_ref()
+        and briefing.get("participant_question_schema") == student_question_schema()
+        and briefing.get("participant_questions") == [question["text"] for question in student_question_schema()["questions"]]
+    )
+    # New work uses the currently admitted program. Owned readback uses the
+    # already pinned questionnaire even after the organization changes program.
+    admitted = student_briefing and questionnaire_revision_id is not None
+    if questionnaire_revision_id is None and (organization_kind or schema_ref):
+        from Api.assessment_programs import current_connection
+        relation = connection.execute("SELECT to_regclass(current_schema()||'.organization_assessment_program_connections') AS relation").fetchone()
+        program = current_connection(connection, organization_id=organization_id) if relation and relation.get("relation") else None
+        admitted = is_student_program(program, normalized_ref)
+        if admitted and not student_briefing:
+            return {"status": "draft", "reason": "student_questionnaire_required", "missing": ["confirmation"]}
+    if organization_kind == "university" and not admitted:
         return {"status": "draft", "reason": "university_admission_not_supported", "missing": ["admission"]}
+    if schema_ref and not (admitted and student_briefing):
+        return {"status": "draft", "reason": "student_program_not_admitted", "missing": ["admission"]}
     required = ("purpose", "results_usage")
     missing = [key for key in required if not str(briefing.get(key) or "").strip()]
     if missing:

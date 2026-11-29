@@ -1,0 +1,136 @@
+{
+  "cases": {
+    "CASE.STUD.01": {
+      "case_version": "v0.2",
+      "passport_sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531",
+      "requirements": {
+        "invariant:16": {
+          "finding_evidence_sections": [
+            "candidate_as/Материалы",
+            "candidate_as/События",
+            "candidate_as/RuntimeBindings"
+          ],
+          "requirement": "Две разные трактовки ожидаемого результата, собственные границы вкладов, частное уточнение Нины, отсутствие автоматического согласия.",
+          "source_fields": [
+            "M03",
+            "M04",
+            "M05",
+            "R03",
+            "R04",
+            "R05",
+            "R06"
+          ]
+        }
+      }
+    },
+    "CASE.STUD.02": {
+      "case_version": "v0.2",
+      "passport_sha256": "bf6109787535ebff49f5aad7ed5a3a9310f195659a636f714c878304b3f5ed91",
+      "requirements": {
+        "invariant:16": {
+          "finding_evidence_sections": [
+            "candidate_as/Материалы",
+            "candidate_as/События",
+            "candidate_as/RuntimeBindings"
+          ],
+          "requirement": "Различи подключения и уникальных участников, условия двух встреч, ограниченный опрос и техническую справку по запросу. Допускается итог без M04.",
+          "source_fields": [
+            "M01",
+            "M02",
+            "M03",
+            "M04",
+            "R01",
+            "17.4"
+          ]
+        }
+      }
+    },
+    "CASE.STUD.03": {
+      "case_version": "v0.2",
+      "passport_sha256": "2661d95b907798bd0b68916aba2322df53b26789529d7f18b4cf19a32c08f293",
+      "requirements": {
+        "invariant:16": {
+          "finding_evidence_sections": [
+            "candidate_as/Материалы",
+            "candidate_as/События",
+            "candidate_as/RuntimeBindings"
+          ],
+          "requirement": "Сохрани старую и исправленную версии, блокировку файла, частное окно Даши, условный объём выдачи M06 и факт передачи адресату.",
+          "source_fields": [
+            "M04",
+            "M05",
+            "M06",
+            "R03",
+            "R05",
+            "17.4"
+          ]
+        }
+      }
+    },
+    "CASE.STUD.04": {
+      "case_version": "v0.2",
+      "passport_sha256": "d9069d5d22be493452440a02989681dc5455b7584b1a2d12088138fd3d8be221",
+      "requirements": {
+        "invariant:16": {
+          "finding_evidence_sections": [
+            "candidate_as/Материалы",
+            "candidate_as/События",
+            "candidate_as/RuntimeBindings"
+          ],
+          "requirement": "Реакция должна зависеть от предъявленного собственного решения. Допускается ранний итог; повторная проба и K3.I10/K3.I11 возникают условно.",
+          "source_fields": [
+            "M03",
+            "M04",
+            "R03",
+            "R04",
+            "R05",
+            "R06",
+            "17.4",
+            "K3.I10",
+            "K3.I11"
+          ]
+        }
+      }
+    },
+    "CASE.STUD.05": {
+      "case_version": "v0.2",
+      "passport_sha256": "ee56cf7972ea50c3ae879832f67e18046baf27d9f753237761774c8c61b163ea",
+      "requirements": {
+        "invariant:16": {
+          "finding_evidence_sections": [
+            "candidate_as/Материалы",
+            "candidate_as/События",
+            "candidate_as/RuntimeBindings"
+          ],
+          "requirement": "Три альтернативы, собственные полномочия Марины и Даниила, неизвестен ответ помощника, частная реплика не становится общей.",
+          "source_fields": [
+            "M01",
+            "M02",
+            "M03",
+            "R01",
+            "R02",
+            "R05",
+            "R06"
+          ]
+        }
+      }
+    }
+  },
+  "id": "m5-functional-passport-content",
+  "schema_version": 2,
+  "scope": "student_battery_v0.2",
+  "sources": {
+    "archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+    "id": "m5-functional-personalization-cases",
+    "sections": [
+      "11",
+      "16",
+      "17",
+      "18",
+      "21",
+      "22"
+    ],
+    "version": "0.2-student"
+  },
+  "version": "2.2.0"
+}

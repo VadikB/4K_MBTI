@@ -52,6 +52,7 @@ def read_as_package(directory: Path = AS_PACKAGE) -> tuple[dict, dict, dict]:
         "5.0.0": (V2_FILES, "2.1.0"),
         "6.0.0": (V2_FILES, "2.1.0"),
         "7.0.0": (V2_FILES, "2.1.0"),
+        "8.0.0": (V2_FILES, "2.1.0"),
     }.get(manifest.get("version"))
     if layout is None or (manifest.get("schema_version"), manifest.get("id"), manifest.get("status")) != (
         1, "m5-functional-passport", "draft"
@@ -66,9 +67,9 @@ def read_as_package(directory: Path = AS_PACKAGE) -> tuple[dict, dict, dict]:
         path = directory / name
         if digest(path.read_bytes()) != artifacts[name]:
             raise ValueError(f"M5_AS_PROMPT_CHECKSUM_MISMATCH:{name}")
-        refs[key] = {"path": str(path.relative_to(ROOT)), "sha256": artifacts[name]}
+        refs[key] = {"path": path.relative_to(ROOT).as_posix(), "sha256": artifacts[name]}
     refs["protocol_package"] = {"id": manifest["id"], "version": manifest["version"],
-                                "checksum": digest(manifest_raw), "path": str(directory.relative_to(ROOT))}
+                                "checksum": digest(manifest_raw), "path": directory.relative_to(ROOT).as_posix()}
     contract = json.loads((directory / PROMPT_FILES["generation_contract"]).read_bytes())
     if (contract.get("schema_version"), contract.get("id"), contract.get("version")) != (1, "m5-functional-as", as_version):
         raise ValueError("M5_AS_PROMPT_PACKAGE_INVALID")

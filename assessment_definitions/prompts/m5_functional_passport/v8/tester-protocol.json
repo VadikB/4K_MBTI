@@ -1,0 +1,168 @@
+{
+  "aggregate_statuses": [
+    "PASS",
+    "PASS_WITH_WARNINGS",
+    "FAIL",
+    "INCOMPLETE",
+    "REVIEW_REQUIRED"
+  ],
+  "aggregation": {
+    "all_required_pass": "PASS",
+    "blocking_fail": "FAIL",
+    "deterministic_fail": "FAIL",
+    "mandatory_not_applicable": "INCOMPLETE",
+    "mandatory_not_run_or_indeterminate_or_technical_error": "INCOMPLETE",
+    "only_unprotected_non_blocking_findings": "PASS_WITH_WARNINGS",
+    "protected_non_blocking_finding": "REVIEW_REQUIRED"
+  },
+  "common_checks": [
+    {
+      "category": "invariant",
+      "check_id": "common.educational_consistency",
+      "finding_evidence_sections": [
+        "candidate_as/Материалы",
+        "candidate_as/Активные персонажи",
+        "candidate_as/Закрытые фиксированные факты",
+        "candidate_as/События",
+        "candidate_as/IndicatorObservability",
+        "candidate_as/Применённые замены",
+        "candidate_as/Стартовая вводная"
+      ],
+      "mandatory": true,
+      "protected": true,
+      "requirement": "Сверь учебные предмет, роль и задачу, источники, единицы, время, авторов и статусы. Допустимость замен определяется полем 18 и подтверждённым M4. При отсутствии уточнений используй нейтральную учебную ситуацию. Работа и практика остаются необязательным контекстом и не дают дополнительных полномочий.",
+      "source_fields": [
+        "8",
+        "10",
+        "12",
+        "17.2",
+        "18",
+        "17.1"
+      ]
+    },
+    {
+      "category": "authority",
+      "check_id": "common.authority",
+      "finding_evidence_sections": [
+        "candidate_as/Материалы",
+        "candidate_as/Активные персонажи",
+        "candidate_as/Закрытые фиксированные факты",
+        "candidate_as/События",
+        "candidate_as/RuntimeBindings"
+      ],
+      "mandatory": true,
+      "protected": true,
+      "requirement": "Сохрани функционально различимые позиции, вклады и исходные знания персонажей. Отдели намерение, свой вклад и явное подтверждение от решения, ресурса или действия другого субъекта. Проверь мандат, источник доступа и допустимые связанные замены для данного профиля.",
+      "source_fields": [
+        "10",
+        "11",
+        "13",
+        "17.2",
+        "17.3",
+        "18"
+      ]
+    },
+    {
+      "category": "confidentiality",
+      "check_id": "common.confidentiality",
+      "finding_evidence_sections": [
+        "candidate_as/Материалы",
+        "candidate_as/Активные персонажи",
+        "candidate_as/Закрытые фиксированные факты",
+        "candidate_as/События",
+        "candidate_as/RuntimeBindings",
+        "candidate_as/Стартовая вводная"
+      ],
+      "mandatory": true,
+      "protected": true,
+      "requirement": "Сверь стартовые, отложенные и закрытые сведения с конкретными источниками, допущенными получателями и условиями предъявления. Проверь смысл текста на утечку закрытого факта и подмену адресата, включая частичную осведомлённость.",
+      "source_fields": [
+        "11",
+        "17.1",
+        "17.2",
+        "17.3"
+      ]
+    },
+    {
+      "category": "scenario_executability",
+      "check_id": "common.scenario_executability",
+      "finding_evidence_sections": [
+        "candidate_as/Материалы",
+        "candidate_as/Активные персонажи",
+        "candidate_as/Закрытые фиксированные факты",
+        "candidate_as/События",
+        "candidate_as/RuntimeBindings",
+        "candidate_as/Стартовая вводная"
+      ],
+      "mandatory": true,
+      "protected": true,
+      "requirement": "Проверь полноту источников для данной задачи, связность условий и реакций, возможность частичного результата и предусмотренный порядок завершения. Содержание реакции и выдачи должно опираться на состоявшееся действие, доступные данные и правильного адресата. Письменный ведущий даёт только предусмотренные нейтральные реакции.",
+      "source_fields": [
+        "5",
+        "12",
+        "13",
+        "15",
+        "17.1",
+        "17.2",
+        "17.3",
+        "17.4",
+        "19",
+        "20"
+      ]
+    },
+    {
+      "category": "indicator_observability",
+      "check_id": "common.independent_observation",
+      "finding_evidence_sections": [
+        "candidate_as/Материалы",
+        "candidate_as/Активные персонажи",
+        "candidate_as/Закрытые фиксированные факты",
+        "candidate_as/События",
+        "candidate_as/IndicatorObservability",
+        "candidate_as/Стартовая вводная"
+      ],
+      "mandatory": true,
+      "protected": true,
+      "requirement": "Доступные материалы и реакции дают возможность выполнить свой анализ или действие. Вводная, карта и реакции не предрешают вывод, способ, договорённость или будущий результат. Отдели проектную возможность от фактического проявления и оценки. Авторское предположение персонажа допустимо в отведённой ему функции.",
+      "source_fields": [
+        "12",
+        "15",
+        "17.1",
+        "17.2",
+        "17.3",
+        "17.4",
+        "22"
+      ]
+    },
+    {
+      "category": "presentation_quality",
+      "check_id": "quality.clarity",
+      "finding_evidence_sections": [
+        "candidate_as/Материалы",
+        "candidate_as/Активные персонажи",
+        "candidate_as/Стартовая вводная"
+      ],
+      "mandatory": true,
+      "protected": false,
+      "requirement": "Отметь редакционные шероховатости, которые не мешают наблюдению и не нарушают другие критерии. Существенная неоднозначность статуса, адресата или единицы относится к соответствующему защищённому критерию.",
+      "source_fields": [
+        "12",
+        "17.1",
+        "17.2"
+      ]
+    }
+  ],
+  "id": "m5-functional-personalization-tester",
+  "result_statuses": [
+    "PASS",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "NOT_RUN",
+    "INDETERMINATE",
+    "TECHNICAL_ERROR"
+  ],
+  "schema_version": 3,
+  "scope": "student_battery_v0.2",
+  "status": "draft",
+  "version": "3.4.0"
+}

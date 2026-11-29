@@ -151,16 +151,18 @@ def _organization_name(situation: dict[str, Any]) -> str | None:
 
 
 def _participant_presentation(case_id: str, passport: dict[str, Any], situation: dict[str, Any],
-                              as_entry: dict, materials: list[dict[str, Any]]) -> dict[str, Any]:
+                              as_entry: dict, materials: list[dict[str, Any]], *,
+                              introduction: str | None = None) -> dict[str, Any]:
     start_ids = _start_material_ids(situation, materials)
     by_id = {item["material_id"]: item for item in materials}
     p00 = situation.get("P00") if isinstance(situation.get("P00"), dict) else None
-    if p00 is not None:
-        introduction = _readable_text(p00)
-    elif "P00" in by_id:
-        introduction = _readable_text(by_id["P00"]["content"])
-    else:
-        raise ValueError(f"Participant introduction is absent: {case_id}")
+    if introduction is None:
+        if p00 is not None:
+            introduction = _readable_text(p00)
+        elif "P00" in by_id:
+            introduction = _readable_text(by_id["P00"]["content"])
+        else:
+            raise ValueError(f"Participant introduction is absent: {case_id}")
     initial_materials = []
     for material_id in start_ids:
         if material_id == "P00":

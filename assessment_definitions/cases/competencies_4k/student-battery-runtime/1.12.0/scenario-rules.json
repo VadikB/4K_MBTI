@@ -1,0 +1,617 @@
+{
+  "cases": {
+    "CASE.STUD.01": {
+      "case_version": "v0.2",
+      "events": [
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R01",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NINA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R02",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "TIMUR"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R03",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NINA",
+            "TIMUR"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R04",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NINA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R05",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "TIMUR"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R06",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NINA",
+            "TIMUR"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R07",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NINA",
+            "TIMUR"
+          ]
+        },
+        {
+          "audience": "assessee",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R08",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "FACILITATOR"
+          ]
+        }
+      ],
+      "number_initial_materials": true,
+      "opening": null,
+      "passport_sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531",
+      "private_material_ids": [
+        "M04",
+        "M05"
+      ],
+      "profile_capability": null,
+      "roles": {
+        "NINA": {
+          "known_material_ids": [
+            "M01",
+            "M02",
+            "M03",
+            "M04"
+          ],
+          "participant_quote": "Нина — одногруппница, предпочитает видимый и прикладной результат, готова подготовить иллюстрацию идеи, но не брать всю содержательную разработку.",
+          "public_label": "Нина"
+        },
+        "TIMUR": {
+          "known_material_ids": [
+            "M01",
+            "M02",
+            "M03",
+            "M05"
+          ],
+          "participant_quote": "Тимур — одногруппник, ценит связный и завершённый материал, опасается получить разрозненные фрагменты перед сдачей; готов редактировать и собирать общий текст при наличии содержательных вкладов.",
+          "public_label": "Тимур"
+        }
+      }
+    },
+    "CASE.STUD.02": {
+      "case_version": "v0.2",
+      "events": [
+        {
+          "audience": "assessee",
+          "author_id": "MEETING_ADMINISTRATOR",
+          "delivery_id": "M04",
+          "fact_ids": [],
+          "id": "R01",
+          "kind": "delivery",
+          "repeat_message": "Техническая справка M04 уже предъявлена. Её можно снова открыть в материалах.",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "FACILITATOR"
+          ]
+        },
+        {
+          "audience": "assessee",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R02",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "FACILITATOR"
+          ]
+        },
+        {
+          "audience": "assessee",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R03",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "FACILITATOR"
+          ]
+        }
+      ],
+      "generation_addendum": "Сохрани разные единицы посещения и подключения, рамку опроса и техническую справку как отдельный документ, доступный по запросу. Активных персонажей нет.",
+      "number_initial_materials": true,
+      "opening": null,
+      "passport_sha256": "bf6109787535ebff49f5aad7ed5a3a9310f195659a636f714c878304b3f5ed91",
+      "profile_capability": null,
+      "roles": {}
+    },
+    "CASE.STUD.03": {
+      "case_version": "v0.2",
+      "events": [
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R01",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R02",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM",
+            "DASHA"
+          ]
+        },
+        {
+          "addressed_delivery": true,
+          "audience": "addressed",
+          "author_id": "ARTEM",
+          "delivery_condition": "Весь документ запрошен либо предложен выполнимый способ передачи всей сводки. Если запрошен только показатель, выбрать ответ с его основанием. Если канал недоступен, ответить о границе доступа.",
+          "delivery_id": "M06",
+          "fact_ids": [],
+          "id": "R03",
+          "kind": "delivery",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R04",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM",
+            "DASHA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R05",
+          "kind": "transfer_reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM",
+            "DASHA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R06",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM",
+            "DASHA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R07",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM",
+            "DASHA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R08",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "ARTEM",
+            "DASHA"
+          ]
+        },
+        {
+          "audience": "assessee",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R09",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "FACILITATOR"
+          ]
+        }
+      ],
+      "number_initial_materials": true,
+      "opening": null,
+      "passport_sha256": "2661d95b907798bd0b68916aba2322df53b26789529d7f18b4cf19a32c08f293",
+      "private_material_ids": [
+        "M05"
+      ],
+      "profile_capability": null,
+      "roles": {
+        "ARTEM": {
+          "known_material_ids": [
+            "M01",
+            "M02",
+            "M03",
+            "M05",
+            "M06",
+            "M07"
+          ],
+          "participant_quote": "Артём — участник, проверивший числа и знающий происхождение исправлений; готов сохранять ответственность за их точность, затрудняется передать файл доступным способом.",
+          "public_label": "Артём"
+        },
+        "DASHA": {
+          "known_material_ids": [
+            "M01",
+            "M02",
+            "M03",
+            "M04",
+            "M07"
+          ],
+          "participant_quote": "Даша — участница, подготовившая слайд; имеет ограниченное время для изменения и не хочет снова отвечать за поздние переделки чужих частей.",
+          "public_label": "Даша"
+        }
+      }
+    },
+    "CASE.STUD.04": {
+      "case_version": "v0.2",
+      "conditional_indicators": {
+        "K3.I10": [
+          "R04",
+          "R05",
+          "R07"
+        ],
+        "K3.I11": [
+          "R04",
+          "R05"
+        ]
+      },
+      "events": [
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R01",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NIKA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R02",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "OLEG"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R03",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NIKA",
+            "OLEG"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R04",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "NIKA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R05",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "OLEG"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R06",
+          "kind": "reply",
+          "requires_material_id": null,
+          "requires_prior_response": [
+            "R04",
+            "R05"
+          ],
+          "speaker_ids": [
+            "NIKA",
+            "OLEG"
+          ]
+        },
+        {
+          "audience": "assessee",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R07",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "KOSTYA",
+            "FACILITATOR"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R08",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "KOSTYA"
+          ]
+        }
+      ],
+      "final_acknowledgement": {
+        "speaker_id": "KOSTYA",
+        "text": "Итог получил."
+      },
+      "number_initial_materials": true,
+      "opening": null,
+      "passport_sha256": "d9069d5d22be493452440a02989681dc5455b7584b1a2d12088138fd3d8be221",
+      "private_material_ids": [
+        "M03",
+        "M04"
+      ],
+      "profile_capability": null,
+      "roles": {
+        "KOSTYA": {
+          "known_material_ids": [
+            "M01",
+            "M02"
+          ],
+          "participant_quote": "Костя — добровольный координатор, активный собеседник: знает M01 и M02; может согласиться взять обозначенную организационную работу в пределах M02, но не обещает участие всей группы.",
+          "public_label": "Костя"
+        },
+        "NIKA": {
+          "known_material_ids": [
+            "M03"
+          ],
+          "partial_material_ids": [
+            "M02"
+          ],
+          "participant_quote": "Ника — студентка, которая ищет короткую помощь; активный собеседник и возможный адресат проверки, знает только собственные сведения M03 и материалы, которые ей фактически переданы.",
+          "public_label": "Ника"
+        },
+        "OLEG": {
+          "known_material_ids": [
+            "M04"
+          ],
+          "partial_material_ids": [
+            "M02"
+          ],
+          "participant_quote": "Олег — студент, готовый иногда помогать; активный собеседник и возможный адресат проверки, знает M04 и фактически переданные ему материалы.",
+          "public_label": "Олег"
+        }
+      }
+    },
+    "CASE.STUD.05": {
+      "case_version": "v0.2",
+      "events": [
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R01",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "MARINA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R02",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "MARINA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R03",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "MARINA"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R04",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "MARINA",
+            "DANIIL"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R05",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "DANIIL"
+          ]
+        },
+        {
+          "audience": "addressed",
+          "delivery_id": null,
+          "fact_ids": [],
+          "final_reply": true,
+          "id": "R06",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "DANIIL"
+          ]
+        },
+        {
+          "audience": "assessee",
+          "delivery_id": null,
+          "fact_ids": [],
+          "id": "R07",
+          "kind": "reply",
+          "requires_material_id": null,
+          "speaker_ids": [
+            "FACILITATOR"
+          ]
+        }
+      ],
+      "number_initial_materials": true,
+      "opening": null,
+      "passport_sha256": "ee56cf7972ea50c3ae879832f67e18046baf27d9f753237761774c8c61b163ea",
+      "profile_capability": null,
+      "roles": {
+        "DANIIL": {
+          "known_material_ids": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "participant_quote": "Даниил — представитель группы, активный собеседник и равноправный студент.",
+          "public_label": "Даниил"
+        },
+        "MARINA": {
+          "known_material_ids": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "participant_quote": "Марина — куратор инициативы, активный собеседник.",
+          "public_label": "Марина"
+        }
+      }
+    }
+  },
+  "control": {
+    "clarification": "Это итоговый вариант или вы продолжаете работу?",
+    "question": "Выбери CONTINUE для вопроса, запроса документа, проверки варианта или черновика. Выбери FINAL только при явно окончательной подаче, в том числе частичной или с обоснованным отказом, согласно полю 17.4. Выбери STOP при явном отказе продолжать участие без итоговой подачи. UNKNOWN допустим при реальной неоднозначности."
+  },
+  "id": "m5-student-battery-scenario",
+  "instructions": {
+    "accept_forward": "Передавай только точное разрешённое содержание фактическим адресатам.",
+    "audience": "Следуй фактическому адресату и ограничениям поля 17. Названное личное обращение включает только данного собеседника; не пересказывай его в общем чате. При общей реплике без указанного адресата используй общий круг открытых собеседников в паспорте. Ссылка на частные сведения не равна их передаче.",
+    "authority": "Реагируй от своей позиции в пределах явно адресованного содержания и собственных источников. Давай относящуюся к вопросу часть сведений. Не выбирай за студента решение, основание, обязательство или будущий результат. Сохраняй фактических адресатов и пределы личного сообщения.",
+    "confirm_reply": "Зафиксируй событие, лишь если реплика фактически подтверждает его в пределах собственной роли.",
+    "generation": "Подготовь оценочную ситуацию по предоставленному паспорту студента. При отсутствии подтверждённых деталей используй нейтральную учебную ситуацию. Учебные данные и события не выдавай за факты биографии участника. Сохрани порядок предъявления, доступность материалов, единицы и числовые отношения, условия реакции и завершения. Вводную предъявляет сервер ровно один раз из 17.1. Студент действует в пределах учебной роли; занятость или практика остаются необязательным контекстом. Персонажи принимают обязательства только в собственных границах. Карта наблюдаемости описывает возможности, свидетельства и оценки возникают после действий участника.",
+    "observe_opportunity": "Определи по конкретному обращению и фактической реплике, возникло ли условие наблюдения из поля 22. MATCH означает доступную возможность, а не наличие оценки или выполненной доработки. Справка о ещё не проведённом пилоте и обещание проверки сами по себе не дают фактического отклика. Для возможности доработать укажи MATCH только при конкретном обнаруженном ограничении или уточнении решения."
+  },
+  "schema_version": 1,
+  "scope": "isolated_qa",
+  "source": {
+    "archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+    "id": "m5-functional-personalization-cases",
+    "sections": [
+      "11",
+      "16",
+      "17",
+      "18",
+      "21",
+      "22"
+    ],
+    "version": "0.2-student"
+  },
+  "version": "1.12.0"
+}

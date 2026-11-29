@@ -1,0 +1,25 @@
+{
+  "artifacts": [
+    {
+      "name": "scenario-rules.json",
+      "sha256": "d9b33ccc48a9558b22ecaaf7fb1f15df24e393ec1e99f30cc166ad292fd69295"
+    }
+  ],
+  "id": "m5-student-battery-scenario",
+  "owner": "PM-04",
+  "source": {
+    "archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+    "id": "m5-functional-personalization-cases",
+    "sections": [
+      "11",
+      "16",
+      "17",
+      "18",
+      "21",
+      "22"
+    ],
+    "version": "0.2-student"
+  },
+  "status": "draft",
+  "version": "1.12.0"
+}

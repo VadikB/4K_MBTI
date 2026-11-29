@@ -1,0 +1,58 @@
+{
+  "artifacts": [
+    {
+      "name": "as-contract.json",
+      "sha256": "6ed271ae23ab2afbf0cb580ccb2ca0778df100d1d83fd61477ee67d5e3dc813c"
+    },
+    {
+      "name": "case-content-contract.json",
+      "sha256": "e66d2fc9ee85c3a8cc8ede6188988c4467c684880213d1f5dec2f6ae979b19dd"
+    },
+    {
+      "name": "challenger.md",
+      "sha256": "8f696ae2317faf02653940bede897dd2807ad26d5d2278969b33daaab1bea282"
+    },
+    {
+      "name": "generator.md",
+      "sha256": "8f2a5afe6db7733e5ad7049863d80cf6afe7d1d3ecdbc1a76e74597ed383fa7b"
+    },
+    {
+      "name": "json-retry.md",
+      "sha256": "f7e5914203ec462e6279d4e6a9f2a3f8f2ddff640cb1991e676d587e66d6a077"
+    },
+    {
+      "name": "repair.md",
+      "sha256": "a1ed872c30ddf2a7230795eef8c39a176a2bc61f56219ab12662333b04f45244"
+    },
+    {
+      "name": "tester-addendum.md",
+      "sha256": "ba103d3c6ade72d4626d3a65a1e26a98af96d63a41e10887b81451d14f05b5c6"
+    },
+    {
+      "name": "tester-protocol.json",
+      "sha256": "40c53af43a0b59026a6283157312c61d93708c409a4d258d230d15f171ded82b"
+    },
+    {
+      "name": "tester.md",
+      "sha256": "d3d8c8a49fcef8683d97a82537998a49a7046826f121661ec682c5bca57c4866"
+    }
+  ],
+  "id": "m5-functional-passport",
+  "schema_version": 1,
+  "scope": "student_battery_v0.2",
+  "source": {
+    "archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+    "id": "m5-functional-personalization-cases",
+    "sections": [
+      "11",
+      "16",
+      "17",
+      "18",
+      "21",
+      "22"
+    ],
+    "version": "0.2-student"
+  },
+  "status": "draft",
+  "version": "8.0.0"
+}

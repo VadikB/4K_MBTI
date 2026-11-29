@@ -46,6 +46,7 @@ class Reply:
     response: CharacterReply
     occurred_rule_ids: tuple[str, ...] | None = None
     opened_material: dict | None = None
+    opportunity_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -199,8 +200,9 @@ def _opening_quote_matches(reply: str, quote: str | None, link: str, question: s
 def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, character) -> BatteryTurn:
     design = scenario_contract(payload)
     plan = BatteryTurn()
+    student = design.get("student")
     roles = set(design["roles"])
-    speakers = roles or {FACILITATOR}
+    speakers = roles | {FACILITATOR} if student else roles or {FACILITATOR}
     cards = {row["character_id"]: row for row in payload["characters"]}
     disclosed = set(state["disclosed_materials"])
     documents = design["concrete_materials"]
@@ -218,6 +220,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         "roles": {key: {"name": cards[key]["closed_card"]["Имя"], "function": role["source"]}
                   for key, role in design["roles"].items()},
     }
+    if student:
+        context["prior_rule_occurrences"] = state.get("student_rule_occurrences", [])
 
     def decide(key, condition, *, input_text=text, codes=("MATCH", "NO_MATCH", "UNKNOWN"),
                true=("MATCH",), shape=None, allow_error=False):
@@ -234,8 +238,9 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                      codes=("CONTINUE", "FINAL", "STOP", "UNKNOWN"), true=("CONTINUE",))
     if control.code in {"FINAL", "STOP"} and control.outcome == RuleOutcome.FALSE:
         plan.ending = control.code
-        return plan
-    if (control.code, control.outcome) != ("CONTINUE", RuleOutcome.TRUE):
+        if not (student and roles and control.code == "FINAL"):
+            return plan
+    elif (control.code, control.outcome) != ("CONTINUE", RuleOutcome.TRUE):
         if control.code == "UNKNOWN":
             plan.replies.append(Reply(FACILITATOR, ("assessee",), ("SCENARIO_CONTROL",),
                                       CharacterReply("COMPLETED", design["control"]["clarification"], "scenario_contract")))
@@ -261,18 +266,31 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
     else:
         plan.fragments = [{"start": 0, "end": len(text), "recipient_ids": sorted(speakers)}]
     mapping = {speaker: _character_text(text, plan.fragments, speaker) for speaker in sorted(speakers)}
+    if student:
+        mapping[FACILITATOR] = text
+    if plan.ending and (ack := design.get("final_acknowledgement")) and mapping[ack["speaker_id"]]:
+        plan.replies.append(Reply(
+            ack["speaker_id"], ("assessee",), ("SCENARIO_CONTROL",),
+            CharacterReply("COMPLETED", ack["text"], "scenario_contract"), (),
+        ))
 
     pending_replies: dict[str, list[tuple[dict, list[str]]]] = {}
     pending_deliveries = []
     for event in design["events"]:
         rule_id = event["id"]
         kind = event["kind"]
+        if plan.ending and not event.get("final_reply"):
+            continue
         if event["requires_material_id"] and event["requires_material_id"] not in disclosed:
             continue
-        if event["delivery_id"] in disclosed:
+        delivered = event["delivery_id"] in disclosed
+        if delivered and not event.get("repeat_message"):
             continue
         eligible = roles if event.get("requires_prior_replies") else event["speaker_ids"]
         selected = {speaker for speaker in eligible if mapping[speaker]}
+        if required_responses := event.get("requires_prior_response"):
+            selected &= {item["speaker_id"] for item in context["prior_rule_occurrences"]
+                         if set(required_responses).intersection(item["rule_ids"])}
         if not selected:
             continue
         condition = {"passport_rule": event["passport"], "allowed_speakers": sorted(selected),
@@ -282,7 +300,14 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                                     " Для пересылки укажи адресатов конкретной просьбы и точную разрешённую цитату из уже предъявленного материала."}
         if rule_id == receipt_id:
             condition["instruction"] += " Для ссылки укажи её точный адрес без окружающего текста."
-        if kind == "delivery":
+        delivery_condition = event.get("delivery_condition")
+        codes, true = ("MATCH", "NO_MATCH", "UNKNOWN"), ("MATCH",)
+        if delivery_condition:
+            condition["delivery_condition"] = delivery_condition
+            condition["instruction"] += " MATCH — выдать весь документ. REPLY — ответить в пределах запрошенной части или сообщить об отсутствии доступа."
+            codes, true = ("MATCH", "REPLY", "NO_MATCH", "UNKNOWN"), ("MATCH", "REPLY")
+            shape = {"MATCH": {"required": ["recipient_ids"]}, "REPLY": {"required": ["speaker_ids"]}}
+        elif kind == "delivery":
             shape = {"MATCH": {"required": ["speaker_ids"]}} if event.get("requires_prior_replies") else {}
         elif kind in {"transfer", "transfer_reply"}:
             shape = {"MATCH": {"required": ["recipient_ids", "text"]}}
@@ -290,12 +315,27 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             shape = {"MATCH": {"required": ["recipient_ids", "text"]}}
         else:
             shape = {"MATCH": {"required": ["speaker_ids"], "optional": ["fact_ids"]}}
-        result = decide(rule_id, condition, shape=shape)
-        if (result.code, result.outcome) != ("MATCH", RuleOutcome.TRUE):
+        result = decide(rule_id, condition, shape=shape, codes=codes, true=true)
+        if result.outcome != RuleOutcome.TRUE:
             continue
         details = result.details or {}
-        if kind == "delivery":
+        if delivered:
+            plan.replies.append(Reply(FACILITATOR, ("assessee",), (rule_id,),
+                                      CharacterReply("COMPLETED", event["repeat_message"], "scenario_contract")))
+        elif result.code == "REPLY":
+            if _ids(details.get("speaker_ids"), selected):
+                for speaker in details["speaker_ids"]:
+                    pending_replies.setdefault(speaker, []).append((event, []))
+        elif kind == "delivery":
             required = details.get("speaker_ids") if event.get("requires_prior_replies") else []
+            if event.get("addressed_delivery"):
+                sender = event["speaker_ids"][0]
+                audience = {"assessee", *(key for fragment in plan.fragments if sender in fragment["recipient_ids"]
+                                          for key in fragment["recipient_ids"] if key != sender)}
+                recipients = details.get("recipient_ids")
+                if not _ids(recipients, audience) or "assessee" not in recipients:
+                    continue
+                event = {**event, "recipient_ids": recipients}
             if not event.get("requires_prior_replies") or _ids(required, selected):
                 pending_deliveries.append((event, required))
         elif kind in {"transfer", "transfer_reply"}:
@@ -374,6 +414,9 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         grounding = design.get("facilitator_grounding") if speaker == FACILITATOR else None
         known_ids = set(design["roles"].get(speaker, {}).get("known_material_ids", ()))
         known_ids |= {key for key, owner in materials_with_author.items() if key in disclosed and speaker == owner}
+        if student:
+            known_ids |= {key for key, recipients in state.get("student_material_audiences", {}).items()
+                          if speaker in recipients}
         if speaker == FACILITATOR:
             known_ids = disclosed - {"P00"}
         permitted_facts = {key for _, ids in selected_rules for key in ids}
@@ -409,6 +452,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             continue
         restricted = [value for key, value in facts.items() if key not in permitted_facts]
         restricted += [documents[key]["Текст"] for key in materials_with_author if key not in known_ids or key not in disclosed]
+        if student:
+            restricted += [documents[key]["Текст"] for key in design["private_material_ids"]]
         if any(value.casefold() in reply.content.casefold() for value in restricted):
             continue
         if grounding is not None:
@@ -426,7 +471,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         if any(event["audience"] == "addressed" for event, _ in selected_rules):
             # A single reply can quote any fragment sent to the speaker.
             audiences = [set(fragment["recipient_ids"]) for fragment in plan.fragments if speaker in fragment["recipient_ids"]]
-            recipients.update(set.intersection(*audiences))
+            if audiences and (not student or all(event["audience"] == "addressed" for event, _ in selected_rules)):
+                recipients.update(set.intersection(*audiences))
         rule_ids = tuple(event.get("decision_key", event["id"]) for event, _ in selected_rules)
         occurred = []
         opened_material = None
@@ -468,8 +514,18 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                         occurred.append(receipt_id)
                     opened_material = {"source": source, "text": link["text"], "recipient_id": speaker,
                                        "delivery_turn_id": link.get("delivery_turn_id", turn_id)}
+        opportunities = []
+        for indicator, policy in design.get("conditional_observability", {}).items():
+            if set(occurred).intersection(policy["event_ids"]):
+                verdict = decide(f"STUDENT_OPPORTUNITY:{indicator}:{speaker}", {
+                    "condition": policy["condition"],
+                    "speaker": speaker, "occurred_rule_ids": occurred, "participant_message": mapping[speaker],
+                    "instruction": design["instructions"]["observe_opportunity"],
+                }, input_text=reply.content, allow_error=True)
+                if verdict.outcome == RuleOutcome.TRUE:
+                    opportunities.append(indicator)
         plan.replies.append(Reply(speaker, tuple(sorted(recipients - {speaker})), rule_ids, reply, tuple(occurred),
-                                  opened_material))
+                                  opened_material, tuple(opportunities)))
         for event, _ in selected_rules:
             if "forward_to" not in event:
                 continue

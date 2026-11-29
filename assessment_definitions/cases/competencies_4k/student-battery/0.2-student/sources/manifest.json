@@ -1,0 +1,283 @@
+{
+  "battery": "M5 Student",
+  "version": "v0.2",
+  "date": "2026-11-28",
+  "status": "WORKING",
+  "current": false,
+  "base_role": {
+    "code": "student",
+    "label": "Студент"
+  },
+  "basis": {
+    "passport_template": {
+      "version": "v1.2",
+      "status": "FROZEN",
+      "current": false,
+      "library_file_id": "libfile_fde3_f-1a61093c228c81919c856b2eeaa0af01_d45b765f9f6c8191a5c71b065febd7de",
+      "library_version": "4"
+    },
+    "previous_battery": {
+      "version": "v0.1",
+      "library_file_id": "libfile_fde3_f-0a4acd74120c8191acd94b5c22b2f8db_d45b765f9f6c8191a5c71b065febd7de"
+    },
+    "task": {
+      "name": "Унификация названия учебного заведения и перенос в структуру M5_Battery_v06.zip; запрос от 28.11.2026",
+      "sha256": "a4c9376ead89e0032d2c78517f85f3f2890a15951d10f5e1decdbe35ae4c9f84"
+    },
+    "case_type_catalog": {
+      "version": "v1.0",
+      "library_file_id": "libfile_d5dc30641fd48191ad69bf1245094259"
+    },
+    "m2_versions": {
+      "K1": "v1.1",
+      "K2": "v1.0",
+      "K3": "v1.1",
+      "K4": "v1.0"
+    }
+  },
+  "totals": {
+    "cases": 5,
+    "assigned_indicators": 39,
+    "distinct_indicators": 36,
+    "distinct_skills": 14,
+    "by_competency": {
+      "K1": {
+        "assigned": 10,
+        "distinct": 8
+      },
+      "K2": {
+        "assigned": 10,
+        "distinct": 10
+      },
+      "K3": {
+        "assigned": 7,
+        "distinct": 7
+      },
+      "K4": {
+        "assigned": 12,
+        "distinct": 11
+      }
+    },
+    "time_min": 50,
+    "time_max": 50,
+    "format_counts": {
+      "Многоролевой": 4,
+      "Аналитико-рефлексивный": 1
+    }
+  },
+  "checks": {
+    "passport_structure_local_references_and_m2": "PASS",
+    "xlsx_structure_and_content": "PASS",
+    "as_preparation_and_runs": "NOT_RUN",
+    "product_compatibility_and_admission": "NOT_RUN",
+    "pilot_and_timing": "NOT_RUN"
+  },
+  "cases": [
+    {
+      "case_id": "CASE.STUD.01",
+      "title": "Общий проект, разные представления о результате",
+      "version": "v0.2",
+      "previous_version": "v0.1",
+      "source_library_file_id": "libfile_fde3_f-0a4acd74120c8191acd94b5c22b2f8db_d45b765f9f6c8191a5c71b065febd7de",
+      "source_library_version": "0",
+      "status": "WORKING",
+      "current": false,
+      "format": "Многоролевой",
+      "ct_ids": [
+        "CT02",
+        "CT05",
+        "CT16"
+      ],
+      "time_min": 10,
+      "time_max": 10,
+      "indicator_ids": [
+        "K1.I01",
+        "K1.I13",
+        "K1.I14",
+        "K1.I15",
+        "K1.I17",
+        "K2.I01",
+        "K2.I02",
+        "K2.I06"
+      ],
+      "m2_versions": {
+        "K1": "v1.1",
+        "K2": "v1.0"
+      },
+      "file_refs": {
+        "json": {
+          "path": "JSON/Case_STUD_01_v0.2_WORKING.json",
+          "sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531"
+        },
+        "xlsx": {
+          "path": "Excel/Case_STUD_01_v0.2_WORKING.xlsx",
+          "sha256": "33bba69c708518a2b26181ef565256c82daa0ed0ece3514fbedf7c186d299d4b"
+        }
+      }
+    },
+    {
+      "case_id": "CASE.STUD.02",
+      "title": "Убедительный вывод на спорных основаниях",
+      "version": "v0.2",
+      "previous_version": "v0.1",
+      "source_library_file_id": "libfile_fde3_f-0a4acd74120c8191acd94b5c22b2f8db_d45b765f9f6c8191a5c71b065febd7de",
+      "source_library_version": "0",
+      "status": "WORKING",
+      "current": false,
+      "format": "Аналитико-рефлексивный",
+      "ct_ids": [
+        "CT06",
+        "CT08",
+        "CT15"
+      ],
+      "time_min": 9,
+      "time_max": 9,
+      "indicator_ids": [
+        "K4.I02",
+        "K4.I03",
+        "K4.I05",
+        "K4.I07",
+        "K4.I10",
+        "K4.I12",
+        "K4.I14"
+      ],
+      "m2_versions": {
+        "K4": "v1.0"
+      },
+      "file_refs": {
+        "json": {
+          "path": "JSON/Case_STUD_02_v0.2_WORKING.json",
+          "sha256": "bf6109787535ebff49f5aad7ed5a3a9310f195659a636f714c878304b3f5ed91"
+        },
+        "xlsx": {
+          "path": "Excel/Case_STUD_02_v0.2_WORKING.xlsx",
+          "sha256": "278cb32fdd78eb5c67990f2d67cf269443ab577a03779c5404550a9c2dd91e84"
+        }
+      }
+    },
+    {
+      "case_id": "CASE.STUD.03",
+      "title": "Командный проект остановился перед сдачей",
+      "version": "v0.2",
+      "previous_version": "v0.1",
+      "source_library_file_id": "libfile_fde3_f-0a4acd74120c8191acd94b5c22b2f8db_d45b765f9f6c8191a5c71b065febd7de",
+      "source_library_version": "0",
+      "status": "WORKING",
+      "current": false,
+      "format": "Многоролевой",
+      "ct_ids": [
+        "CT04",
+        "CT18",
+        "CT03"
+      ],
+      "time_min": 10,
+      "time_max": 10,
+      "indicator_ids": [
+        "K2.I07",
+        "K2.I08",
+        "K2.I09",
+        "K2.I11",
+        "K2.I12",
+        "K2.I13",
+        "K2.I14",
+        "K1.I17"
+      ],
+      "m2_versions": {
+        "K1": "v1.1",
+        "K2": "v1.0"
+      },
+      "file_refs": {
+        "json": {
+          "path": "JSON/Case_STUD_03_v0.2_WORKING.json",
+          "sha256": "2661d95b907798bd0b68916aba2322df53b26789529d7f18b4cf19a32c08f293"
+        },
+        "xlsx": {
+          "path": "Excel/Case_STUD_03_v0.2_WORKING.xlsx",
+          "sha256": "93db7ca441d7e93ff1c69937f243a957d9d40d90bd0321a005cb9dd6f579377c"
+        }
+      }
+    },
+    {
+      "case_id": "CASE.STUD.04",
+      "title": "Новое решение и его доработка",
+      "version": "v0.2",
+      "previous_version": "v0.1",
+      "source_library_file_id": "libfile_fde3_f-0a4acd74120c8191acd94b5c22b2f8db_d45b765f9f6c8191a5c71b065febd7de",
+      "source_library_version": "0",
+      "status": "WORKING",
+      "current": false,
+      "format": "Многоролевой",
+      "ct_ids": [
+        "CT12",
+        "CT13",
+        "CT14"
+      ],
+      "time_min": 12,
+      "time_max": 12,
+      "indicator_ids": [
+        "K3.I02",
+        "K3.I03",
+        "K3.I05",
+        "K3.I06",
+        "K3.I09",
+        "K3.I10",
+        "K3.I11"
+      ],
+      "m2_versions": {
+        "K3": "v1.1"
+      },
+      "file_refs": {
+        "json": {
+          "path": "JSON/Case_STUD_04_v0.2_WORKING.json",
+          "sha256": "d9069d5d22be493452440a02989681dc5455b7584b1a2d12088138fd3d8be221"
+        },
+        "xlsx": {
+          "path": "Excel/Case_STUD_04_v0.2_WORKING.xlsx",
+          "sha256": "1adf20909c7d21c3134e7f63a28dfba9533b4c7279aa8e1a3a5350b29ad72729"
+        }
+      }
+    },
+    {
+      "case_id": "CASE.STUD.05",
+      "title": "Выбор варианта и представление рекомендации",
+      "version": "v0.2",
+      "previous_version": "v0.1",
+      "source_library_file_id": "libfile_fde3_f-0a4acd74120c8191acd94b5c22b2f8db_d45b765f9f6c8191a5c71b065febd7de",
+      "source_library_version": "0",
+      "status": "WORKING",
+      "current": false,
+      "format": "Многоролевой",
+      "ct_ids": [
+        "CT10",
+        "CT17"
+      ],
+      "time_min": 9,
+      "time_max": 9,
+      "indicator_ids": [
+        "K4.I15",
+        "K4.I16",
+        "K4.I17",
+        "K4.I18",
+        "K4.I14",
+        "K1.I04",
+        "K1.I06",
+        "K1.I08",
+        "K1.I17"
+      ],
+      "m2_versions": {
+        "K1": "v1.1",
+        "K4": "v1.0"
+      },
+      "file_refs": {
+        "json": {
+          "path": "JSON/Case_STUD_05_v0.2_WORKING.json",
+          "sha256": "ee56cf7972ea50c3ae879832f67e18046baf27d9f753237761774c8c61b163ea"
+        },
+        "xlsx": {
+          "path": "Excel/Case_STUD_05_v0.2_WORKING.xlsx",
+          "sha256": "115bb43e107cdcb52550f6f181bb1de1d39765d1faa842f3ee8f0774f3e5ca80"
+        }
+      }
+    }
+  ]
+}

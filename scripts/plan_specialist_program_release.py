@@ -219,7 +219,7 @@ def publish_diagnostic_battery(connection, *, published_by: int, organization_id
 
 def build_release_artifacts(
     package: dict[str, Any], runtime: dict[str, Any], *, usage_scope: str,
-    package_dir: Path = PACKAGE_DIR,
+    package_dir: Path = PACKAGE_DIR, battery_runtime_version: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Assign immutable DB versions and seal the derived package and rule bindings."""
     from scripts.build_m5_sales_package import build_execution_rules
@@ -230,7 +230,9 @@ def build_release_artifacts(
     passport_bank = package["schema_version"] == 4
     addressed_rules = runtime["manifest"]["schema_version"] == 3
     release_series = "passport.2" if addressed_rules else ("passport.1" if passport_bank else "admitted.1")
-    battery_pilot = package_dir in PILOT_BANKS
+    if package_dir in PILOT_BANKS:
+        battery_runtime_version = PILOT_BANKS[package_dir][1]
+    battery_pilot = battery_runtime_version is not None
     release_suffix = PILOT_CASE_SUFFIX if battery_pilot else f"-{release_series}{scope_suffix}"
     source_manifest = json.loads((package_dir / "manifest.json").read_text())
     source_package = json.loads((package_dir / "case-package.json").read_text())
@@ -270,8 +272,7 @@ def build_release_artifacts(
         "id": runtime_manifest["id"], "version": runtime_manifest["version"],
         "manifest_checksum": runtime["manifest_checksum"],
     }
-    runtime_series = (PILOT_BANKS[package_dir][1] if battery_pilot else
-                      ("1.4.1" if addressed_rules else ("1.3.1" if passport_bank else "1.2.1")))
+    runtime_series = battery_runtime_version or ("1.4.1" if addressed_rules else ("1.3.1" if passport_bank else "1.2.1"))
     runtime_version = f"{runtime_series}{scope_suffix}"
     bindings["version"] = runtime_version
     bindings.pop("artifact_checksum")

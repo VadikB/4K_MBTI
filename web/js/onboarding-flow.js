@@ -1,4 +1,6 @@
 // Technical projection of server state; question text/definitions come from artifacts through API.
+export const hasOptionalAnswers = (model) => model?.readiness?.briefing?.question_schema?.answers_optional === true;
+
 export const resumeOnboardingIndex = (model, onboarding = {}) => {
   const saved = model?.state || {};
   const questions = model?.readiness?.briefing?.questions || [];
@@ -9,7 +11,12 @@ export const resumeOnboardingIndex = (model, onboarding = {}) => {
   if (!saved.consent_accepted_at || saved.consent_version !== model?.readiness?.briefing?.consent_version) {
     return Number(onboarding.current_step || saved.current_step || 0) > 0 ? 1 : 0;
   }
-  const missing = questions.findIndex((_question, index) => !String(saved.answers_json?.[`answer_${index + 1}`] || '').trim());
+  const optional = hasOptionalAnswers(model);
+  const missing = questions.findIndex((_question, index) => {
+    const key = `answer_${index + 1}`;
+    return optional ? !model.mandatory_complete && !Object.hasOwn(saved.answers_json || {}, key)
+      : !String(saved.answers_json?.[key] || '').trim();
+  });
   if (missing >= 0) return 2 + missing;
   if (!model?.mandatory_complete) return 2 + questions.length;
   const explanations = 3 + questions.length;

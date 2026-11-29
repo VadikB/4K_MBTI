@@ -1,0 +1,97 @@
+{
+  "case_bindings": {
+    "CASE.STUD.01": {
+      "as_contract_ref": {
+        "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+        "id": "m5-functional-as",
+        "version": "2.0.0"
+      },
+      "case_checksum": "1e8093e53229dd35827b83adfd826d9fe911a81666ae16ded3856d1448017c10",
+      "case_version": "v0.2",
+      "event_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ]
+    },
+    "CASE.STUD.02": {
+      "as_contract_ref": {
+        "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+        "id": "m5-functional-as",
+        "version": "2.0.0"
+      },
+      "case_checksum": "22947c20a0d0ef820bffedd57768c41dd30dd981c88dfc21b1fdbdbd80a36f43",
+      "case_version": "v0.2",
+      "event_ids": [
+        "R01",
+        "R02",
+        "R03"
+      ]
+    },
+    "CASE.STUD.03": {
+      "as_contract_ref": {
+        "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+        "id": "m5-functional-as",
+        "version": "2.0.0"
+      },
+      "case_checksum": "2989a1c21fc1202ace21bd0cde799eec8f128379428d192e0fff0356cfc02614",
+      "case_version": "v0.2",
+      "event_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08",
+        "R09"
+      ]
+    },
+    "CASE.STUD.04": {
+      "as_contract_ref": {
+        "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+        "id": "m5-functional-as",
+        "version": "2.0.0"
+      },
+      "case_checksum": "49ab6c4e1355984e9beb0a6784ba720da1b4876c9d3afe75e0829584c15888e8",
+      "case_version": "v0.2",
+      "event_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ]
+    },
+    "CASE.STUD.05": {
+      "as_contract_ref": {
+        "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+        "id": "m5-functional-as",
+        "version": "2.0.0"
+      },
+      "case_checksum": "c7947623e2c64d65187301ef7b0a0c94a0884698751916e4e514760f996231dd",
+      "case_version": "v0.2",
+      "event_ids": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07"
+      ]
+    }
+  },
+  "owner_task": "M5-01",
+  "schema_version": 3,
+  "status": "structured_draft"
+}

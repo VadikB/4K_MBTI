@@ -1,0 +1,16 @@
+{
+  "battery_archive": "M5_Student_Battery_v02.zip",
+  "battery_archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+  "battery_manifest_sha256": "7d0f178f006cba48e13e063638954679ad346e9df6d7bb4b991427d6efcbc73c",
+  "battery_readme_sha256": "cfd28529ac871fe26d35c15142036ce97a5930163ff13189fe4a1a525b48a85f",
+  "source_date": "2026-11-28",
+  "passport_template": {
+    "version": "v1.2",
+    "status": "FROZEN",
+    "current": false,
+    "library_file_id": "libfile_fde3_f-1a61093c228c81919c856b2eeaa0af01_d45b765f9f6c8191a5c71b065febd7de",
+    "library_version": "4"
+  },
+  "source_status": "WORKING",
+  "current": false
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "artifact_id": "participant-context-student",
+  "version": "1.0",
+  "status": "draft",
+  "artifacts": [
+    {"name": "definition.json", "sha256": "3704600ee6b304531f48e33f5e1a422b570e19650613160036a60d70c1b776d8"}
+  ]
+}

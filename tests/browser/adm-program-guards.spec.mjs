@@ -97,6 +97,13 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       ...role, is_available: false, unavailable_reason: 'Опубликованная версия роли недоступна',
     }));
     if (state.rolesMode === 'unknown') { delete current.roles; delete current.role_capabilities; }
+    if (state.rolesMode === 'student') {
+      current.program_status = 'published';
+      current.roles = [{ version_id: 96, code: 'student', name: 'Студент' }];
+      current.role_capabilities = [{ ...current.roles[0], is_available: true },
+        { version_id: null, code: 'specialist_expert', name: 'Специалист / эксперт', is_available: false }];
+      current.source_refs_json = { participant_context_questionnaire: { artifact_id: 'participant-context-student' } };
+    }
     return current;
   };
   const user = { id: 18, email: 'synthetic-admin@example.test', full_name: 'Синтетический администратор' };
@@ -135,6 +142,7 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       await state.importGate;
       return json(route, { organizations: responseListing, imported_count: 1, skipped_count: 0 });
     }
+    if (pathname === '/users/admin/organizations/3/members' && request.method() === 'POST') return json(route, listing());
     if (pathname === '/users/admin/organizations/3/personal-invitations' && request.method() === 'POST') {
       state.invitationPosts += 1;
       if (state.invitationLoseBeforeCommit) return route.abort('connectionreset');
@@ -198,6 +206,27 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   }
   return state;
 }
+
+test('student program uses the ordinary member and assignment forms without a job title', async ({ page }) => {
+  const state = await fixture(page, { superadmin: false, rolesMode: 'student', saved: [revision('pilot-11')] });
+  const organization = card(page);
+  const add = organization.locator('form[data-action="add-member"]');
+  if (!await add.isVisible()) await organization.getByText('Добавить участников', { exact: true }).click();
+  await expect(add).toBeVisible();
+  await expect(add.locator('[name="role_description"]')).toHaveCount(0);
+  await add.locator('[name="email"]').fill('new-student@example.test');
+  await add.locator('[name="full_name"]').fill('Новый синтетический студент');
+  await add.getByRole('button', { name: 'Добавить', exact: true }).click();
+  await expect.poll(() => state.requests.find((request) => request.method === 'POST' && request.path.endsWith('/members'))?.body.role_description).toBe('');
+  await organization.locator('input[name="invitation_email"]').check();
+  const assign = organization.locator('form[data-action="assign-member-assessment"]');
+  await expect(assign.locator('[name="role_profile_version_id"]')).toHaveValue('96');
+  await expect(assign.locator('option[disabled]').filter({ hasText: /Специалист/ })).toHaveCount(1);
+  await assign.getByRole('button', { name: 'Назначить оценку', exact: true }).click();
+  await expect.poll(() => scopedPosts(state).find((request) => request.path.endsWith('/assessment-assignments'))?.body)
+    .toMatchObject({ assignment_ref: 'pilot-11', user_ids: [28], role_profile_version_id: 96 });
+  expect(state.requests.some((request) => request.path.endsWith('/assessment-source-options'))).toBe(false);
+});
 
 test('REMAIN-03 unknown invitation survives reload and reads the same operation', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-17T12:00:00Z') });

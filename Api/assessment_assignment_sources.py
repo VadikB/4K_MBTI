@@ -200,7 +200,7 @@ def current_binding(connection, *, user_id: int, organization_id: int,
 
 def bind(connection, *, assignment_id: int, organization_id: int, configuration_id: int,
          role_version_id: int, questionnaire_revision_id: int, actor_user_id: int,
-         operation_id: str) -> dict:
+         operation_id: str, program_binding: dict | None = None) -> dict:
     """Caller enforces tenant-admin permission; lock serializes changes and M4 binding."""
     assignment = connection.execute("""SELECT * FROM organization_assessment_assignments
         WHERE id=%s AND organization_id=%s AND status='active' AND revoked_at IS NULL
@@ -211,12 +211,26 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     available = options(connection, organization_id=organization_id)
     if configuration_id not in {row['id'] for row in available['configurations']}:
         raise ValueError('ASSIGNMENT_CONFIGURATION_NOT_AVAILABLE')
+    revision_fields = 'id'
     if role_version_id not in {row['version_id'] for row in available['roles']}:
-        raise ValueError('ASSIGNMENT_ROLE_NOT_AVAILABLE')
-    revision = connection.execute("""SELECT id FROM questionnaire_response_revisions
+        from Api import questionnaire_sources
+        ref_key = questionnaire_sources.STUDENT_QUESTIONNAIRE_REF
+        ref = questionnaire_sources.student_participant_context_ref()
+        if (not program_binding or program_binding.get('organization_id') != organization_id
+                or program_binding.get('assignment_ref') != assignment['assignment_ref']
+                or program_binding.get('assessment_configuration_id') != configuration_id
+                or program_binding.get('role_profile_version_id') != role_version_id
+                or program_binding.get('role_code') != 'student'
+                or (program_binding.get('source_refs_json') or {}).get(ref_key) != ref):
+            raise ValueError('ASSIGNMENT_ROLE_NOT_AVAILABLE')
+        role = load_published_role_profile(connection, role_version_id)
+        if role['scope'] != 'base' or role['definition']['methodology_version'] != '1.1':
+            raise ValueError('ASSIGNMENT_ROLE_NOT_AVAILABLE')
+        revision_fields = 'id,briefing_json'
+    revision = connection.execute(f"""SELECT {revision_fields} FROM questionnaire_response_revisions
         WHERE id=%s AND organization_id=%s AND assignment_ref=%s AND status='confirmed'""",
         (questionnaire_revision_id, organization_id, assignment['assignment_ref'])).fetchone()
-    if not revision:
+    if not revision or (revision_fields != 'id' and (revision.get('briefing_json') or {}).get(ref_key) != ref):
         raise ValueError('ASSIGNMENT_QUESTIONNAIRE_SCOPE_MISMATCH')
     prior = connection.execute("""SELECT * FROM organization_assessment_source_bindings
         WHERE assignment_id=%s AND operation_id=%s""", (assignment_id, operation_id)).fetchone()

@@ -19,6 +19,7 @@ M5_BATTERY_PILOT_REVIEW_PACKAGES = {
     "5.0.0": M5_BATTERY_PILOT_REVIEW_PACKAGE,
     "6.0.0": "assessment_definitions/prompts/m5_functional_passport/v6",
     "7.0.0": "assessment_definitions/prompts/m5_functional_passport/v7",
+    "8.0.0": "assessment_definitions/prompts/m5_functional_passport/v8",
 }
 M5_BATTERY_REVIEW_PACKAGE = "assessment_definitions/prompts/m5_functional_passport/v4"
 M5_REVIEW_RESPONSE_PACKAGE = "assessment_definitions/prompts/m5_review_response/v1"
@@ -59,6 +60,12 @@ BATTERY_V06_SCENARIO_REFS = {
     "1.10.3": BATTERY_V06_SCENARIO_DOCUMENTS,
     "1.10.4": BATTERY_V06_SCENARIO_PACKAGE,
 }
+
+STUDENT_BATTERY_BANK_VERSION = "0.2-student"
+STUDENT_BATTERY_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/student-battery/0.2-student"
+STUDENT_BATTERY_RUNTIME_PACKAGE = "assessment_definitions/cases/competencies_4k/student-battery-runtime/1.11.0"
+STUDENT_BATTERY_SCENARIO_PACKAGE = "assessment_definitions/cases/competencies_4k/student-battery-runtime/1.12.0"
+STUDENT_BATTERY_REVIEW_PACKAGE = M5_BATTERY_PILOT_REVIEW_PACKAGES["8.0.0"]
 
 # Logical names are part of the persisted contract. Paths always identify an
 # immutable, versioned publication; callers must never replace them with latest/current.
@@ -142,7 +149,8 @@ def _dependency_snapshot(root: Path, dependency_items: tuple[tuple[str, str], ..
 def battery_pilot_review_path(ref: Mapping[str, Any], *, root: Path = ROOT) -> str:
     version = ref.get("version") if isinstance(ref, Mapping) else None
     path = M5_BATTERY_PILOT_REVIEW_PACKAGES.get(version) if isinstance(version, str) else None
-    if path is None or ref.get("path") != path or ref.get("id") != "m5-functional-passport":
+    recorded_path = ref.get("path") if path is not None else None
+    if not isinstance(recorded_path, str) or recorded_path.replace("\\", "/") != path or ref.get("id") != "m5-functional-passport":
         raise ValueError("M5_BATTERY_PILOT_REVIEW_PACKAGE_INVALID")
     if ref.get("checksum") != hashlib.sha256((root / path / "manifest.json").read_bytes()).hexdigest():
         raise ValueError("M5_BATTERY_PILOT_REVIEW_PACKAGE_INVALID")
@@ -159,13 +167,17 @@ def battery_scenario_path(package_version: str, ref: Mapping[str, Any] | None = 
     from Api.m5_battery_contract import PILOT_CASE_SUFFIX, RULE_PACKAGE
 
     source_version = package_version.removesuffix(PILOT_CASE_SUFFIX)
-    paths = {"0.7": RULE_PACKAGE, "0.8": BATTERY_V04_SCENARIO_PACKAGE, "0.9": BATTERY_V06_SCENARIO_PACKAGE}
+    paths = {
+        "0.7": RULE_PACKAGE, "0.8": BATTERY_V04_SCENARIO_PACKAGE, "0.9": BATTERY_V06_SCENARIO_PACKAGE,
+        STUDENT_BATTERY_BANK_VERSION: STUDENT_BATTERY_SCENARIO_PACKAGE,
+    }
     if source_version not in paths:
         raise ValueError("M5_BATTERY_PACKAGE_VERSION_INVALID")
     if ref is not None:
         accepted_refs = {
             "0.8": BATTERY_V04_SCENARIO_REFS,
             "0.9": BATTERY_V06_SCENARIO_REFS,
+            STUDENT_BATTERY_BANK_VERSION: {"1.12.0": STUDENT_BATTERY_SCENARIO_PACKAGE},
         }
         path = accepted_refs.get(source_version, {}).get(str(ref.get("version"))) if isinstance(ref, Mapping) else None
         if not path or ref != battery_scenario_ref(path, root=root):
@@ -196,23 +208,28 @@ def build_manifest(
             "0.7": (BATTERY_CASE_PACKAGE, BATTERY_RULE_PACKAGE),
             "0.8": (BATTERY_V04_CASE_PACKAGE, BATTERY_V04_RULE_PACKAGE),
             "0.9": (BATTERY_V06_CASE_PACKAGE, BATTERY_V06_RULE_PACKAGE),
+            STUDENT_BATTERY_BANK_VERSION: (STUDENT_BATTERY_CASE_PACKAGE, STUDENT_BATTERY_RUNTIME_PACKAGE),
         }[source_version]
+        student = source_version == STUDENT_BATTERY_BANK_VERSION
         requires_v7_review = source_version in {"0.8", "0.9"}
+        if student and (catalog_ref.get("scenario_ref") is None or selected_role_ref.get("code") != "student"):
+            raise ValueError("M5_STUDENT_BATTERY_SOURCE_INVALID")
         dependencies = {**dependencies, "m5_functional_package": case_path, "m5_functional_runtime": runtime_path}
         if pilot or catalog_ref.get("scenario_test_route"):
             review_v7 = M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]
             if pilot:
                 review_path = (battery_pilot_review_path(catalog_ref["review_package"], root=root)
                                if "review_package" in catalog_ref else M5_BATTERY_PILOT_REVIEW_PACKAGE)
-                if requires_v7_review != (review_path == review_v7):
+                if student != (review_path == STUDENT_BATTERY_REVIEW_PACKAGE) or requires_v7_review != (review_path == review_v7):
                     raise ValueError("M5_BATTERY_PILOT_REVIEW_PACKAGE_INVALID")
             else:
-                review_path = review_v7 if requires_v7_review else M5_BATTERY_REVIEW_PACKAGE
+                review_path = (STUDENT_BATTERY_REVIEW_PACKAGE if student else
+                               review_v7 if requires_v7_review else M5_BATTERY_REVIEW_PACKAGE)
             dependencies.update(m5_battery_scenario=scenario_path, m5_functional_as=review_path)
-            if review_path == review_v7:
+            if review_path in {review_v7, STUDENT_BATTERY_REVIEW_PACKAGE}:
                 dependencies[M5_REVIEW_RESPONSE_DEPENDENCY] = M5_REVIEW_RESPONSE_PACKAGE
-                if pilot:
-                    dependencies[M5_PARTICIPANT_GROUNDING_DEPENDENCY] = M5_PARTICIPANT_GROUNDING_PACKAGE
+            if pilot and review_path == review_v7:
+                dependencies[M5_PARTICIPANT_GROUNDING_DEPENDENCY] = M5_PARTICIPANT_GROUNDING_PACKAGE
     if project_role is not None:
         dependencies = {**dependencies, "m5_educational_role_interactions": PROJECT_ROLE_PROMPT}
     snapshot = deepcopy(_dependency_snapshot(root, tuple(sorted(dependencies.items()))))

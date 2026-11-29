@@ -1026,6 +1026,11 @@ def _submit_addressed_turn(connection, *, row: dict, saved: dict, state: dict, t
 
     if plan.ending:
         battery = m5_battery_scenario.scenario_contract(payload)
+        events = []
+        if battery and battery.get("student") and plan.replies:
+            events = _apply_battery_plan(connection, row, saved, state, turn, plan, decisions)
+            if state != saved["state_json"]:
+                _save_state(connection, saved, state)
         result = transition(
             connection, assessment_situation_id=str(row["assessment_situation_id"]), action="scenario_end",
             reason="participant_final_submission" if plan.ending == "FINAL" else "participant_ended_scenario",
@@ -1037,7 +1042,7 @@ def _submit_addressed_turn(connection, *, row: dict, saved: dict, state: dict, t
             from Api.m10_orchestration import enqueue_handoff
             handoff = build_c45(connection, str(row["assessment_situation_id"]), mode="interim")
             enqueue_handoff(connection, handoff_id=str(handoff["handoff_id"]), created_by=enqueue_interim_by)
-        return {"turn": dict(turn), "events": [result["event"]], "idempotent": False}
+        return {"turn": dict(turn), "events": [*events, result["event"]], "idempotent": False}
 
     if isinstance(plan, m5_battery_scenario.BatteryTurn):
         events = _apply_battery_plan(connection, row, saved, state, turn, plan, decisions)
@@ -1177,6 +1182,16 @@ def _apply_battery_plan(connection, row, saved, state, turn, plan, decisions):
         if event:
             audiences[event["cause_json"]["character_turn_id"]] = list(reply.recipients)
             events.append(event)
+            if design.get("student") and reply.occurred_rule_ids:
+                state.setdefault("student_rule_occurrences", []).append({
+                    "speaker_id": reply.speaker, "rule_ids": list(reply.occurred_rule_ids),
+                    "turn_id": turn_id,
+                })
+            if reply.opportunity_ids:
+                state.setdefault("student_opportunities", []).extend({
+                    "indicator_id": indicator, "event_id": str(event["event_id"]),
+                    "decision_id": str(decisions[f"STUDENT_OPPORTUNITY:{indicator}:{reply.speaker}"]["decision_id"]),
+                } for indicator in reply.opportunity_ids)
             if opened:
                 knowledge = state.setdefault("battery_opened_materials", [])
                 if not any(item["recipient_id"] == opened["recipient_id"] and item["source"] == opened["source"]
@@ -1192,16 +1207,19 @@ def _apply_battery_plan(connection, row, saved, state, turn, plan, decisions):
         material_id = rule["delivery_id"]
         content = design["concrete_materials"][material_id]
         speaker_id = rule["speaker_ids"][0]
+        recipients = rule.get("recipient_ids", ["assessee"])
         event = _apply_material(
             connection, row=row, saved=saved, state=state,
             material={"material_id": material_id, "participant_payload": content,
                       "disclosure_condition": {"type": "mandatory"}},
             decision_row=decisions[rule["id"]], turn_id=turn_id, event_type="mandatory_update",
             delivery={"scenario_event_id": rule["id"], "speaker_id": speaker_id, "author_id": rule["author_id"],
-                      "recipient_ids": ["assessee"], "content": m5_battery_scenario.delivery_content(material_id, content)},
+                      "recipient_ids": recipients, "content": m5_battery_scenario.delivery_content(material_id, content)},
         )
         if event:
             events.append(event)
+            if rule.get("addressed_delivery"):
+                state.setdefault("student_material_audiences", {})[material_id] = recipients
     return events
 
 
@@ -1368,13 +1386,22 @@ def build_c45(connection, assessment_situation_id: str, *, mode: str = "final") 
         ) if event_id}
         disclosed = {event["material_id"] for event in saved["events"]
                      if event["event_type"] in {"opening_message", "material_disclosed", "mandatory_update"}}
+        conditional = battery.get("conditional_observability", {})
+        state = saved["state"]["state_json"] if saved["state"] else {}
+        observed = {item["indicator_id"] for item in state.get("student_opportunities", [])}
+
+        def opportunity_delivered(target):
+            if target["indicator_id"] in conditional:
+                return target["indicator_id"] in observed
+            return happened.intersection(target["event_refs"]) or (
+                not target["event_refs"] and target["material_refs"] and set(target["material_refs"]) <= disclosed
+            )
+
         envelope["conditional_opportunities"] = [
             {"indicator_id": target["indicator_id"], "event_refs": target["event_refs"],
              "occurred_event_refs": [key for key in target["event_refs"] if key in happened],
              "occurred_material_refs": [key for key in target["material_refs"] if key in disclosed],
-             "status": "DELIVERED" if (happened.intersection(target["event_refs"]) or (
-                 not target["event_refs"] and target["material_refs"] and set(target["material_refs"]) <= disclosed
-             )) else "NOT_ARISEN"}
+             "status": "DELIVERED" if opportunity_delivered(target) else "NOT_ARISEN"}
             for target in execution["indicator_targets"]
         ]
     digest = checksum(envelope)

@@ -1069,10 +1069,10 @@ class AdminOrganizationAdminRequest(BaseModel):
 class AdminOrganizationMemberRequest(BaseModel):
     email: str
     full_name: str = Field(min_length=1, max_length=200)
-    role_description: str = Field(min_length=1, max_length=300)
+    role_description: str | None = Field(default=None, max_length=300)
     job_instructions: str | None = None
 
-    @field_validator("full_name", "role_description")
+    @field_validator("full_name")
     @classmethod
     def required_text(cls, value: str) -> str:
         normalized = str(value or "").strip()

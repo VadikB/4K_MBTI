@@ -1,0 +1,22 @@
+{
+  "artifacts": [
+    {
+      "name": "event-bindings.json",
+      "sha256": "65a3204cd85ae2c4ee94d24379203308b351c9a06e2b23138a0e57ab462008ef"
+    }
+  ],
+  "id": "m5-functional-personalization-runtime",
+  "owner": "PM-04",
+  "schema_version": 2,
+  "source": {
+    "as_contract_ref": {
+      "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+      "id": "m5-functional-as",
+      "version": "2.0.0"
+    },
+    "case_package_id": "m5-functional-personalization-cases",
+    "case_package_version": "0.2-student"
+  },
+  "status": "draft",
+  "version": "1.11.0"
+}
