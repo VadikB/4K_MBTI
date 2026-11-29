@@ -372,8 +372,7 @@ class DeepSeekSemanticAdapter:
         system_prompt = self.prompt
         details_by_code = rule.get("details_by_code")
         response_fields = {"code", "basis", "details"}
-        allow_format_marker = (details_by_code is not None and rule.get("rule_id") == "SCENARIO_CONTROL"
-                               and self.operation.get("response_format") == "json_object")
+        allow_format_marker = details_by_code is not None and self.operation.get("response_format") == "json_object"
         if details_by_code is not None:
             system_prompt = _structured_semantic_prompt(self.prompt)
             fields = {name for shape in details_by_code.values() for names in shape.values() for name in names}
@@ -392,7 +391,7 @@ class DeepSeekSemanticAdapter:
                     "type": {"const": "json_object"},
                 }
                 prompt["response_contract"]["instruction"] += (
-                    " На верхнем уровне верни только code, basis и details при необходимости. "
+                    " На верхнем уровне верни code, basis и details по схеме выбранного code. "
                     "Поле type опусти. Если формат JSON продублирован в type, допустима только строка json_object."
                 )
         try:

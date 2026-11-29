@@ -240,13 +240,37 @@ def test_scenario_control_keeps_invalid_responses_rejected(raw):
     assert len(gateway.requests) == 1
 
 
-def test_scenario_control_marker_is_not_allowed_in_audience_response():
-    raw = '{"code":"MATCH","basis":"ok","type":"json_object","details":{"fragments":[]}}'
-    gateway = _SemanticGateway(raw)
-    result = DeepSeekSemanticAdapter(gateway).decide(
-        rule={"rule_id": "SCENARIO_AUDIENCE", "allowed_codes": ["MATCH"],
-              "details_by_code": {"MATCH": {"required": ["fragments"]}}},
-        text="Продолжим?", turn_id="turn", context={},
+@pytest.mark.parametrize("rule_id,code,details", [
+    ("SCENARIO_AUDIENCE", "MATCH", {"fragments": [{"text": "Коллега 1", "recipient_ids": ["C1"]}]}),
+    ("E03_REPLY", "MATCH", {"speaker_ids": ["C1"], "fact_ids": ["F01"]}),
+    ("E02_TRANSFER", "DIRECT", {"recipient_ids": ["C2"], "text": "Уточнение из M04"}),
+    ("E02_FORWARD", "MATCH", {"recipient_ids": ["C3"], "text": "Уточнение из M04"}),
+    ("E01_UPDATE", "MATCH", {"speaker_ids": ["C1"]}),
+])
+def test_structured_scenario_rules_keep_their_details_with_a_format_marker(rule_id, code, details):
+    rule = {"rule_id": rule_id, "allowed_codes": [code, "NO_MATCH", "UNKNOWN"], "true_codes": [code],
+            "details_by_code": {code: {"required": list(details)}}}
+    canonical = {"code": code, "basis": "проверенный фрагмент", "details": details}
+    for response in (canonical, {"type": "json_object", **canonical}):
+        raw = json.dumps(response, ensure_ascii=False)
+        gateway = _SemanticGateway(raw)
+        result = DeepSeekSemanticAdapter(gateway).decide(rule=rule, text="Коллега 1, продолжим?", turn_id="turn", context={})
+        assert (result.outcome, result.code, result.basis, result.details) == (
+            RuleOutcome.TRUE, code, canonical["basis"], details,
+        )
+        assert result.ai_trace["response"]["content"] == raw
+        request, = gateway.requests
+        contract = request["response_contract"]
+        assert contract["optional"]["type"] == {"const": "json_object"}
+        assert contract["details_by_code"] == rule["details_by_code"]
+
+
+def test_structured_rule_rejects_the_marker_when_text_format_is_requested():
+    operation = {**build_m5_ai_operations_snapshot()["semantic_decision"], "response_format": "text"}
+    gateway = _SemanticGateway('{"code":"CONTINUE","basis":"ok","type":"json_object"}')
+    result = DeepSeekSemanticAdapter(gateway, operation=operation).decide(
+        rule=SCENARIO_CONTROL, text="Продолжим?", turn_id="turn", context={},
     )
     assert (result.outcome, result.code) == (RuleOutcome.ERROR, "SEMANTIC_OUTPUT_INVALID")
-    assert len(gateway.requests) == 1
+    request, = gateway.requests
+    assert "type" not in request["response_contract"].get("optional", {})
