@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 from typing import NamedTuple
 
-from Api.m5_spec02_period import cited_period, value_period
+from Api.m5_spec02_period import PeriodConflict, cited_period, value_period
 
 
 I02 = "invariant:CASE.SPEC.02.I02"
@@ -20,7 +20,12 @@ _ACTIVE_A = re.compile(r"\b(?:план\w*|подтвержд[её]н\w*|прям
 _UNVERIFIED = re.compile(r"\b(?:не (?:подтверж\w*|провер\w*|измер\w*|установ\w*)|без (?:подтверж\w*|замер\w*))\b")
 _PLAN = re.compile(r"\b(?:план\w*|заявлен\w*|прогноз\w*)\b")
 _MEASURED = re.compile(r"\b(?:замер\w*|измер\w*|подтвержден[аоы]?|фактическ\w*)\b")
-_ROLE = re.compile(r"\b(?:M0[234]|[ABАВ])\b", re.IGNORECASE)
+_ROLE = re.compile(
+    r"\b([Mm]0[234]|[AaBb])\b"
+    r"|\b(?i:вариант(?:а|у|ом|е)?|у|для|по|план|замер|показател(?:ь|и)|сторон[аыуе])\s+([АВ])\b"
+    r"|\b([АВ])(?=\s*[:=])"
+)
+_A_LABELS = {"A", "А", "M02", "M03"}
 _SEPARATOR = re.compile(
     r"[;!?]|\.(?!\d)|,(?=\s)|\b(?:против|по сравнению с|затем|тогда как|(?-i:а|и))\b",
     re.IGNORECASE,
@@ -213,14 +218,24 @@ class PeriodMismatch(NamedTuple):
     b: str
 
 
+class SourcePeriodConflict(NamedTuple):
+    material_id: str
+    period: PeriodConflict
+
+
+def _role_anchors(text: str):
+    for anchor in _ROLE.finditer(text):
+        group = anchor.lastindex
+        yield anchor.start(group), anchor.end(group), "a" if anchor[group].upper() in _A_LABELS else "b"
+
+
 def _attribution(before: str, after: str) -> str | None:
-    anchors = [(len(before) - anchor.end(), anchor[0]) for anchor in _ROLE.finditer(before)]
-    anchors.extend((anchor.start(), anchor[0]) for anchor in _ROLE.finditer(after))
+    anchors = [(len(before) - end, role) for _, end, role in _role_anchors(before)]
+    anchors.extend((start, role) for start, _, role in _role_anchors(after))
     if not anchors:
         return None
     distance = min(gap for gap, _ in anchors)
-    roles = {"a" if label.upper() in {"A", "А", "M02", "M03"} else "b"
-             for gap, label in anchors if gap == distance}
+    roles = {role for gap, role in anchors if gap == distance}
     return roles.pop() if len(roles) == 1 else None
 
 
@@ -279,7 +294,7 @@ def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal,
 
 
 def verified_source_advantage(candidate: dict | None, basis: object, *,
-                              separate_status: bool = False) -> bool | str | PeriodMismatch | None:
+                              separate_status: bool = False) -> bool | str | PeriodMismatch | SourcePeriodConflict | None:
     """Verify separately cited material evidence without changing the authored comparison."""
     if not isinstance(basis, dict) or not isinstance(candidate, dict):
         return None
@@ -329,7 +344,9 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
         for match in amounts.finditer(quote):
             before = _SEPARATOR.split(quote[:match.start()])[-1]
             after = _SEPARATOR.split(quote[match.end():])[0]
-            if _attribution(before, after) not in {None, role}:
+            owner = _attribution(before, after)
+            owners = {owner} if owner else {label for _, _, label in _role_anchors(quote)}
+            if owners and role not in owners:
                 return "STATUS_INCONSISTENCY"
         if role == "a" and (_HISTORICAL.search(_fold(quote)) or _no_longer_current(documents.get("M03", ""), value, amounts)):
             return "SUPERSEDED_ADVANTAGE"
@@ -345,8 +362,10 @@ def verified_source_advantage(candidate: dict | None, basis: object, *,
             return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
         source_period = value_period(document, len(before_quote), len(before_quote) + len(quote), amounts,
                                      source_text=originals[side["material_id"]])
+        if isinstance(source_period, PeriodConflict):
+            return SourcePeriodConflict(side["material_id"], source_period)
         if source_period:
-            owners = {_attribution(label, "") for label in _ROLE.findall(source_period.heading)}
+            owners = {owner for _, _, owner in _role_anchors(source_period.heading)}
             if owners and role not in owners:
                 return "STATUS_INCONSISTENCY"
         proof_period = (cited_period(period) if source_period and any(period in field for field in source_period.evidence)

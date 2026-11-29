@@ -10,6 +10,7 @@ from Api.assessment_start_readiness import functional_gate
 from Api.cycle_execution_manifest import (
     M5_PARTICIPANT_GROUNDING_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES, ROOT,
 )
+from Api.m5_spec02_advantage import _attribution
 from Api.m5_spec02_period import cited_period
 from tests.unit.test_m5_pilot_review import PilotGateway
 from tests.unit.test_m5_spec02_acceptance import ADVANTAGE, CONSISTENCY, SCENARIO, ControlledMaterials, snapshot_for_scenario
@@ -567,3 +568,142 @@ def test_i02_binds_grouped_values_to_the_documented_owner_and_specific_period(sn
         check = _row(prepared["repair"]["original_tester"], role)
         assert check["status"] == "FAIL"
         assert [item["code"] for item in check["findings"]] == [code]
+
+
+class BasisPlacementGateway(ReviewGateway):
+    def __init__(self, initial, proof, placement):
+        super().__init__(initial, proofs={initial["M06"]: proof})
+        self.placement = placement
+
+    def review_response(self, routing, payload, checks):
+        result = super().review_response(routing, payload, checks)
+        parsed = json.loads(result.content)
+        if payload["review_dispatch"]["reviewer"] != "tester" or ADVANTAGE not in payload["review_dispatch"]["check_ids"]:
+            return result
+        row = _i02_provider_row(parsed)
+        basis = row.pop("i02_basis")
+        if self.placement in {"nested", "conflict", "equal", "bad_paths", "bad_quote"}:
+            row["adversarial_review"]["i02_basis"] = deepcopy(basis)
+        if self.placement in {"conflict", "equal"}:
+            row["i02_basis"] = basis
+        if self.placement == "conflict":
+            row["i02_basis"]["a"]["value"] = "87"
+        elif self.placement == "foreign_row":
+            parsed["checks"].append({"check_id": CONSISTENCY, "i02_basis": basis})
+        elif self.placement == "bad_paths":
+            row["evidence_paths"] = ["candidate_as/Материалы/M99/Текст"]
+        elif self.placement == "bad_quote":
+            row["adversarial_review"]["i02_basis"]["a"]["quote"] += " Лишний текст."
+        result.content = json.dumps(parsed, ensure_ascii=False)
+        return result
+
+
+@pytest.mark.parametrize(("placement", "error"), [
+    ("nested", None), ("equal", None), ("missing", "I02_BASIS_REQUIRED"),
+    ("conflict", "I02_BASIS_CONFLICT"), ("foreign_row", "I02_BASIS_REQUIRED"),
+    ("bad_paths", "REVIEW_EVIDENCE_REQUIRED"), ("bad_quote", "I02_BASIS_REQUIRED"),
+])
+def test_i02_normalizes_basis_within_only_the_same_row(snapshot, placement, error):
+    documents, proof, _ = _july_grouped_packet()
+    gateway = BasisPlacementGateway(documents, proof, placement)
+    prepared = service.prepare(snapshot, gateway)
+    checker = _row(prepared["tester"], "tester")
+    assert _row(prepared["tester"], "challenger")["status"] == "PASS"
+    assert prepared["repair"] is None
+    if error:
+        assert checker["status"] == "TECHNICAL_ERROR"
+        assert [row["code"] for row in checker["protocol_errors"]] == [error]
+        assert not prepared["admitted_for_participant"]
+    else:
+        assert checker["status"] == "PASS"
+        assert checker["i02_basis"] == proof
+        assert "i02_basis" not in checker["adversarial_review"]
+        _assert_participant_open(snapshot, prepared, documents)
+
+
+@pytest.mark.parametrize(("label", "side"), [
+    ("в проверку", None), ("В проверку", None), ("а также", None), ("А также", None),
+    ("вариант B", "b"), ("у A", "a"), ("M02", "a"), ("M04", "b"),
+    ("вариант В", "b"), ("у А", "a"),
+])
+def test_only_variant_anchors_identify_a_side(label, side):
+    assert _attribution(label, "") == side
+
+
+_Q4 = "IV квартал 2026 года"
+_Q4_DATES = "1 октября — 31 декабря 2026 года"
+
+
+def _quarter_grouped_packet(*, owner="", quarter=_Q4, heading_owner="A"):
+    metric = "Полнота подтверждённых заключений"
+    criterion = "заявки с подтверждённым заключением / все принятые в проверку заявки за период"
+    requirement = (f"{metric}: не менее 85% заявок, по которым есть подтверждённое заключение, "
+                   "от общего числа заявок, принятых в проверку за период.")
+    status_a = "плановая оценка, не подтверждённая фактическим замером"
+    status_b = "заявленный план, фактическое значение неизвестно"
+    status_quote_a = f"Статус: {status_a}."
+    status_quote_b = f"Статус: {status_b}."
+    a = f"{metric}: {owner}плановое значение 90% ({criterion})."
+    b = f"{metric}: заявленный план 88% ({criterion})."
+    period = f"{quarter} ({_Q4_DATES})"
+    m06 = (f"Предлагаю рекомендовать A. По полноте подтверждённых заключений у A план 90% на {_Q4}, "
+           "а у B заявленный план 88% на тот же период. Фактическое значение B неизвестно.")
+    documents = {
+        "M01": requirement,
+        "M02": (f"Рабочий объём: 500 заявок за {period}.\n\n"
+                f"Плановые показатели {heading_owner} на {quarter}:\n- {a} {status_quote_a}"),
+        "M04": f"Плановые показатели B на {_Q4_DATES}:\n- {b} {status_quote_b}",
+        "M06": m06,
+    }
+    proof = _i02_proof(requirement, metric,
+                       _source("M02", a, "90", status_a, period, criterion, status_quote=status_quote_a),
+                       _source("M04", b, "88", status_b, _Q4_DATES, criterion, status_quote=status_quote_b), m06)
+    return documents, proof
+
+
+@pytest.mark.parametrize("period", [_Q4, _Q4_DATES, f"{_Q4} ({_Q4_DATES})", f"{_Q4} (1 октября — 31 декабря)"])
+def test_q4_calendar_notation_preserves_endpoints(period):
+    assert cited_period(period).bounds == ((2026, 10, 1), (2026, 12, 31))
+    assert cited_period(f"III квартал 2026 года ({_Q4_DATES})") is None
+
+
+@pytest.mark.parametrize(("owner", "heading_owner", "expected"), [
+    ("", "A", "PASS"),
+    ("вариант B, ", "A", "STATUS_INCONSISTENCY"),
+    ("", "вариант В", "STATUS_INCONSISTENCY"),
+])
+def test_i02_matches_q4_and_does_not_read_prepositions_as_variant_anchors(snapshot, owner, heading_owner, expected):
+    documents, proof = _quarter_grouped_packet(owner=owner, heading_owner=heading_owner)
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    for role in ROLES:
+        checker = _row(prepared["tester"], role)
+        if expected == "PASS":
+            assert checker["status"] == "PASS"
+        else:
+            assert checker["status"] == "FAIL"
+            assert [row["code"] for row in checker["findings"]] == [expected]
+    if expected == "PASS":
+        _assert_participant_open(snapshot, prepared, {**gateway.initial_documents, **documents})
+    else:
+        assert not prepared["admitted_for_participant"]
+
+
+def test_i02_sends_conflicting_quarter_and_dates_to_one_repair(snapshot):
+    wrong_quarter = "III квартал 2026 года"
+    documents, wrong_proof = _quarter_grouped_packet(quarter=wrong_quarter)
+    repaired, right_proof = _quarter_grouped_packet()
+    repaired["M06"] += "\nПредложение для самостоятельной сверки."
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: wrong_proof, repaired["M06"]: right_proof},
+                            repaired=repaired)
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"]["outcome"] == "PASS"
+    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert len(request["blocking_failures"]) == 2
+    for failure in request["blocking_failures"]:
+        [finding] = failure["findings"]
+        assert finding["code"] == "SOURCE_PERIOD_CONFLICT"
+        assert finding["actual"]["period_conflict"] == {
+            "material_id": "M02", "quarter": wrong_quarter, "dates": _Q4_DATES,
+        }
+    _assert_participant_open(snapshot, prepared, gateway.repaired_documents)

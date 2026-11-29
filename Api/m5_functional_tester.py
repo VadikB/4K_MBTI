@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
-from Api.m5_spec02_advantage import PeriodMismatch, verified_advantage, verified_source_advantage
+from Api.m5_spec02_advantage import PeriodMismatch, SourcePeriodConflict, verified_advantage, verified_source_advantage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -429,19 +429,26 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                     status, reason = "TECHNICAL_ERROR", "PASS защищённой проверки с неполным adversarial review не допускается."
         i02_basis = None
         if status == "PASS" and definition.get("i02_basis_required"):
-            basis = item.get("i02_basis")
+            nested = adversarial if adversarial is not None else {}
+            basis = item.get("i02_basis", nested.get("i02_basis"))
+            conflicting_basis = ("i02_basis" in item and "i02_basis" in nested and basis != nested["i02_basis"])
             basis_version = definition.get("i02_basis_version")
-            advantage = (verified_source_advantage(candidate_as, basis, separate_status=basis_version in (4, 5))
-                         if basis_version in (3, 4, 5) else verified_advantage(candidate_as, basis))
-            if not reason or advantage is None:
+            advantage = None
+            if not conflicting_basis:
+                advantage = (verified_source_advantage(candidate_as, basis, separate_status=basis_version in (4, 5))
+                             if basis_version in (3, 4, 5) else verified_advantage(candidate_as, basis))
+            if conflicting_basis or not reason or advantage is None:
                 status = "TECHNICAL_ERROR"
-                reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
+                reason = ("Две копии основания I02 в одной строке проверки различаются." if conflicting_basis else
+                          "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06.")
                 protocol_errors.append({
-                    "error_class": "verification_protocol", "code": "I02_BASIS_REQUIRED",
+                    "error_class": "verification_protocol",
+                    "code": "I02_BASIS_CONFLICT" if conflicting_basis else "I02_BASIS_REQUIRED",
                     "check_id": definition["check_id"], "path": "i02_basis", "reason": reason,
                 })
             else:
                 i02_basis = basis
+                nested.pop("i02_basis", None)
                 if advantage is not True:
                     status = "FAIL"
                     code, reason = {
@@ -456,6 +463,12 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                     if isinstance(advantage, PeriodMismatch):
                         code, reason = "INCOMPARABLE_ADVANTAGE", "В M06 сопоставлены величины A и B за разные периоды."
                         actual["periods"] = {"A": advantage.a, "B": advantage.b}
+                    elif isinstance(advantage, SourcePeriodConflict):
+                        code = "SOURCE_PERIOD_CONFLICT"
+                        reason = (f"В {advantage.material_id} квартал «{advantage.period.quarter}» "
+                                  f"не совпадает с датами «{advantage.period.dates}» для величины из довода M06.")
+                        actual["period_conflict"] = {"material_id": advantage.material_id,
+                                                     **advantage.period._asdict()}
                     elif code == "INCOMPARABLE_ADVANTAGE":
                         actual["periods"] = {role.upper(): basis[role]["period"] for role in ("a", "b")}
                     findings = [{
