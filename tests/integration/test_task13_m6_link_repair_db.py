@@ -42,6 +42,20 @@ def reply(material, variant):
     if variant == "too-many":
         evidence[0]["bs_ids"].append("s-letter")
         evidence[0]["fragment_ids"].append("f-letter")
+    if variant in {"too-many-related", "composite", "false-note"}:
+        prices = evidence.pop()
+        evidence[0]["bs_ids"].extend(prices["bs_ids"])
+        evidence[0]["fragment_ids"].extend(prices["fragment_ids"])
+    if variant in {"composite", "false-note"}:
+        basis = ("Участник сравнивает варианты по двум критериям. Сопоставление дат задаёт разницу "
+                 "по срокам, а сравнение цен добавляет разницу по стоимости.")
+        evidence[0].update(type="Composite", interpretation=basis, composite_basis=basis)
+    if variant == "false-note":
+        reviews.append({
+            "evidence_id": "e-dates", "signal_id": "s-prices", "fragment_id": "f-prices", "indicator_id": TARGET,
+            "turn_id": turn, "reason": "unclear",
+            "explanation": "Теперь даты и цены входят в одно составное свидетельство.",
+        })
     if variant in {"repaired", "unclear", "unclear-missing", "removed-verified", "substituted", "invented",
                    "foreign-turn", "foreign-indicator"}:
         reviews.append({
@@ -106,6 +120,9 @@ def assess(factory, request, gateway):
 @pytest.mark.parametrize("mode", ["interim", "final_as"])
 @pytest.mark.parametrize(("variant", "outcome", "failing_fragment"), [
     ("valid-first", None, None),
+    ("composite", None, None),
+    ("split", None, None),
+    ("false-note", "M6_REPAIR_NOTE_LINK_STILL_PRESENT", "f-prices"),
     ("repaired", None, None),
     ("unclear", None, None),
     ("silent", "M6_FRAGMENT_REPAIR_EVIDENCE_MISSING", "f-letter"),
@@ -146,25 +163,35 @@ def test_scoped_m6_retry_on_published_program(release_db, opened_specialist_pilo
             FROM m6_processing_requests r JOIN m5_c45_handoffs h ON h.handoff_id=r.handoff_id
             WHERE r.id=%s""", (request["id"],)).fetchone()
     assert frozen["input_json"]["mode"] == mode
-    assert frozen["mechanism_json"]["ref"] == "m6_evidence/1.0.3"
+    assert frozen["mechanism_json"]["ref"] == "m6_evidence/1.0.4"
     assert frozen["input_hash"] == definition_checksum(frozen["input_json"])
     assert frozen["mechanism_hash"] == definition_checksum(frozen["mechanism_json"])
     assert frozen["envelope_checksum"] == checksum(frozen["envelope_json"])
     assert frozen["boundary_sequence"] == frozen["envelope_json"]["boundary"]["inclusive_sequence"]
     assert frozen["input_json"]["last_included_turn_id"] == str(original["turn_id"])
 
+    related = variant in {"composite", "split", "false-note"}
+    first_variant = "too-many-related" if related else "too-many"
     gateway = (RecordedEvidenceGateway(lambda m: reply(m, variant)) if variant == "valid-first" else
-               RecordedEvidenceGateway(lambda m: reply(m, "too-many"), lambda m: reply(m, variant)))
+               RecordedEvidenceGateway(lambda m: reply(m, first_variant), lambda m: reply(m, variant)))
     saved, attempt = worker_receipt(release_db, request, gateway)
     assert len(gateway.calls) == (1 if variant == "valid-first" else 2)
     assert attempt["error_code"] == outcome
     trace = attempt["trace_json"]
     if variant != "valid-first":
         feedback = gateway.calls[1][-1]["content"]
-        assert '"verified_links":[{"evidence_id":"e-prices"' in feedback
         assert '"readable_links":[{"evidence_id":"e-dates"' in feedback
-        assert '"fragment_id":"f-letter","signal_id":"s-letter"' in feedback
+        if related:
+            assert (
+                '"evidence_id":"e-dates","indicator_id":"K4.I05",'
+                '"fragment_id":"f-prices","signal_id":"s-prices"'
+            ) in feedback
+        else:
+            assert '"verified_links":[{"evidence_id":"e-prices"' in feedback
+            assert '"fragment_id":"f-letter","signal_id":"s-letter"' in feedback
         assert '"code":"M6_SIMPLE_BASIS","path":"evidence.0.bs_ids"' in feedback
+        assert feedback.endswith(frozen["mechanism_json"]["retry_instruction"])
+        assert "верни `repair_notes: []`" in feedback
         assert "дословной копией" not in feedback
 
     if outcome:
@@ -192,7 +219,16 @@ def test_scoped_m6_retry_on_published_program(release_db, opened_specialist_pilo
     raw = gateway.responses[-1]
     assert analysis["signals"] == raw["signals"]
     assert [f["quote"] for f in analysis["fragments"]] == [q for _, q, _ in PARTS]
-    assert [e["fragment_ids"] for e in analysis["evidence"]] == [["f-dates"], ["f-prices"]]
+    expected_fragments = [["f-dates", "f-prices"]] if variant == "composite" else [["f-dates"], ["f-prices"]]
+    assert [e["fragment_ids"] for e in analysis["evidence"]] == expected_fragments
+    if variant == "composite":
+        composite, = analysis["evidence"]
+        assert composite["type"] == "Composite"
+        assert composite["composite_basis"] == raw["evidence"][0]["composite_basis"]
+        assert trace["repair_notes"] == []
+    if variant == "split":
+        assert [e["type"] for e in analysis["evidence"]] == ["Simple", "Simple"]
+        assert trace["repair_notes"] == []
     criterion = next(row for row in frozen["input_json"]["criteria"] if row["id"] == TARGET)
     for stored, sent in zip(analysis["evidence"], raw["evidence"], strict=True):
         assert stored["interpretation"] == sent["interpretation"]
@@ -250,6 +286,7 @@ def test_final_as_schema_controls(release_db, request, monkeypatch, pin_evidence
     assert result["status"] == ("succeeded" if first_pass else "failed")
     if path:
         assert attempt["error_code"] == "ValidationError"
+        assert "Сверь `repair_notes` с итоговым JSON" not in gateway.calls[1][-1]["content"]
         for attempt_row in attempt["trace_json"]["validation_attempts"]:
             assert attempt_row["error_code"] == "M6_SCHEMA_VALIDATION"
             assert any(issue["path"] == path and issue["code"] == "missing"

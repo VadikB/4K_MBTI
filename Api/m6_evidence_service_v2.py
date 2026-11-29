@@ -10,7 +10,7 @@ from Api.m6_link_repair import address_validation_failures, collect_repair_basis
 from Api.m6_package import verify_mechanism
 from Api.m6_package_v2 import (
     PREVIOUS_REF, QUOTE_HANDLER, QUOTE_INPUT_CONTRACT, QUOTE_OUTPUT_CONTRACT, QUOTE_REF,
-    REPAIR_HANDLER, REPAIR_INPUT_CONTRACT, REPAIR_OUTPUT_CONTRACT, REPAIR_REF,
+    REPAIR_HANDLER, REPAIR_INPUT_CONTRACT, REPAIR_OUTPUT_CONTRACT, REPAIR_REFS, SIMPLE_BASIS_REPAIR_REF,
 )
 from Api.m6_quote_retry import (
     rejected_basis, validate_repaired_basis, validate_verified_basis, validate_verified_bundles, verified_basis,
@@ -24,7 +24,8 @@ def validate_current_analysis(value: dict, material: dict) -> dict:
 
 def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
     ref = mechanism.get("ref")
-    if ref == REPAIR_REF:
+    addressed_repair = ref in REPAIR_REFS
+    if addressed_repair:
         verify_mechanism(mechanism, mechanism_hash, handler=REPAIR_HANDLER, output_model=EvidenceCandidateV3)
         provider_input = {**material, "schema_version": 3}
         response_contract = {"input": REPAIR_INPUT_CONTRACT, "output": REPAIR_OUTPUT_CONTRACT}
@@ -93,14 +94,16 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
     output, trace = call_and_validate(
         gateway=resolved, messages=messages, operation=mechanism["operation"],
         routing_key="m6-v2:" + definition_checksum(material),
-        validate=validate_addressed if ref == REPAIR_REF else validate, response_contract=response_contract,
+        validate=validate_addressed if addressed_repair else validate, response_contract=response_contract,
         max_attempts=int(mechanism["validation_attempts"]),
         evidence_material=material,
-        addressed_repair=ref == REPAIR_REF,
+        addressed_repair=addressed_repair,
+        retry_instruction=mechanism["retry_instruction"] if ref == SIMPLE_BASIS_REPAIR_REF else "",
+        retry_instruction_code="M6_SIMPLE_BASIS",
     )
     if response_contract is not None:
         trace["assembled_analysis"] = {"contract": mechanism["manifest"]["analysis_contract"],
                                        "checksum": definition_checksum(output)}
-    if ref == REPAIR_REF:
+    if addressed_repair:
         trace["repair_notes"] = accepted_reviews
     return output, trace

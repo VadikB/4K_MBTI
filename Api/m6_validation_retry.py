@@ -216,7 +216,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                       validate: Callable[[dict], dict], max_attempts: int,
                       response_contract: dict | None = None,
                       evidence_material: dict | None = None, addressed_repair: bool = False,
-                      retry_instruction: str = "") -> tuple[dict, dict]:
+                      retry_instruction: str = "", retry_instruction_code: str | None = None) -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
     attempts: list[dict] = []
     provider_attempts: list[dict] = []
@@ -283,6 +283,9 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     "по исходному ходу. Адреса и нарушения: "
                     + json.dumps(repair_feedback, ensure_ascii=False, separators=(",", ":")) + "."
                 )
+            include_retry_instruction = retry_instruction and (
+                retry_instruction_code is None or any(issue["code"] == retry_instruction_code for issue in issues)
+            )
             current_messages = [
                 *messages,
                 {"role": "assistant", "content": raw},
@@ -304,7 +307,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     + preservation_hints
                     + context_hints
                     + attribution_hints
-                    + ("\n" + retry_instruction if retry_instruction else "")
+                    + ("\n" + retry_instruction if include_retry_instruction else "")
                 )},
             ]
             continue
