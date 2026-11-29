@@ -624,6 +624,28 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
         required_output["checks"][0]["check_id"] = "Copy each id from review_dispatch.check_ids exactly once"
         dispatch = {**payload["review_dispatch"], "check_ids": [item["check_id"] for item in batch_checks]}
         payload = {**payload, "required_output": required_output, "review_dispatch": dispatch}
+    if any(item.get("i02_basis_required") for item in batch_checks):
+        required_output = deepcopy(payload["required_output"])
+        source_fields = {
+            "quote": "Дословно скопируй запись с числом, статусом, периодом и критерием.",
+            "value": "Число строкой, без единицы.",
+            "status": "Дословная фраза статуса из quote.",
+        }
+        required_output["checks"][0]["i02_basis"] = {
+            "requirement": "Дословная строка из M01 с названием, порогом и единицей.",
+            "metric": "Общее дословное название показателя.",
+            "unit": "Общая дословная единица после числа.",
+            "period": "Общий дословный датированный период из обеих цитат.",
+            "criterion": "Дословное определение из M01 и обеих цитат.",
+            "a": {"material_id": "M02 или M03", **source_fields},
+            "b": {"material_id": "M04", **source_fields},
+            "m06_quote": "Дословная фраза M06 с названием и обеими величинами.",
+        }
+        required_output["i02_basis_placement"] = (
+            "Только для PASS по I02. Верни i02_basis в той же строке checks, рядом с status и reason, "
+            "вне adversarial_review. Не добавляй это поле в другие строки."
+        )
+        payload = {**payload, "required_output": required_output}
     if passport:
         payload = passport_generation.compact_review_payload(payload, batch_checks)
     return {"role": "user", "content": json.dumps(

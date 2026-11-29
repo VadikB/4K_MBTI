@@ -173,6 +173,14 @@ def _assert_sent_without_rewriting(gateway, generation, documents, *, review_rou
     for request in requests:
         received = _materials(request["candidate_as"])
         assert {key: value for key, value in received.items() if key != "P00"} == original_materials
+        output_row = request["required_output"]["checks"][0]
+        if ADVANTAGE in request["review_dispatch"]["check_ids"]:
+            assert set(output_row["i02_basis"]) == {
+                "requirement", "metric", "unit", "period", "criterion", "a", "b", "m06_quote",
+            }
+            assert "i02_basis" not in output_row["adversarial_review"]
+        else:
+            assert "i02_basis" not in output_row
 
 
 @pytest.mark.parametrize(("m06", "expected"), [
