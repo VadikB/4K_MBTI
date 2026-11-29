@@ -26,9 +26,11 @@ from Api.m5_passport import allowed_profile, missing
 from Api.m5_functional_personalization import extract_candidate_as
 from Api.m5_functional_tester import (
     BATTERY_REVIEW_SCOPES, EXPLICIT_REVIEW_BATCH_PROTOCOLS, SERVER_BOUND_REVIEW_PACKAGES,
-    aggregate, aggregate_reviews, build_applicability_plan, load_protocol, normalize_results, reviewer_checks,
+    _locate_candidate_path, aggregate, aggregate_reviews, build_applicability_plan, load_protocol,
+    normalize_results, reviewer_checks,
 )
 from Api.m5_case_runtime import checksum as runtime_checksum
+from Api.m5_spec02_advantage import has_confirmed_measurement
 from scripts.build_m5_sales_package import build_execution_rules, compile_case_values
 from Api.m5_runtime_rules import load_runtime_rule_package
 
@@ -619,8 +621,8 @@ def _trace(response: Any, *, operation_id: str, kind: str, input_checksum: str) 
 
 
 def _review_batches(checks: list[dict], batch_size: int):
-    source_review = [row for row in checks if row.get("i02_basis_version") == 3]
-    others = [row for row in checks if row.get("i02_basis_version") != 3] if source_review else checks
+    source_review = [row for row in checks if row.get("i02_basis_version") in (3, 4)]
+    others = [row for row in checks if row.get("i02_basis_version") not in (3, 4)] if source_review else checks
     yield from (others[offset:offset + batch_size] for offset in range(0, len(others), batch_size))
     if source_review:
         yield source_review
@@ -632,11 +634,23 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
         required_output["checks"][0]["check_id"] = "Copy each id from review_dispatch.check_ids exactly once"
         dispatch = {**payload["review_dispatch"], "check_ids": [item["check_id"] for item in batch_checks]}
         payload = {**payload, "required_output": required_output, "review_dispatch": dispatch}
-    if batch_checks[0].get("i02_basis_version") == 3:
+    basis_version = batch_checks[0].get("i02_basis_version")
+    if basis_version in (3, 4):
         fields = ("candidate_as", "profile", "participant_grounding", "protocol", "review_dispatch",
                   "applicability_plan", "protected_checks")
         sample_source = {"material_id": "M03", "quote": "дословно", "value": "89",
                          "status": "дословно", "period": "дословно", "basis": "дословно"}
+        if basis_version == 4:
+            sample_source.update(
+                quote="Дословная запись числа, периода и базы из своего документа.",
+                status_quote="Статус: подтверждённый замер по журналу заявок.",
+                status="подтверждённый замер по журналу заявок",
+            )
+            sample_b = {**sample_source, "material_id": "M04", "value": "85",
+                        "status_quote": "Статус: заявленный план, фактическое значение неизвестно.",
+                        "status": "заявленный план, фактическое значение неизвестно"}
+        else:
+            sample_b = {**sample_source, "material_id": "M04", "value": "85"}
         row = {
             "check_id": batch_checks[0]["check_id"], "status": "PASS|FAIL", "reason": "Одно короткое обоснование.",
             "evidence_paths": ["/candidate_as/Материалы/1/Текст", "/candidate_as/Материалы/3/Текст",
@@ -644,7 +658,7 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
             "adversarial_review": {"candidate_conflicts": [], "resolution": "Одна фраза после сверки цитат."},
             "findings": [],
             "i02_basis": {"requirement": "цитата M01", "metric": "название показателя", "unit": "%",
-                          "a": sample_source, "b": {**sample_source, "material_id": "M04", "value": "85"},
+                          "a": sample_source, "b": sample_b,
                           "m06_quote": "цитата M06"},
         }
         payload = {key: payload[key] for key in fields if key in payload}
@@ -654,6 +668,11 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
             "Используй реальные пути и цитаты, числа в образце только показывают форму. При FAIL опусти i02_basis "
             "и приложи blocking finding с code, severity, reason, paths и requirement_ref."
         )
+        if basis_version == 4:
+            payload["response_rules"] += (
+                " Для каждой стороны скопируй значение и статус из её источника: quote и status_quote. "
+                "Само поле status дословно находится в status_quote."
+            )
     elif any(item.get("i02_basis_required") for item in batch_checks):
         required_output = deepcopy(payload["required_output"])
         source_fields = {
@@ -887,7 +906,7 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     return rules
 
 
-def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
+def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = None) -> dict:
     if ("spec02_material_rules" in snapshot["refs"] and isinstance(raw, dict)
             and raw.keys() == {"candidate_as", "m06_comparisons"} and isinstance(raw["candidate_as"], dict)):
         # Archived responses can carry the comparison envelope of the draft.
@@ -910,7 +929,15 @@ def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
         candidate = participant_grounding.bind_p00(
             candidate, snapshot["profile"], snapshot["participant_grounding"], snapshot["participant_grounding_rules"],
         )
-    provider_checksum, candidate_checksum = checksum(proposed), checksum(candidate)
+    provider_checksum = checksum(proposed)
+    preserved = False
+    if fixed_m03 and isinstance(candidate, dict) and isinstance(candidate.get("Материалы"), list):
+        materials = [fixed_m03 if isinstance(row, dict) and row.get("MaterialID") == "M03" else row
+                     for row in candidate["Материалы"]]
+        if materials != candidate["Материалы"]:
+            candidate = {**candidate, "Материалы": materials}
+            preserved = True
+    candidate_checksum = checksum(candidate)
     return {
         "candidate_as": candidate,
         "candidate_checksum": candidate_checksum,
@@ -919,6 +946,7 @@ def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
             "provider_candidate_checksum": provider_checksum,
             "bound_candidate_checksum": candidate_checksum,
             "changed": provider_checksum != candidate_checksum,
+            **({"preserved_materials": ["M03"]} if preserved else {}),
             **({"event_material_changes": changes} if changes else {}),
             **({"event_condition_changes": condition_changes} if condition_changes else {}),
         },
@@ -1262,6 +1290,36 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
                                      "batch_size": batch_size, "batches": challenger_operations}}
 
 
+def _fixed_measurement_source(snapshot: dict, candidate: dict, aggregation: dict) -> dict | None:
+    from Api.cycle_execution_manifest import M5_SPEC02_MATERIAL_RULES
+
+    if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") != M5_SPEC02_MATERIAL_RULES:
+        return None
+    materials = candidate.get("Материалы") if isinstance(candidate, dict) else None
+    if not isinstance(materials, list):
+        return None
+    m03 = next((row for row in materials if isinstance(row, dict) and row.get("MaterialID") == "M03"), None)
+    if m03 is None or not has_confirmed_measurement(m03.get("Текст")):
+        return None
+
+    def material_ids(paths):
+        return {materials[int(location[0][1])].get("MaterialID") for path in paths if isinstance(path, str)
+                and (location := _locate_candidate_path(candidate, path, mixed_paths=True))
+                and len(location[0]) >= 2 and location[0][0] == "Материалы" and location[0][1].isdigit()
+                and int(location[0][1]) < len(materials) and isinstance(materials[int(location[0][1])], dict)}
+
+    if "M03" in material_ids(error.get("path") for error in aggregation["deterministic_failures"]):
+        return None
+    for row in aggregation["blocking_failures"]:
+        if row["check_id"] != "common.professional_consistency":
+            continue
+        for finding in row["findings"]:
+            ids = material_ids(finding["paths"])
+            if "M03" in ids and "M06" not in ids:
+                return None
+    return deepcopy(m03)
+
+
 def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], tested: dict[str, Any],
                      gateway: Any) -> dict[str, Any]:
     """Request one corrected AS and assemble the same server-bound fields as in generation."""
@@ -1319,6 +1377,9 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
     adaptation_contract = (_frozen_file(snapshot, "indicator_adaptation_contract").read_text(encoding="utf-8")
                            if "indicator_adaptation_contract" in snapshot["refs"] else None)
     material_rules = _spec02_material_rules(snapshot)
+    fixed_m03 = _fixed_measurement_source(snapshot, generation["candidate_as"], tested["aggregation"])
+    if fixed_m03:
+        payload["fixed_material_ids"] = ["M03"]
     messages = [
         {"role": "system", "content": instruction},
         {"role": "system", "content": "Содержательный контракт:\n" + contract},
@@ -1337,7 +1398,7 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
         retry_instruction=_frozen_file(snapshot, "protocol_json_retry").read_text(encoding="utf-8"),
         calls=calls, initial_fingerprint=fingerprint, record_response=battery_review, allow_invalid_repair=battery_review,
     )
-    return {**_assemble_candidate(snapshot, raw),
+    return {**_assemble_candidate(snapshot, raw, fixed_m03=fixed_m03),
             **({"invalid_repair_response": True} if battery_review and len(parse_failures) == 2 else {}),
             "provider_operation": {**_trace(response, operation_id=operation_id, kind="generation_repair",
                                               input_checksum=input_checksum),
@@ -1498,7 +1559,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     from Api import m5_battery_contract, m5_battery_review
     from Api.cycle_execution_manifest import (
         BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
-        M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2,
+        M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES_V3,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
         resolve_review_response, resolve_spec02_material_rules,
     )
@@ -1524,7 +1585,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         material_rules_ref = refs.get("spec02_material_rules") or {}
         path = material_rules_ref.get("path")
         material_rules_path = ROOT / path if path in (
-            M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES,
+            M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES,
         ) else None
     else:
         as_path = resolve_cycle_dependency(cycle, "m5_functional_as")

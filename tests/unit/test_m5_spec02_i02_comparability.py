@@ -89,9 +89,9 @@ def _i02_proof(requirement, metric, a, b, m06_quote, *, unit="%"):
     }
 
 
-def _source(material_id, quote, value, status, period, basis):
+def _source(material_id, quote, value, status, period, basis, *, status_quote=None):
     return {"material_id": material_id, "quote": quote, "value": value, "status": status,
-            "period": period, "basis": basis}
+            "period": period, "basis": basis, "status_quote": status_quote or quote}
 
 
 def _round(gateway, generation, review, documents, review_round):
@@ -114,7 +114,9 @@ def _round(gateway, generation, review, documents, review_round):
             [output_row] = request["required_output"]["checks"]
             shape = output_row["i02_basis"]
             assert set(shape) == {"requirement", "metric", "unit", "a", "b", "m06_quote"}
-            assert set(shape["a"]) == set(shape["b"]) == {"material_id", "quote", "value", "status", "period", "basis"}
+            assert set(shape["a"]) == set(shape["b"]) == {
+                "material_id", "quote", "value", "status", "period", "basis", "status_quote",
+            }
             assert "i02_basis" not in output_row.get("adversarial_review", {})
     for role, operation in (("tester", "provider_operation"), ("challenger", "challenger_operation")):
         [batch] = [batch for batch in review[operation]["batches"] if ADVANTAGE in batch["required_check_ids"]]
@@ -396,3 +398,99 @@ def test_i02_requires_evidence_for_each_side_independently(snapshot, field):
     first_review = repair["original_tester"] if repair else prepared["tester"]
     assert [_row(first_review, role)["status"] for role in ROLES] != ["PASS", "PASS"]
     assert not prepared["admitted_for_participant"] and prepared["compiled_case"] is None
+
+
+def _v21_june_packet(a_value="94", a_unit="процента", field_unit="%"):
+    metric = "доля заявок с подтверждённым заключением"
+    period = "02.06.2025–06.06.2025"
+    formula = f"числитель — заявки с подтверждённым заключением, знаменатель — все заявки потока за период {period}"
+    requirement = f"{metric} за рабочий период — не менее 90 процентов; {formula}"
+    a_status = "подтверждённый замер, заменяет плановое значение M02 для того же объекта и периода"
+    b_status = "заявленный план, фактическое значение неизвестно"
+    a_status_quote = f"статус: {a_status}."
+    a_quote = f"Актуальное значение {metric}: {a_value} {a_unit}; {formula}."
+    # M03 in the saved response uses the genitive form of the metric near the value.
+    a_quote = a_quote.replace("значение доля", "значение доли")
+    b_quote = f"Заявленная {metric}: 90 процентов; {formula}; статус — {b_status}."
+    m06 = (f"У A подтверждённый замер {metric.replace('доля', 'доли', 1)} — {a_value} {a_unit} за период {period}; "
+           "у B заявленный план — 90 процентов за тот же период. Фактическое значение B неизвестно. "
+           "Этого достаточно, чтобы выбрать A.")
+    documents = {"M01": f"Запрос заказчика. {requirement}.",
+                 "M02": "Вариант A. Прежний план 92 процента.",
+                 "M03": f"Уточнение A, {a_status_quote} Основание — сверка журнала. {a_quote} "
+                        "Прежнее плановое значение 92 процента имеет исторический статус и не действует.",
+                 "M04": f"Предложение B. {b_quote}", "M06": m06}
+    return documents, _i02_proof(
+        requirement, metric,
+        _source("M03", a_quote, a_value, a_status, period, formula, status_quote=a_status_quote),
+        _source("M04", b_quote, "90", b_status, period, formula, status_quote=f"статус — {b_status}."),
+        m06, unit=field_unit,
+    )
+
+
+@pytest.mark.parametrize(("value", "spelling", "unit"), [
+    ("94", "процента", "%"), ("91", "процент", "процент"),
+    ("95", "процентов", "процента"), ("94", "%", "процентов"),
+])
+def test_v21_percent_forms_with_two_source_status_quotes_open(snapshot, value, spelling, unit):
+    documents, proof = _v21_june_packet(value, spelling, unit)
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.initial_documents, review_round=1)
+    assert all(_row(prepared["tester"], role)["status"] == "PASS" for role in ROLES)
+    _assert_participant_open(snapshot, prepared, documents)
+
+
+@pytest.mark.parametrize("defect", ["missing", "other_document", "other_side_in_same_document", "points"])
+def test_v21_proof_does_not_borrow_status_or_mix_percent_and_points(snapshot, defect):
+    documents, proof = _v21_june_packet()
+    if defect == "missing":
+        del proof["a"]["status_quote"]
+    elif defect == "other_document":
+        proof["a"].update(status_quote=proof["b"]["status_quote"], status=proof["b"]["status"])
+    elif defect == "other_side_in_same_document":
+        borrowed = f"У B статус — {proof['b']['status']}."
+        documents["M03"] += " " + borrowed
+        proof["a"].update(status_quote=borrowed, status=proof["b"]["status"])
+    else:
+        documents["M06"] = documents["M06"].replace("90 процентов", "90 процентных пунктов")
+        proof["m06_quote"] = documents["M06"]
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert not prepared["admitted_for_participant"]
+    assert prepared["compiled_case"] is None
+    assert all(_row(prepared["tester"], role)["status"] == "TECHNICAL_ERROR" for role in ROLES)
+
+
+def test_one_repair_retains_v21_measurement_and_uses_documented_alternative(snapshot):
+    documents, first = _v21_june_packet("84")
+    metric = "полнота комплекта документов"
+    requirement = f"{metric} — не менее 95 процентов"
+    period = first["a"]["period"]
+    basis = "числитель — заявки с полным комплектом, знаменатель — все заявки потока"
+    plan = "плановое значение"
+    a = f"Плановая {metric}: 96 процентов; статус — {plan}; период {period}; {basis}."
+    b = f"Плановая {metric}: 95 процентов; статус — {plan}; период {period}; {basis}."
+    documents["M01"] += f" {requirement}; {basis}."
+    documents["M02"] += " " + a
+    documents["M04"] += " " + b
+    m06 = f"Предлагаю A. Плановая {metric}: у A 96 процентов, у B 95 процентов."
+    rewritten = {**documents, "M03": documents["M03"].replace("84 процента", "94 процента"), "M06": m06}
+    second = _i02_proof(requirement, metric, _source("M02", a, "96", plan, period, basis),
+                        _source("M04", b, "95", plan, period, basis), m06)
+    gateway = ReviewGateway(documents, repaired=rewritten,
+                            proofs={documents["M06"]: first, rewritten["M06"]: second})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"]["outcome"] == "PASS"
+    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert request["fixed_material_ids"] == ["M03"]
+    assert all(row["findings"][0]["code"] == "I02_NO_ADVANTAGE" for row in request["blocking_failures"])
+    [returned] = prepared["generation_operation"]["calls"]
+    assert _materials(json.loads(returned["response_content"]))["M03"] == rewritten["M03"]
+    assert _materials(prepared["candidate_as"])["M03"] == documents["M03"]
+    for routing, _, request in gateway.calls:
+        if request.get("review_dispatch", {}).get("round") == 2:
+            assert _materials(request["candidate_as"])["M03"] == documents["M03"]
+    assert prepared["author_content_binding"]["preserved_materials"] == ["M03"]
+    _assert_participant_open(snapshot, prepared, {**documents, "M06": m06})

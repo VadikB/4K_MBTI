@@ -26,6 +26,13 @@ _SEPARATOR = re.compile(
     re.IGNORECASE,
 )
 _WORK_DAY = r"рабоч(?:ий|ие|их|им|ими|его|ему|ем)\s+(?:день|дня|дни|дней|днем|дню|днями|днях)"
+_PERCENT_UNIT = r"(?:%|процент(?:а|ов)?)"
+_PERCENT = rf"{_PERCENT_UNIT}(?!\s+(?:пункт\w*|п\.\s*п\.))"
+_STATUS_FIELD = re.compile(r"\bстатус(?:\s+значения)?\s*[:—–-]", re.IGNORECASE)
+_CONFIRMED_MEASUREMENT = re.compile(
+    r"(?<!не )(?<!без )\b(?:подтвержденн\w*\s+(?:прямой\s+)?(?:замер\w*|измерени\w*)|"
+    r"фактический замер|(?:статус:\s*|проведен\s+)прямой замер)\b"
+)
 _ANAPHORIC_WITHDRAWAL = re.compile(
     r"\.\s*(?:эт[аоу]|данн[аоу]ю|данно[её]|прежн(?:яя|юю|ее|ий))\s+(?:оценк\w*|план\w*|значени\w*)"
     r"[^.!?]{0,50}\b(?:отозва\w*|отмен\w*|замен\w*|не действует)"
@@ -142,8 +149,20 @@ def _fold(text: str) -> str:
     return text.casefold().replace("ё", "е")
 
 
+def has_confirmed_measurement(text: object) -> bool:
+    return bool(_CONFIRMED_MEASUREMENT.search(_fold(_text(text))))
+
+
+def _metric_label(text: str) -> str:
+    first, _, rest = _fold(text).partition(" ")
+    inflections = {"доля": r"дол[яиею]", "полнота": r"полнот[аыуе]"}
+    if rest and first in inflections:
+        return rf"\b{inflections[first]}\s+{re.escape(rest)}\b"
+    return rf"\b{re.escape(_fold(text))}\b"
+
+
 def _status(text: str) -> str | None:
-    text = _fold(text)
+    text = re.split(r"[;,]\s*(?:заменяет|вместо|прежн\w*\b)", _fold(text), maxsplit=1)[0]
     if _PLAN.search(text):
         return "plan"
     if _UNVERIFIED.search(text):
@@ -205,6 +224,34 @@ def _attribution(before: str, after: str) -> str | None:
     return roles.pop() if len(roles) == 1 else None
 
 
+def _status_fragment(status: str) -> re.Pattern:
+    return re.compile(rf"(?<!\w)(?<!не )(?<!без ){re.escape(_fold(status))}(?!\w)")
+
+
+def _status_supports_value(document: str, status_quote: str, status: str, role: str,
+                           quote_start: int, quote: str, amounts: re.Pattern) -> bool:
+    status_in_quote = _status_fragment(status).search(_fold(status_quote))
+    if not status_quote or status_in_quote is None:
+        return False
+    for source in re.finditer(re.escape(status_quote), document):
+        status_start = source.start() + status_in_quote.start()
+        status_end = source.start() + status_in_quote.end()
+        before = _SEPARATOR.split(document[:status_start])[-1]
+        after = _SEPARATOR.split(document[status_end:])[0]
+        if _attribution(before, after) not in {None, role}:
+            continue
+        for amount in amounts.finditer(quote):
+            value_start, value_end = quote_start + amount.start(), quote_start + amount.end()
+            between = (document[status_end:value_start] if status_end <= value_start
+                       else document[value_end:status_start])
+            if amounts.search(status_quote) and not (source.start() <= value_start < source.end()):
+                continue
+            other_status = any(between[marker.end():].strip() for marker in _STATUS_FIELD.finditer(between))
+            if not amounts.search(between) and not other_status:
+                return True
+    return False
+
+
 def _no_longer_current(document: str, value: Decimal, amounts: re.Pattern[str]) -> bool:
     if _withdrawn(document, value, amounts):
         return True
@@ -231,8 +278,9 @@ def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal,
     return values
 
 
-def verified_source_advantage(candidate: dict | None, basis: object) -> bool | str | PeriodMismatch | None:
-    """Check the v3 proof without requiring the sources to use identical wording."""
+def verified_source_advantage(candidate: dict | None, basis: object, *,
+                              separate_status: bool = False) -> bool | str | PeriodMismatch | None:
+    """Verify separately cited material evidence without changing the authored comparison."""
     if not isinstance(basis, dict) or not isinstance(candidate, dict):
         return None
     requirement, metric, unit, m06_quote = (
@@ -245,9 +293,14 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
                  if isinstance(row, dict) and isinstance(row.get("MaterialID"), str)}
     m06 = documents.get("M06", "")
     m01 = documents.get("M01", "")
-    if requirement not in m01 or _fold(metric) not in _fold(requirement) or m06_quote not in m06:
+    metric_label = _metric_label(metric)
+    if requirement not in m01 or not re.search(metric_label, _fold(requirement)) or m06_quote not in m06:
         return None
-    unit_token = _WORK_DAY if re.fullmatch(_WORK_DAY, _fold(unit)) else re.escape(_fold(unit))
+    unit = _fold(unit)
+    if re.fullmatch(_PERCENT_UNIT, unit):
+        unit, unit_token = "%", _PERCENT
+    else:
+        unit_token = _WORK_DAY if re.fullmatch(_WORK_DAY, unit) else re.escape(unit)
     directions = re.findall(rf"{_DIRECTION}\s*{_NUMBER}\s*{unit_token}(?!\w)", _fold(requirement))
     if len(directions) != 1:
         return None
@@ -266,8 +319,8 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
         before_quote, matched, _ = document.partition(quote) if quote else ("", "", "")
         if not all((matched, status, period, criterion)):
             return None
-        preceding_label = re.search(rf"{re.escape(_fold(metric))}[\s.:;—–-]*$", _fold(before_quote))
-        if _fold(metric) not in _fold(quote) and not preceding_label:
+        preceding_label = re.search(rf"{metric_label}[\s.:;—–-]*$", _fold(before_quote))
+        if not re.search(metric_label, _fold(quote)) and not preceding_label:
             return None
         value = _value(side, quote, amounts)
         if value is None or value != displayed[role][0]:
@@ -279,8 +332,11 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
                 return "STATUS_INCONSISTENCY"
         if role == "a" and (_HISTORICAL.search(_fold(quote)) or _no_longer_current(documents.get("M03", ""), value, amounts)):
             return "SUPERSEDED_ADVANTAGE"
-        if not re.search(rf"(?<!\w)(?<!не ){re.escape(_fold(status))}(?!\w)", _fold(quote)):
-            if _status(status) == "measured" and _UNVERIFIED.search(_fold(quote)):
+        status_quote = _text(side.get("status_quote")) if separate_status else quote
+        supported = (_status_supports_value(document, status_quote, status, role, len(before_quote), quote, amounts)
+                     if separate_status else _status_fragment(status).search(_fold(quote)))
+        if not supported:
+            if _status(status) == "measured" and _UNVERIFIED.search(_fold(status_quote)):
                 return "STATUS_INCONSISTENCY"
             return None
         kind = _status(status)

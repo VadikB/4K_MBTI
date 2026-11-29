@@ -48,9 +48,9 @@ I02_BASIS = {
     "requirement": I02_REQUIREMENT, "metric": I02_METRIC, "unit": I02_UNIT,
     "m06_quote": I02_M06,
     "a": {"material_id": "M03", "quote": I02_A, "value": "24", "status": "плановое значение",
-          "period": I02_PERIOD, "basis": I02_CRITERION},
+          "period": I02_PERIOD, "basis": I02_CRITERION, "status_quote": I02_A},
     "b": {"material_id": "M04", "quote": I02_B, "value": "32", "status": "плановое значение",
-          "period": I02_PERIOD, "basis": I02_CRITERION},
+          "period": I02_PERIOD, "basis": I02_CRITERION, "status_quote": I02_B},
 }
 
 SPEC02_MATERIALS = {

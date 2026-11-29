@@ -430,8 +430,9 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
         i02_basis = None
         if status == "PASS" and definition.get("i02_basis_required"):
             basis = item.get("i02_basis")
-            verifier = verified_source_advantage if definition.get("i02_basis_version") == 3 else verified_advantage
-            advantage = verifier(candidate_as, basis)
+            basis_version = definition.get("i02_basis_version")
+            advantage = (verified_source_advantage(candidate_as, basis, separate_status=basis_version == 4)
+                         if basis_version in (3, 4) else verified_advantage(candidate_as, basis))
             if not reason or advantage is None:
                 status = "TECHNICAL_ERROR"
                 reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
