@@ -17,6 +17,11 @@ _AUDIENCE_FRAGMENT_INSTRUCTION = (
     " Для длинного фрагмента можно указать точные начало в text и конец в end_text."
     " Если адресаты меняются, выдели отдельные непересекающиеся фрагменты."
 )
+_AUDIENCE_CLARIFICATION = (
+    "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
+)
+_NUMBERED_ADDRESS = re.compile(r"[ \t]+(?:№[ \t]*)?(?=\d+$)")
+_ADDRESS_CLAUSE_END = re.compile(r"[.!?…;\n]")
 
 
 def scenario_contract(payload: dict) -> dict | None:
@@ -70,20 +75,58 @@ def _private_history(state: dict, speaker: str, current_turn: str) -> list[dict]
     return history
 
 
-def _complete_addressed_fragments(fragments: list[dict], text: str, names: dict[str, set[str]], decide) -> list[dict]:
+def _address_name(label: str) -> str:
+    return _NUMBERED_ADDRESS.sub(" ", label.strip().casefold())
+
+
+def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str]]]:
+    owners: dict[str, set[str]] = {}
+    for role, labels in names.items():
+        for label in labels:
+            owners.setdefault(label, set()).add(role)
+    labels = sorted((label for label in owners if len(owners[label]) == 1), key=lambda label: (-len(label), label))
+    variants = []
+    for label in labels:
+        numbered, _, number = label.rpartition(" ")
+        if numbered and number.isdecimal():
+            variants.append(rf"{re.escape(numbered)}[ \t]+(?:№[ \t]*)?{re.escape(number)}")
+        else:
+            variants.append(re.escape(label))
+    if not variants:
+        return []
+    name = rf"(?:{'|'.join(variants)})(?!\w)"
+    joined = rf"{name}(?:(?:[ \t]*,[ \t]*|[ \t]+и[ \t]+){name})*"
+    heading = re.compile(rf"(?:^|(?<=[.!?…;\n]))[ \t]*({joined})[ \t]*(?=[,:])", re.IGNORECASE)
+    addresses = []
+    for match in heading.finditer(text):
+        found = [owners.get(_address_name(label), set()) for label in re.findall(name, match[1], re.I)]
+        if all(found):
+            ending = _ADDRESS_CLAUSE_END.search(text, match.end())
+            addresses.append((match.start(1), ending.end() if ending else len(text), set().union(*found)))
+    return addresses
+
+
+def _complete_addressed_fragments(fragments: list[dict], text: str, names: dict[str, set[str]],
+                                  addresses: list[tuple[int, int, set[str]]], decide) -> tuple[list[dict], bool]:
     quotes = [{"text": text[item["start"]:item["end"]], "recipient_ids": item["recipient_ids"]} for item in fragments]
-    shared = {recipient for item in fragments if len(item["recipient_ids"]) > 1 for recipient in item["recipient_ids"]}
     clipped = {}
     for index, (item, quote) in enumerate(zip(fragments, quotes)):
-        end_limit = fragments[index + 1]["start"] if index + 1 < len(fragments) else len(text)
         name = quote["text"].rstrip(" \t,:")
-        owners = [role for role, labels in names.items() if name.casefold() in labels]
+        owners = [role for role, labels in names.items() if _address_name(name) in labels]
+        if len(owners) != 1 or item["recipient_ids"] != owners:
+            continue
+        end_limit = fragments[index + 1]["start"] if index + 1 < len(fragments) else len(text)
         tail = text[item["start"] + len(name):end_limit].lstrip(" \t")
-        if (len(owners) == 1 and item["recipient_ids"] == owners and owners[0] not in shared
-                and tail.startswith((",", ":")) and tail[1:].strip()):
-            clipped[item["start"]] = index, end_limit
+        if tail.startswith((",", ":")) and tail[1:].strip():
+            wanted = set(owners)
+            next_address = next((start for start, _, recipients in addresses if start >= item["end"] and recipients != wanted),
+                                end_limit)
+            clipped[item["start"]] = index, min(end_limit, next_address)
     if not clipped:
-        return fragments
+        return fragments, False
+
+    # A salutation is not an actionable question. Keep other verified fragments if repair fails.
+    safe = [item for item in fragments if item["start"] not in clipped]
 
     completion = decide("SCENARIO_AUDIENCE_COMPLETION", {
         "audience_completion": [quotes[index] for index, _ in clipped.values()],
@@ -95,20 +138,21 @@ def _complete_addressed_fragments(fragments: list[dict], text: str, names: dict[
                        + _AUDIENCE_FRAGMENT_INSTRUCTION,
     }, shape={"MATCH": {"required": ["fragments"]}}, allow_error=True)
     if (completion.code, completion.outcome) != ("MATCH", RuleOutcome.TRUE):
-        return fragments
+        return safe, True
     completed = _fragment_bounds((completion.details or {}).get("fragments"), text, set(names))
     if len(completed) != len(clipped):
-        return fragments
+        return safe, True
     result = fragments.copy()
     for item in completed:
         if item["start"] not in clipped:
-            return fragments
+            return safe, True
         index, end_limit = clipped[item["start"]]
         original = fragments[index]
-        if original["recipient_ids"] != item["recipient_ids"] or not original["end"] < item["end"] <= end_limit:
-            return fragments
+        if (original["recipient_ids"] != item["recipient_ids"] or not original["end"] < item["end"] <= end_limit
+                or not re.search(r"\w", text[original["end"]:item["end"]])):
+            return safe, True
         result[index] = item
-    return result
+    return result, False
 
 
 def _restrict_quote(fragments: list[dict], text: str, quote: str, recipients: list[str],
@@ -197,9 +241,18 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                        shape={"MATCH": {"required": ["fragments"]}})
         if (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE):
             fragments = _fragment_bounds((route.details or {}).get("fragments"), text, roles)
-            names = {key: {name.strip().casefold() for name in (key, role["public_label"], context["roles"][key]["name"])
+            names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
                            if name.strip()} for key, role in design["roles"].items()}
-            plan.fragments = _complete_addressed_fragments(fragments, text, names, decide)
+            addresses = _explicit_addresses(text, names)
+            verified = [item for item in fragments if all(
+                item["end"] <= start or end <= item["start"] or set(item["recipient_ids"]) == recipients
+                for start, end, recipients in addresses
+            )]
+            plan.fragments, incomplete = _complete_addressed_fragments(verified, text, names, addresses, decide)
+            if incomplete or len(verified) != len(fragments):
+                rule = "SCENARIO_AUDIENCE_COMPLETION" if incomplete else "SCENARIO_AUDIENCE"
+                plan.replies.append(Reply(FACILITATOR, ("assessee",), (rule,),
+                                          CharacterReply("COMPLETED", _AUDIENCE_CLARIFICATION, "scenario_contract"), ()))
     else:
         plan.fragments = [{"start": 0, "end": len(text), "recipient_ids": sorted(speakers)}]
     mapping = {speaker: _character_text(text, plan.fragments, speaker) for speaker in sorted(speakers)}
@@ -311,6 +364,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
 
     materials_with_author = {event["delivery_id"]: event["speaker_ids"][0] for event in design["events"] if event["delivery_id"]}
     for speaker, selected_rules in pending_replies.items():
+        if not mapping[speaker]:
+            continue
         grounding = design.get("facilitator_grounding") if speaker == FACILITATOR else None
         known_ids = set(design["roles"].get(speaker, {}).get("known_material_ids", ()))
         known_ids |= {key for key, owner in materials_with_author.items() if key in disclosed and speaker == owner}
@@ -364,9 +419,9 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 continue
         recipients = {"assessee"}
         if any(event["audience"] == "addressed" for event, _ in selected_rules):
-            for fragment in plan.fragments:
-                if speaker in fragment["recipient_ids"]:
-                    recipients.update(fragment["recipient_ids"])
+            # A single reply can quote any fragment sent to the speaker.
+            audiences = [set(fragment["recipient_ids"]) for fragment in plan.fragments if speaker in fragment["recipient_ids"]]
+            recipients.update(set.intersection(*audiences))
         rule_ids = tuple(event.get("decision_key", event["id"]) for event, _ in selected_rules)
         occurred = []
         opened_material = None

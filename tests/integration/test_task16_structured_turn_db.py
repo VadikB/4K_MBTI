@@ -18,6 +18,9 @@ pytestmark = pytest.mark.integration
 ARCHIVE = json.loads((Path(__file__).parents[1] / "fixtures/m5/spec03_assignment_39.json").read_text())
 REPLY = "Сверю первую часть по актуальной вводной в своём рабочем окне."
 AUDIENCE_COMPLETION = "SCENARIO_AUDIENCE_COMPLETION"
+AUDIENCE_CLARIFICATION = (
+    "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
+)
 SPLIT_QUESTIONS = {
     "C1": "Коллега 1, сможете сверить журнал с 10:00 до 12:00? Какие данные вам нужны?",
     "C3": "Коллега 3, сможете проверить итоговый свод? В какую папку загрузить результат?",
@@ -29,6 +32,7 @@ class ReplayGateway(TurnGateway):
         super().__init__({"E03_REPLY": matched(speaker_ids=["C1"])}, control="CONTINUE", responses={"C1": REPLY})
         self.archived_responses = dict(ARCHIVE["provider_responses"])
         self.completion_fragments = None
+        self.completion_raw = None
         self.marked = False
         self.call_count = 0
 
@@ -42,6 +46,8 @@ class ReplayGateway(TurnGateway):
             if isinstance(condition, dict) and "finish" in condition:
                 return self.archived_responses["SCENARIO_CONTROL"]
         if isinstance(condition, dict) and "audience_completion" in condition:
+            if self.completion_raw is not None:
+                return self.completion_raw
             assert self.completion_fragments is not None
             raw = json.dumps({"basis": "Синтетические полные границы адресованных фрагментов",
                               **matched(fragments=self.completion_fragments)}, ensure_ascii=False)
@@ -86,6 +92,14 @@ def _trace(release_db, as_id):
 
 def _sent(attempt):
     return json.loads(attempt["sent_json"]["messages"][-1]["content"])
+
+
+def _assert_audience_clarification(event, rule_id=AUDIENCE_COMPLETION):
+    assert event["event_type"] == "character_response"
+    payload = event["payload_json"]
+    assert payload["speaker_id"] == "FACILITATOR" and payload["recipient_ids"] == ["assessee"]
+    assert payload["scenario_event_id"] == rule_id and payload["scenario_event_ids"] == []
+    assert payload["response"] == AUDIENCE_CLARIFICATION
 
 
 @pytest.mark.parametrize("with_marker", [True, False], ids=["archive", "canonical"])
@@ -227,14 +241,61 @@ def test_spec03_recovery_stops_before_an_unclassified_addressee(
     assert sent["assessee_turn"] == {"turn_id": command["turn_id"], "content": SPLIT_QUESTIONS["C1"]}
 
 
+@pytest.mark.parametrize("completion_result", ["unknown", "invalid", "other-address"])
+def test_spec03_clarifies_without_sending_an_unresolved_question(
+    release_db, opened_specialist_pilot, spec03_replay, completion_result,
+):
+    as_id, path, gateway = spec03_replay
+    http = opened_specialist_pilot.client
+    text = "Коллега 1, когда проверишь журнал?"
+    if completion_result == "other-address":
+        text += " Коллега 3, куда положить свод?"
+        gateway.completion_fragments = [{"text": text, "recipient_ids": ["C1"]}]
+    else:
+        code = "UNKNOWN" if completion_result == "unknown" else "MATCH"
+        gateway.completion_raw = json.dumps({"code": code, "basis": "Уточнение не вернуло полный фрагмент"})
+    gateway.fragments = [{"text": "Коллега 1", "recipient_ids": ["C1"]}]
+    command = _command(text)
+
+    applied = _send(http, path, command)
+    clarification, = applied["events"]
+    _assert_audience_clarification(clarification)
+    assert not gateway.character_calls
+    saved = _trace(release_db, as_id)
+    assert saved["status"] == "active"
+    assert saved["state"]["state_json"]["battery_fragments"][command["turn_id"]] == []
+    assert not any(row["action_type"] == "character_response" for row in saved["ai_attempts"])
+    completion, = (row for row in saved["ai_attempts"] if row["validation_json"].get("rule_id") == AUDIENCE_COMPLETION)
+    if completion_result == "other-address":
+        assert json.loads(completion["response_json"]["content"])["details"]["fragments"] == gateway.completion_fragments
+    else:
+        assert completion["response_json"]["content"] == gateway.completion_raw
+
+    calls = gateway.call_count
+    situation_path = path.removesuffix("/turns")
+    identity = {key: command[key] for key in ("request_id", "turn_id")}
+    readback = http.get(situation_path + "/answer-status", params=identity)
+    assert readback.status_code == 200, readback.text
+    receipt = readback.json()
+    assert receipt["status"] == "accepted" and receipt["processing_status"] == "applied"
+    assert receipt["turn"] == {**identity, "speaker_type": "assessee", "content_text": text}
+    trace = http.get(situation_path + "/trace")
+    assert trace.status_code == 200, trace.text
+    turns = {turn["turn_id"]: turn["content_text"] for turn in trace.json()["turns"]}
+    assert turns[command["turn_id"]] == text
+    assert turns[clarification["cause_json"]["character_turn_id"]] == AUDIENCE_CLARIFICATION
+    assert _send(http, path, command) == {**applied, "idempotent": True}
+    assert gateway.call_count == calls and _trace(release_db, as_id) == saved
+
+
 @pytest.mark.parametrize("unsafe_change", ["recipients", "overlap"])
-def test_spec03_rejects_unsafe_completion_and_keeps_original_routing(
+def test_spec03_rejects_unsafe_completion_and_keeps_the_confirmed_question(
     release_db, opened_specialist_pilot, spec03_replay, unsafe_change,
 ):
     as_id, path, gateway = spec03_replay
     clipped = {"text": "Коллега 1", "recipient_ids": ["C1"]}
     gateway.fragments = [clipped, {"text": SPLIT_QUESTIONS["C3"], "recipient_ids": ["C3"]}]
-    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C1", "C3"])}
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C3"])}
     command = _command("\n\n".join(SPLIT_QUESTIONS.values()))
     if unsafe_change == "recipients":
         gateway.completion_fragments = [{"text": SPLIT_QUESTIONS["C1"], "recipient_ids": ["C1", "C2"]}]
@@ -242,15 +303,82 @@ def test_spec03_rejects_unsafe_completion_and_keeps_original_routing(
         gateway.completion_fragments = [{"text": command["content"], "recipient_ids": ["C1"]}]
 
     applied = _send(opened_specialist_pilot.client, path, command)
-    assert [event["payload_json"]["speaker_id"] for event in applied["events"]] == ["C1", "C3"]
+    events = {event["payload_json"]["speaker_id"]: event for event in applied["events"]}
+    assert len(applied["events"]) == 2 and events.keys() == {"FACILITATOR", "C3"}
+    _assert_audience_clarification(events["FACILITATOR"])
+    saved = _trace(release_db, as_id)
+    confirmed, = saved["state"]["state_json"]["battery_fragments"][command["turn_id"]]
+    assert confirmed["recipient_ids"] == ["C3"]
+    assert command["content"][confirmed["start"]:confirmed["end"]] == SPLIT_QUESTIONS["C3"]
+    completion, = (row for row in saved["ai_attempts"] if row["validation_json"].get("rule_id") == AUDIENCE_COMPLETION)
+    assert _sent(completion)["condition"]["audience_completion"] == [clipped]
+    attempt, = (row for row in saved["ai_attempts"] if row["action_type"] == "character_response")
+    sent = _sent(attempt)
+    assert sent["character"]["character_id"] == "C3"
+    assert sent["assessee_turn"] == {"turn_id": command["turn_id"], "content": SPLIT_QUESTIONS["C3"]}
+
+
+def test_spec03_shared_readers_cannot_see_a_separate_private_question_or_reply(
+    release_db, opened_specialist_pilot, spec03_replay,
+):
+    as_id, path, gateway = spec03_replay
+    http = opened_specialist_pilot.client
+    shared = "Коллеги, свод будет обновлён завтра."
+    private = "Коллега 1, где лежит личный черновик?"
+    private_reply = "Личный черновик лежит в моей папке."
+    shared_recipients = ["C1", "C2", "C3"]
+    command = _command(f"{shared}\n\n{private}")
+    clipped = {"text": "Коллега 1", "recipient_ids": ["C1"]}
+    gateway.fragments = [{"text": shared, "recipient_ids": shared_recipients}, clipped]
+    gateway.completion_fragments = [{"text": private, "recipient_ids": ["C1"]}]
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C1", "C3"])}
+    gateway.responses = {"C1": private_reply, "C3": "Жду обновления свода."}
+
+    applied = _send(http, path, command)
+    events = {event["payload_json"]["speaker_id"]: event for event in applied["events"]}
+    assert len(applied["events"]) == 2 and events.keys() == {"C1", "C3"}
+    assert events["C1"]["payload_json"]["response"] == private_reply
+    assert events["C1"]["payload_json"]["recipient_ids"] == ["assessee"]
+    assert events["C3"]["payload_json"]["recipient_ids"] == ["C1", "C2", "assessee"]
     saved = _trace(release_db, as_id)
     completion, = (row for row in saved["ai_attempts"] if row["validation_json"].get("rule_id") == AUDIENCE_COMPLETION)
     assert _sent(completion)["condition"]["audience_completion"] == [clipped]
     sent = [_sent(row) for row in saved["ai_attempts"] if row["action_type"] == "character_response"]
     assert len(sent) == 2
     assert {call["character"]["character_id"]: call["assessee_turn"]["content"] for call in sent} == {
-        "C1": clipped["text"], "C3": SPLIT_QUESTIONS["C3"],
+        "C1": f"{shared}\n{private}", "C3": shared,
     }
+
+    calls = gateway.call_count
+    assert _send(http, path, command) == {**applied, "idempotent": True}
+    assert gateway.call_count == calls and _trace(release_db, as_id) == saved
+
+    gateway.fragments = None
+    gateway.recipients = ["C3"]
+    gateway.rules = {"E03_REPLY": matched(speaker_ids=["C3"])}
+    _send(http, path, _command("Коллега 3, что было сказано про свод?"))
+    observer = gateway.character_calls[-1]
+    assert observer["character"]["character_id"] == "C3"
+    history = {turn["turn_id"]: turn["content_text"] for turn in observer["context"]["dialogue_history"]}
+    assert history[command["turn_id"]] == shared
+    assert events["C1"]["cause_json"]["character_turn_id"] not in history
+    assert events["C3"]["cause_json"]["character_turn_id"] in history
+
+    for unsafe_quote in (command["content"], private.split(", ", 1)[1]):
+        gateway.fragments = [{"text": unsafe_quote, "recipient_ids": shared_recipients}]
+        unsafe_command = _command(command["content"])
+        character_calls = len(gateway.character_calls)
+        applied = _send(http, path, unsafe_command)
+        clarification, = applied["events"]
+        _assert_audience_clarification(clarification, rule_id="SCENARIO_AUDIENCE")
+        assert len(gateway.character_calls) == character_calls
+        saved = _trace(release_db, as_id)
+        assert saved["state"]["state_json"]["battery_fragments"][unsafe_command["turn_id"]] == []
+        assert not any(row["validation_json"].get("rule_id") == AUDIENCE_COMPLETION
+                       and row["validation_json"]["turn_id"] == unsafe_command["turn_id"] for row in saved["ai_attempts"])
+        calls = gateway.call_count
+        assert _send(http, path, unsafe_command) == {**applied, "idempotent": True}
+        assert gateway.call_count == calls and _trace(release_db, as_id) == saved
 
 
 @pytest.mark.parametrize("with_marker", [True, False], ids=["marked", "canonical"])
