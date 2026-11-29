@@ -560,6 +560,7 @@ def compile_candidate(snapshot: dict, candidate: dict, checksum: str) -> tuple[d
         case["case_id"], case["passport"], {**candidate, "Стартовые MaterialIDs": visible_docs,
                                              "Заголовок участнику": candidate["Название"]},
         {"path": Path(filename), "sha256": checksum}, case["materials"],
+        verbatim_material_ids=("M06",) if "spec02_material_rules" in snapshot.get("refs", {}) else (),
     )
     if design.get("number_initial_materials"):
         case["participant_presentation"]["number_initial_materials"] = True

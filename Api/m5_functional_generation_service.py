@@ -824,18 +824,17 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     if "spec02_material_rules" not in snapshot["refs"]:
         return None
     rules = _read(_frozen_file(snapshot, "spec02_material_rules"))
-    if (not isinstance(rules, dict) or rules.keys() != {"generation", "repair", "review", "recommendation"}
+    if (not isinstance(rules, dict) or rules.keys() != {"generation", "repair", "review"}
             or any(not isinstance(text, str) or not text.strip() for text in rules.values())):
         raise ValueError("M5_SPEC02_MATERIAL_RULES_INVALID")
     return rules
 
 
 def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
-    comparison_basis = None
     if ("spec02_material_rules" in snapshot["refs"] and isinstance(raw, dict)
             and raw.keys() == {"candidate_as", "m06_comparisons"} and isinstance(raw["candidate_as"], dict)):
-        comparison_basis = raw["m06_comparisons"]
-        raw = raw["candidate_as"]
+        # Archived responses can carry the comparison envelope of the draft.
+        raw = {"candidate_as": raw["candidate_as"]}
     proposed, depth = extract_candidate_as(raw)
     condition_changes = []
     if "battery_scenario" in snapshot:
@@ -843,12 +842,6 @@ def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
 
         candidate, changes = bind(snapshot, proposed), []
         source = "frozen_input_snapshot.battery_scenario"
-        if isinstance(candidate, dict) and comparison_basis is not None:
-            from Api.m5_spec02_comparison import bind as bind_comparison
-
-            rules = _spec02_material_rules(snapshot)
-            candidate = bind_comparison(candidate, comparison_basis, rules["recommendation"])
-            depth += 1
     elif "as_contract" in snapshot:
         candidate, changes = passport_generation.bind_event_materials(snapshot, proposed)
         candidate, condition_changes = passport_generation.bind_event_conditions(snapshot, candidate)
