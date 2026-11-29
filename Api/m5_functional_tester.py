@@ -451,12 +451,15 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                         "COMPARISON_LIMITS_MISSING": ("COMPARISON_LIMITS_MISSING", "В M06 укажи, где замер и где план, и границу вывода по плану."),
                     }.get(advantage, ("I02_NO_ADVANTAGE",
                         "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
+                    actual = {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]}
+                    if code == "INCOMPARABLE_ADVANTAGE":
+                        actual["periods"] = {role.upper(): basis[role]["period"] for role in ("a", "b")}
                     findings = [{
                         "code": code, "severity": "blocking", "reason": reason,
                         "requirement_ref": definition["check_id"],
                         "paths": [f"candidate_as/Материалы/{material}/Текст"
                                   for material in ("M01", basis["a"]["material_id"], "M04", "M06")],
-                        "actual": {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]},
+                        "actual": actual,
                         "expected": basis["requirement"],
                     }]
         evidence_paths = item.get("evidence_paths") if isinstance(item.get("evidence_paths"), list) else []

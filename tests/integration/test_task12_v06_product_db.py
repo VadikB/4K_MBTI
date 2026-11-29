@@ -151,7 +151,11 @@ def assert_provider_sources(saved, selected):
                 sent = body(record)
                 assert sent["profile"] == source["grounded_profile"]
                 assert sent["participant_grounding"] == source["participant_grounding"]
-                assert sent["scenario_source"] == scenario
+                assert record["scenario_source"] == scenario
+                if record["required_check_ids"] == ["invariant:CASE.SPEC.02.I02"]:
+                    assert "case_content_contract" not in sent
+                else:
+                    assert sent["scenario_source"] == scenario
                 assert (sent["candidate_as"]["CaseID"], sent["candidate_as"]["CaseVersion"]) == (
                     "CASE.SPEC.02", saved["case_version"],
                 )

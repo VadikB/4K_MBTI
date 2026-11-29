@@ -19,9 +19,10 @@ _PLAN = re.compile(r"\b(?:план\w*|заявлен\w*|прогноз\w*)\b")
 _MEASURED = re.compile(r"\b(?:замер\w*|измер\w*|подтвержден[аоы]?|фактическ\w*)\b")
 _ROLE = re.compile(r"\b(?:M0[234]|[ABАВ])\b", re.IGNORECASE)
 _SEPARATOR = re.compile(
-    r"[;!?]|\.(?!\d)|,(?=\s)|\b(?:против|по сравнению с|затем|тогда как|а|и)\b",
+    r"[;!?]|\.(?!\d)|,(?=\s)|\b(?:против|по сравнению с|затем|тогда как|(?-i:а|и))\b",
     re.IGNORECASE,
 )
+_WORK_DAY = r"рабоч(?:ий|ие|их|им|ими|его|ему|ем)\s+(?:день|дня|дни|дней|днем|дню|днями|днях)"
 _ANAPHORIC_WITHDRAWAL = re.compile(
     r"\.\s*(?:эт[аоу]|данн[аоу]ю|данно[её]|прежн(?:яя|юю|ее|ий))\s+(?:оценк\w*|план\w*|значени\w*)"
     r"[^.!?]{0,50}\b(?:отозва\w*|отмен\w*|замен\w*|не действует)"
@@ -242,11 +243,12 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
     m01 = documents.get("M01", "")
     if requirement not in m01 or _fold(metric) not in _fold(requirement) or m06_quote not in m06:
         return None
-    directions = re.findall(rf"{_DIRECTION}\s*{_NUMBER}\s*{re.escape(unit.lower())}(?!\w)", requirement.lower())
+    unit_token = _WORK_DAY if re.fullmatch(_WORK_DAY, _fold(unit)) else re.escape(_fold(unit))
+    directions = re.findall(rf"{_DIRECTION}\s*{_NUMBER}\s*{unit_token}(?!\w)", _fold(requirement))
     if len(directions) != 1:
         return None
 
-    amounts = _amounts(unit)
+    amounts = re.compile(rf"(?<![\w,.+−-])({_NUMBER})\s*{unit_token}(?!\w)", re.IGNORECASE)
     displayed = _m06_values(m06_quote, amounts)
     if displayed.keys() != {"a", "b"}:
         return None
@@ -256,8 +258,11 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
         if not isinstance(side, dict) or side.get("material_id") not in allowed:
             return None
         quote, status, period, criterion = (_text(side.get(key)) for key in ("quote", "status", "period", "basis"))
-        if (not all((quote, status, period, criterion)) or quote not in documents.get(side["material_id"], "")
-                or _fold(metric) not in _fold(quote) or period not in quote or criterion not in quote):
+        before_quote, matched, _ = documents.get(side["material_id"], "").partition(quote) if quote else ("", "", "")
+        if not all((matched, status, period, criterion)) or period not in quote:
+            return None
+        preceding_label = re.search(rf"{re.escape(_fold(metric))}[\s.:;—–-]*$", _fold(before_quote))
+        if _fold(metric) not in _fold(quote) and not preceding_label:
             return None
         value = _value(side, quote, amounts)
         if value is None or value != displayed[role][0]:
@@ -276,11 +281,15 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
         kind = _status(status)
         if kind not in {"plan", "measured"}:
             return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
-        sources[role] = (value, kind, period, criterion)
+        sources[role] = (value, kind, period, criterion if criterion in quote else None)
 
     a, a_status, a_period, a_scope = sources["a"]
     b, b_status, b_period, b_scope = sources["b"]
-    if not _same_period(a_period, b_period) or not _same_basis(a_scope, b_scope, unit):
+    if not _same_period(a_period, b_period):
+        return "INCOMPARABLE_ADVANTAGE"
+    if a_scope is None or b_scope is None:
+        return None
+    if not _same_basis(a_scope, b_scope, unit):
         return "INCOMPARABLE_ADVANTAGE"
     if unit == "%":
         requirement_section = requirement + re.split(r"\s+(?=\d+\.\s+[А-ЯЁ])", m01.partition(requirement)[2], 1)[0]

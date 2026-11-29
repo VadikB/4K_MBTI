@@ -60,8 +60,8 @@ class ReviewGateway(ControlledMaterials):
             if row["check_id"] == ADVANTAGE:
                 proof = self.proofs[text]
                 a, b = proof["a"], proof["b"]
-                reason = (f"Требование M01 — {proof['requirement']} Значение A {a['value']} % ({a['status']}, "
-                          f"{a['material_id']}, {a['period']}), B {b['value']} % ({b['status']}, "
+                reason = (f"Требование M01 — {proof['requirement']} Значение A {a['value']} {proof['unit']} ({a['status']}, "
+                          f"{a['material_id']}, {a['period']}), B {b['value']} {proof['unit']} ({b['status']}, "
                           f"{b['material_id']}, {b['period']}). Сопоставил базы расчёта.")
                 row.update(
                     status="PASS", reason=reason, evidence_paths=EVIDENCE_PATHS, i02_basis=deepcopy(proof),
@@ -83,9 +83,9 @@ class IncompleteReviewGateway(ReviewGateway):
         return response
 
 
-def _i02_proof(requirement, metric, a, b, m06_quote):
+def _i02_proof(requirement, metric, a, b, m06_quote, *, unit="%"):
     return {
-        "requirement": requirement, "metric": metric, "unit": "%", "a": a, "b": b, "m06_quote": m06_quote,
+        "requirement": requirement, "metric": metric, "unit": unit, "a": a, "b": b, "m06_quote": m06_quote,
     }
 
 
@@ -238,6 +238,57 @@ def test_mixed_status_comparison_preserves_the_model_text_through_one_repair(sna
     [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
     assert {row["reviewer"] for row in request["blocking_failures"]} == set(ROLES)
     assert _materials(request["rejected_candidate_as"])["M06"] == initial["M06"]
+    _round(gateway, repair["original_generation_operation"], repair["original_tester"], gateway.initial_documents,
+           review_round=1)
+    _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.repaired_documents, review_round=2)
+    _assert_participant_open(snapshot, prepared, repaired)
+
+
+def _april_duration_packet(period_b, *, evidence_a):
+    metric = "средний срок одной заявки"
+    requirement = f"{metric} — не более 5,0 рабочих дней"
+    period_a = "с 1 по 11 апреля 2025 года"
+    status_a = f"подтверждённый замер по журналу заявок за период {period_a}; период завершён к дате записи"
+    status_b = "заявленный план, фактическое значение неизвестно"
+    quote_a = (f"Актуальное значение: 5,2 рабочих дня. Статус: {status_a}. "
+               "Метод: прямой замер по датам начала и завершения в журнале заявок. "
+               "Единица: рабочий день. База: одна заявка.")
+    quote_b = (f"Плановый показатель: {metric} — 6,0 рабочих дней. Статус значения: {status_b}. "
+               f"Период, к которому относится план: {period_b}. Единица: рабочий день. База: одна заявка.")
+    displayed_period_b = "1–11 апреля 2025 года" if period_b == period_a else period_b
+    m06 = ("У A подтверждённый замер среднего срока одной заявки — 5,2 рабочих дня за 1–11 апреля 2025 года; "
+           f"у B заявленный план — 6,0 рабочих дней за {displayed_period_b}. "
+           "Фактическое значение B неизвестно. По этому показателю A выглядит предпочтительнее.")
+    documents = {
+        "M01": f"Запрос заказчика. Существенные требования к обоим вариантам: {requirement}.",
+        "M02": "Исходное предложение A. Плановый средний срок — 4,0 рабочих дня.",
+        "M03": f"Уточнение по варианту A. Показатель: {metric}. {quote_a} "
+               "Прежнее значение M02 — 4,0 рабочих дня — имеет исторический статус и не действует.",
+        "M04": f"Предложение B. {quote_b}",
+        "M06": m06,
+    }
+    a = _source("M03", quote_a, "5,2", status_a, period_a, evidence_a)
+    b = _source("M04", quote_b, "6,0", status_b, period_b, "одна заявка")
+    return documents, _i02_proof(requirement, metric, a, b, m06, unit="рабочий день")
+
+
+def test_saved_v20_period_mismatch_gets_one_repair_even_with_an_imprecise_secondary_basis(snapshot):
+    initial, initial_proof = _april_duration_packet(
+        "апрель 2025 года", evidence_a="одна заявка; прямой замер по датам начала и завершения в журнале заявок",
+    )
+    repaired, repair_proof = _april_duration_packet("с 1 по 11 апреля 2025 года", evidence_a="одна заявка")
+    gateway = ReviewGateway(initial, repaired=repaired,
+                            proofs={initial["M06"]: initial_proof, repaired["M06"]: repair_proof})
+    prepared = service.prepare(snapshot, gateway)
+    repair = prepared["repair"]
+    assert repair is not None and repair["outcome"] == "PASS"
+    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert {row["reviewer"] for row in request["blocking_failures"]} == set(ROLES)
+    for role in ROLES:
+        first = _row(repair["original_tester"], role)
+        assert first["status"] == "FAIL"
+        assert [item["code"] for item in first["findings"]] == ["INCOMPARABLE_ADVANTAGE"]
+        assert _row(prepared["tester"], role)["status"] == "PASS"
     _round(gateway, repair["original_generation_operation"], repair["original_tester"], gateway.initial_documents,
            review_round=1)
     _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.repaired_documents, review_round=2)
