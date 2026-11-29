@@ -21,7 +21,8 @@ _AUDIENCE_CLARIFICATION = (
     "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
 )
 _NUMBERED_ADDRESS = re.compile(r"[ \t]+(?:№[ \t]*)?(?=\d+$)")
-_ADDRESS_CLAUSE_END = re.compile(r"[.!?…;\n]")
+_COLLECTIVE_ADDRESSES = ("коллеги", "всем")
+_ADDRESS_PUNCTUATION = ",:!"
 
 
 def scenario_contract(payload: dict) -> dict | None:
@@ -79,7 +80,7 @@ def _address_name(label: str) -> str:
     return _NUMBERED_ADDRESS.sub(" ", label.strip().casefold())
 
 
-def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str]]]:
+def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str] | None]]:
     owners: dict[str, set[str]] = {}
     for role, labels in names.items():
         for label in labels:
@@ -96,28 +97,32 @@ def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int
         return []
     name = rf"(?:{'|'.join(variants)})(?!\w)"
     joined = rf"{name}(?:(?:[ \t]*,[ \t]*|[ \t]+и[ \t]+){name})*"
-    heading = re.compile(rf"(?:^|(?<=[.!?…;\n]))[ \t]*({joined})[ \t]*(?=[,:])", re.IGNORECASE)
-    addresses = []
+    collective = "|".join(_COLLECTIVE_ADDRESSES)
+    heading = re.compile(rf"(?:^|(?<=[.!?…;\n]))[ \t]*({joined}|{collective})[ \t]*(?=[{_ADDRESS_PUNCTUATION}])",
+                         re.IGNORECASE)
+    starts = []
     for match in heading.finditer(text):
+        if match[1].casefold() in _COLLECTIVE_ADDRESSES:
+            starts.append((match.start(1), None))
+            continue
         found = [owners.get(_address_name(label), set()) for label in re.findall(name, match[1], re.I)]
         if all(found):
-            ending = _ADDRESS_CLAUSE_END.search(text, match.end())
-            addresses.append((match.start(1), ending.end() if ending else len(text), set().union(*found)))
-    return addresses
+            starts.append((match.start(1), set().union(*found)))
+    return [(start, end, recipients) for (start, recipients), (end, _) in zip(starts, [*starts[1:], (len(text), None)])]
 
 
 def _complete_addressed_fragments(fragments: list[dict], text: str, names: dict[str, set[str]],
-                                  addresses: list[tuple[int, int, set[str]]], decide) -> tuple[list[dict], bool]:
+                                  addresses: list[tuple[int, int, set[str] | None]], decide) -> tuple[list[dict], bool]:
     quotes = [{"text": text[item["start"]:item["end"]], "recipient_ids": item["recipient_ids"]} for item in fragments]
     clipped = {}
     for index, (item, quote) in enumerate(zip(fragments, quotes)):
-        name = quote["text"].rstrip(" \t,:")
+        name = quote["text"].rstrip(" \t" + _ADDRESS_PUNCTUATION)
         owners = [role for role, labels in names.items() if _address_name(name) in labels]
         if len(owners) != 1 or item["recipient_ids"] != owners:
             continue
         end_limit = fragments[index + 1]["start"] if index + 1 < len(fragments) else len(text)
         tail = text[item["start"] + len(name):end_limit].lstrip(" \t")
-        if tail.startswith((",", ":")) and tail[1:].strip():
+        if tail and tail[0] in _ADDRESS_PUNCTUATION and tail[1:].strip():
             wanted = set(owners)
             next_address = next((start for start, _, recipients in addresses if start >= item["end"] and recipients != wanted),
                                 end_limit)
@@ -245,7 +250,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                            if name.strip()} for key, role in design["roles"].items()}
             addresses = _explicit_addresses(text, names)
             verified = [item for item in fragments if all(
-                item["end"] <= start or end <= item["start"] or set(item["recipient_ids"]) == recipients
+                recipients is None or item["end"] <= start or end <= item["start"] or set(item["recipient_ids"]) == recipients
                 for start, end, recipients in addresses
             )]
             plan.fragments, incomplete = _complete_addressed_fragments(verified, text, names, addresses, decide)

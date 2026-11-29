@@ -364,9 +364,11 @@ def test_spec03_shared_readers_cannot_see_a_separate_private_question_or_reply(
     assert events["C1"]["cause_json"]["character_turn_id"] not in history
     assert events["C3"]["cause_json"]["character_turn_id"] in history
 
-    for unsafe_quote in (command["content"], private.split(", ", 1)[1]):
+    second_private_question = "Какие права нужны?"
+    unsafe_content = f"{command['content']} {second_private_question}"
+    for unsafe_quote in (unsafe_content, private.split(", ", 1)[1], second_private_question):
         gateway.fragments = [{"text": unsafe_quote, "recipient_ids": shared_recipients}]
-        unsafe_command = _command(command["content"])
+        unsafe_command = _command(unsafe_content)
         character_calls = len(gateway.character_calls)
         applied = _send(http, path, unsafe_command)
         clarification, = applied["events"]
