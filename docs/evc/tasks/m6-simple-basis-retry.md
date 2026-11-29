@@ -107,9 +107,11 @@ collection-only.
   и исполнение сохранённых `1.0.1`–`1.0.3`.
 - `git diff --check` и проверка checksum пакета — PASS.
 
-В рамках запроса разрешены чтение синтетического архива, один живой повтор
-на том же входе и отдельный PR в `main`. Ветка
-`codex/m6-simple-basis-retry` основана на `eee4e3e8`. Параметры передачи
-`branch_push=true`, `pr=true`, `merge=false`, `deploy=false`,
-`version_bump=false`, `artifact_publish=false`. PR передаётся как draft.
-Полная проверка GitHub для выпуска и приёмка остаются за этапом Ready.
+Ветка `codex/m6-simple-basis-retry` основана на `eee4e3e8`. Владелец
+поручил подготовить выпуск 2.1.99 из PR №319 и выполнить squash merge
+после обязательного CI на финальном SHA. Параметры выпуска
+`branch_push=true`, `pr=true`, `merge=true`, `deploy=true` (TEST),
+`version_bump=true`. Приёмка после выкладки использует одно новое обычное
+синтетическое назначение на Mac. Допуск каталога и публикация
+`specialist_pilot@2.1` на общем TEST разрешены при успешных 8/8 с отчётом,
+радаром и PDF. Подключение программы к организации выполняет суперадмин.
