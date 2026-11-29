@@ -272,11 +272,46 @@ def _april_duration_packet(period_b, *, evidence_a):
     return documents, _i02_proof(requirement, metric, a, b, m06, unit="рабочий день")
 
 
-def test_saved_v20_period_mismatch_gets_one_repair_even_with_an_imprecise_secondary_basis(snapshot):
+@pytest.mark.parametrize("shortened_side", ["a", "b", "both"])
+def test_i02_does_not_accept_a_year_fragment_for_an_exact_interval(snapshot, shortened_side):
+    documents, proof = _april_duration_packet("с 1 по 11 апреля 2025 года", evidence_a="одна заявка")
+    for side in ("a", "b") if shortened_side == "both" else (shortened_side,):
+        proof[side]["period"] = "2025 года"
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    assert not prepared["admitted_for_participant"]
+    for role in ROLES:
+        check = _row(prepared["tester"], role)
+        assert check["status"] == "TECHNICAL_ERROR"
+        assert [error["code"] for error in check["protocol_errors"]] == ["I02_BASIS_REQUIRED"]
+
+
+def test_i02_admits_same_april_bounds_written_differently(snapshot):
+    documents, proof = _april_duration_packet("1–11 апреля 2025 года", evidence_a="одна заявка")
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    assert prepared["admitted_for_participant"]
+    for role in ROLES:
+        assert _row(prepared["tester"], role)["status"] == "PASS"
+    _assert_participant_open(snapshot, prepared, documents)
+
+
+@pytest.mark.parametrize("period_in_review", ["complete", "year-fragment", "later-unrelated-period"])
+def test_saved_v20_period_mismatch_gets_one_repair_even_with_an_imprecise_secondary_basis(snapshot, period_in_review):
     initial, initial_proof = _april_duration_packet(
         "апрель 2025 года", evidence_a="одна заявка; прямой замер по датам начала и завершения в журнале заявок",
     )
-    repaired, repair_proof = _april_duration_packet("с 1 по 11 апреля 2025 года", evidence_a="одна заявка")
+    if period_in_review == "year-fragment":
+        for side in ("a", "b"):
+            initial_proof[side]["period"] = "2025 года"
+    if period_in_review == "later-unrelated-period":
+        follow_up = " Следующая сверка документов затронет 1–11 апреля 2025 года."
+        initial["M04"] += follow_up
+        initial_proof["b"]["quote"] += follow_up
+        initial_proof["b"]["period"] = "1–11 апреля 2025 года"
+    repaired, repair_proof = _april_duration_packet("1–11 апреля 2025 года", evidence_a="одна заявка")
     gateway = ReviewGateway(initial, repaired=repaired,
                             proofs={initial["M06"]: initial_proof, repaired["M06"]: repair_proof})
     prepared = service.prepare(snapshot, gateway)
@@ -288,6 +323,9 @@ def test_saved_v20_period_mismatch_gets_one_repair_even_with_an_imprecise_second
         first = _row(repair["original_tester"], role)
         assert first["status"] == "FAIL"
         assert [item["code"] for item in first["findings"]] == ["INCOMPARABLE_ADVANTAGE"]
+        assert first["findings"][0]["actual"]["periods"] == {
+            "A": "с 1 по 11 апреля 2025 года", "B": "апрель 2025 года",
+        }
         assert _row(prepared["tester"], role)["status"] == "PASS"
     _round(gateway, repair["original_generation_operation"], repair["original_tester"], gateway.initial_documents,
            review_round=1)

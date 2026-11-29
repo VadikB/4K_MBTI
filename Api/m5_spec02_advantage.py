@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
+from typing import NamedTuple
+
+from Api.m5_spec02_period import cited_period, value_period
 
 
 I02 = "invariant:CASE.SPEC.02.I02"
@@ -186,8 +189,9 @@ def _same_basis(a: str, b: str, unit: str) -> bool:
     return _fold(a).rstrip(".") == _fold(b).rstrip(".")
 
 
-def _same_period(a: str, b: str) -> bool:
-    return bool(re.search(r"\d", a)) and re.findall(r"\w+", _fold(a)) == re.findall(r"\w+", _fold(b))
+class PeriodMismatch(NamedTuple):
+    a: str
+    b: str
 
 
 def _attribution(before: str, after: str) -> str | None:
@@ -227,7 +231,7 @@ def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal,
     return values
 
 
-def verified_source_advantage(candidate: dict | None, basis: object) -> bool | str | None:
+def verified_source_advantage(candidate: dict | None, basis: object) -> bool | str | PeriodMismatch | None:
     """Check the v3 proof without requiring the sources to use identical wording."""
     if not isinstance(basis, dict) or not isinstance(candidate, dict):
         return None
@@ -257,9 +261,10 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
         side = basis.get(role)
         if not isinstance(side, dict) or side.get("material_id") not in allowed:
             return None
+        document = documents.get(side["material_id"], "")
         quote, status, period, criterion = (_text(side.get(key)) for key in ("quote", "status", "period", "basis"))
-        before_quote, matched, _ = documents.get(side["material_id"], "").partition(quote) if quote else ("", "", "")
-        if not all((matched, status, period, criterion)) or period not in quote:
+        before_quote, matched, _ = document.partition(quote) if quote else ("", "", "")
+        if not all((matched, status, period, criterion)):
             return None
         preceding_label = re.search(rf"{re.escape(_fold(metric))}[\s.:;—–-]*$", _fold(before_quote))
         if _fold(metric) not in _fold(quote) and not preceding_label:
@@ -281,12 +286,21 @@ def verified_source_advantage(candidate: dict | None, basis: object) -> bool | s
         kind = _status(status)
         if kind not in {"plan", "measured"}:
             return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
-        sources[role] = (value, kind, period, criterion if criterion in quote else None)
+        source_period = value_period(document, len(before_quote), len(before_quote) + len(quote), amounts)
+        proof_period = cited_period(period) if period in quote else None
+        sources[role] = (value, kind, source_period, proof_period, criterion if criterion in quote else None)
 
-    a, a_status, a_period, a_scope = sources["a"]
-    b, b_status, b_period, b_scope = sources["b"]
-    if not _same_period(a_period, b_period):
-        return "INCOMPARABLE_ADVANTAGE"
+    a, a_status, a_period, a_proof, a_scope = sources["a"]
+    b, b_status, b_period, b_proof, b_scope = sources["b"]
+    if a_period is None or b_period is None:
+        return None
+    if a_period.bounds != b_period.bounds:
+        if not all(bound[0] for bound in (*a_period.bounds, *b_period.bounds)):
+            if tuple(bound[1:] for bound in a_period.bounds) == tuple(bound[1:] for bound in b_period.bounds):
+                return None
+        return PeriodMismatch(a_period.text, b_period.text)
+    if a_proof is None or b_proof is None or a_proof.bounds != a_period.bounds or b_proof.bounds != b_period.bounds:
+        return None
     if a_scope is None or b_scope is None:
         return None
     if not _same_basis(a_scope, b_scope, unit):

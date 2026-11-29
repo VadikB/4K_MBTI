@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
-from Api.m5_spec02_advantage import verified_advantage, verified_source_advantage
+from Api.m5_spec02_advantage import PeriodMismatch, verified_advantage, verified_source_advantage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -452,7 +452,10 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                     }.get(advantage, ("I02_NO_ADVANTAGE",
                         "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
                     actual = {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]}
-                    if code == "INCOMPARABLE_ADVANTAGE":
+                    if isinstance(advantage, PeriodMismatch):
+                        code, reason = "INCOMPARABLE_ADVANTAGE", "В M06 сопоставлены величины A и B за разные периоды."
+                        actual["periods"] = {"A": advantage.a, "B": advantage.b}
+                    elif code == "INCOMPARABLE_ADVANTAGE":
                         actual["periods"] = {role.upper(): basis[role]["period"] for role in ("a", "b")}
                     findings = [{
                         "code": code, "severity": "blocking", "reason": reason,
