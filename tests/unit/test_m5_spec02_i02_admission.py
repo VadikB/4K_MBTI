@@ -8,7 +8,7 @@ import pytest
 from Api import m5_functional_generation_service as service
 from Api.assessment_start_readiness import functional_gate
 from Api.cycle_execution_manifest import (
-    M5_PARTICIPANT_GROUNDING_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES, ROOT,
+    M5_PARTICIPANT_GROUNDING_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES_V2, ROOT,
 )
 from Api.m5_spec02_advantage import verified_advantage
 from tests.unit.test_m5_pilot_review import PilotGateway
@@ -111,7 +111,7 @@ def snapshot():
     return snapshot_for_scenario(
         SCENARIO, participant_grounding_package=ROOT / M5_PARTICIPANT_GROUNDING_PACKAGE,
         review_response_package=ROOT / M5_REVIEW_RESPONSE_PACKAGE,
-        spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES, package_ref={"version": "0.9"},
+        spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES_V2, package_ref={"version": "0.9"},
     )
 
 

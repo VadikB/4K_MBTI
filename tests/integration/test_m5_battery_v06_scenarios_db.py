@@ -46,9 +46,11 @@ I02_A = f"{I02_METRIC}: 24 {I02_UNIT}, плановое значение. Пер
 I02_B = f"{I02_METRIC}: 32 {I02_UNIT}, плановое значение. Период {I02_PERIOD}. {I02_CRITERION}"
 I02_BASIS = {
     "requirement": I02_REQUIREMENT, "metric": I02_METRIC, "unit": I02_UNIT,
-    "period": I02_PERIOD, "criterion": I02_CRITERION, "m06_quote": I02_M06,
-    "a": {"material_id": "M03", "quote": I02_A, "value": "24", "status": "плановое значение"},
-    "b": {"material_id": "M04", "quote": I02_B, "value": "32", "status": "плановое значение"},
+    "m06_quote": I02_M06,
+    "a": {"material_id": "M03", "quote": I02_A, "value": "24", "status": "плановое значение",
+          "period": I02_PERIOD, "basis": I02_CRITERION},
+    "b": {"material_id": "M04", "quote": I02_B, "value": "32", "status": "плановое значение",
+          "period": I02_PERIOD, "basis": I02_CRITERION},
 }
 
 SPEC02_MATERIALS = {

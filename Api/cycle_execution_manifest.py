@@ -30,7 +30,8 @@ M5_PARTICIPANT_GROUNDING_PACKAGES = {
 }
 M5_PARTICIPANT_GROUNDING_DEPENDENCY = "m5_participant_grounding"
 M5_SPEC02_MATERIAL_RULES_V1 = "assessment_definitions/prompts/m5_spec02_materials/v1/rules.json"
-M5_SPEC02_MATERIAL_RULES = "assessment_definitions/prompts/m5_spec02_materials/v2/rules.json"
+M5_SPEC02_MATERIAL_RULES_V2 = "assessment_definitions/prompts/m5_spec02_materials/v2/rules.json"
+M5_SPEC02_MATERIAL_RULES = "assessment_definitions/prompts/m5_spec02_materials/v3/rules.json"
 M5_SPEC02_MATERIAL_RULES_DEPENDENCY = "m5_spec02_material_rules"
 M6_FINAL_ASSESSMENT_DEPENDENCY = "m6_final_indicator_assessment"
 PROJECT_ROLE_PROMPT = "assessment_definitions/prompts/m5_educational_role_interactions/v1/prompt.md"

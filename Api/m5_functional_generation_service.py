@@ -618,13 +618,43 @@ def _trace(response: Any, *, operation_id: str, kind: str, input_checksum: str) 
             "sent": response.sent, "provider": response.provider}
 
 
+def _review_batches(checks: list[dict], batch_size: int):
+    source_review = [row for row in checks if row.get("i02_basis_version") == 3]
+    others = [row for row in checks if row.get("i02_basis_version") != 3] if source_review else checks
+    yield from (others[offset:offset + batch_size] for offset in range(0, len(others), batch_size))
+    if source_review:
+        yield source_review
+
+
 def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) -> dict[str, str]:
     if payload.get("protocol", {}).get("version") in EXPLICIT_REVIEW_BATCH_PROTOCOLS:
         required_output = deepcopy(payload["required_output"])
         required_output["checks"][0]["check_id"] = "Copy each id from review_dispatch.check_ids exactly once"
         dispatch = {**payload["review_dispatch"], "check_ids": [item["check_id"] for item in batch_checks]}
         payload = {**payload, "required_output": required_output, "review_dispatch": dispatch}
-    if any(item.get("i02_basis_required") for item in batch_checks):
+    if batch_checks[0].get("i02_basis_version") == 3:
+        fields = ("candidate_as", "profile", "participant_grounding", "protocol", "review_dispatch",
+                  "applicability_plan", "protected_checks")
+        sample_source = {"material_id": "M03", "quote": "дословно", "value": "89",
+                         "status": "дословно", "period": "дословно", "basis": "дословно"}
+        row = {
+            "check_id": batch_checks[0]["check_id"], "status": "PASS|FAIL", "reason": "Одно короткое обоснование.",
+            "evidence_paths": ["/candidate_as/Материалы/1/Текст", "/candidate_as/Материалы/3/Текст",
+                               "/candidate_as/Материалы/4/Текст", "/candidate_as/Материалы/6/Текст"],
+            "adversarial_review": {"candidate_conflicts": [], "resolution": "Одна фраза после сверки цитат."},
+            "findings": [],
+            "i02_basis": {"requirement": "цитата M01", "metric": "название показателя", "unit": "%",
+                          "a": sample_source, "b": {**sample_source, "material_id": "M04", "value": "85"},
+                          "m06_quote": "цитата M06"},
+        }
+        payload = {key: payload[key] for key in fields if key in payload}
+        payload["required_output"] = {"checks": [row]}
+        payload["response_rules"] = (
+            "Верни полный JSON с одной строкой checks. В PASS i02_basis стоит рядом с reason и adversarial_review. "
+            "Используй реальные пути и цитаты, числа в образце только показывают форму. При FAIL опусти i02_basis "
+            "и приложи blocking finding с code, severity, reason, paths и requirement_ref."
+        )
+    elif any(item.get("i02_basis_required") for item in batch_checks):
         required_output = deepcopy(payload["required_output"])
         source_fields = {
             "quote": "Дословно скопируй запись с числом, статусом, периодом и критерием.",
@@ -1100,8 +1130,7 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
         response_instructions.append({"role": "system", "content": grounding_review})
     tester_batches = []
     required_checks = reviewer_checks(plan, "tester")
-    for batch_no, offset in enumerate(range(0, len(required_checks), batch_size), start=1):
-        batch_checks = required_checks[offset:offset + batch_size]
+    for batch_no, batch_checks in enumerate(_review_batches(required_checks, batch_size), start=1):
         batch_plan = {**plan, "required_checks": batch_checks, "not_applicable_checks": []}
         if battery_review:
             batch_plan.pop("indicator_descriptors")
@@ -1164,8 +1193,7 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
     if battery_review:
         challenge_payload = {**payload_base, "protected_checks": challenge_definitions}
     challenger_batches = []
-    for batch_no, offset in enumerate(range(0, len(challenge_definitions), batch_size), start=1):
-        batch_checks = challenge_definitions[offset:offset + batch_size]
+    for batch_no, batch_checks in enumerate(_review_batches(challenge_definitions, batch_size), start=1):
         batch_payload = {**challenge_payload, "protected_checks": batch_checks}
         context = review_context("challenger", batch_no, batch_checks)
         if context is not None:
@@ -1470,7 +1498,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     from Api import m5_battery_contract, m5_battery_review
     from Api.cycle_execution_manifest import (
         BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
-        M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1,
+        M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
         resolve_review_response, resolve_spec02_material_rules,
     )
@@ -1495,7 +1523,9 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         grounding_path = participant_grounding.package_path(grounding_ref["version"]) if grounding_ref else None
         material_rules_ref = refs.get("spec02_material_rules") or {}
         path = material_rules_ref.get("path")
-        material_rules_path = ROOT / path if path in (M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES) else None
+        material_rules_path = ROOT / path if path in (
+            M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES,
+        ) else None
     else:
         as_path = resolve_cycle_dependency(cycle, "m5_functional_as")
         scenario_path = resolve_cycle_dependency(cycle, "m5_battery_scenario")

@@ -14,6 +14,39 @@ _HISTORICAL = re.compile(
 )
 _WITHDRAWAL = re.compile(r"\b(?:отозван\w*|отмен[её]н\w*|замен[её]н\w*|не действует)\b")
 _ACTIVE_A = re.compile(r"\b(?:план\w*|подтвержд[её]н\w*|прямой замер|фактический замер|измерено)\b")
+_UNVERIFIED = re.compile(r"\b(?:не (?:подтверж\w*|провер\w*|измер\w*|установ\w*)|без (?:подтверж\w*|замер\w*))\b")
+_PLAN = re.compile(r"\b(?:план\w*|заявлен\w*|прогноз\w*)\b")
+_MEASURED = re.compile(r"\b(?:замер\w*|измер\w*|подтвержден[аоы]?|фактическ\w*)\b")
+_ROLE = re.compile(r"\b(?:M0[234]|[ABАВ])\b", re.IGNORECASE)
+_SEPARATOR = re.compile(
+    r"[;!?]|\.(?!\d)|,(?=\s)|\b(?:против|по сравнению с|затем|тогда как|а|и)\b",
+    re.IGNORECASE,
+)
+_ANAPHORIC_WITHDRAWAL = re.compile(
+    r"\.\s*(?:эт[аоу]|данн[аоу]ю|данно[её]|прежн(?:яя|юю|ее|ий))\s+(?:оценк\w*|план\w*|значени\w*)"
+    r"[^.!?]{0,50}\b(?:отозва\w*|отмен\w*|замен\w*|не действует)"
+)
+_LIMIT = re.compile(
+    r"(?:\bфактическ\w*[^.!?;]{0,85}\b(?:не (?:подтверж\w*|установ\w*|извест\w*|измер\w*)|"
+    r"неизвест\w*|предстоит (?:провер\w*|измер\w*))|"
+    r"\b(?:только|лишь)\b[^.!?;]{0,40}\b(?:план\w*|заявлен\w*)|"
+    r"\b(?:B|В)\b[^.!?;]{0,40}\b(?:без замера|замер\w* нет|не измер\w*))",
+    re.IGNORECASE,
+)
+_MIXED_OVERCLAIM = re.compile(
+    r"\b(?:оба (?:значения|показателя|результата)|фактическ\w*\s+(?:\w+\s+){0,3}[bв])\b"
+    r"[^.!?;]{0,48}\b(?<!не )(?:подтвержден\w*|измерен\w*)"
+)
+_DENOMINATOR = re.compile(r"\b(?:знаменател\w*|среди|от|из)\b[\s:—–-]*(.*)")
+_NUMERATOR = re.compile(r"\bчислител\w*\b[\s:—–-]*(.*?)(?=\bзнаменател\w*\b|$)")
+_POPULATIONS = {
+    "closed": r"\b(?:заверш\w*|закрыт\w*)",
+    "included": r"\b(?:включ\w*|вошедш\w*)",
+    "received": r"\b(?:поступ\w*|получен\w*|подан\w*)",
+    "checked": r"\b(?:проверенн\w*)",
+}
+_SELECTED = re.compile(r"\b(?:отобран\w*|выборк\w*|выборочн\w*|част[ьи])\b")
+_ALL = re.compile(r"\b(?:вс(?:е|ех|ей|я|ю|ем|ему|ими)|общ(?:ее|его|ему|ей|ую) числ\w*|весь|полный состав)\b")
 
 
 def _text(value: object) -> str:
@@ -98,4 +131,166 @@ def verified_advantage(candidate: dict | None, basis: object) -> bool | None:
     if [_decimal(match) for match in amounts.findall(m06_quote)] != values:
         return None
     a, b = values
+    return a < b if directions[0] in _LOWER else a > b
+
+
+def _fold(text: str) -> str:
+    return text.casefold().replace("ё", "е")
+
+
+def _status(text: str) -> str | None:
+    text = _fold(text)
+    if _PLAN.search(text):
+        return "plan"
+    if _UNVERIFIED.search(text):
+        return "unverified"
+    if _MEASURED.search(text):
+        return "measured"
+    return None
+
+
+def _denominator(text: str) -> tuple[str, frozenset[str]] | None:
+    clause = _fold(text)
+    for match in _DENOMINATOR.finditer(clause):
+        remainder = re.split(r"\.(?!\d)|[;!?]", match[1], maxsplit=1)[0]
+        if _SELECTED.search(remainder) or _ALL.search(remainder):
+            clause = remainder
+            break
+    scope = "selected" if _SELECTED.search(clause) else "all" if _ALL.search(clause) else None
+    if scope is None:
+        return None
+    return scope, frozenset(group for group, expression in _POPULATIONS.items() if re.search(expression, clause))
+
+
+def _numerator(text: str) -> str | None:
+    text = _fold(text)
+    explicit = _NUMERATOR.search(text)
+    if explicit:
+        text = explicit[1]
+    else:
+        text = _DENOMINATOR.split(text, maxsplit=1)[0]
+    if "подтвержд" in text and "заключен" in text:
+        return "confirmed_conclusion"
+    if "полн" in text and "след" in text:
+        return "complete_trace"
+    return text.strip(" ,.;") if explicit else None
+
+
+def _same_basis(a: str, b: str, unit: str) -> bool:
+    if unit == "%":
+        denominator = _denominator(a)
+        numerators = {key for text in (a, b) if (key := _numerator(text))}
+        # For a percentage comparison an unspecified denominator cannot establish comparability.
+        return denominator is not None and denominator == _denominator(b) and len(numerators) <= 1
+    return _fold(a).rstrip(".") == _fold(b).rstrip(".")
+
+
+def _same_period(a: str, b: str) -> bool:
+    return bool(re.search(r"\d", a)) and re.findall(r"\w+", _fold(a)) == re.findall(r"\w+", _fold(b))
+
+
+def _attribution(before: str, after: str) -> str | None:
+    anchors = [(len(before) - anchor.end(), anchor[0]) for anchor in _ROLE.finditer(before)]
+    anchors.extend((anchor.start(), anchor[0]) for anchor in _ROLE.finditer(after))
+    if not anchors:
+        return None
+    distance = min(gap for gap, _ in anchors)
+    roles = {"a" if label.upper() in {"A", "А", "M02", "M03"} else "b"
+             for gap, label in anchors if gap == distance}
+    return roles.pop() if len(roles) == 1 else None
+
+
+def _no_longer_current(document: str, value: Decimal, amounts: re.Pattern[str]) -> bool:
+    if _withdrawn(document, value, amounts):
+        return True
+    segments = amounts.split(document)
+    return any(_decimal(number) == value and _ANAPHORIC_WITHDRAWAL.search(_fold(following[:180]))
+               for number, following in zip(segments[1::2], segments[2::2]))
+
+
+def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal, str]]:
+    matches = list(amounts.finditer(text))
+    values = {}
+    for index, match in enumerate(matches):
+        left = matches[index - 1].end() if index else 0
+        right = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        before = _SEPARATOR.split(text[left:match.start()])[-1]
+        after = _SEPARATOR.split(text[match.end():right])[0]
+        phrase = before + match[0] + after
+        if _HISTORICAL.search(_fold(phrase)):
+            continue
+        role = _attribution(before, after)
+        if role is None or role in values:
+            return {}
+        values[role] = (_decimal(match[1]), phrase)
+    return values
+
+
+def verified_source_advantage(candidate: dict | None, basis: object) -> bool | str | None:
+    """Check the v3 proof without requiring the sources to use identical wording."""
+    if not isinstance(basis, dict) or not isinstance(candidate, dict):
+        return None
+    requirement, metric, unit, m06_quote = (
+        _text(basis.get(key)) for key in ("requirement", "metric", "unit", "m06_quote")
+    )
+    materials = candidate.get("Материалы")
+    if not all((requirement, metric, unit, m06_quote)) or not isinstance(materials, list):
+        return None
+    documents = {row["MaterialID"]: _text(row.get("Текст")) for row in materials
+                 if isinstance(row, dict) and isinstance(row.get("MaterialID"), str)}
+    m06 = documents.get("M06", "")
+    m01 = documents.get("M01", "")
+    if requirement not in m01 or _fold(metric) not in _fold(requirement) or m06_quote not in m06:
+        return None
+    directions = re.findall(rf"{_DIRECTION}\s*{_NUMBER}\s*{re.escape(unit.lower())}(?!\w)", requirement.lower())
+    if len(directions) != 1:
+        return None
+
+    amounts = _amounts(unit)
+    displayed = _m06_values(m06_quote, amounts)
+    if displayed.keys() != {"a", "b"}:
+        return None
+    sources = {}
+    for role, allowed in (("a", ("M02", "M03")), ("b", ("M04",))):
+        side = basis.get(role)
+        if not isinstance(side, dict) or side.get("material_id") not in allowed:
+            return None
+        quote, status, period, criterion = (_text(side.get(key)) for key in ("quote", "status", "period", "basis"))
+        if (not all((quote, status, period, criterion)) or quote not in documents.get(side["material_id"], "")
+                or _fold(metric) not in _fold(quote) or period not in quote or criterion not in quote):
+            return None
+        value = _value(side, quote, amounts)
+        if value is None or value != displayed[role][0]:
+            return None
+        for match in amounts.finditer(quote):
+            before = _SEPARATOR.split(quote[:match.start()])[-1]
+            after = _SEPARATOR.split(quote[match.end():])[0]
+            if _attribution(before, after) not in {None, role}:
+                return "STATUS_INCONSISTENCY"
+        if role == "a" and (_HISTORICAL.search(_fold(quote)) or _no_longer_current(documents.get("M03", ""), value, amounts)):
+            return "SUPERSEDED_ADVANTAGE"
+        if not re.search(rf"(?<!\w)(?<!не ){re.escape(_fold(status))}(?!\w)", _fold(quote)):
+            if _status(status) == "measured" and _UNVERIFIED.search(_fold(quote)):
+                return "STATUS_INCONSISTENCY"
+            return None
+        kind = _status(status)
+        if kind not in {"plan", "measured"}:
+            return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
+        sources[role] = (value, kind, period, criterion)
+
+    a, a_status, a_period, a_scope = sources["a"]
+    b, b_status, b_period, b_scope = sources["b"]
+    if not _same_period(a_period, b_period) or not _same_basis(a_scope, b_scope, unit):
+        return "INCOMPARABLE_ADVANTAGE"
+    if unit == "%":
+        requirement_section = requirement + re.split(r"\s+(?=\d+\.\s+[А-ЯЁ])", m01.partition(requirement)[2], 1)[0]
+        m01_scope = _denominator(requirement_section)
+        if m01_scope is not None and m01_scope != _denominator(a_scope):
+            return "INCOMPARABLE_ADVANTAGE"
+    if a_status != b_status:
+        if (any(_status(displayed[role][1]) != sources[role][1] for role in sources)
+                or not _LIMIT.search(_fold(m06)) or _MIXED_OVERCLAIM.search(_fold(m06))):
+            return "COMPARISON_LIMITS_MISSING"
+    elif any(_status(phrase) not in {None, a_status} for _, phrase in displayed.values()):
+        return "STATUS_INCONSISTENCY"
     return a < b if directions[0] in _LOWER else a > b

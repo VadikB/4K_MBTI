@@ -1,0 +1,309 @@
+"""I02 must prove a comparable advantage in the text the participant sees."""
+
+import json
+from copy import deepcopy
+
+import pytest
+
+from Api import m5_functional_generation_service as service
+from Api.assessment_start_readiness import functional_gate
+from Api.cycle_execution_manifest import (
+    M5_PARTICIPANT_GROUNDING_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES, ROOT,
+)
+from tests.unit.test_m5_pilot_review import PilotGateway
+from tests.unit.test_m5_spec02_acceptance import ADVANTAGE, CONSISTENCY, SCENARIO, ControlledMaterials, snapshot_for_scenario
+from tests.unit.test_m5_spec02_comparison_binding import (
+    ALL, PLAN, SELECTED, UNVERIFIED, VERIFIED, comparison_packet, measurement,
+)
+from tests.unit.test_m5_spec02_i02_admission import EVIDENCE_PATHS, ROLES, _i02_provider_row, _materials, _row
+
+
+pytestmark = pytest.mark.unit
+PERIOD = "01.05.2025–31.05.2025"
+METRIC = "Доля заявок с подтверждённым заключением"
+REQUIREMENT = f"{METRIC} — не менее 90 %."
+CRITERION_M01 = ("Критерий: числитель — заявки с подтверждённым заключением инженера, "
+                 f"знаменатель — все завершённые заявки серии за период {PERIOD}.")
+CRITERION_A = "Процент заявок с подтверждённым заключением инженера от всех завершённых заявок серии."
+A_STATUS = "подтверждённый замер по журналу заявок"
+B_STATUS = "заявленный план, не подтверждённый замер"
+MEASUREMENT_A = (f"Показатель: {METRIC}. Актуальное значение: 94 %. Статус: {A_STATUS}. "
+                 f"Период: {PERIOD}. Единица: {CRITERION_A}")
+PLAN_B = (f"Показатель: {METRIC}. Значение: 88 %. Статус: {B_STATUS}. "
+          f"Период: {PERIOD}. {CRITERION_M01}")
+LIMIT = "Замер A выше заявленного плана B. Фактическая полнота B остаётся неизвестной."
+PAIR_A_FIRST = "У A подтверждённый замер 94 %, у B заявленный план 88 %."
+PAIR_B_FIRST = "У B заявленный план 88 %, у A подтверждённый замер 94 %."
+PAIR_B_FIRST_POSTFIX = "88 % (заявленный план B), 94 % (подтверждённый замер A)."
+PAIR_NO_STATUS = "A: 94 %. B: 88 %."
+
+
+@pytest.fixture(scope="module")
+def snapshot():
+    return snapshot_for_scenario(
+        SCENARIO, participant_grounding_package=ROOT / M5_PARTICIPANT_GROUNDING_PACKAGE,
+        review_response_package=ROOT / M5_REVIEW_RESPONSE_PACKAGE,
+        spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES, package_ref={"version": "0.9"},
+    )
+
+
+class ReviewGateway(ControlledMaterials):
+    """Feed the named proof through both independent review requests and the real gate."""
+
+    def __init__(self, initial, *, proofs, repaired=None):
+        super().__init__(initial, repaired)
+        self.proofs = proofs
+
+    def review_response(self, routing, payload, checks):
+        text = _materials(payload["candidate_as"])["M06"]
+        for row in checks:
+            if row["check_id"] == ADVANTAGE:
+                proof = self.proofs[text]
+                a, b = proof["a"], proof["b"]
+                reason = (f"Требование M01 — {proof['requirement']} Значение A {a['value']} % ({a['status']}, "
+                          f"{a['material_id']}, {a['period']}), B {b['value']} % ({b['status']}, "
+                          f"{b['material_id']}, {b['period']}). Сопоставил базы расчёта.")
+                row.update(
+                    status="PASS", reason=reason, evidence_paths=EVIDENCE_PATHS, i02_basis=deepcopy(proof),
+                    adversarial_review={"candidate_conflicts": [], "resolution": "Проверил обе исходные цитаты."},
+                )
+        return PilotGateway.review_response(self, routing, payload, checks)
+
+
+class IncompleteReviewGateway(ReviewGateway):
+    def chat_with_trace(self, messages, **kwargs):
+        retry = kwargs["routing_key"].endswith(":json-retry")
+        request = messages[:-1] if retry else messages
+        response = super().chat_with_trace(request, **kwargs)
+        dispatch = json.loads(request[-1]["content"]).get("review_dispatch", {})
+        if dispatch.get("reviewer") == "challenger" and dispatch.get("check_ids") == [ADVANTAGE]:
+            assert kwargs["max_tokens"] == 16384
+            response.content = response.content[:-1]
+            response.sent["messages"] = messages
+        return response
+
+
+def _i02_proof(requirement, metric, a, b, m06_quote):
+    return {
+        "requirement": requirement, "metric": metric, "unit": "%", "a": a, "b": b, "m06_quote": m06_quote,
+    }
+
+
+def _source(material_id, quote, value, status, period, basis):
+    return {"material_id": material_id, "quote": quote, "value": value, "status": status,
+            "period": period, "basis": basis}
+
+
+def _round(gateway, generation, review, documents, review_round):
+    [generation_call] = generation["calls"]
+    assert _materials(json.loads(generation_call["response_content"])) == documents
+    assert service.review_dispatches_match(
+        review, candidate_sha256=review["candidate_checksum"], review_round=review_round,
+    )
+    requests = [request for _, _, request in gateway.calls
+                if (request.get("review_dispatch") or {}).get("round") == review_round]
+    assert {request["review_dispatch"]["reviewer"] for request in requests} == set(ROLES)
+    for request in requests:
+        received = _materials(request["candidate_as"])
+        assert {key: value for key, value in received.items() if key != "P00"} == {
+            key: value for key, value in documents.items() if key != "P00"
+        }
+        dispatch = request["review_dispatch"]["check_ids"]
+        if ADVANTAGE in dispatch:
+            assert dispatch == [ADVANTAGE]
+            [output_row] = request["required_output"]["checks"]
+            shape = output_row["i02_basis"]
+            assert set(shape) == {"requirement", "metric", "unit", "a", "b", "m06_quote"}
+            assert set(shape["a"]) == set(shape["b"]) == {"material_id", "quote", "value", "status", "period", "basis"}
+            assert "i02_basis" not in output_row.get("adversarial_review", {})
+    for role, operation in (("tester", "provider_operation"), ("challenger", "challenger_operation")):
+        [batch] = [batch for batch in review[operation]["batches"] if ADVANTAGE in batch["required_check_ids"]]
+        [call] = batch["calls"]
+        raw = _i02_provider_row(json.loads(call["response_content"]))
+        assert raw["status"] == "PASS"
+        assert raw["i02_basis"] == gateway.proofs[documents["M06"]]
+        assert _row(review, role, CONSISTENCY)["status"] == "PASS"
+
+
+def _assert_participant_open(snapshot, result, documents):
+    functional_gate(service.build_persistence_trace(snapshot, result), operation_id=snapshot["operation_id"])
+    public = result["compiled_case"]["participant_presentation"]
+    shown = {row["material_id"]: row["text"] for row in public["initial_materials"]}
+    assert shown["M03"] == documents["M03"]
+    assert shown["M04"] == documents["M04"]
+    assert shown["M06"] == documents["M06"]
+
+
+@pytest.mark.parametrize(("case", "a", "b", "following", "m06", "finding"), [
+    pytest.param("revoked", measurement("92", PLAN), measurement("85", PLAN),
+                 f"Первоначальный план 92 % отозван. {measurement('81', VERIFIED)['quote']}",
+                 "Рекомендую A за 92 % из M03 против 85 % из M04.", "SUPERSEDED_ADVANTAGE",
+                 id="withdrawn-92-current-81"),
+    pytest.param("revoked", measurement("92", PLAN), measurement("85", PLAN),
+                 f"Эту оценку отозвали. {measurement('81', VERIFIED)['quote']}",
+                 "Рекомендую A за 92 % из M03 против 85 % из M04.", "SUPERSEDED_ADVANTAGE",
+                 id="withdrawn-by-reference-without-repeated-92"),
+    pytest.param("unconfirmed", measurement("94", UNVERIFIED), measurement("85", VERIFIED), "",
+                 "Рекомендую A. Результат 94 % из M03 не подтверждён, но считаю его преимуществом против 85 % из M04.",
+                 "STATUS_INCONSISTENCY", id="negation-dropped-in-review"),
+    pytest.param("denominator", measurement("92", VERIFIED, SELECTED), measurement("85", VERIFIED), "",
+                 "Рекомендую A по 92 % среди отобранных заявок из M03 против 85 % среди всех из M04.",
+                 "INCOMPARABLE_ADVANTAGE", id="selected-versus-all"),
+    pytest.param("valid", None, None, None,
+                 "Рекомендую A по действующему плану 89 % из M03 против 85 % из M04. Прежний план 92 % отозван.",
+                 None, id="current-plans-with-history"),
+])
+def test_archived_comparisons_under_the_current_i02_admission(snapshot, case, a, b, following, m06, finding):
+    documents, comparisons = comparison_packet(case, a, b, following, m06)
+    pair = comparisons[-1]
+    requirement, metric, period = (pair[key] for key in ("requirement", "metric", "period"))
+    a, b = pair["a"], pair["b"]
+    a_source = _source("M03", a["quote"], a["value"], a["status"], period, SELECTED if case == "denominator" else ALL)
+    b_source = _source("M04", b["quote"], b["value"], b["status"], period, ALL)
+    proof = _i02_proof(requirement, metric, a_source, b_source, m06)
+    proofs = {documents["M06"]: proof}
+    repaired = None
+    if finding is not None:
+        repaired = {**documents, "M06": documents["M06"].replace("v1 от", "v2 от", 1)}
+        proofs[repaired["M06"]] = proof
+    gateway = ReviewGateway(documents, proofs=proofs, repaired=repaired)
+    prepared = service.prepare(snapshot, gateway)
+    first = prepared["repair"]
+    first_generation = first["original_generation_operation"] if first else prepared["generation_operation"]
+    first_review = first["original_tester"] if first else prepared["tester"]
+    _round(gateway, first_generation, first_review, gateway.initial_documents, review_round=1)
+    assert prepared["admitted_for_participant"] is (finding is None)
+    if finding is None:
+        assert all(_row(first_review, role)["status"] == "PASS" for role in ROLES)
+        assert first is None
+        _assert_participant_open(snapshot, prepared, documents)
+    else:
+        assert first["outcome"] == "FAIL"
+        repairs = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+        assert len(repairs) == 1
+        _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.repaired_documents, review_round=2)
+        for role in ROLES:
+            check = _row(first_review, role)
+            assert check["status"] == "FAIL"
+            assert [item["code"] for item in check["findings"]] == [finding]
+        assert prepared["compiled_case"] is None
+        with pytest.raises(ValueError, match="AS_NOT_ADMITTED"):
+            functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=snapshot["operation_id"])
+
+
+def _may_documents(pair, limit=LIMIT):
+    text = (f"Предлагаю вариант A для рассмотрения. Показатель — {METRIC}. {pair} Период: {PERIOD}.\n\n{limit}")
+    return {
+        "M01": f"Запрос заказчика от 10 июня 2025. Данные за май. {REQUIREMENT} {CRITERION_M01}",
+        "M02": "Исходное предложение A. Прежний план: полнота 90 %, срок 4,0 рабочих дня.",
+        "M03": f"Уточнение A. {MEASUREMENT_A} Прежний план полноты 90 % отозван. "
+               "Действующий замер срока 3,2 рабочих дня; прежний план 4,0 рабочих дня отозван.",
+        "M04": f"Действующее предложение B. {PLAN_B} Средний срок 3,0 рабочих дня, заявленный план.",
+        "M06": text,
+    }
+
+
+def _may_proof(m06):
+    return _i02_proof(
+        REQUIREMENT, METRIC,
+        _source("M03", MEASUREMENT_A, "94", A_STATUS, PERIOD, CRITERION_A),
+        _source("M04", PLAN_B, "88", B_STATUS, PERIOD, CRITERION_M01), m06,
+    )
+
+
+@pytest.mark.parametrize("pair", [PAIR_A_FIRST, PAIR_B_FIRST, PAIR_B_FIRST_POSTFIX],
+                         ids=["A-before-B", "B-before-A", "B-before-A-postfix-labels"])
+def test_measured_a_and_planned_b_with_equivalent_denominators_reach_the_participant(snapshot, pair):
+    documents = _may_documents(pair)
+    proof = _may_proof(documents["M06"])
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["repair"] is None
+    assert prepared["admitted_for_participant"]
+    _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.initial_documents, review_round=1)
+    for role in ROLES:
+        assert _row(prepared["tester"], role)["i02_basis"] == proof
+    _assert_participant_open(snapshot, prepared, documents)
+
+
+def test_mixed_status_comparison_preserves_the_model_text_through_one_repair(snapshot):
+    initial = _may_documents(PAIR_NO_STATUS, "По полноте A лучше B.")
+    repaired = _may_documents(PAIR_B_FIRST)
+    proof = _may_proof(initial["M06"])
+    repair_proof = _may_proof(repaired["M06"])
+    gateway = ReviewGateway(initial, repaired=repaired, proofs={initial["M06"]: proof, repaired["M06"]: repair_proof})
+    prepared = service.prepare(snapshot, gateway)
+    repair = prepared["repair"]
+    assert repair is not None and repair["outcome"] == "PASS"
+    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert {row["reviewer"] for row in request["blocking_failures"]} == set(ROLES)
+    assert _materials(request["rejected_candidate_as"])["M06"] == initial["M06"]
+    _round(gateway, repair["original_generation_operation"], repair["original_tester"], gateway.initial_documents,
+           review_round=1)
+    _round(gateway, prepared["generation_operation"], prepared["tester"], gateway.repaired_documents, review_round=2)
+    _assert_participant_open(snapshot, prepared, repaired)
+
+
+@pytest.mark.parametrize("keep_correct_limit", [False, True], ids=["in-quote", "outside-cited-quote"])
+def test_mixed_status_comparison_does_not_allow_the_message_to_confirm_b(snapshot, keep_correct_limit):
+    overclaim = "Оба показателя подтверждены замером, фактическая полнота A выше B."
+    documents = _may_documents(PAIR_B_FIRST, LIMIT if keep_correct_limit else overclaim)
+    proof = _may_proof(documents["M06"])
+    if keep_correct_limit:
+        documents["M06"] += "\n\n" + overclaim
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    first_review = prepared["repair"]["original_tester"] if prepared["repair"] else prepared["tester"]
+    assert all(_row(first_review, role)["status"] != "PASS" for role in ROLES)
+    assert not prepared["admitted_for_participant"] and prepared["compiled_case"] is None
+
+
+def test_incomplete_i02_json_does_not_spend_another_retry_or_erase_consistency(snapshot):
+    documents = _may_documents(PAIR_B_FIRST)
+    proof = _may_proof(documents["M06"])
+    gateway = IncompleteReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    review = prepared["tester"]
+    [i02_batch] = [batch for batch in review["challenger_operation"]["batches"]
+                   if ADVANTAGE in batch["required_check_ids"]]
+    assert [call["attempt"] for call in i02_batch["calls"]] == [1, 2]
+    for call in i02_batch["calls"]:
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(call["response_content"])
+        assert _i02_provider_row(json.loads(call["response_content"] + "}"))["i02_basis"] == proof
+    error = _row(review, "challenger")["protocol_errors"][0]
+    assert error["code"] == "PROVIDER_JSON_INVALID_RETRY_EXHAUSTED"
+    assert _row(review, "tester")["status"] == "PASS"
+    assert all(_row(review, role, CONSISTENCY)["status"] == "PASS" for role in ROLES)
+    assert prepared["repair"] is None
+    assert not prepared["admitted_for_participant"] and prepared["compiled_case"] is None
+
+
+@pytest.mark.parametrize("field", ["material_id", "owner", "status", "period", "basis"], ids=[
+    "other-party-document", "other-party-named-in-quote", "lost-negation", "different-period", "different-denominator",
+])
+def test_i02_requires_evidence_for_each_side_independently(snapshot, field):
+    documents = _may_documents(PAIR_B_FIRST)
+    proof = _may_proof(documents["M06"])
+    source = proof["b"]
+    if field == "material_id":
+        documents["M02"] += " " + source["quote"]
+        source["material_id"] = "M02"
+    elif field == "owner":
+        source["quote"] = source["quote"].replace("Значение: 88 %.", "У A значение 88 %.")
+        documents["M04"] = documents["M04"].replace(PLAN_B, source["quote"])
+    elif field == "status":
+        source["status"] = "подтверждённый замер"
+    else:
+        replacement = ("01.04.2025–30.04.2025" if field == "period" else
+                       CRITERION_M01.replace("все завершённые заявки серии", "все отобранные заявки серии"))
+        old, source[field] = source[field], replacement
+        source["quote"] = source["quote"].replace(old, replacement)
+        documents["M04"] = documents["M04"].replace(old, replacement)
+
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    repair = prepared["repair"]
+    first_review = repair["original_tester"] if repair else prepared["tester"]
+    assert [_row(first_review, role)["status"] for role in ROLES] != ["PASS", "PASS"]
+    assert not prepared["admitted_for_participant"] and prepared["compiled_case"] is None

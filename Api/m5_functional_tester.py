@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
-from Api.m5_spec02_advantage import verified_advantage
+from Api.m5_spec02_advantage import verified_advantage, verified_source_advantage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -430,7 +430,8 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
         i02_basis = None
         if status == "PASS" and definition.get("i02_basis_required"):
             basis = item.get("i02_basis")
-            advantage = verified_advantage(candidate_as, basis)
+            verifier = verified_source_advantage if definition.get("i02_basis_version") == 3 else verified_advantage
+            advantage = verifier(candidate_as, basis)
             if not reason or advantage is None:
                 status = "TECHNICAL_ERROR"
                 reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
@@ -440,11 +441,18 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                 })
             else:
                 i02_basis = basis
-                if not advantage:
+                if advantage is not True:
                     status = "FAIL"
-                    reason = "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."
+                    code, reason = {
+                        "SUPERSEDED_ADVANTAGE": ("SUPERSEDED_ADVANTAGE", "M06 опирается на значение A, отозванное в M03."),
+                        "STATUS_INCONSISTENCY": ("STATUS_INCONSISTENCY", "Статус величины в доводе не совпадает с источником."),
+                        "UNSUPPORTED_ADVANTAGE": ("UNSUPPORTED_ADVANTAGE", "Источник не подтверждает действующее значение или план."),
+                        "INCOMPARABLE_ADVANTAGE": ("INCOMPARABLE_ADVANTAGE", "Периоды или базы подсчёта A и B различаются."),
+                        "COMPARISON_LIMITS_MISSING": ("COMPARISON_LIMITS_MISSING", "В M06 укажи, где замер и где план, и границу вывода по плану."),
+                    }.get(advantage, ("I02_NO_ADVANTAGE",
+                        "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
                     findings = [{
-                        "code": "I02_NO_ADVANTAGE", "severity": "blocking", "reason": reason,
+                        "code": code, "severity": "blocking", "reason": reason,
                         "requirement_ref": definition["check_id"],
                         "paths": [f"candidate_as/Материалы/{material}/Текст"
                                   for material in ("M01", basis["a"]["material_id"], "M04", "M06")],
