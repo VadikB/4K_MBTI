@@ -67,6 +67,12 @@ def _read(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _spec02_material_rules_ref(path: Path | None, case_id: str) -> dict[str, str] | None:
+    if path is None or case_id != "CASE.SPEC.02":
+        return None
+    return {"path": path.relative_to(ROOT).as_posix(), "sha256": checksum(path.read_bytes())}
+
+
 def _unique(pattern: str, code: str, *, source_root: Path = SOURCE) -> Path:
     paths = sorted(source_root.glob(pattern))
     if len(paths) != 1:
@@ -180,6 +186,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
                             as_package: Path = passport_generation.CURRENT_AS_PACKAGE,
                             review_response_package: Path | None = None,
                             participant_grounding_package: Path | None = None,
+                            spec02_material_rules_path: Path | None = None,
                             m2_path: Path = passport_generation.M2, m3_path: Path = passport_generation.M3,
                             provider_contract: dict[str, Any] | None = None,
                             profile_sources: dict | None = None,
@@ -216,6 +223,10 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
     if selected_base_role is not None and selected_base_role != projected["base_role"]:
         raise missing(projected["case_id"], projected["version"], "BaseRole→profile")
     case = {"CaseID": projected["case_id"], "Version": projected["version"], "Паспорт": projected["passport"]}
+    if material_rules_ref := _spec02_material_rules_ref(spec02_material_rules_path, projected["case_id"]):
+        if not battery or refs["protocol_package"]["version"] != "7.0.0":
+            raise ValueError("M5_SPEC02_MATERIAL_RULES_PROTOCOL_MISMATCH")
+        refs["spec02_material_rules"] = material_rules_ref
     design = (runtime_rule_ref or {}).get("scenario_contract")
     battery_design = None
     profile_view = allowed_profile(profile, include_confirmed_work=participant_grounding_package is not None)
@@ -298,6 +309,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
                     raise ValueError("M5_BATTERY_REVIEW_REQUIRES_DIAGNOSTIC_PASSPORT")
                 snapshot["applicability_plan"] = build_plan(
                     snapshot, protocol, _frozen_file(snapshot, "case_content_contract"), m2,
+                    material_rules=_spec02_material_rules(snapshot),
                 )
                 return snapshot
             content = None if battery else passport_generation.read_case_content_contract(
@@ -800,13 +812,30 @@ def _generation_instructions(snapshot: dict) -> tuple[str, str]:
     if grounding_ref := snapshot["refs"].get("participant_grounding"):
         addendum = _frozen_file({"refs": grounding_ref}, "generation").read_text(encoding="utf-8")
         instruction = f"{instruction}\n\n{addendum}"
+    if material_rules := _spec02_material_rules(snapshot):
+        instruction = f"{instruction}\n\n{material_rules['generation']}"
     if "project_role" in snapshot:
         addendum = _frozen_file(snapshot, "project_role_prompt").read_text(encoding="utf-8")
         instruction = f"{instruction}\n\n{addendum}"
     return instruction, contract
 
 
+def _spec02_material_rules(snapshot: dict) -> dict | None:
+    if "spec02_material_rules" not in snapshot["refs"]:
+        return None
+    rules = _read(_frozen_file(snapshot, "spec02_material_rules"))
+    if (not isinstance(rules, dict) or rules.keys() != {"generation", "repair", "review", "recommendation"}
+            or any(not isinstance(text, str) or not text.strip() for text in rules.values())):
+        raise ValueError("M5_SPEC02_MATERIAL_RULES_INVALID")
+    return rules
+
+
 def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
+    comparison_basis = None
+    if ("spec02_material_rules" in snapshot["refs"] and isinstance(raw, dict)
+            and raw.keys() == {"candidate_as", "m06_comparisons"} and isinstance(raw["candidate_as"], dict)):
+        comparison_basis = raw["m06_comparisons"]
+        raw = raw["candidate_as"]
     proposed, depth = extract_candidate_as(raw)
     condition_changes = []
     if "battery_scenario" in snapshot:
@@ -814,6 +843,12 @@ def _assemble_candidate(snapshot: dict, raw: Any) -> dict:
 
         candidate, changes = bind(snapshot, proposed), []
         source = "frozen_input_snapshot.battery_scenario"
+        if isinstance(candidate, dict) and comparison_basis is not None:
+            from Api.m5_spec02_comparison import bind as bind_comparison
+
+            rules = _spec02_material_rules(snapshot)
+            candidate = bind_comparison(candidate, comparison_basis, rules["recommendation"])
+            depth += 1
     elif "as_contract" in snapshot:
         candidate, changes = passport_generation.bind_event_materials(snapshot, proposed)
         candidate, condition_changes = passport_generation.bind_event_conditions(snapshot, candidate)
@@ -1235,12 +1270,14 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
         }
     adaptation_contract = (_frozen_file(snapshot, "indicator_adaptation_contract").read_text(encoding="utf-8")
                            if "indicator_adaptation_contract" in snapshot["refs"] else None)
+    material_rules = _spec02_material_rules(snapshot)
     messages = [
         {"role": "system", "content": instruction},
         {"role": "system", "content": "Содержательный контракт:\n" + contract},
         {"role": "system", "content": repair_instruction},
         *([{"role": "system", "content": "Контракт двух слоёв IndicatorTarget:\n" + adaptation_contract}]
           if adaptation_contract else []),
+        *([{"role": "system", "content": material_rules["repair"]}] if material_rules else []),
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     fingerprint = _message_fingerprint(messages)
@@ -1412,9 +1449,9 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     """Rebuild applicability for pre-existing traces using only pinned server inputs."""
     from Api import m5_battery_contract, m5_battery_review
     from Api.cycle_execution_manifest import (
-        BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
+        BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
-        resolve_review_response,
+        resolve_review_response, resolve_spec02_material_rules,
     )
 
     refs = source["refs"]
@@ -1435,12 +1472,14 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         response_path = ROOT / M5_REVIEW_RESPONSE_PACKAGE if "review_response" in refs else None
         grounding_ref = refs.get("participant_grounding")
         grounding_path = participant_grounding.package_path(grounding_ref["version"]) if grounding_ref else None
+        material_rules_path = ROOT / M5_SPEC02_MATERIAL_RULES if "spec02_material_rules" in refs else None
     else:
         as_path = resolve_cycle_dependency(cycle, "m5_functional_as")
         scenario_path = resolve_cycle_dependency(cycle, "m5_battery_scenario")
         m2_path = resolve_cycle_dependency(cycle, "m2_methodology") / "methodology.json"
         response_path = resolve_review_response(cycle)
         grounding_path = resolve_participant_grounding(cycle)
+        material_rules_path = resolve_spec02_material_rules(cycle)
         pilot = cycle["catalog_ref_json"].get("battery_pilot") is True
         if case_version != projected or runtime_checksum(case_version) != refs["case"]["case_version_checksum"]:
             raise ValueError("PILOT_PLAN_REVIEW_CASE_MISMATCH")
@@ -1470,9 +1509,12 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
             raise ValueError("PILOT_PLAN_PARTICIPANT_GROUNDING_MISMATCH")
     elif any(value is not None for value in (refs.get("participant_grounding"), grounded_profile, basis)):
         raise ValueError("PILOT_PLAN_PARTICIPANT_GROUNDING_MISMATCH")
+    if refs.get("spec02_material_rules") != _spec02_material_rules_ref(material_rules_path, projected["case_id"]):
+        raise ValueError("PILOT_PLAN_SPEC02_MATERIAL_RULES_MISMATCH")
     plan = m5_battery_review.build_plan(
         {**source, "battery_scenario": scenario, "battery_pilot": pilot},
         protocol, as_path / "case-content-contract.json", m2,
+        material_rules=_spec02_material_rules(source),
     )
     if response_contract:
         plan["review_instruction"] = _frozen_file({"refs": response_contract}, "instruction").read_text(encoding="utf-8")

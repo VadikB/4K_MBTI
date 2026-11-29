@@ -100,6 +100,8 @@ def assert_provider_sources(saved, selected):
     assert cycle_execution_manifest.resolve_participant_grounding(selected) == (
         ROOT / cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_PACKAGE
     )
+    material_rules_path = ROOT / cycle_execution_manifest.M5_SPEC02_MATERIAL_RULES
+    assert cycle_execution_manifest.resolve_spec02_material_rules(selected) == material_rules_path
     snapshot = saved["execution_payload_json"]["ai_operations"]["functional_personalization"]
     source = snapshot["source_snapshot"]
     catalog = manifest["runtime_refs"]["catalog_ref"]
@@ -114,6 +116,10 @@ def assert_provider_sources(saved, selected):
     assert source["refs"]["protocol_package"]["version"] == "7.0.0"
     assert source["refs"]["review_response"]["version"] == "1.0.0"
     assert source["refs"]["participant_grounding"]["version"] == "2.0.0"
+    material_rules_ref = source["refs"]["spec02_material_rules"]
+    assert material_rules_ref["path"] == str(material_rules_path.relative_to(ROOT))
+    assert material_rules_ref["sha256"] == hashlib.sha256(material_rules_path.read_bytes()).hexdigest()
+    material_rules = json.loads(material_rules_path.read_bytes())
     assert source["grounded_profile"]["user_context"]["regular_tasks"] == TASKS
     assert source["grounded_profile"]["user_context"]["decision_situations"] == DECISIONS
     assert source["grounded_profile"]["user_context"]["constraints_and_interactions"] == AUTHORITY
@@ -125,6 +131,9 @@ def assert_provider_sources(saved, selected):
     original = snapshot["repair"]["original_generation_operation"]
     repaired = snapshot["repair"]["repair_generation_operation"]
     assert body(original)["scenario_contract"]["ref"] == body(repaired)["scenario_contract"]["ref"] == scenario
+    for operation in (original, repaired):
+        assert material_rules["generation"] in operation["sent"]["messages"][0]["content"]
+    assert repaired["sent"]["messages"][-2] == {"role": "system", "content": material_rules["repair"]}
     for sent in (body(original), body(repaired)):
         assert sent["profile"] == source["grounded_profile"]
         assert sent["participant_grounding"] == source["participant_grounding"]
@@ -136,6 +145,7 @@ def assert_provider_sources(saved, selected):
     review_requests = []
     for round_no, tested in enumerate((snapshot["repair"]["original_tester"], snapshot["tester"]), start=1):
         reviewed_hashes = {}
+        material_rules_reviewers = set()
         for operation in ("provider_operation", "challenger_operation"):
             for record in tested[operation]["batches"]:
                 sent = body(record)
@@ -150,8 +160,15 @@ def assert_provider_sources(saved, selected):
                 assert dispatch["round"] == round_no
                 assert candidate_sha256 == dispatch["candidate_sha256"] == tested["reviewed_candidate_checksum"]
                 reviewed_hashes.setdefault(dispatch["reviewer"], set()).add(candidate_sha256)
+                checks = sent.get("protected_checks", sent.get("applicability_plan", {}).get("required_checks", []))
+                for check in checks:
+                    if check["check_id"] == "invariant:CASE.SPEC.02.I02":
+                        assert check["source_ref"]["spec02_material_rules"] == material_rules_ref
+                        assert check["requirement"]["spec02_materials"] == material_rules["review"]
+                        material_rules_reviewers.add(dispatch["reviewer"])
                 review_requests.append({**sent, "candidate_sha256": candidate_sha256})
         assert reviewed_hashes["tester"] == reviewed_hashes["challenger"]
+        assert material_rules_reviewers == {"tester", "challenger"}
     assert {item["review_dispatch"]["reviewer"] for item in review_requests} == {"tester", "challenger"}
     assert any(check.get("source_ref", {}).get("case_content", {}).get("version") == "2.1.4"
                for item in review_requests

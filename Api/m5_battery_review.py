@@ -16,7 +16,8 @@ def _source_field(label: str) -> str:
     return re.sub(r"^(\d+(?:\.\d+)?)\s+", r"\1/", label.strip())
 
 
-def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict) -> dict:
+def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
+               material_rules: dict | None = None) -> dict:
     case, design = snapshot["case_version"], snapshot["battery_scenario"]
     if review_content := design.get("review_content"):
         contract = review_content["contract"]
@@ -135,6 +136,12 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict) ->
         item["finding_evidence_sections"] = list(dict.fromkeys(
             [*item["finding_evidence_sections"], *extra["finding_evidence_sections"]]
         ))
+
+    if material_rules:
+        for check_id in ("common.professional_consistency", "invariant:CASE.SPEC.02.I02"):
+            item = by_id[check_id]
+            item["requirement"]["spec02_materials"] = material_rules["review"]
+            item["source_ref"]["spec02_material_rules"] = snapshot["refs"]["spec02_material_rules"]
 
     if basis := snapshot.get("participant_grounding"):
         source_paths = sorted({CASE_AUTHORITY, *(path for paths in basis["sources"].values() for path in paths)})

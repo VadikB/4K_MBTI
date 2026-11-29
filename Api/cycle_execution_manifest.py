@@ -29,6 +29,8 @@ M5_PARTICIPANT_GROUNDING_PACKAGES = {
     "2.0.0": M5_PARTICIPANT_GROUNDING_PACKAGE,
 }
 M5_PARTICIPANT_GROUNDING_DEPENDENCY = "m5_participant_grounding"
+M5_SPEC02_MATERIAL_RULES = "assessment_definitions/prompts/m5_spec02_materials/v1/rules.json"
+M5_SPEC02_MATERIAL_RULES_DEPENDENCY = "m5_spec02_material_rules"
 M6_FINAL_ASSESSMENT_DEPENDENCY = "m6_final_indicator_assessment"
 PROJECT_ROLE_PROMPT = "assessment_definitions/prompts/m5_educational_role_interactions/v1/prompt.md"
 BATTERY_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization/0.7"
@@ -213,6 +215,8 @@ def build_manifest(
                 dependencies[M5_REVIEW_RESPONSE_DEPENDENCY] = M5_REVIEW_RESPONSE_PACKAGE
                 if pilot:
                     dependencies[M5_PARTICIPANT_GROUNDING_DEPENDENCY] = M5_PARTICIPANT_GROUNDING_PACKAGE
+                    if source_version == "0.9":
+                        dependencies[M5_SPEC02_MATERIAL_RULES_DEPENDENCY] = M5_SPEC02_MATERIAL_RULES
     if project_role is not None:
         dependencies = {**dependencies, "m5_educational_role_interactions": PROJECT_ROLE_PROMPT}
     snapshot = deepcopy(_dependency_snapshot(root, tuple(sorted(dependencies.items()))))
@@ -246,6 +250,13 @@ def resolve_participant_grounding(cycle: Mapping[str, Any]) -> Path | None:
     if M5_PARTICIPANT_GROUNDING_DEPENDENCY not in manifest.get("dependencies", {}):
         return None
     return resolve_cycle_dependency(cycle, M5_PARTICIPANT_GROUNDING_DEPENDENCY)
+
+
+def resolve_spec02_material_rules(cycle: Mapping[str, Any]) -> Path | None:
+    manifest = cycle.get("execution_manifest_json") or {}
+    if M5_SPEC02_MATERIAL_RULES_DEPENDENCY not in manifest.get("dependencies", {}):
+        return None
+    return resolve_cycle_dependency(cycle, M5_SPEC02_MATERIAL_RULES_DEPENDENCY)
 
 
 def validate_manifest(manifest: Mapping[str, Any], expected_checksum: str) -> None:
