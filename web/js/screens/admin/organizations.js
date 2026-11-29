@@ -352,6 +352,7 @@ const questionnaireErrorMessage = (error, fallback) => {
   if (message.includes('QUESTIONNAIRE_ORGANIZATION_NAME_CONFLICT')) return 'Название организации изменилось после сохранения черновика. Сверьте текущее название и обновите предпросмотр; введённый текст сохранён.';
   if (message.includes('QUESTIONNAIRE_CONTEXT_VERSION_CONFLICT')) return 'Сведения организации изменились после сохранения черновика. Обновите предпросмотр перед подтверждением; введённый текст сохранён.';
   if (message.includes('QUESTIONNAIRE_NOT_READY_FOR_CONFIRMATION')) return 'Анкета ещё не готова к подтверждению. Исправьте обязательные поля.';
+  if (message.includes('STUDENT_ORGANIZATION_TYPE_REQUIRED')) return 'Укажите фактический тип учебного заведения, например университет или колледж.';
   if (message.includes('QUESTIONNAIRE_TEMPLATE_MISMATCH')) return 'Файл создан по другой версии шаблона. Скачайте актуальный шаблон и повторите загрузку.';
   if (message.includes('QUESTIONNAIRE_FILE_TOO_LARGE')) return 'Файл анкеты слишком большой.';
   if (message.includes('IDEMPOTENCY_CONFLICT')) return 'Данные операции изменились. Повторите предпросмотр.';
@@ -1309,12 +1310,16 @@ export const deleteAdminOrganizationAdmin = async (organizationId, email) => {
   }
 };
 
+const isStudentProgram = (program) => program?.program_status === 'published' && program.roles?.length === 1 &&
+  program.roles[0].code === 'student' && program.source_refs_json?.participant_context_questionnaire?.artifact_id === 'participant-context-student';
+
 export const addAdminOrganizationMember = async (organizationId, payload) => {
   const normalizedEmail = String(payload?.email || '').trim();
   const fullName = String(payload?.full_name || '').trim();
   const roleDescription = String(payload?.role_description || '').trim();
-  if (!normalizedEmail || !fullName || !roleDescription) {
-    setStatus('Укажите email, ФИО и должность участника.', 'error');
+  const student = isStudentProgram(organizationProgramState(organizationId).program);
+  if (!normalizedEmail || !fullName || (!student && !roleDescription)) {
+    setStatus(student ? 'Укажите email и ФИО участника.' : 'Укажите email, ФИО и должность участника.', 'error');
     return false;
   }
   try {
@@ -1337,7 +1342,7 @@ export const addAdminOrganizationMember = async (organizationId, payload) => {
     if (!state.adminOrganizations?.is_superadmin && form?.matches('form[data-action="add-member"]') &&
         Number(form.closest('[data-organization-id]').dataset.organizationId) === organizationId &&
         form.elements.email.value.trim() === normalizedEmail && form.elements.full_name.value.trim() === fullName &&
-        form.elements.role_description.value.trim() === roleDescription) {
+        (form.elements.role_description?.value.trim() || '') === roleDescription) {
       form.reset();
       managementDrafts.delete(formDraftKey(organizationId, form));
       renderedFormSignatures.set(form, formSignature(form));
@@ -3719,7 +3724,7 @@ export const renderAdminOrganizations = () => {
         '<h4>Добавить участника</h4>' +
         '<label><span>Email</span><input name="email" type="email" required></label>' +
         '<label><span>ФИО</span><input name="full_name" type="text" required></label>' +
-        '<label><span>Должность</span><input name="role_description" type="text" required></label>' +
+        (isStudentProgram(currentProgram) ? '' : '<label><span>Должность</span><input name="role_description" type="text" required></label>') +
         '<button class="primary-button compact-primary" type="submit">Добавить</button></form>';
       const importMembersForm = '<form class="admin-organization-import-form" data-action="import-members">' +
         '<input name="csv" type="file" aria-label="Файл списка участников" accept=".csv,text/csv" hidden>' +

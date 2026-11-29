@@ -12,6 +12,10 @@ SCENARIO_FIELDS = (
     "17.4 Завершение",
 )
 REFERENCE_ID = re.compile(r"\b(?:K[1-4]\.I\d{2}|E\d{2}_[A-Z_]+|R_[A-Z_]+|[PMFI]\d{2}|C\d{1,2})\b")
+STUDENT_LOCATION = re.compile(
+    r"\b(?:([MR])(\d{2})(?:[–-]([MR])(\d{2}))?|(17\.[1-4])|поле\s+(\d+)|(старт))\b",
+    re.IGNORECASE,
+)
 INVARIANT_LINKS = (
     "Место реализации", "Места реализации", "Место в паспорте",
     "Ссылки", "Связь", "Основание", "Связь со сценарием",
@@ -19,7 +23,22 @@ INVARIANT_LINKS = (
 RISK_LINKS = ("Затронутые места", "Затронутые элементы")
 
 
-def scenario_projection(passport: dict, source: dict, invalid) -> tuple[list, list, dict]:
+def student_location_keys(text: str):
+    """Resolve named coordinates while retaining the author's surrounding observation text."""
+    for match in STUDENT_LOCATION.finditer(text):
+        group, start, end_group, end, section, field, _ = match.groups()
+        if group is None:
+            yield section or field or "17.1"
+        elif end_group is None:
+            yield f"{group.upper()}{start}"
+        elif group.upper() == end_group.upper() and int(start) <= int(end):
+            for index in range(int(start), int(end) + 1):
+                yield f"{group.upper()}{index:02}"
+        else:
+            yield match.group()
+
+
+def scenario_projection(passport: dict, source: dict, invalid, *, student: bool = False) -> tuple[list, list, dict]:
     scenario = passport["17 Сценарий Dialogue"]
     fields = [*passport.keys()]
     pointers = {str(index): _ref("passport", source["sha256"], "Паспорт", field)["pointer"]
@@ -52,6 +71,14 @@ def scenario_projection(passport: dict, source: dict, invalid) -> tuple[list, li
         raise invalid("17.1/Начальное предъявление")
     if not isinstance(finish, dict):
         raise invalid("17.4")
+    if student:
+        for section_index, entry, name in (
+            (0, start, "Начальное предъявление"), (3, finish, "Финальная подача"),
+        ):
+            if not isinstance(entry.get(name), str) or not entry[name].strip():
+                raise invalid(f"{SCENARIO_FIELDS[section_index]}/{name}")
+            section = SCENARIO_FIELDS[section_index]
+            pointers[f"{section.split(' ', 1)[0]}/{name}"] = pointer(field17, section, name)
     material_rows = rows(material_rows, "17.2", (
         "ID", "Название", "Содержание или требования к содержанию", "Кому известно до начала",
     ), text_lists=("Содержание или требования к содержанию",))
@@ -64,9 +91,9 @@ def scenario_projection(passport: dict, source: dict, invalid) -> tuple[list, li
         raise invalid("17.2–17.3/ID")
 
     order = start.get("Последовательность предъявления")
-    if not isinstance(order, list) or not order or order[0] != "P00" or any(
+    if not isinstance(order, list) or not order or order[0] != ("M01" if student else "P00") or any(
         not isinstance(item, str) or item not in materials for item in order
-    ) or len(set(order)) != len(order):
+    ) or len(set(order)) != len(order) or (student and "P00" in materials):
         raise invalid("17.1/Последовательность предъявления→17.2")
     material_index = {}
     for material_id in [*order, *(key for key in materials if key not in order)]:
@@ -96,14 +123,21 @@ def scenario_projection(passport: dict, source: dict, invalid) -> tuple[list, li
         steps.append({"step_id": finish_id, "order": len(steps) + 1, "content": finish,
                       "source": {**source, "pointer": pointers["17.4"]}})
 
-    participants = passport[fields[10]]
-    if not isinstance(participants, list) or not participants or not all(isinstance(row, dict) for row in participants):
-        raise invalid("11/Участники")
-    for index, row in enumerate(participants):
-        participant_id = row.get("ID") or row.get("RoleID")
-        if participant_id:
-            pointers[participant_id] = pointers[f"11/{participant_id}"] = pointer(fields[10], str(index))
-    invariants = rows(passport[fields[15]], "16", ("InvariantID", "Короткий ID", "Условие"))
+    if student:
+        for index in (10, 15, 17, 20):
+            if not isinstance(passport[fields[index]], str) or not passport[fields[index]].strip():
+                raise invalid(fields[index])
+        invariants, risks = [], []
+    else:
+        participants = passport[fields[10]]
+        if not isinstance(participants, list) or not participants or not all(isinstance(row, dict) for row in participants):
+            raise invalid("11/Участники")
+        for index, row in enumerate(participants):
+            participant_id = row.get("ID") or row.get("RoleID")
+            if participant_id:
+                pointers[participant_id] = pointers[f"11/{participant_id}"] = pointer(fields[10], str(index))
+        invariants = rows(passport[fields[15]], "16", ("InvariantID", "Короткий ID", "Условие"))
+        risks = rows(passport[fields[20]], "21", ("ID",))
     for index, row in enumerate(invariants):
         key = row["Короткий ID"]
         if key in pointers or row["InvariantID"] in pointers:
@@ -129,10 +163,15 @@ def scenario_projection(passport: dict, source: dict, invalid) -> tuple[list, li
         locations = row.get("Место в сценарии")
         if not isinstance(locations, list) or not locations or not all(isinstance(ref, str) for ref in locations):
             raise invalid(field)
-        for ref in locations:
-            resolve(ref, field)
+        for location_index, ref in enumerate(locations):
+            if student:
+                key = f"22/{row['IndicatorID']}/Место в сценарии/{location_index}"
+                pointers[key] = pointer(fields[21], "Проектные условия", index, "Место в сценарии", location_index)
+                for location in student_location_keys(ref):
+                    resolve(location, field)
+            else:
+                resolve(ref, field)
 
-    risks = rows(passport[fields[20]], "21", ("ID",))
     for number, records, aliases in ((16, invariants, INVARIANT_LINKS), (21, risks, RISK_LINKS)):
         for index, row in enumerate(records):
             for key in aliases:

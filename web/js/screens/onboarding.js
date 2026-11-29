@@ -8,7 +8,7 @@ import { prepareProductCycle, waitForProductCyclePreparation } from '../product-
 import { hasPendingPreparedStart, readPendingPreparedStart } from '../product-cycle-start.js';
 import { participantReportAudience, preparationFailureMessage, readinessPresentation, readinessIcon } from '../readiness-presentation.js';
 import { acquaintanceErrorMessage } from '../acquaintance-errors.js';
-import { resumeOnboardingIndex, onboardingScopeKey, preparationView } from '../onboarding-flow.js';
+import { hasOptionalAnswers, resumeOnboardingIndex, onboardingScopeKey, preparationView } from '../onboarding-flow.js';
 import { openParticipantReplies } from '../components/participant-appeals.js';
 
 const repliesLink = onboardingPanel?.querySelector('#onboarding-appeals');
@@ -39,6 +39,8 @@ const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
 const questions = () => model?.readiness?.briefing?.questions || [];
+const optionalAnswers = () => hasOptionalAnswers(model);
+const questionButton = (key) => optionalAnswers() && !String(answers[key] || '').trim() ? 'Пропустить' : 'Отправить';
 const summaryIndex = () => 2 + questions().length;
 const explanationIndex = () => summaryIndex() + 1;
 const readinessIndex = () => explanationIndex() + 2;
@@ -88,18 +90,21 @@ const answerLabels = () => {
 const fieldsHtml = () => {
   const fields = model?.readiness?.briefing?.provided_participant_fields || [];
   const known = fields.some((item) => item.key === 'full_name');
-  const rows = known ? ['full_name', 'organization', 'position', 'role'].map((key) => key === 'organization'
-    ? { label: 'Организация', value: model?.readiness?.organization_name }
+  const student = optionalAnswers();
+  const keys = ['full_name', 'organization', ...(student ? [] : ['position']), 'role'];
+  const rows = known ? keys.map((key) => key === 'organization'
+    ? { label: student ? 'Учебное заведение' : 'Организация', value: model?.readiness?.organization_name }
     : fields.find((item) => item.key === key) || { label: key === 'position' ? 'Должность' : 'Роль в оценке' }) : fields;
   return '<dl class="onboarding-data">' + rows.map((item) =>
     '<div><dt>' + escape(item.label) + '</dt><dd>' + escape(item.value || 'Не указано') + '</dd></div>').join('') + '</dl>' +
-    paragraph('Роль назначена в программе оценки. Она описывает тип деятельности и может отличаться от названия должности.') +
-    paragraph('Далее вы расскажете о своей работе. Эти ответы нужны для подготовки ситуаций и сами по себе не определяют уровень компетенций.') +
+    (student ? paragraph('Если хотите, далее можно уточнить сведения об учёбе и опыте. Ответы помогут подготовить ситуации.')
+      : paragraph('Роль назначена в программе оценки. Она описывает тип деятельности и может отличаться от названия должности.') +
+        paragraph('Далее вы расскажете о своей работе. Эти ответы нужны для подготовки ситуаций и сами по себе не определяют уровень компетенций.')) +
     '<div class="onboarding-consent">' + paragraph(model?.readiness?.briefing?.consent_text || 'Текст согласия недоступен.') + '</div>';
 };
 const summaryHtml = () => answerLabels().map((label, index) =>
   '<div class="onboarding-summary-item"><span class="onboarding-summary-label">' + escape(label) + '</span>' +
-  '<div class="onboarding-summary-answer">' + escape(answers[`answer_${index + 1}`]) + '</div></div>').join('') +
+  '<div class="onboarding-summary-answer">' + escape(answers[`answer_${index + 1}`] || (optionalAnswers() ? 'Пропущено' : '')) + '</div></div>').join('') +
   '<p class="onboarding-summary-note">' + escape(model?.mandatory_complete ? 'Сведения подтверждены. Здесь сохранены ваши ответы.' :
     'После подтверждения эти сведения будут использованы для подготовки вашей оценки.') + '</p>';
 
@@ -202,8 +207,9 @@ const steps = () => {
     { title: 'Проверьте ваши сведения', description: 'Эти сведения помогут подготовить подходящие для вас ситуации.',
       body: fieldsHtml(), action: 'consent', button: 'Подтвердить' },
     ...questions().map((question, index) => ({ title: question, questionNumber: `ВОПРОС ${index + 1} ИЗ ${questions().length}`,
-      description: (index === 0 ? 'Расскажите немного о своей работе. ' : '') + 'Ответьте своими словами. Если точного ответа нет, можно написать «Не знаю».',
-      answerKey: `answer_${index + 1}`, body: '', button: 'Отправить' })),
+      description: optionalAnswers() ? 'Ответьте своими словами или пропустите вопрос.' :
+        (index === 0 ? 'Расскажите немного о своей работе. ' : '') + 'Ответьте своими словами. Если точного ответа нет, можно написать «Не знаю».',
+      answerKey: `answer_${index + 1}`, optional: optionalAnswers(), body: '', button: questionButton(`answer_${index + 1}`) })),
     { title: 'Всё верно?', description: 'Проверьте ответы перед подготовкой ситуаций. До подтверждения вы можете их уточнить.',
       body: summaryHtml(), action: 'confirm', button: model?.mandatory_complete ? 'К объяснению 4К' : 'Подтвердить' },
     { title: 'Что такое 4К', description: 'Четыре компетенции помогают разбираться в задачах, взаимодействовать с людьми и находить решения.',
@@ -305,6 +311,7 @@ const openDialog = (kind, trigger) => {
   dialogReturnFocus = trigger;
   dialogState = { kind, pending: false };
   const isAnswers = kind === 'answers';
+  const issueFields = ['ФИО', optionalAnswers() ? 'Учебное заведение' : 'Организация', ...(optionalAnswers() ? [] : ['Должность']), 'Роль'];
   const issueContext = {
     assignment_id: model?.readiness?.assignment_id ?? model?.assignment_id ?? null,
     questionnaire_revision_id: model?.readiness?.questionnaire_revision_id ?? null,
@@ -315,7 +322,7 @@ const openDialog = (kind, trigger) => {
       '</label><textarea id="onboarding-edit-' + index + '" name="answer_' + (index + 1) + '" rows="3" maxlength="4000"></textarea>').join('') :
       '<p>Укажите, какие сведения нужно проверить. Сообщение не изменяет ваши данные и назначенную роль.</p>' +
       '<label for="onboarding-issue-field">Какие сведения нужно проверить?</label><select id="onboarding-issue-field">' +
-      ['ФИО', 'Организация', 'Должность', 'Роль'].map((field) => '<option>' + field + '</option>').join('') + '</select>' +
+      issueFields.map((field) => '<option>' + field + '</option>').join('') + '</select>' +
       '<label for="onboarding-issue-text">Что нужно уточнить?</label><textarea id="onboarding-issue-text" rows="4" placeholder="Опишите неточность и, если знаете, укажите верные сведения."></textarea>') +
     '<p class="onboarding-error" role="alert" tabindex="-1" hidden></p><p role="status" hidden></p>' +
     '<div class="onboarding-actions"><button type="submit" class="primary-button">' + (isAnswers ? 'Сохранить' : 'Отправить') +
@@ -329,7 +336,7 @@ const openDialog = (kind, trigger) => {
   if (!issueDraft) {
     try { issueDraft = JSON.parse(window.sessionStorage.getItem(issueKey) || 'null'); } catch { /* Memory fallback. */ }
   }
-  if (field) field.value = ['ФИО', 'Организация', 'Должность', 'Роль'].includes(issueDraft?.field) ? issueDraft.field : 'ФИО';
+  if (field) field.value = issueFields.includes(issueDraft?.field) ? issueDraft.field : 'ФИО';
   const saveIssueDraft = () => {
     const prior = issueDrafts.get(scope) || issueDraft;
     const draft = { field: field.value, text: inputs[0].value,
@@ -352,7 +359,7 @@ const openDialog = (kind, trigger) => {
     const errorNode = dialog.querySelector('[role="alert"]');
     const empty = inputs.find((input) => !input.value.trim());
     errorNode.hidden = true;
-    if (empty) { errorNode.textContent = isAnswers ? 'Заполните ответ. Можно написать «Не знаю».' : 'Опишите неточность.'; errorNode.hidden = false; empty.focus(); return; }
+    if (empty && !(isAnswers && optionalAnswers())) { errorNode.textContent = isAnswers ? 'Заполните ответ. Можно написать «Не знаю».' : 'Опишите неточность.'; errorNode.hidden = false; empty.focus(); return; }
     const message = isAnswers ? '' : 'Поле: ' + field.value + '\n' + inputs[0].value;
     const showIssueReceipt = () => {
       issueDrafts.delete(scope);
@@ -678,7 +685,7 @@ const advance = async (override = null) => {
     }
     if (step.answerKey) {
       if (model.mandatory_complete) { state.onboardingIndex += 1; return; }
-      if (!String(answers[step.answerKey] || '').trim()) throw new Error('Напишите ответ. Если точного ответа нет, можно написать «Не знаю».');
+      if (!step.optional && !String(answers[step.answerKey] || '').trim()) throw new Error('Напишите ответ. Если точного ответа нет, можно написать «Не знаю».');
       model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify({ answers: { [step.answerKey]: answers[step.answerKey] }, confirm: false }) });
       savedAnswers = { ...model.state.answers_json };
       writeDraft();
@@ -770,6 +777,10 @@ export const initOnboarding = () => {
     const key = steps()[state.onboardingIndex]?.answerKey;
     if (!key || input.disabled) return;
     answers[key] = input.value; writeDraft(); errorMessage = ''; notice = ''; showMessages(); resizeAnswer(input);
+    if (optionalAnswers()) {
+      onboardingNext.textContent = questionButton(key);
+      onboardingNext.setAttribute('aria-label', questionButton(key));
+    }
   });
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !hasDesktopKeyboard() || busy || input.disabled) return;

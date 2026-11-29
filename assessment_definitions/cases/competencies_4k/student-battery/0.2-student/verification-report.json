@@ -1,0 +1,14 @@
+{
+  "case_count": 5,
+  "distinct_indicators": 36,
+  "distinct_skills": 14,
+  "methodology_admission": "NOT_RUN",
+  "package_checksum": "8997a04d07a40539c688c4df131b3199fcff7859a242703542cf0c41153cef1c",
+  "planned_minutes": 50,
+  "result": "PASS",
+  "runtime_admission": "DISABLED",
+  "schema_version": 1,
+  "scope": "static_functional_passport_bank",
+  "target_count": 39,
+  "workbook_pairs_verified": 5
+}

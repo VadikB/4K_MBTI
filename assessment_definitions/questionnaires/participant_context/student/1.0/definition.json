@@ -1,0 +1,24 @@
+{
+  "artifact_id": "participant-context-student",
+  "variant": "student",
+  "version": "1.0",
+  "status": "draft",
+  "source": "M5_Student_Battery_v02.zip, README.md, необязательные уточнения; M4.Context v1.0",
+  "source_archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+  "organization_types": {
+    "university": ["университет", "вуз", "university"],
+    "college": ["колледж", "college"],
+    "education": ["учебное заведение", "образовательная организация", "educational institution"]
+  },
+  "questions": [
+    {"key": "education_level_and_year", "m4_field": "position_or_status", "text": "На каком уровне образования и курсе вы учитесь?"},
+    {"key": "program_and_specialization", "m4_field": "specialization", "text": "По какому направлению или профилю вы учитесь?"},
+    {"key": "study_tasks", "m4_field": "regular_tasks", "text": "Какие учебные задания вам знакомы?"},
+    {"key": "team_projects_and_contribution", "m4_field": "current_role_experience", "text": "В каких совместных проектах вы участвовали и какой вклад вносили?"},
+    {"key": "work_or_placement", "m4_field": "additional_information", "label": "Работа, практика или стажировка", "text": "Если у вас был или есть опыт работы, практики или стажировки, какие задачи вы там выполняли?"},
+    {"key": "materials_and_tools", "m4_field": "systems_and_tools", "text": "Какие учебные материалы и инструменты вам знакомы?"},
+    {"key": "unfamiliar_areas", "m4_field": "irrelevant_areas", "text": "Какие области деятельности для вас незнакомы или не относятся к вашей учёбе?"},
+    {"key": "language_and_accessible_format", "m4_field": "additional_information", "label": "Язык и доступный формат", "text": "Какой язык и формат материалов подходят вам для оценки?"}
+  ],
+  "answers_optional": true
+}

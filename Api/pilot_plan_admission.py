@@ -15,6 +15,7 @@ from Api.m5_case_runtime import checksum
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = "m7_pilot_plan_admission/1"
 PUBLISHER_CONTRACT = "m7_pilot_plan_admission/2"
+FIRST_PUBLICATION = "first_publication"
 
 
 def _require(condition: bool, code: str) -> None:
@@ -96,6 +97,11 @@ def validate_snapshot(snapshot: dict) -> dict:
                      and _hash(release.get("archive_sha256"))
                      and _hash(release.get("proposal_content_sha")),
                      "PUBLISHER_RELEASE_INVALID")
+        first_publication = design.get("release_origin") == FIRST_PUBLICATION
+        if "release_origin" in design:
+            _require(first_publication and snapshot["contract"] == PUBLISHER_CONTRACT
+                     and "program" not in design and "route_requirements" not in design,
+                     "RELEASE_ORIGIN_INVALID")
         _require(isinstance(snapshot.get("participant_notice"), str) and bool(snapshot["participant_notice"].strip()),
                  "PARTICIPANT_NOTICE_REQUIRED")
         full = pairs(design["full_m2_matrix"])
@@ -124,6 +130,8 @@ def validate_snapshot(snapshot: dict) -> dict:
             original = cases[(row["case_id"], row["version"])]
             _require(row["position"] == position and row["pre_generate"] is False
                      and all(row.get(key) == value for key, value in original.items()), "ROUTE_INVALID")
+        if first_publication:
+            _require(len(route) == len(cases), "ROUTE_INVALID")
         _require(set().union(*(set(row["target_ids"]) for row in route)) == set(planned),
                  "ROUTE_TARGET_MISMATCH")
         opportunities = design["observation_occurrences"]
@@ -135,6 +143,12 @@ def validate_snapshot(snapshot: dict) -> dict:
                      and bool(row["observation_condition"])
                      and row["actual_opportunity"] == "NOT_RUN", "OBSERVABILITY_MISMATCH")
         _require(len(opportunities) == design["catalog_design_occurrences"], "OBSERVABILITY_MISMATCH")
+        if first_publication:
+            occurrences = {(row["case_id"], row["case_version"], row["indicator_id"]) for row in opportunities}
+            _require(len(occurrences) == len(opportunities) and occurrences == {
+                (row["case_id"], row["version"], indicator)
+                for row in cases.values() for indicator in row["target_ids"]
+            }, "OBSERVABILITY_MISMATCH")
         timing = design["timing_basis"]
         _require(all(type(timing[name]) is int and timing[name] > 0
                      for name in ("time_budget_seconds", "calendar_window_seconds")), "TIMING_INVALID")
@@ -182,16 +196,17 @@ def build_snapshot(package: Path, *, root: Path = ROOT) -> dict:
 
 
 def validate_program(program: dict, role_ids: list[int], snapshot: dict) -> dict:
-    """Only a new version with unchanged accepted baseline sources may opt in."""
+    """Validate a successor or an independently sourced first version."""
     design = validate_snapshot(snapshot)
-    baseline = design["program"]
+    first_publication = design.get("release_origin") == FIRST_PUBLICATION
     target = design.get("release_program")
+    baseline = target if first_publication else design["program"]
     for name in ("code", "name", "assignment_ref", "mode"):
         _require(program.get(name) == baseline[name], "PROGRAM_SCOPE_MISMATCH")
     for name in ("assessment_configuration_id", "catalog_version_id"):
         _require(program.get(name) == (target or baseline)[name], "PROGRAM_SCOPE_MISMATCH")
     _require(isinstance(program.get("version"), str) and bool(program["version"].strip())
-             and program["version"] != baseline["version"], "NEW_PROGRAM_VERSION_REQUIRED")
+             and (first_publication or program["version"] != baseline["version"]), "NEW_PROGRAM_VERSION_REQUIRED")
     if target is not None:
         _require(program["version"] == target["version"], "PROGRAM_SCOPE_MISMATCH")
     sources = program.get("source_refs_json") or {}
@@ -245,7 +260,15 @@ def project_plan(snapshot: dict, *, targets: list[dict], catalog: list[dict],
     planned_targets = [row for row in targets if row["indicator_id"] in design["proposed_target_ids"]]
     outside = design["absent_target_ids"]
     coverage = None
-    if "release_program" in design:
+    if design.get("release_origin") == FIRST_PUBLICATION:
+        route = []
+        for wanted in design["proposed_primary_route"]:
+            actual = available[(wanted["case_id"], wanted["version"])]
+            _require(actual["eligible"] is True and set(actual["target_ids"]) == set(wanted["target_ids"]),
+                     "ROUTE_NOT_ADMITTED")
+            route.append({**actual, "purpose_target_ids": sorted(wanted["target_ids"]),
+                          "duration_source": "M5 CaseVersion planned range", "conditional": True, "reserve_for": []})
+    elif "release_program" in design:
         from Api.m7_cycle_planner import ranked_route
 
         for expected in design["cases"]:

@@ -8,9 +8,9 @@ from pathlib import Path
 
 from Api.m5_battery_contract import source_case_version
 from Api.cycle_execution_manifest import M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES_V4
-from Api.m5_functional_tester import checksum
+from Api.m5_functional_tester import STUDENT_BATTERY_REVIEW_PROTOCOL, STUDENT_BATTERY_REVIEW_SCOPE, checksum
 from Api.m5_participant_grounding import CASE_AUTHORITY, CHECK_IDS
-from Api.m5_passport_v12 import INVARIANT_LINKS, REFERENCE_ID
+from Api.m5_passport_v12 import INVARIANT_LINKS, REFERENCE_ID, student_location_keys
 from Api.m5_spec02_advantage import I02
 
 
@@ -21,7 +21,15 @@ def _source_field(label: str) -> str:
 def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
                material_rules: dict | None = None) -> dict:
     case, design = snapshot["case_version"], snapshot["battery_scenario"]
-    if review_content := design.get("review_content"):
+    student = design.get("student")
+    if student:
+        raw = contract_path.read_bytes()
+        contract, contract_checksum = json.loads(raw), checksum(raw)
+        expected_scope = STUDENT_BATTERY_REVIEW_SCOPE
+        expected_versions = {"2.2.0"}
+        if protocol.get("version") != STUDENT_BATTERY_REVIEW_PROTOCOL:
+            raise ValueError("M5_BATTERY_REVIEW_PROTOCOL_MISMATCH")
+    elif review_content := design.get("review_content"):
         contract = review_content["contract"]
         contract_checksum = review_content["checksum"]
         expected_scope = "battery_v0.6"
@@ -82,7 +90,13 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
         checks.append(definition(check, labels, sections, item["requirement"]))
 
     all_content = protocol["common_checks"][0]["finding_evidence_sections"]
-    for row in passport["16 Инвариантное ядро"]:
+    invariants = passport["16 Инвариантное ядро"]
+    if student:
+        checks.append(definition(
+            {"check_id": "invariant:16", "category": "invariant", "protected": True},
+            ["16", *student_location_keys(invariants)], all_content, invariants,
+        ))
+    for row in invariants if not student else ():
         label = row["InvariantID"]
         linked = []
         for key in INVARIANT_LINKS:
@@ -104,7 +118,9 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
         indicator_refs[indicator] = m2[indicator]["descriptor"]
         field = f"22/{indicator}"
         row = value(field)
-        locations = target["scenario_locations"]
+        locations = (list(dict.fromkeys(key for location in target["scenario_locations"]
+                                       for key in student_location_keys(location)))
+                     if student else target["scenario_locations"])
         sections = [f"candidate_as/IndicatorObservability/{indicator}"]
         for location in locations:
             location_id = _source_field(location).rsplit("/", 1)[-1]
@@ -116,9 +132,11 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
                 sections.append(f"candidate_as/Активные персонажи/{location_id}")
             elif location_id in event_ids:
                 sections.extend((f"candidate_as/События/{location_id}", f"candidate_as/RuntimeBindings/{location_id}"))
+        authored_locations = ([f"{field}/Место в сценарии/{index}" for index in range(len(row["Место в сценарии"]))]
+                              if student else [])
         checks.append(definition(
             {"check_id": "indicator:" + indicator, "category": "indicator_observability", "protected": True},
-            [field, *locations], sections,
+            [field, *authored_locations, *locations], sections,
             {"functional_conditions": row.get("Функциональные условия", []),
              "designed_condition": row.get("Проектное условие", []),
              "materials": row.get("Материалы и факты по функции", []),

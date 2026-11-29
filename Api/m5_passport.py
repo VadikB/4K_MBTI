@@ -9,7 +9,7 @@ from typing import Any
 from Api.assessment_case_contracts import CaseVersionV4
 from Api.m5_case_type_catalog import load_case_type_catalog
 from Api.m5_package import digest
-from Api.m5_passport_v12 import scenario_projection
+from Api.m5_passport_v12 import scenario_projection, student_location_keys
 from scripts.build_m3_base_roles import CARD_FIELDS, DESCRIPTION_FIELDS
 from scripts.build_m4_context_package import USER_CONTEXT_FIELDS
 from scripts.build_m5_sales_package import _minutes, _ref
@@ -155,7 +155,6 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
         if set(raw) != set(PASSPORT_FIELDS) or (raw[PASSPORT_FIELDS[0]], raw[PASSPORT_FIELDS[6]]) != (case_id, version):
             raise missing(case_id, version, "Паспорт/поля и идентичность")
         passport = {field: raw[field] for field in PASSPORT_FIELDS}
-        materials, scenario, locations = scenario_projection(passport, source, lambda path: missing(case_id, version, path))
     else:
         passport = project_passport(raw, case_id, version)
         materials = []
@@ -175,6 +174,11 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
         selected_base_role = next(iter(roles))
     if selected_base_role not in roles:
         raise missing(case_id, version, "6 ApplicableBaseRoles→BaseRole")
+    student = v12 and selected_base_role == "student"
+    if v12:
+        materials, scenario, locations = scenario_projection(
+            passport, source, lambda path: missing(case_id, version, path), student=student,
+        )
     case_types = passport["3 CaseTypeIDs"]
     load_case_type_catalog().validate(case_types, case_id=case_id, pointer=f"/{version}/3 CaseTypeIDs")
     logic = passport["4 Логика связи CT"]
@@ -186,7 +190,8 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
         elif isinstance(logic, list):
             logic_ids = {item.get("CaseTypeID") for item in logic if isinstance(item, dict)}
         else:
-            logic_ids = set(re.findall(r"\bCT\d{2}\b", logic)) if isinstance(logic, str) else set()
+            heading = logic.split("\n\n", 1)[0] if student and isinstance(logic, str) else logic
+            logic_ids = set(re.findall(r"\bCT\d{2}\b", heading)) if isinstance(heading, str) else set()
         if logic_ids != set(case_types):
             raise missing(case_id, version, "4 Логика связи CT→3 CaseTypeIDs")
     applicability_rows = passport["14 Applicability"]
@@ -223,7 +228,7 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
         )
         if not condition or not row.get("Доступная форма проявления") or not row.get("Риск потери"):
             raise missing(case_id, version, f"22/{indicator_id}/Проектное условие, форма, риск")
-        targets.append({
+        target = {
             "indicator_id": indicator_id, "skill_id": norm["skill_id"], "component_id": norm["component_id"],
             "m2_version": norm["m2_version"], "observation_condition": "\n".join(condition) if isinstance(condition, list) else condition,
             "scenario_locations": row["Место в сценарии"] if v12 else [],
@@ -232,11 +237,26 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
             "normative_source": norm["source"], "source": {
                 **source, "pointer": f"/Паспорт/22 IndicatorIDs/Проектные условия/{index}",
             },
-        })
+        }
+        if student:
+            keys = tuple(dict.fromkeys(
+                key for text in row["Место в сценарии"] for key in student_location_keys(text)
+            ))
+            target["event_refs"] = [key for key in keys if key.startswith("R")]
+            target["material_refs"] = [key for key in keys if key.startswith("M")]
+            if condition.startswith("Условная возможность."):
+                target["branch_condition"] = condition
+        targets.append(target)
     time = passport["20 Плановое время"]
     try:
-        low, high = _minutes({key: value for key, value in time.items() if key != "Правило"})
-    except ValueError as exc:
+        if student and isinstance(time, str):
+            planned = re.match(r"(?:Плановое время\s*—\s*)?(\d{1,3})\s+минут", time)
+            if planned is None:
+                raise ValueError("Missing planned minutes")
+            low, high = _minutes(int(planned.group(1)))
+        else:
+            low, high = _minutes({key: value for key, value in time.items() if key != "Правило"})
+    except (AttributeError, ValueError) as exc:
         raise missing(case_id, version, "20 Плановое время") from exc
     case_format = passport["5 Формат Case"]
     if v12:
@@ -245,6 +265,8 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
             ("диалогов", "Диалоговый"), ("многоролев", "Многоролевой"),
             ("аналитико-рефлексивный письменный", "Письменный"),
         ) if label.startswith(prefix)), None)
+        if student and label == "аналитико-рефлексивный":
+            case_format = "Письменный"
         if case_format is None:
             raise missing(case_id, version, "5 Формат Case")
     return CaseVersionV4.model_validate({

@@ -1,0 +1,30 @@
+{
+  "contract": "student_pilot_isolated_release/1",
+  "id": "m7-student-pilot",
+  "version": "1.0",
+  "archive_sha256": "94efd257239408583f29c9d5b14249a29d78cbdf2938a8034a09653f128a3c6a",
+  "bank_manifest_sha256": "ff478a857e117a7f868ed9d23fbfffe9cd675d6ff9294b31c3802e5cac1cb248",
+  "rule_manifest_sha256": "3b5814142b1712ee0667d5ddb25b99b80e41e5ea649d04b078bdb717bdf1338a",
+  "scenario_manifest_sha256": "43154a0bef4070d17460a372e1b260dfc80dfb1081436f614d3045f66e7a0b85",
+  "review_manifest_sha256": "cdfbfb6481f831ad85edc0e6d3054bce10208fb41cad20e5780dc990317f7443",
+  "program": {
+    "code": "student_pilot",
+    "version": "1.0",
+    "name": "Студенты · 5 кейсов",
+    "assignment_ref": "student-pilot",
+    "mode": "dialogue"
+  },
+  "configuration_code": "student_pilot_v1",
+  "catalog_id": "student-pilot",
+  "catalog_version": "1.0",
+  "admitted_runtime_version": "1.11.1",
+  "role_code": "student",
+  "case_order": ["CASE.STUD.01", "CASE.STUD.02", "CASE.STUD.03", "CASE.STUD.04", "CASE.STUD.05"],
+  "participant_notice": "Изолированная проба для проверки пути оценки. Маршрут включает пять учебных ситуаций. Проектное покрытие зависит от хода ситуаций и фактически полученных свидетельств.",
+  "design_minutes": {"cases": 50, "intro_and_reserve": 10},
+  "isolated_cycle_timing": {
+    "time_budget_seconds": 86400,
+    "calendar_window_seconds": 172800
+  },
+  "synthetic_basis": "Синтетическая приёмка M5 STUD v0.2 в отдельной локальной PostgreSQL. Технические ограничения Cycle обеспечивают прогон и не задают параметры общего выпуска."
+}

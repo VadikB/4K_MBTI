@@ -1,0 +1,2 @@
+# Preserve source and generated manifest checksums in every checkout.
+* -text

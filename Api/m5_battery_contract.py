@@ -1,4 +1,4 @@
-"""Frozen v1.2 scenario bindings for the isolated specialist battery."""
+"""Frozen v1.2 scenario bindings for the isolated batteries."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 from Api.assessment_case_contracts import PreparedCaseV4
 from Api.m5_package import digest
 from Api.m5_passport import missing
-from Api.m5_passport_v12 import SCENARIO_FIELDS
+from Api.m5_passport_v12 import SCENARIO_FIELDS, student_location_keys
 from Api.m5_source_calculations import division_findings, quantity_basis_division_checks, window_duration_findings
 from Api.m5_schedule_dependencies import handoff_finding
 from scripts.build_m5_sales_package import _participant_presentation, _ref
@@ -58,6 +58,9 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
     ):
         raise missing(case_id, version, "17→scenario rule package")
     passport = case["passport"]
+    student = package["id"] == "m5-student-battery-scenario"
+    if student != (case["base_role"] == "student"):
+        raise missing(case_id, version, "6→scenario base role")
     source = passport["17 Сценарий Dialogue"]
     start, materials, events, finish = (source[key] for key in SCENARIO_FIELDS)
     material_ids = {row["ID"] for row in materials}
@@ -65,12 +68,16 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
     event_by_id = {row["ID"]: row for row in events}
     roles = overlay["roles"]
     settings = overlay["events"]
+    private_material_ids = set(overlay.get("private_material_ids", ()))
+    if not private_material_ids <= material_ids - set(start["Последовательность предъявления"]) - fact_ids:
+        raise missing(case_id, version, "17.2→private material availability")
     if (len(settings) != len(event_by_id) or {row["id"] for row in settings} != set(event_by_id)
             or {row["delivery_id"] for row in settings if row["delivery_id"]}
-            != material_ids - set(start["Последовательность предъявления"]) - fact_ids):
+            != material_ids - set(start["Последовательность предъявления"]) - fact_ids - private_material_ids):
         raise missing(case_id, version, "17→scenario event and material coverage")
+    speaker_ids = roles.keys() | ({FACILITATOR} if student or not roles else set())
     for row in settings:
-        if (not set(row["speaker_ids"]) <= (roles.keys() if roles else {FACILITATOR})
+        if (not row["speaker_ids"] or not set(row["speaker_ids"]) <= speaker_ids
                 or not set(row["fact_ids"]) <= fact_ids
                 or row["requires_material_id"] not in (material_ids | {None})
                 or row["kind"] not in {"reply", "delivery", "transfer", "forward", "transfer_reply"}):
@@ -142,9 +149,14 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
     opening = overlay["opening"]
     if opening and (opening["speaker_id"] not in roles or opening["material_id"] not in start["Последовательность предъявления"]):
         raise missing(case_id, version, "17.1/Первая реплика")
+    acknowledgement = overlay.get("final_acknowledgement")
+    if acknowledgement and (not student or acknowledgement["speaker_id"] not in roles
+                            or not acknowledgement["text"].strip()):
+        raise missing(case_id, version, "17.4→scenario acknowledgement")
     locations = {}
     for target in case["indicator_targets"]:
-        references = [re.split(r"[/ ]", value.strip())[-1] for value in target["scenario_locations"]]
+        references = ([key for location in target["scenario_locations"] for key in student_location_keys(location)]
+                      if student else [re.split(r"[/ ]", value.strip())[-1] for value in target["scenario_locations"]])
         references = list(dict.fromkeys(references))
         character_ids = [key for key in references if key in roles]
         locations[target["indicator_id"]] = {
@@ -155,19 +167,36 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
             "character_refs": character_ids,
             "authority_refs": ["participant", *(f"character:{key}" for key in character_ids)],
         }
+    conditional = {}
+    for indicator, event_ids in overlay.get("conditional_indicators", {}).items():
+        target = next((item for item in case["indicator_targets"] if item["indicator_id"] == indicator), None)
+        if not student or not target or not event_ids or not set(event_ids) <= event_by_id.keys():
+            raise missing(case_id, version, f"22/{indicator}→conditional scenario events")
+        conditional[indicator] = {
+            "event_ids": event_ids,
+            "condition": target["observation_condition"],
+            "source": target["source"],
+        }
     role_sources = {}
     participants = passport["11 Участники и позиции"]
     for key, role in roles.items():
-        source_role = participants[role["participant_index"]]
-        label = next((source_role[field] for field in ("Персонаж", "Обозначение", "Роль", "Функция")
-                      if isinstance(source_role.get(field), str) and source_role[field].strip()), key)
+        if student:
+            source_role = role["participant_quote"]
+            label = role["public_label"]
+            if participants.count(source_role) != 1 or not source_role.startswith(label + " —"):
+                raise missing(case_id, version, f"11/{key}→scenario role")
+        else:
+            source_role = participants[role["participant_index"]]
+            label = next((source_role[field] for field in ("Персонаж", "Обозначение", "Роль", "Функция")
+                          if isinstance(source_role.get(field), str) and source_role[field].strip()), key)
         role_sources[key] = {
             **role, "source": source_role, "public_label": label,
+            **({"passport_source": case["passport_sources"]["11"]} if student else {}),
             "knowledge_limits": {item: material_by_id[item]["Кому известно до начала"]
                                  for item in role.get("partial_material_ids", [])},
         }
     applicability = passport["18 Правила персонализации и ролевой адаптации"]
-    if revision == 2 and (not isinstance(applicability, dict) or not applicability or any(
+    if revision == 2 and not student and (not isinstance(applicability, dict) or not applicability or any(
         not isinstance(key, str) or not key.strip() or not value for key, value in applicability.items()
     )):
         raise missing(case_id, version, "18→adaptation sections")
@@ -186,7 +215,8 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
             raise missing(case_id, version, "18→profile fit")
     return {
         "ref": {"id": package["id"], "version": package["version"], "checksum": checksum},
-        "start_ids": start["Последовательность предъявления"], "material_ids": sorted(material_ids - fact_ids),
+        "start_ids": start["Последовательность предъявления"],
+        "material_ids": [row["ID"] for row in materials] if student else sorted(material_ids - fact_ids),
         "fact_ids": sorted(fact_ids), "finish": finish, "opening": opening,
         "applicability": applicability,
         **({"review_content": review_content} if review_content is not None else {}),
@@ -196,9 +226,20 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
         "instructions": package["instructions"],
         "observability_references": locations,
         "roles": role_sources,
+        **({
+            "student": True,
+            "introduction": start["Начальное предъявление"],
+            "introduction_source": case["passport_sources"]["17.1/Начальное предъявление"],
+            "finish_source": case["passport_sources"]["17.4/Финальная подача"],
+            "material_sources": {key: case["passport_sources"][f"17.2/{key}"] for key in material_ids},
+            "private_material_ids": sorted(private_material_ids),
+            "conditional_observability": conditional,
+        } if student else {}),
         **({"material_sections": material_sections} if material_sections else {}),
         **({"material_source": material_source} if material_source else {}),
         **({"generation_addendum": generation_addendum} if generation_addendum else {}),
+        **({"final_acknowledgement": {**acknowledgement, "source": case["passport_sources"]["17.4/Финальная подача"]}}
+           if acknowledgement else {}),
         **({"number_initial_materials": True} if numbered else {}),
         **source_checks,
         "events": [
@@ -252,6 +293,11 @@ def _normalized_text(value: str) -> str:
 
 def validate_profile(profile: dict, design: dict, reviewed: dict | None = None, *,
                      has_work_evidence: bool = False) -> dict | None:
+    if design.get("student"):
+        from Api.m5_battery_profile import validate_student_profile
+
+        validate_student_profile(profile)
+        return None
     if "profile_fit" in design:
         from Api.m5_battery_profile import verified_receipt
 
@@ -287,6 +333,7 @@ def bind(snapshot: dict, proposed: object) -> object:
         **proposed, "CaseID": case["case_id"], "CaseVersion": case["version"], "BaseRole": case["base_role"],
         "CaseTypeIDs": case["case_type_ids"], "IndicatorIDs": targets["Точный перечень"],
         "Версии M2": targets["Версии M2"], "Стартовые MaterialIDs": design["start_ids"],
+        **({"Стартовая вводная": design["introduction"]} if design.get("student") else {}),
         "События": [{"EventID": row["id"], **row["passport"]} for row in design["events"]],
         "RuntimeBindings": {
             row["id"]: {key: value for key, value in row.items() if key not in {"id", "passport"}}
@@ -299,6 +346,14 @@ def bind(snapshot: dict, proposed: object) -> object:
             {**row, **design["observability_references"].get(row.get("IndicatorID"), {})}
             if isinstance(row, dict) and isinstance(row.get("IndicatorID"), str) else row
             for row in rows
+        ]
+    characters = proposed.get("Активные персонажи")
+    if design.get("student") and isinstance(characters, list):
+        labels = {key: role["public_label"] for key, role in design["roles"].items()}
+        bound["Активные персонажи"] = [
+            {**row, "Имя": labels[row["CharacterID"]]}
+            if isinstance(row, dict) and isinstance(row.get("CharacterID"), str) and row["CharacterID"] in labels else row
+            for row in characters
         ]
     return bound
 
@@ -388,6 +443,10 @@ def validate_candidate(snapshot: dict, value: dict, check, *, detailed: bool = F
                      {"fields": sorted(expected_fields), "non_empty_text_fields": list(required_text)},
                      "Запись должна содержать поля контракта и непустой текст.")
             record_missing(row_path, expected_fields, row)
+            if design.get("student") and field == "Активные персонажи" and identifier in design["roles"]:
+                label = design["roles"][identifier]["public_label"]
+                validate("student_character_label", row.get("Имя") == label, f"{row_path}/Имя",
+                         row.get("Имя"), label, "Имя согласовано с вводной и закреплённым участником поля 11.")
     documents = indexed["Материалы"]
     for material_id in design.get("explicit_calculation_materials", ()):
         text = documents.get(material_id, {}).get("Текст")
@@ -560,6 +619,7 @@ def compile_candidate(snapshot: dict, candidate: dict, checksum: str) -> tuple[d
         case["case_id"], case["passport"], {**candidate, "Стартовые MaterialIDs": visible_docs,
                                              "Заголовок участнику": candidate["Название"]},
         {"path": Path(filename), "sha256": checksum}, case["materials"],
+        introduction=design.get("introduction"),
         verbatim_material_ids=("M06",) if "spec02_material_rules" in snapshot.get("refs", {}) else (),
     )
     if design.get("number_initial_materials"):

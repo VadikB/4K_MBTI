@@ -404,6 +404,14 @@ def prepare_assessment_situation(connection, *, assessment_situation_id: str, ca
         or generation_trace.get("execution_rules_checksum") != checksum(runtime_rules_override)
     ):
         raise ValueError("M5_BATTERY_PILOT_GENERATED_AS_REQUIRED")
+    if "case_sources" in catalog_ref:
+        pinned = catalog_ref["case_sources"].get(case_id)
+        refs = (generation_trace or {}).get("source_snapshot", {}).get("refs", {})
+        if pinned != {
+            "case_version": case_version, "case_version_db_id": int(case_row["id"]),
+            "case_checksum": checksum(case_row["content_json"]), "runtime_rule_ref": refs.get("runtime_rule"),
+        } or refs.get("case", {}).get("case_version_checksum") != pinned["case_checksum"]:
+            raise ValueError("M5_STUDENT_BATTERY_SOURCE_INVALID")
     refs = [{"id": "m2-competencies-4k", "version": "1.1",
              "checksum": case_row["manifest_json"]["dependencies"]["m2"]}]
     if usage_scope == "assessment" and catalog_db_id is None and not legacy_unbound:
@@ -489,10 +497,11 @@ def prepare_assessment_situation(connection, *, assessment_situation_id: str, ca
         design = case_rules.get("scenario_contract")
         battery = case_rules.get("battery_scenario")
         if design or battery:
-            initial_materials = [
-                {"material_id": "P00", "text": situation["participant_payload"]["introduction"]},
-                *initial_materials,
-            ]
+            if design or not battery.get("student"):
+                initial_materials = [
+                    {"material_id": "P00", "text": situation["participant_payload"]["introduction"]},
+                    *initial_materials,
+                ]
             expected = design["start_material_ids"] if design else [
                 key for key in battery["start_ids"] if key != (battery["opening"] or {}).get("material_id")
             ]

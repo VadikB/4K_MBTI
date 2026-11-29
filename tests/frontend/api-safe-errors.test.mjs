@@ -120,10 +120,11 @@ test('scoped organization name containing transfer word remains an exact reason'
 test('actual add-member handler displays the scoped API reason through production membership formatter', async () => {
   const source = fs.readFileSync('web/js/screens/admin/organizations.js', 'utf8');
   const formatter = source.slice(source.indexOf('const membershipErrorMessage ='), source.indexOf('const invitationRevokeErrorMessage ='));
-  const handler = source.slice(source.indexOf('export const addAdminOrganizationMember ='),
+  const handler = source.slice(source.indexOf('const isStudentProgram ='),
     source.indexOf('export const resetAdminOrganizationMemberPassword =')).replace('export const ', 'const ');
   const messages = [];
   const context = vm.createContext({
+    organizationProgramState: () => ({ status: 'not_connected' }),
     setStatus: (message, tone) => messages.push({ message, tone }),
     requestOrganizations: async () => readApiResponse(new Response(JSON.stringify({ detail:
       'ORGANIZATION_MEMBERSHIP_CONFLICT: Пользователь связан с организацией «Синтетический заказчик». Управляйте его участием в текущей организации.' }), { status: 409 }), 'Ошибка'),
