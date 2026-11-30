@@ -891,3 +891,61 @@ def test_i02_repair_cannot_relabel_an_ambiguous_period_for_the_same_plans(snapsh
     else:
         [failure] = prepared["tester"]["aggregation"]["deterministic_failures"]
         assert failure["check"] == "spec02_repair_period_basis_source"
+
+
+@pytest.mark.parametrize(("control", "expected"), [
+    ("direct_dates", "PASS"),
+    ("same_period_deictic", "PASS"),
+    ("same_records_formula", "PASS"),
+    ("formula_sets_the_period", "PASS"),
+    ("closed_instead_of_received", "FAIL"),
+    ("neighbor_with_identical_dates", "TECHNICAL_ERROR"),
+    ("formula_of_the_other_side", "TECHNICAL_ERROR"),
+])
+def test_i02_september_period_and_event_evidence(snapshot, control, expected):
+    dates = "01.09.2025–30.09.2025"
+    metric = "Полнота комплекта подтверждённых заключений"
+    requirement = f"{metric} за период {dates} — не менее 90 %."
+    status = "плановое значение"
+    event = "поступившие"
+    numerator = "заявки с полным комплектом подтверждённых заключений"
+    m06 = f"Предлагаю A по полноте комплекта подтверждённых заключений. У A план 92 %, у B план 88 % за {dates}."
+    reference = "этот период" if control == "same_period_deictic" else "период"
+    documents = {
+        "M01": f"{requirement} Числитель — {numerator}; знаменатель — все заявки, {event} за {reference}.",
+        "M06": m06,
+    }
+    sources = []
+    for side, material_id, number in (("A", "M02", "92"), ("B", "M04", "88")):
+        source_date = "" if control == "formula_sets_the_period" else f" за период {dates}"
+        quote = f"{metric} — {number} %{source_date}."
+        status_quote = f"Статус: {status}."
+        applicant_event = "закрытые" if side == "B" and control == "closed_instead_of_received" else event
+        period_quote = f"заявки, {applicant_event} за период {dates}"
+        if side == "B" and control == "formula_of_the_other_side":
+            period_quote = f"заявки варианта A, {applicant_event} за период {dates}"
+        formula = f"Числитель — {numerator}; знаменатель — все {period_quote}."
+        documents[material_id] = f"{quote} {status_quote} {formula}"
+        proof_period = dates
+        if control in {"same_records_formula", "formula_sets_the_period", "formula_of_the_other_side"}:
+            proof_period = period_quote
+        if side == "B" and control == "neighbor_with_identical_dates":
+            proof_period = f"заявки соседней серии, {event} за период {dates}"
+            documents[material_id] += f"\n\nЧислитель — {proof_period}. Доля повторных сверок — 12 %."
+        sources.append(_source(material_id, quote, number, status, proof_period, formula, status_quote=status_quote))
+    proof = _i02_proof(requirement, metric, *sources, m06)
+    gateway = ReviewGateway(documents, proofs={m06: proof})
+    prepared = service.prepare(snapshot, gateway)
+    checked = prepared["repair"]["original_tester"] if prepared["repair"] else prepared["tester"]
+    assert prepared["admitted_for_participant"] is (expected == "PASS")
+    assert _materials(prepared["candidate_as"])["M06"] == m06
+    for role in ROLES:
+        row = _row(checked, role)
+        assert row["status"] == expected
+        if expected == "FAIL":
+            [finding] = row["findings"]
+            assert finding["code"] == "INCOMPARABLE_ADVANTAGE"
+            assert "закрытые" in finding["actual"]["basis_conflict"]["sources"]["M04"]
+    if expected == "PASS":
+        assert prepared["repair"] is None
+        _assert_participant_open(snapshot, prepared, gateway.initial_documents)

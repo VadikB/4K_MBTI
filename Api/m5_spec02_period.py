@@ -38,6 +38,11 @@ _CALCULATION_FIELD = re.compile(
     r"\s*(?:числитель|знаменатель|критерий|база|формула|единица|доля|число|"
     r"способ подсч[её]та|доля рассчитана)\b", re.IGNORECASE,
 )
+_PERIOD_FORMULA_FIELD = re.compile(
+    r"\s*(?:(?:числитель|знаменатель|критерий)|(?:база|формула)(?:\s+(?:подсч[её]та|расч[её]та|доли))?|"
+    r"способ подсч[её]та)\s*[:—–=-]",
+    re.IGNORECASE,
+)
 _LIST_ITEM = re.compile(r"^(?:[-–—•]|\d+[.)])\s+")
 
 
@@ -47,6 +52,7 @@ class DatedPeriod(NamedTuple):
     evidence: tuple[str, ...] = ()
     heading: str = ""
     record: tuple[str, ...] = ()
+    formula_evidence: tuple[str, ...] = ()
 
 
 class PeriodConflict(NamedTuple):
@@ -143,6 +149,18 @@ def _list_scope(source_text: str, offset: int) -> tuple[int, int, str, str] | No
     return None
 
 
+def _following_record_end(source_text: str, offset: int, limit: int) -> int:
+    """Find the first paragraph or list boundary following the selected line."""
+    position = 0
+    for raw_line in source_text.splitlines():
+        line = " ".join(raw_line.split())
+        if position > offset and (not line or _LIST_ITEM.match(line)):
+            return min(position, limit)
+        if line:
+            position += len(line) + 1
+    return limit
+
+
 def value_period(document: str, quote_start: int, quote_end: int, amounts: re.Pattern, *,
                  source_text: str = "") -> DatedPeriod | PeriodConflict | None:
     """Use the dated interval next to the cited amount and in its contiguous fields."""
@@ -159,12 +177,14 @@ def value_period(document: str, quote_start: int, quote_end: int, amounts: re.Pa
             row_start, row_end, heading, context = scope
             fields = [document[max(left, row_start):min(right, row_end)]]
             continuation = _SENTENCE.split(document[row_end:right])
+            following_start = row_end
         else:
             heading = ""
             before = _SENTENCE.split(document[left:match.start()])
             after = _SENTENCE.split(document[match.end():right])
             fields = [before[-1] + match[0] + after[0]]
             continuation = after[1:]
+            following_start = match.end()
         # Follow named fields of the same quantity, stopping before the next record.
         record = fields[:]
         for field in continuation:
@@ -175,6 +195,14 @@ def value_period(document: str, quote_start: int, quote_end: int, amounts: re.Pa
             if not (_PERIOD_FIELD.match(field) or _VALUE_FIELD.match(field)):
                 break
             fields.append(field)
+        formula_fields = []
+        end = _following_record_end(source_text, match.start(), right)
+        first_field = 0 if scope else 1
+        for field in _SENTENCE.split(document[following_start:end])[first_field:]:
+            if not (_PERIOD_FIELD.match(field) or _VALUE_FIELD.match(field) or _CALCULATION_FIELD.match(field)):
+                break
+            if _PERIOD_FORMULA_FIELD.match(field):
+                formula_fields.append(field)
         if not any(_PERIOD.search(field) for field in fields) and len(before) > 1 and _PERIOD_FIELD.match(before[-2]):
             fields.insert(0, before[-2])
         # An explicit date in a quarter's own record must agree with the quarter.
@@ -185,12 +213,16 @@ def value_period(document: str, quote_start: int, quote_end: int, amounts: re.Pa
                          for other in _PERIOD.finditer(context)):
             # The immediately preceding scope may spell out the same quarter's dates.
             fields.append(context)
-        period = _resolve_period(". ".join(fields))
+        period = _resolve_period(". ".join(fields if any(_PERIOD.search(field) for field in fields) else formula_fields))
         if isinstance(period, PeriodConflict):
             return period
         if period:
             periods.append(period._replace(evidence=tuple(fields), heading=heading,
-                                           record=tuple(record + ([heading] if heading else []))))
+                                           record=tuple(record + ([heading] if heading else [])),
+                                           formula_evidence=tuple(formula_fields)))
     if len({period.bounds for period in periods}) != 1:
         return None
-    return periods[0]._replace(evidence=tuple(field for period in periods for field in period.evidence))
+    return periods[0]._replace(
+        evidence=tuple(field for period in periods for field in period.evidence),
+        formula_evidence=tuple(field for period in periods for field in period.formula_evidence),
+    )

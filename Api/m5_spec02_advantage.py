@@ -75,7 +75,7 @@ _POPULATIONS = {
 }
 _SELECTED = re.compile(r"\b(?:отобран\w*|выборк\w*|выборочн\w*|част[ьи])\b")
 _GROUP_WORDS = re.compile(
-    rf"{_APPLICATION}|\b(?:за (?:указанн\w* |тот же )?период\w*|для сверк\w*|для проверк\w*|"
+    rf"{_APPLICATION}|\b(?:за (?:указанн\w* |тот же |этот )?период\w*|для сверк\w*|для проверк\w*|"
     r"проверк\w*|вс(?:е|ех|ей|я|ю|ем|ему|ими)|весь|общ\w*|числ\w*|количеств\w*|"
     r"отобран\w*|выборк\w*|выборочн\w*|част[ьи]|поток\w*|сери[яиюе]|в|во|на|за|по|из)\b"
 )
@@ -489,8 +489,12 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
             return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
         if local_quote and scoped_status_quotes is not None:
             scoped_status_quotes[role] = local_quote
-        proof_period = (cited_period(period) if source_period and any(period in field for field in source_period.evidence)
-                        else None)
+        period_is_local = source_period and all(owner == role for _, _, owner in _role_anchors(period)) and (
+            any(period in field for field in source_period.evidence)
+            or any(period in field and all(owner == role for _, _, owner in _role_anchors(field))
+                   for field in source_period.formula_evidence)
+        )
+        proof_period = cited_period(period) if period_is_local else None
         sources[role] = (value, kind, source_period, proof_period, criterion if criterion in quote else None)
 
     a, a_status, a_period, a_proof, a_scope = sources["a"]
