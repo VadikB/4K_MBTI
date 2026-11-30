@@ -749,8 +749,9 @@ def _source_formula_packet(*, group_a=_JUNE_SCOPE, group_b=_JUNE_SCOPE, numerato
 
 
 @pytest.mark.parametrize("base_in_heading", [False, True])
-def test_i02_takes_formula_from_scoped_source_and_accepts_explanation_without_all(snapshot, base_in_heading):
-    documents, proof = _source_formula_packet(base_in_heading=base_in_heading)
+@pytest.mark.parametrize("numerator_b", [_JUNE_NUMERATOR, "заявки с полным комплектом"])
+def test_i02_takes_formula_from_scoped_source_and_accepts_explanation_without_all(snapshot, base_in_heading, numerator_b):
+    documents, proof = _source_formula_packet(base_in_heading=base_in_heading, numerator_b=numerator_b)
     gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
     prepared = service.prepare(snapshot, gateway)
     assert prepared["repair"] is None
@@ -771,6 +772,8 @@ def test_i02_takes_formula_from_scoped_source_and_accepts_explanation_without_al
      "знаменатель", {"M02": "отобранные", "M04": "все проверенные"}),
     ({"numerator_b": "заявки с черновиком заключения"},
      "числитель", {"M02": "полным комплектом", "M04": "черновиком"}),
+    ({"numerator_b": "заявки с неполным комплектом подтверждённых заключений"},
+     "числитель", {"M02": "полным комплектом", "M04": "неполным комплектом"}),
 ])
 def test_i02_sends_documented_formula_difference_to_one_repair(snapshot, override, component, quotes):
     documents, proof = _source_formula_packet(**override)
@@ -810,3 +813,81 @@ def test_i02_separate_status_sentence_cannot_call_a_plan_a_measurement(snapshot)
     for role in ROLES:
         check = _row(prepared["repair"]["original_tester"], role)
         assert [item["code"] for item in check["findings"]] == ["STATUS_INCONSISTENCY"]
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("own_heading", "PASS"), ("foreign_section", "TECHNICAL_ERROR"),
+    ("contradictory_heading", "FAIL"), ("contradictory_line", "FAIL"),
+])
+def test_i02_plan_heading_must_be_bound_and_consistent_with_its_amount(snapshot, source, expected):
+    documents, proof = _source_formula_packet()
+    actual_heading = documents["M02"].splitlines()[0]
+    if source == "foreign_section":
+        foreign = "Плановая таблица прошлой серии за июнь 2025 года:"
+        documents["M02"] = f"{foreign}\n- Другая серия: 71 % за июнь 2025 года.\n\n{documents['M02']}"
+        proof["a"]["status_quote"] = foreign
+    elif source == "contradictory_heading":
+        heading = "Подтверждённые замеры A за июнь 2025 года:"
+        documents["M02"] = documents["M02"].replace(actual_heading, heading)
+        proof["a"]["status_quote"] = heading
+    elif source == "contradictory_line":
+        heading = "Статус: плановое значение, не подтверждённое замером за июнь 2025 года:"
+        documents["M02"] = documents["M02"].replace(actual_heading, heading).replace(
+            "Статус: плановое значение, не подтверждённое замером.", "Статус: подтверждённый замер.",
+        )
+        proof["a"]["status_quote"] = heading
+    else:
+        proof["a"]["status_quote"] = actual_heading
+    gateway = ReviewGateway(documents, proofs={documents["M06"]: proof})
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["admitted_for_participant"] is (expected == "PASS")
+    report = prepared["repair"]["original_tester"] if prepared["repair"] else prepared["tester"]
+    for role in ROLES:
+        check = _row(report, role)
+        assert check["status"] == expected
+        if expected == "PASS":
+            assert check["i02_basis"]["a"]["status_quote"] == proof["a"]["status"]
+        elif expected == "FAIL":
+            assert [finding["code"] for finding in check["findings"]] == ["STATUS_INCONSISTENCY"]
+
+
+@pytest.mark.parametrize("documented_alternative", [False, True])
+def test_i02_repair_cannot_relabel_an_ambiguous_period_for_the_same_plans(snapshot, documented_alternative):
+    generic = "все заявки за июнь 2025 года"
+    incoming = "все заявки, поступившие за июнь 2025 года"
+    original, first = _source_formula_packet(group_a=generic, group_b=generic)
+    original["M01"] = original["M01"].replace(_JUNE_SCOPE, incoming)
+    if documented_alternative:
+        metric = "Доля заявок, проверенных повторно независимым исполнителем"
+        requirement = f"{metric} — не менее 12 %."
+        status = "плановое значение"
+        formula = f"Числитель — заявки, проверенные повторно независимым исполнителем; знаменатель — {incoming}."
+        original["M01"] += f"\n2. {requirement} {formula}"
+        sources = []
+        for material, value in (("M02", "17"), ("M04", "13")):
+            quote = f"{metric} — план {value} % за июнь 2025 года. {formula} Статус: {status}."
+            original[material] += f"\n- {quote}"
+            sources.append(_source(material, quote, value, status, "июнь 2025 года", formula))
+        new_text = f"Предлагаю A по показателю «{metric}». У A план 17 %, у B план 13 % за июнь 2025 года."
+        repaired = {**original, "M06": new_text}
+        second = _i02_proof(requirement, metric, *sources, new_text)
+    else:
+        repaired = {key: doc.replace(generic, incoming) for key, doc in original.items()}
+        repaired["M06"] += " Достаточность довода определите самостоятельно."
+        second = {**deepcopy(first), "m06_quote": repaired["M06"]}
+    gateway = ReviewGateway(original, proofs={original["M06"]: first, repaired["M06"]: second}, repaired=repaired)
+    prepared = service.prepare(snapshot, gateway)
+    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert request["fixed_material_ids"] == ["M03"]
+    for row in request["blocking_failures"]:
+        [finding] = row["findings"]
+        assert finding["code"] == "INCOMPARABLE_ADVANTAGE"
+        assert finding["actual"]["basis_conflict"]["missing_period_event"] == ["M02", "M04"]
+        assert "поступившие" in finding["reason"]
+    assert prepared["admitted_for_participant"] is documented_alternative
+    assert all(_row(prepared["tester"], role)["status"] == "PASS" for role in ROLES)
+    if documented_alternative:
+        _assert_participant_open(snapshot, prepared, gateway.repaired_documents)
+    else:
+        [failure] = prepared["tester"]["aggregation"]["deterministic_failures"]
+        assert failure["check"] == "spec02_repair_period_basis_source"

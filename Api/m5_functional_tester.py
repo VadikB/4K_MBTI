@@ -444,9 +444,12 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
             conflicting_basis = ("i02_basis" in item and "i02_basis" in nested and basis != nested["i02_basis"])
             basis_version = definition.get("i02_basis_version")
             advantage = None
+            scoped_status_quotes = {}
             if not conflicting_basis:
-                advantage = (verified_source_advantage(candidate_as, basis, separate_status=basis_version in (4, 5, 6))
-                             if basis_version in (3, 4, 5, 6) else verified_advantage(candidate_as, basis))
+                advantage = (verified_source_advantage(
+                    candidate_as, basis, separate_status=basis_version in (4, 5, 6, 7),
+                    scoped_status_quotes=scoped_status_quotes,
+                ) if basis_version in (3, 4, 5, 6, 7) else verified_advantage(candidate_as, basis))
             if conflicting_basis or not reason or advantage is None or isinstance(advantage, SourceBasisMissing):
                 status = "TECHNICAL_ERROR"
                 code = "I02_BASIS_REQUIRED"
@@ -463,6 +466,9 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                 })
             else:
                 i02_basis = basis
+                if scoped_status_quotes:
+                    i02_basis = {**basis, **{role: {**basis[role], "status_quote": quote}
+                                            for role, quote in scoped_status_quotes.items()}}
                 nested.pop("i02_basis", None)
                 if advantage is not True:
                     status = "FAIL"
@@ -475,6 +481,7 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                     }.get(advantage if isinstance(advantage, str) else None, ("I02_NO_ADVANTAGE",
                         "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
                     actual = {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]}
+                    source_ids = ("M01", basis["a"]["material_id"], "M04", "M06")
                     if isinstance(advantage, PeriodMismatch):
                         code, reason = "INCOMPARABLE_ADVANTAGE", "В M06 сопоставлены величины A и B за разные периоды."
                         actual["periods"] = {"A": advantage.a, "B": advantage.b}
@@ -489,13 +496,21 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                         details = ", ".join(f"{source} «{definition}»" for source, definition in advantage.sources.items())
                         reason = f"Различается {advantage.component} доли: {details}."
                         actual["basis_conflict"] = {"component": advantage.component, "sources": advantage.sources}
+                        if advantage.missing_period_event:
+                            sources = ", ".join(advantage.missing_period_event)
+                            reason = (f"M01 задаёт знаменатель «{advantage.sources['M01']}». "
+                                      f"В {sources} не указано, по какому событию заявка относится к периоду "
+                                      f"«{basis['a']['period']}». "
+                                      "Подтверди общую базу для исходных величин по документам или выбери другой "
+                                      "документированный довод. Сохрани определение M01.")
+                            actual["basis_conflict"]["missing_period_event"] = list(advantage.missing_period_event)
+                            source_ids = (*advantage.sources, "M06")
                     elif code == "INCOMPARABLE_ADVANTAGE":
                         actual["periods"] = {role.upper(): basis[role]["period"] for role in ("a", "b")}
                     findings = [{
                         "code": code, "severity": "blocking", "reason": reason,
                         "requirement_ref": definition["check_id"],
-                        "paths": [f"candidate_as/Материалы/{material}/Текст"
-                                  for material in ("M01", basis["a"]["material_id"], "M04", "M06")],
+                        "paths": [f"candidate_as/Материалы/{material}/Текст" for material in source_ids],
                         "actual": actual,
                         "expected": basis["requirement"],
                     }]

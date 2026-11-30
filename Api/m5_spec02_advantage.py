@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 from typing import NamedTuple
 
-from Api.m5_spec02_period import PeriodConflict, cited_period, value_period, without_periods
+from Api.m5_spec02_period import DatedPeriod, PeriodConflict, cited_period, value_period, without_periods
 
 
 I02 = "invariant:CASE.SPEC.02.I02"
@@ -34,6 +34,7 @@ _WORK_DAY = r"рабоч(?:ий|ие|их|им|ими|его|ему|ем)\s+(?:�
 _PERCENT_UNIT = r"(?:%|процент(?:а|ов)?)"
 _PERCENT = rf"{_PERCENT_UNIT}(?!\s+(?:пункт\w*|п\.\s*п\.))"
 _STATUS_FIELD = re.compile(r"\bстатус(?:\s+значения)?\s*[:—–-]", re.IGNORECASE)
+_ROW_STATUS = re.compile(r"\(([^()]+)\)|\bстатус(?:\s+значения)?\s*[:—–-]\s*([^;.!?]+)", re.IGNORECASE)
 _DECLARED_M06_STATUS = re.compile(
     r"\bу\s+([ABАВ])\s+(подтвержд[её]нный\s+(?:прямой\s+)?замер|"
     r"фактический\s+замер|плановое\s+значение|заявленный\s+план)(?=\s*(?:[,;.!?]|$))",
@@ -60,6 +61,8 @@ _MIXED_OVERCLAIM = re.compile(
 )
 _DENOMINATOR = re.compile(r"\bзнаменател\w*\b[\s:—–=-]+([^;!?()]+)", re.IGNORECASE)
 _NUMERATOR = re.compile(r"\bчислител\w*\b[\s:—–=-]+([^;!?()]+)", re.IGNORECASE)
+_INCOMPLETE_SET = re.compile(r"\b(?:неполн\w*|не полн\w*|без полн\w*)\s+комплект\w*")
+_COMPLETENESS_SHORTHAND = re.compile(r"(?:заявк\w*\s+)?с\s+(?:не\s*)?полн\w*\s+комплект\w*")
 _DIVISION = re.compile(r"\s+(?:/|делится на|под[её]лен\w* на)\s+", re.IGNORECASE)
 _GROUP = re.compile(r"\b(?:среди|от|из)\s+([^;!?()]+)", re.IGNORECASE)
 _APPLICATION = r"\b(?:заявк\w*|заявок)\b"
@@ -172,6 +175,13 @@ def _fold(text: str) -> str:
     return text.casefold().replace("ё", "е")
 
 
+def same_percentage_values(previous: dict, current: dict) -> bool:
+    """Recognize the same proposed pair across percent spelling and decimal formatting."""
+    return (all(re.fullmatch(_PERCENT_UNIT, _fold(_text(proof.get("unit")))) for proof in (previous, current))
+            and _fold(previous["metric"]) == _fold(current["metric"])
+            and all(_decimal(previous[side]["value"]) == _decimal(current[side]["value"]) for side in ("a", "b")))
+
+
 def has_confirmed_measurement(text: object) -> bool:
     return bool(_CONFIRMED_MEASUREMENT.search(_fold(_text(text))))
 
@@ -200,7 +210,14 @@ class FormulaTerm(NamedTuple):
     meaning: str | tuple
 
 
-def _denominator(text: str) -> tuple | None:
+class Denominator(NamedTuple):
+    scope: str
+    events: frozenset[str]
+    geography: frozenset[str]
+    qualifiers: tuple[str, ...]
+
+
+def _denominator(text: str) -> Denominator | None:
     text = _fold(text)
     if not re.search(_APPLICATION, text):
         return None
@@ -211,12 +228,16 @@ def _denominator(text: str) -> tuple | None:
     for pattern in (*_POPULATIONS.values(), *_GEOGRAPHY.values()):
         remainder = re.sub(pattern, " ", remainder)
     qualifiers = tuple(re.findall(r"\w+", _GROUP_WORDS.sub(" ", remainder)))
-    return scope, population, geography, qualifiers
+    return Denominator(scope, population, geography, qualifiers)
 
 
-def _numerator(text: str) -> str | None:
+def _numerator(text: str, metric: str = "") -> str | None:
     text = _fold(text)
-    if "подтвержд" in text and "заключен" in text:
+    confirmed_conclusions = "подтвержд" in text and "заключен" in text
+    if (confirmed_conclusions or (_COMPLETENESS_SHORTHAND.fullmatch(text.strip(" .")) and metric
+                                  and _numerator(metric) == "complete_conclusions")):
+        if _INCOMPLETE_SET.search(text):
+            return "incomplete_conclusions"
         return "complete_conclusions" if "комплект" in text else "confirmed_conclusion"
     if "полн" in text and "след" in text:
         return "complete_trace"
@@ -232,18 +253,19 @@ def _unique_term(phrases, interpretation) -> FormulaTerm | None:
 
 def _formula(fields: tuple[str, ...], metric: str, heading: str = "") -> tuple[FormulaTerm | None, FormulaTerm | None]:
     clauses = [clause.strip() for field in fields
-               for clause in re.split(r"[;!?()]|\.(?!\d)", field) if clause.strip()]
+               for clause in re.split(r"[;!?()]|\.(?!\d)|,\s*(?=знаменатель\b)", field, flags=re.IGNORECASE)
+               if clause.strip()]
     explicit_n = [match[1].strip() for clause in clauses for match in _NUMERATOR.finditer(clause)]
     explicit_d = [match[1].strip() for clause in clauses for match in _DENOMINATOR.finditer(clause)]
     ratios = [parts for clause in clauses if len(parts := _DIVISION.split(clause, maxsplit=1)) == 2]
     groups = [m[1].strip() for clause in clauses for m in _GROUP.finditer(clause)]
     denominator = _unique_term(explicit_d or [parts[1] for parts in ratios] or groups, _denominator)
-    if denominator and not denominator.meaning[2] and (coverage := _HEADING_GEOGRAPHY.search(_fold(heading))):
+    if denominator and not denominator.meaning.geography and (coverage := _HEADING_GEOGRAPHY.search(_fold(heading))):
         suffix = heading[coverage.start():coverage.end()]
         text = f"{denominator.text} ({suffix})"
         denominator = FormulaTerm(text, _denominator(text))
     if explicit_n:
-        numerator = _unique_term(explicit_n, lambda phrase: _numerator(phrase) or _fold(phrase).strip())
+        numerator = _unique_term(explicit_n, lambda phrase: _numerator(phrase, metric) or _fold(phrase).strip())
     else:
         numerator = _unique_term([parts[0] for parts in ratios] or [metric], _numerator)
     return numerator, denominator
@@ -268,6 +290,7 @@ class SourceBasisMissing(NamedTuple):
 class SourceBasisMismatch(NamedTuple):
     component: str
     sources: dict[str, str]
+    missing_period_event: tuple[str, ...] = ()
 
 
 SourceAdvantage = bool | str | PeriodMismatch | SourcePeriodConflict | SourceBasisMissing | SourceBasisMismatch | None
@@ -317,6 +340,43 @@ def _status_supports_value(document: str, status_quote: str, status: str, role: 
     return False
 
 
+def _scoped_plan_quote(source: DatedPeriod | None, cited_status: str, status: str) -> str | None:
+    if (not source or not source.heading or cited_status != source.heading
+            or _status(source.heading) != "plan" or _status(status) != "plan"):
+        return None
+    for field in source.record[:-1]:
+        if exact := _status_fragment(status).search(_fold(field)):
+            return field[exact.start():exact.end()]
+    return None
+
+
+def _conflicting_status_scope(source: DatedPeriod, kind: str | None) -> bool:
+    text = _fold(source.heading)
+    if _HISTORICAL.search(text):
+        return True
+    if _CONFIRMED_MEASUREMENT.search(text):
+        if kind != "measured" or _PLAN.search(text):
+            return True
+    if _PLAN.search(text) and kind != "plan":
+        return True
+    return bool(source.heading) and any(
+        _status(fragment[1] or fragment[2]) not in {None, kind}
+        for field in source.record[:-1]
+        for fragment in _ROW_STATUS.finditer(field)
+    )
+
+
+def _repeated_plan_denominator(document: str, original: str, quote: str, metric: str,
+                               amounts: re.Pattern, bounds: tuple) -> FormulaTerm | None:
+    preceding, match, following = document.partition(quote)
+    if not match or quote in following:
+        return None
+    record = value_period(document, len(preceding), len(preceding) + len(quote), amounts, source_text=original)
+    if isinstance(record, DatedPeriod) and record.bounds == bounds:
+        return _formula(record.record, metric, record.heading)[1]
+    return None
+
+
 def _no_longer_current(document: str, value: Decimal, amounts: re.Pattern[str]) -> bool:
     if _withdrawn(document, value, amounts):
         return True
@@ -343,7 +403,8 @@ def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal,
     return values
 
 
-def verified_source_advantage(candidate: dict | None, basis: object, *, separate_status: bool = False) -> SourceAdvantage:
+def verified_source_advantage(candidate: dict | None, basis: object, *, separate_status: bool = False,
+                              scoped_status_quotes: dict[str, str] | None = None) -> SourceAdvantage:
     """Verify separately cited material evidence without changing the authored comparison."""
     if not isinstance(basis, dict) or not isinstance(candidate, dict):
         return None
@@ -401,24 +462,33 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
                 return "STATUS_INCONSISTENCY"
         if role == "a" and (_HISTORICAL.search(_fold(quote)) or _no_longer_current(documents.get("M03", ""), value, amounts)):
             return "SUPERSEDED_ADVANTAGE"
-        status_quote = _text(side.get("status_quote")) if separate_status else quote
-        supported = (_status_supports_value(document, status_quote, status, role, len(before_quote), quote, amounts)
-                     if separate_status else _status_fragment(status).search(_fold(quote)))
-        if not supported:
-            if _status(status) == "measured" and _UNVERIFIED.search(_fold(status_quote)):
-                return "STATUS_INCONSISTENCY"
-            return None
         kind = _status(status)
-        if kind not in {"plan", "measured"}:
-            return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
         source_period = value_period(document, len(before_quote), len(before_quote) + len(quote), amounts,
                                      source_text=originals[side["material_id"]])
         if isinstance(source_period, PeriodConflict):
             return SourcePeriodConflict(side["material_id"], source_period)
         if source_period:
             owners = {owner for _, _, owner in _role_anchors(source_period.heading)}
-            if owners and role not in owners:
+            if (owners and role not in owners) or _conflicting_status_scope(source_period, kind):
                 return "STATUS_INCONSISTENCY"
+        status_quote = _text(side.get("status_quote")) if separate_status else quote
+        local_quote = _scoped_plan_quote(source_period, status_quote, status) if separate_status else None
+        if separate_status:
+            in_record = (not source_period or not source_period.heading or status_quote == source_period.heading
+                         or any(status_quote.rstrip(".") in field for field in source_period.record))
+            supported = in_record and _status_supports_value(
+                document, local_quote or status_quote, status, role, len(before_quote), quote, amounts,
+            )
+        else:
+            supported = _status_fragment(status).search(_fold(quote))
+        if not supported:
+            if kind == "measured" and _UNVERIFIED.search(_fold(status_quote)):
+                return "STATUS_INCONSISTENCY"
+            return None
+        if kind not in {"plan", "measured"}:
+            return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
+        if local_quote and scoped_status_quotes is not None:
+            scoped_status_quotes[role] = local_quote
         proof_period = (cited_period(period) if source_period and any(period in field for field in source_period.evidence)
                         else None)
         sources[role] = (value, kind, source_period, proof_period, criterion if criterion in quote else None)
@@ -450,7 +520,17 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
             if left.meaning != right.meaning:
                 return SourceBasisMismatch(component, evidence)
             if m01_term is not None and left.meaning != m01_term.meaning:
-                return SourceBasisMismatch(component, {"M01": m01_term.text, **evidence})
+                missing_event = ()
+                if component == "знаменатель" and m01_term.meaning.events and not left.meaning.events:
+                    if "M03" in evidence:
+                        original_plan = _repeated_plan_denominator(
+                            documents.get("M02", ""), originals.get("M02", ""), _text(basis["a"]["quote"]),
+                            metric, amounts, a_period.bounds,
+                        )
+                        if original_plan and original_plan.meaning == left.meaning:
+                            evidence = {"M02": original_plan.text, **evidence}
+                    missing_event = tuple(evidence)
+                return SourceBasisMismatch(component, {"M01": m01_term.text, **evidence}, missing_event)
     else:
         if not a_scope or not b_scope:
             return None
