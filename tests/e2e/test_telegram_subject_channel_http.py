@@ -6,7 +6,11 @@ from fastapi.testclient import TestClient
 import pytest
 
 from Api import telegram_channel_routes as routes
-from Api.config import _parse_additional_telegram_subject_projects
+from Api.config import (
+    TelegramIsolatedAssignment,
+    _parse_additional_telegram_subject_projects,
+    _parse_telegram_isolated_assignment,
+)
 
 pytestmark = pytest.mark.e2e
 TOKEN = "synthetic-service-token-at-least-32-characters"
@@ -24,6 +28,7 @@ def client(monkeypatch):
     )
     monkeypatch.setattr(routes.settings, "tg_student_allowed_project_code", "SYNTH-1")
     monkeypatch.setattr(routes.settings, "tg_student_additional_subject_projects", {})
+    monkeypatch.setattr(routes.settings, "tg_student_isolated_assignment", None)
     app = FastAPI()
     app.include_router(routes.router)
     return TestClient(app)
@@ -236,3 +241,97 @@ def test_additional_subject_resolve_uses_configured_organization(client, monkeyp
         "/integration/v1/subjects/resolve", headers=headers,
         json={**request(ADDITIONAL_SUBJECT), "organization_ref": "organization:18"},
     ).status_code == 409
+
+
+def test_isolated_assignment_config():
+    import json
+
+    configured = {
+        "assignment_ref": "edu:4k-tg-bot:p9:a2",
+        "subject_ref": ADDITIONAL_SUBJECT,
+        "organization_id": 18,
+    }
+    assert _parse_telegram_isolated_assignment(json.dumps(configured)) == (
+        TelegramIsolatedAssignment(**configured)
+    )
+    for invalid in (
+        {**configured, "organization_id": True},
+        {**configured, "organization_id": 0},
+        {**configured, "subject_ref": "wrong"},
+        {**configured, "unexpected": True},
+    ):
+        with pytest.raises(ValueError, match="INVALID_TG_STUDENT_ISOLATED_ASSIGNMENT"):
+            _parse_telegram_isolated_assignment(json.dumps(invalid))
+
+
+def test_isolated_assignment_routes_only_the_exact_snapshot(client, monkeypatch):
+    ref = "edu:4k-tg-bot:p9:a2"
+    monkeypatch.setattr(
+        routes.settings, "tg_student_additional_subject_projects", {ADDITIONAL_SUBJECT: "SYNTH-2"}
+    )
+    monkeypatch.setattr(
+        routes.settings, "tg_student_isolated_assignment",
+        TelegramIsolatedAssignment(ref, ADDITIONAL_SUBJECT, 18),
+    )
+    calls = []
+    rows = {}
+
+    class Connection:
+        def commit(self):
+            pass
+
+    @contextmanager
+    def connection():
+        yield Connection()
+
+    def prepare(_connection, *, snapshot, snapshot_checksum, organization_id, runtime_subject_ref):
+        calls.append(("prepare", snapshot_checksum, organization_id))
+        rows[snapshot["assignment_ref"]] = {
+            "external_subject_ref": runtime_subject_ref or snapshot["participant"]["external_subject_ref"],
+            "organization_id": organization_id,
+            "snapshot_json": snapshot,
+        }
+        return {"assignment_ref": snapshot["assignment_ref"]}
+
+    monkeypatch.setattr(routes, "get_connection", connection)
+    monkeypatch.setattr(routes.subjects, "load", lambda _, subject, org: calls.append(("load", subject, org)))
+    monkeypatch.setattr(
+        routes.subjects, "resolve",
+        lambda _, *, external_subject_ref, organization_id: calls.append(
+            ("resolve", external_subject_ref, organization_id)
+        ),
+    )
+    monkeypatch.setattr(routes.channel, "prepare", prepare)
+    monkeypatch.setattr(routes.channel, "refresh", lambda *args: {"status": "awaiting_admission"})
+    monkeypatch.setattr(routes.channel, "context", lambda _, ref: rows[ref])
+    monkeypatch.setattr(routes.channel, "program_options", lambda *args: [])
+    headers = {"Authorization": "Bearer " + TOKEN}
+
+    def post_prepare(key, project, assignment):
+        return client.post(
+            "/integration/v1/educational-contexts/prepare", headers=headers,
+            json={"snapshot": {"assignment_ref": assignment, "project": {"code": project},
+                  "participant": {"external_subject_ref": key}}, "checksum": "a" * 64},
+        )
+
+    def read_options(assignment):
+        return client.post("/integration/v1/educational-contexts/program-options",
+                           headers=headers, json={"assignment_ref": assignment})
+
+    assert post_prepare(ADDITIONAL_SUBJECT, "SYNTH-2", "other").status_code == 404
+    assert post_prepare(ADDITIONAL_SUBJECT, "SYNTH-1", ref).status_code == 404
+    assert post_prepare(SUBJECT, "SYNTH-1", ref).status_code == 404
+    assert not calls
+    assert post_prepare(ADDITIONAL_SUBJECT, "SYNTH-2", ref).status_code == 200
+    assert calls[0] == ("load", ADDITIONAL_SUBJECT, 17)
+    assert calls[1] == ("resolve", rows[ref]["external_subject_ref"], 18)
+    assert rows[ref]["external_subject_ref"] != ADDITIONAL_SUBJECT
+    assert rows[ref]["snapshot_json"]["participant"]["external_subject_ref"] == ADDITIONAL_SUBJECT
+    assert calls[2] == ("prepare", "a" * 64, 18)
+    assert read_options(ref).status_code == 200
+    rows[ref]["organization_id"] = 17
+    assert read_options(ref).status_code == 404
+    rows[ref]["organization_id"] = 18
+    assert post_prepare(SUBJECT, "SYNTH-1", "legacy").status_code == 200
+    assert calls[-1] == ("prepare", "a" * 64, 17)
+    assert read_options("legacy").status_code == 200

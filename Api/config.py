@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
@@ -43,6 +44,39 @@ def _parse_additional_telegram_subject_projects(raw_value: str) -> dict[str, str
         raise ValueError("INVALID_TG_STUDENT_ADDITIONAL_SUBJECT_PROJECTS") from None
 
 
+@dataclass(frozen=True)
+class TelegramIsolatedAssignment:
+    assignment_ref: str
+    subject_ref: str
+    organization_id: int
+
+
+def _parse_telegram_isolated_assignment(raw_value: str) -> TelegramIsolatedAssignment | None:
+    if not raw_value:
+        return None
+    try:
+        pairs = json.loads(raw_value, object_pairs_hook=list)
+        if not raw_value.lstrip().startswith("{") or len(pairs) != 3:
+            raise ValueError
+        values = dict(pairs)
+        assignment_ref = values["assignment_ref"]
+        subject_ref = values["subject_ref"]
+        organization_id = values["organization_id"]
+        if (
+            not isinstance(assignment_ref, str)
+            or not assignment_ref
+            or assignment_ref != assignment_ref.strip()
+            or len(assignment_ref) > 200
+            or str(UUID(subject_ref)) != subject_ref
+            or type(organization_id) is not int
+            or organization_id <= 0
+        ):
+            raise ValueError
+        return TelegramIsolatedAssignment(assignment_ref, subject_ref, organization_id)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError("INVALID_TG_STUDENT_ISOLATED_ASSIGNMENT") from None
+
+
 class Settings:
     tg_student_channel_enabled: bool = os.getenv("TG_STUDENT_CHANNEL_ENABLED", "false").lower() == "true"
     tg_student_allowed_project_code: str = os.getenv("TG_STUDENT_ALLOWED_PROJECT_CODE", "").strip()
@@ -53,6 +87,9 @@ class Settings:
         _parse_additional_telegram_subject_projects(
             os.getenv("TG_STUDENT_ADDITIONAL_SUBJECT_PROJECTS", "{}")
         )
+    )
+    tg_student_isolated_assignment = _parse_telegram_isolated_assignment(
+        os.getenv("TG_STUDENT_ISOLATED_ASSIGNMENT", "").strip()
     )
     tg_bot_integration_token: str = os.getenv("TG_BOT_INTEGRATION_TOKEN", "").strip()
     # UX threshold only; no later than five minutes, independent of worker leases.
