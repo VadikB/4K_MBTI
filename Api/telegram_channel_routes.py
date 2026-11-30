@@ -1,8 +1,8 @@
-"""Opt-in Telegram assessment transport scoped to one organization."""
+"""Opt-in Telegram assessment transport with explicit assignment scope."""
 
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -90,16 +90,40 @@ def require_subject(subject: str, organization_id: int) -> str:
     raise HTTPException(404, detail="EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
 
 
+def context_scope(snapshot: dict, assignment_ref: str) -> tuple[int, str]:
+    subject = str((snapshot.get("participant") or {}).get("external_subject_ref") or "")
+    original_organization = settings.tg_student_organization_id
+    project = require_subject(subject, original_organization)
+    if (snapshot.get("project") or {}).get("code") != project:
+        raise HTTPException(404, detail="EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
+
+    isolated = settings.tg_student_isolated_assignment
+    if isolated and (subject == isolated.subject_ref or assignment_ref == isolated.assignment_ref):
+        if (
+            subject != isolated.subject_ref
+            or assignment_ref != isolated.assignment_ref
+            or isolated.organization_id == original_organization
+            or subject in settings.tg_student_allowed_subjects
+        ):
+            raise HTTPException(404, detail="EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
+        runtime_subject = uuid5(
+            NAMESPACE_URL, f"4k:telegram-isolated-assignment:{isolated.organization_id}:{assignment_ref}:{subject}"
+        )
+        return isolated.organization_id, str(runtime_subject)
+    return original_organization, subject
+
+
 def authorize_context(ref: str) -> dict:
     with get_connection() as c:
         try:
             row = channel.context(c, ref)
         except ValueError as exc:
             raise HTTPException(404, detail="EDUCATIONAL_ASSIGNMENT_NOT_FOUND") from exc
-        allowed_project = require_subject(
-            str(row["external_subject_ref"]), int(row["organization_id"])
-        )
-        if (row["snapshot_json"].get("project") or {}).get("code") != allowed_project:
+        organization_id, runtime_subject = context_scope(row["snapshot_json"], ref)
+        if (
+            int(row["organization_id"]) != organization_id
+            or str(row["external_subject_ref"]) != runtime_subject
+        ):
             raise HTTPException(404, detail="EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
         return row
 
@@ -178,19 +202,24 @@ def prepare_context(
     payload: ContextRequest, authorization: str | None = Header(default=None)
 ):
     authorize(authorization)
-    subject = str(
-        (payload.snapshot.get("participant") or {}).get("external_subject_ref") or ""
-    )
-    allowed_project = require_subject(subject, settings.tg_student_organization_id)
-    if (payload.snapshot.get("project") or {}).get("code") != allowed_project:
-        raise HTTPException(404, detail="EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
+    ref = str(payload.snapshot.get("assignment_ref") or "")
+    organization_id, runtime_subject = context_scope(payload.snapshot, ref)
     try:
         with get_connection() as c:
+            isolated = organization_id != settings.tg_student_organization_id
+            if isolated:
+                subjects.load(
+                    c,
+                    payload.snapshot["participant"]["external_subject_ref"],
+                    settings.tg_student_organization_id,
+                )
+                subjects.resolve(c, external_subject_ref=runtime_subject, organization_id=organization_id)
             result = channel.prepare(
                 c,
                 snapshot=payload.snapshot,
                 snapshot_checksum=payload.checksum,
-                organization_id=settings.tg_student_organization_id,
+                organization_id=organization_id,
+                runtime_subject_ref=runtime_subject if isolated else None,
             )
             c.commit()
         return channel.refresh(get_connection, result["assignment_ref"])

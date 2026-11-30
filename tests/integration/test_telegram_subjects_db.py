@@ -160,12 +160,17 @@ def test_channel_replay_returns_committed_result_without_reapplying(db, monkeypa
         )
 
 
+@pytest.mark.parametrize("isolated", [False, True])
 def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
-    db, monkeypatch
+    db, monkeypatch, isolated
 ):
     c, _, _ = db
     subject = str(uuid4())
     subjects.resolve(c, external_subject_ref=subject, organization_id=17)
+    runtime_subject = str(uuid4()) if isolated else subject
+    organization_id = 18 if isolated else 17
+    if isolated:
+        subjects.resolve(c, external_subject_ref=runtime_subject, organization_id=organization_id)
     c.execute(
         "INSERT INTO assessment_program_definitions VALUES(1,'synthetic','1','Synthetic','published',11,'canonical-ref','program-checksum')"
     )
@@ -215,9 +220,19 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
         c,
         snapshot=snapshot,
         snapshot_checksum=channel.checksum(snapshot),
-        organization_id=17,
+        organization_id=organization_id,
+        runtime_subject_ref=runtime_subject if isolated else None,
     )
     assert value["assignment_ref"] == "external-bot-ref"
+    stored = channel.context(c, "external-bot-ref")
+    assert str(stored["external_subject_ref"]) == runtime_subject
+    assert stored["snapshot_json"] == snapshot
+    assert stored["snapshot_checksum"] == channel.checksum(snapshot)
+    assert subjects.load(c, subject, 17)["organization_id"] == 17
+    if isolated:
+        with pytest.raises(ValueError, match="EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT"):
+            channel.prepare(c, snapshot=snapshot, snapshot_checksum=channel.checksum(snapshot),
+                            organization_id=17)
     assert value["assignment_id"] is None
     assert value["reasons"] == ["PROGRAM_NOT_CONNECTED", "QUESTIONNAIRE_NOT_CONFIRMED"]
     assert (
@@ -251,7 +266,8 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
         c,
         snapshot=snapshot,
         snapshot_checksum=channel.checksum(snapshot),
-        organization_id=17,
+        organization_id=organization_id,
+        runtime_subject_ref=runtime_subject if isolated else None,
     )
     assert value["assignment_id"] is not None and value["preparation_request"] is None
     assert value["reasons"] == ["W02_MANDATORY_STEPS_REQUIRED"]

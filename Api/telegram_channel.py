@@ -171,7 +171,14 @@ def program_options(c, row: dict) -> list[dict]:
     ]
 
 
-def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) -> dict:
+def prepare(
+    c,
+    *,
+    snapshot: dict,
+    snapshot_checksum: str,
+    organization_id: int,
+    runtime_subject_ref: str | None = None,
+) -> dict:
     reject_contacts(snapshot)
     if (
         snapshot.get("schema_version") != 1
@@ -183,7 +190,7 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
     if set(snapshot.get("participant") or {}) - {"local_ref", "external_subject_ref"}:
         raise ValueError("EDUCATIONAL_CONTEXT_CONTACT_IDENTITY_FORBIDDEN")
     subject = telegram_subjects.load(
-        c, snapshot["participant"]["external_subject_ref"], organization_id
+        c, runtime_subject_ref or snapshot["participant"]["external_subject_ref"], organization_id
     )
     role = load_published_role_profile(
         c, int(snapshot["role"]["agent4k_role_profile_version_id"])
@@ -213,7 +220,11 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         (ref,),
     ).fetchone()
     if previous:
-        if previous["snapshot_checksum"] != snapshot_checksum:
+        if (
+            previous["snapshot_checksum"] != snapshot_checksum
+            or int(previous["organization_id"]) != organization_id
+            or str(previous["external_subject_ref"]) != str(subject["external_subject_ref"])
+        ):
             raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
     else:
         refs = c.execute(
