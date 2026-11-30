@@ -44,6 +44,9 @@ def _parse_additional_telegram_subject_projects(raw_value: str) -> dict[str, str
 
 
 class Settings:
+    tg_project_organization_registration_enabled: bool = (
+        os.getenv("TG_PROJECT_ORGANIZATION_REGISTRATION_ENABLED", "false").strip().lower() == "true"
+    )
     tg_student_channel_enabled: bool = os.getenv("TG_STUDENT_CHANNEL_ENABLED", "false").lower() == "true"
     tg_student_allowed_project_code: str = os.getenv("TG_STUDENT_ALLOWED_PROJECT_CODE", "").strip()
     tg_student_organization_id: int = int(os.getenv("TG_STUDENT_ORGANIZATION_ID", "0"))
