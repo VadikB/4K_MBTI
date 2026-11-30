@@ -12,7 +12,7 @@ from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
 from Api.m5_spec02_advantage import (
-    PeriodMismatch, SourceBasisMismatch, SourceBasisMissing, SourcePeriodConflict,
+    AdditionalArgument, PeriodMismatch, ReviewBasisIssue, SourceBasisMismatch, SourceBasisMissing, SourcePeriodConflict,
     verified_advantage, verified_source_advantage,
 )
 
@@ -447,22 +447,27 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
             scoped_status_quotes = {}
             if not conflicting_basis:
                 advantage = (verified_source_advantage(
-                    candidate_as, basis, separate_status=basis_version in (4, 5, 6, 7),
+                    candidate_as, basis, separate_status=basis_version in (4, 5, 6, 7, 8),
+                    entire_argument=basis_version == 8,
                     scoped_status_quotes=scoped_status_quotes,
-                ) if basis_version in (3, 4, 5, 6, 7) else verified_advantage(candidate_as, basis))
-            if conflicting_basis or not reason or advantage is None or isinstance(advantage, SourceBasisMissing):
+                ) if basis_version in (3, 4, 5, 6, 7, 8) else verified_advantage(candidate_as, basis))
+            if conflicting_basis or not reason or advantage is None or isinstance(advantage, (SourceBasisMissing, ReviewBasisIssue)):
                 status = "TECHNICAL_ERROR"
                 code = "I02_BASIS_REQUIRED"
+                field = "i02_basis"
                 reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
                 if conflicting_basis:
                     code, reason = "I02_BASIS_CONFLICT", "Две копии основания I02 в одной строке проверки различаются."
                 elif isinstance(advantage, SourceBasisMissing):
                     missing = " и ".join(advantage.parts)
                     reason = f"Для {advantage.side} в записи показателя {advantage.material_id} нужно однозначно определить {missing}."
+                elif isinstance(advantage, ReviewBasisIssue):
+                    field = f"i02_basis.{advantage.field}"
+                    reason = advantage.reason
                 protocol_errors.append({
                     "error_class": "verification_protocol",
                     "code": code,
-                    "check_id": definition["check_id"], "path": "i02_basis", "reason": reason,
+                    "check_id": definition["check_id"], "path": field, "reason": reason,
                 })
             else:
                 i02_basis = basis
@@ -481,8 +486,20 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                     }.get(advantage if isinstance(advantage, str) else None, ("I02_NO_ADVANTAGE",
                         "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
                     actual = {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]}
+                    if basis_version == 8:
+                        actual["m06_quote"] = basis["m06_quote"]
                     source_ids = ("M01", basis["a"]["material_id"], "M04", "M06")
-                    if isinstance(advantage, PeriodMismatch):
+                    if advantage == "SUPERSEDED_ADVANTAGE":
+                        source_ids = tuple(dict.fromkeys((*source_ids, "M03")))
+                    if isinstance(advantage, AdditionalArgument):
+                        code = "SUPERSEDED_ADVANTAGE" if advantage.superseded else "ADDITIONAL_ADVANTAGE_UNVERIFIED"
+                        reason = (f"M06 дополнительно обосновывает рекомендацию отозванным в M03 значением: «{advantage.quote}»."
+                                  if advantage.superseded else
+                                  f"M06 содержит дополнительную величину в доводе: «{advantage.quote}». "
+                                  "Оставь одно проверяемое сравнение. Отдельно можешь обозначить прежнее значение как историческое.")
+                        source_ids = ("M03", "M06") if advantage.superseded else ("M06",)
+                        actual = {"m06_quote": advantage.quote}
+                    elif isinstance(advantage, PeriodMismatch):
                         code, reason = "INCOMPARABLE_ADVANTAGE", "В M06 сопоставлены величины A и B за разные периоды."
                         actual["periods"] = {"A": advantage.a, "B": advantage.b}
                     elif isinstance(advantage, SourcePeriodConflict):

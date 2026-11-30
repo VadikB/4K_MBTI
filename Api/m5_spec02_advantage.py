@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 from typing import NamedTuple
 
-from Api.m5_spec02_period import DatedPeriod, PeriodConflict, cited_period, value_period, without_periods
+from Api.m5_spec02_period import DatedPeriod, PeriodConflict, cited_period, document_date, value_period, without_periods
 
 
 I02 = "invariant:CASE.SPEC.02.I02"
@@ -33,6 +33,15 @@ _SEPARATOR = re.compile(
 _WORK_DAY = r"рабоч(?:ий|ие|их|им|ими|его|ему|ем)\s+(?:день|дня|дни|дней|днем|дню|днями|днях)"
 _PERCENT_UNIT = r"(?:%|процент(?:а|ов)?)"
 _PERCENT = rf"{_PERCENT_UNIT}(?!\s+(?:пункт\w*|п\.\s*п\.))"
+_COMPARISON_AMOUNT = re.compile(rf"(?<![\w,.+−-])({_NUMBER})\s*(?:{_PERCENT}|{_WORK_DAY})(?!\w)", re.IGNORECASE)
+_CLAUSE_END = re.compile(r"[;!?]|\.(?!\d)")
+_ARGUMENT_USE = re.compile(
+    r"\b(?:по-прежнему|все еще|сохраня\w* преимуществ\w*|доказыва\w*|обосновыва\w*|"
+    r"(?:подтвержда\w*|показыва\w*|дает) преимуществ\w*|основани\w* для|еще один довод|"
+    r"выше|ниже|лучше|предпочтитель\w*|превосход\w*)\b"
+)
+_NEGATED_ARGUMENT = re.compile(r"\b(?:не (?:доказыва\w*|подтвержда\w*|обосновыва\w*)|"
+                               r"не (?:основание|довод)|нельзя (?:учитывать|использовать)|больше не действует)\b")
 _STATUS_FIELD = re.compile(r"\bстатус(?:\s+значения)?\s*[:—–-]", re.IGNORECASE)
 _ROW_STATUS = re.compile(r"\(([^()]+)\)|\bстатус(?:\s+значения)?\s*[:—–-]\s*([^;.!?]+)", re.IGNORECASE)
 _DECLARED_M06_STATUS = re.compile(
@@ -293,7 +302,24 @@ class SourceBasisMismatch(NamedTuple):
     missing_period_event: tuple[str, ...] = ()
 
 
-SourceAdvantage = bool | str | PeriodMismatch | SourcePeriodConflict | SourceBasisMissing | SourceBasisMismatch | None
+class ReviewBasisIssue(NamedTuple):
+    field: str
+    reason: str
+
+
+class AdditionalArgument(NamedTuple):
+    quote: str
+    superseded: bool
+
+
+class QuantityRecord(NamedTuple):
+    period: DatedPeriod
+    quote: str
+    status: str
+
+
+SourceAdvantage = (bool | str | PeriodMismatch | SourcePeriodConflict | SourceBasisMissing | SourceBasisMismatch
+                   | ReviewBasisIssue | AdditionalArgument | None)
 
 
 def _role_anchors(text: str):
@@ -377,8 +403,14 @@ def _repeated_plan_denominator(document: str, original: str, quote: str, metric:
     return None
 
 
-def _no_longer_current(document: str, value: Decimal, amounts: re.Pattern[str]) -> bool:
+def _no_longer_current(document: str, value: Decimal, amounts: re.Pattern[str], *, explicit_history: bool = False) -> bool:
     if _withdrawn(document, value, amounts):
+        return True
+    if explicit_history and any(
+        _decimal(match[1]) == value
+        and _HISTORICAL.search(_fold(_SEPARATOR.split(document[:match.start()])[-1]))
+        for match in amounts.finditer(document)
+    ):
         return True
     segments = amounts.split(document)
     return any(_decimal(number) == value and _ANAPHORIC_WITHDRAWAL.search(_fold(following[:180]))
@@ -403,11 +435,81 @@ def _m06_values(text: str, amounts: re.Pattern[str]) -> dict[str, tuple[Decimal,
     return values
 
 
+def _quantity_records(source: str) -> list[QuantityRecord]:
+    text = _text(source)
+    records = []
+    for amount in _COMPARISON_AMOUNT.finditer(text):
+        period = value_period(text, amount.start(), amount.end(), _COMPARISON_AMOUNT, source_text=source)
+        if not isinstance(period, DatedPeriod):
+            continue
+        record = ". ".join(part.strip() for part in period.record)
+        status = _status(record)
+        if status in {"measured", "plan"} and not _HISTORICAL.search(_fold(period.record[0])):
+            records.append(QuantityRecord(period, record, status))
+    return records
+
+
+def premature_measurement(source: str) -> tuple[str, QuantityRecord] | None:
+    authored = document_date(source)
+    if authored:
+        return next(((authored[0], record) for record in _quantity_records(source)
+                     if record.status == "measured" and record.period.bounds[1][0]
+                     and record.period.bounds[1] > authored[1]), None)
+    return None
+
+
+def unsupported_calendar_repair(original: str, replacement: str, initial_proposal: str) -> str | None:
+    """A date correction may reuse a grounded record; changing the label cannot create one."""
+    original_date = document_date(original)
+    if original == replacement or original_date is None or not premature_measurement(original):
+        return None
+    replacement_date = document_date(replacement)
+    proposal_date = document_date(initial_proposal)
+    grounded = {
+        record.quote for record in _quantity_records(initial_proposal)
+        if record.status == "plan" or proposal_date and record.period.bounds[1] <= proposal_date[1]
+    }
+    grounded.update(
+        record.quote for record in _quantity_records(original)
+        if record.status == "plan" or record.period.bounds[1] <= original_date[1]
+        or replacement_date == original_date
+    )
+    return next((record.quote for record in _quantity_records(replacement) if record.quote not in grounded), None)
+
+
+def _additional_argument(m06: str, quote: str, amounts: re.Pattern[str], m03: str) -> AdditionalArgument | None:
+    start = m06.index(quote)
+    proof_amounts = {(start + match.start(), start + match.end()) for match in amounts.finditer(quote)
+                     if not _HISTORICAL.search(_fold(_SEPARATOR.split(quote[:match.start()])[-1]
+                                                     + _SEPARATOR.split(quote[match.end():])[0]))}
+    boundaries = [0, *(match.end() for match in _CLAUSE_END.finditer(m06)), len(m06)]
+    for left, right in zip(boundaries, boundaries[1:]):
+        clause = m06[left:right]
+        matches = {match.span(): match for pattern in (_COMPARISON_AMOUNT, amounts) for match in pattern.finditer(clause)}
+        for match in matches.values():
+            if (left + match.start(), left + match.end()) in proof_amounts:
+                continue
+            before = _SEPARATOR.split(clause[:match.start()])[-1]
+            after = _SEPARATOR.split(clause[match.end():])[0]
+            historical = _HISTORICAL.search(_fold(before + after))
+            if historical and (not _ARGUMENT_USE.search(_fold(clause)) or _NEGATED_ARGUMENT.search(_fold(clause))):
+                continue
+            role = _attribution(before, after)
+            superseded = role != "b" and _no_longer_current(m03, _decimal(match[1]), amounts, explicit_history=True)
+            return AdditionalArgument(clause.strip(), superseded)
+    return None
+
+
 def verified_source_advantage(candidate: dict | None, basis: object, *, separate_status: bool = False,
+                              entire_argument: bool = False,
                               scoped_status_quotes: dict[str, str] | None = None) -> SourceAdvantage:
     """Verify separately cited material evidence without changing the authored comparison."""
     if not isinstance(basis, dict) or not isinstance(candidate, dict):
         return None
+
+    def proof_error(field: str, reason: str) -> ReviewBasisIssue | None:
+        return ReviewBasisIssue(field, reason) if entire_argument else None
+
     requirement, metric, unit, m06_quote = (
         _text(basis.get(key)) for key in ("requirement", "metric", "unit", "m06_quote")
     )
@@ -420,8 +522,10 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
     m06 = documents.get("M06", "")
     m01 = documents.get("M01", "")
     metric_label = _metric_label(metric)
-    if requirement not in m01 or not re.search(metric_label, _fold(requirement)) or m06_quote not in m06:
-        return None
+    if m06_quote not in m06:
+        return proof_error("m06_quote", "Цитата довода должна быть дословным фрагментом M06.")
+    if requirement not in m01 or not re.search(metric_label, _fold(requirement)):
+        return proof_error("requirement", "Основание должно дословно указывать требование M01 для выбранного показателя.")
     unit = _fold(unit)
     if re.fullmatch(_PERCENT_UNIT, unit):
         unit, unit_token = "%", _PERCENT
@@ -434,7 +538,7 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
     amounts = re.compile(rf"(?<![\w,.+−-])({_NUMBER})\s*{unit_token}(?!\w)", re.IGNORECASE)
     displayed = _m06_values(m06_quote, amounts)
     if displayed.keys() != {"a", "b"}:
-        return None
+        return proof_error("m06_quote", "Цитата должна выделять одну пару действующих величин A и B из M06.")
     sources = {}
     for role, allowed in (("a", ("M02", "M03")), ("b", ("M04",))):
         side = basis.get(role)
@@ -443,16 +547,18 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
         document = documents.get(side["material_id"], "")
         quote, status, period, criterion = (_text(side.get(key)) for key in ("quote", "status", "period", "basis"))
         before_quote, matched, after_quote = document.partition(quote) if quote else ("", "", "")
-        if not all((matched, status, period)):
-            return None
+        if not matched:
+            return proof_error(f"{role}.quote", f"Запись показателя должна быть дословной цитатой {side['material_id']}.")
+        if not status or not period:
+            return proof_error(f"{role}.{'status' if not status else 'period'}", "Укажи статус и период этой величины.")
         if unit == "%" and quote in after_quote:
             return SourceBasisMissing(role.upper(), side["material_id"], ("запись с величиной и её базой",))
         preceding_label = re.search(rf"{metric_label}[\s.:;—–-]*$", _fold(before_quote))
         if not re.search(metric_label, _fold(quote)) and not preceding_label:
-            return None
+            return proof_error(f"{role}.quote", "Цитата должна относиться к указанному показателю.")
         value = _value(side, quote, amounts)
         if value is None or value != displayed[role][0]:
-            return None
+            return proof_error(f"{role}.value", "Величина должна совпадать в источнике и в доводе M06.")
         for match in amounts.finditer(quote):
             before = _SEPARATOR.split(quote[:match.start()])[-1]
             after = _SEPARATOR.split(quote[match.end():])[0]
@@ -460,7 +566,9 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
             owners = {owner} if owner else {label for _, _, label in _role_anchors(quote)}
             if owners and role not in owners:
                 return "STATUS_INCONSISTENCY"
-        if role == "a" and (_HISTORICAL.search(_fold(quote)) or _no_longer_current(documents.get("M03", ""), value, amounts)):
+        if role == "a" and (_HISTORICAL.search(_fold(quote)) or _no_longer_current(
+            documents.get("M03", ""), value, amounts, explicit_history=entire_argument,
+        )):
             return "SUPERSEDED_ADVANTAGE"
         kind = _status(status)
         source_period = value_period(document, len(before_quote), len(before_quote) + len(quote), amounts,
@@ -484,7 +592,7 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
         if not supported:
             if kind == "measured" and _UNVERIFIED.search(_fold(status_quote)):
                 return "STATUS_INCONSISTENCY"
-            return None
+            return proof_error(f"{role}.status_quote", "Цитата должна устанавливать статус именно этой величины.")
         if kind not in {"plan", "measured"}:
             return "UNSUPPORTED_ADVANTAGE" if kind == "unverified" else None
         if local_quote and scoped_status_quotes is not None:
@@ -507,7 +615,8 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
                 return None
         return PeriodMismatch(a_period.text, b_period.text)
     if a_proof is None or b_proof is None or a_proof.bounds != a_period.bounds or b_proof.bounds != b_period.bounds:
-        return None
+        invalid = "a" if a_proof is None or a_proof.bounds != a_period.bounds else "b"
+        return proof_error(f"{invalid}.period", "Цитата должна подтверждать полный период в записи этой величины.")
     if unit == "%":
         requirement_section = requirement + re.split(r"\s+(?=\d+\.\s+[А-ЯЁ])", m01.partition(requirement)[2], 1)[0]
         formulas = {role: _formula(source_period.record, metric, source_period.heading)
@@ -550,4 +659,6 @@ def verified_source_advantage(candidate: dict | None, basis: object, *, separate
         role = "a" if declared[1].upper() in _A_LABELS else "b"
         if _status(declared[2]) != sources[role][1]:
             return "STATUS_INCONSISTENCY"
+    if entire_argument and (extra := _additional_argument(m06, m06_quote, amounts, documents.get("M03", ""))):
+        return extra
     return a < b if directions[0] in _LOWER else a > b

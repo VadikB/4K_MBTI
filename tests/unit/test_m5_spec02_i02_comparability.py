@@ -39,6 +39,142 @@ PAIR_B_FIRST = "У B заявленный план 88 %, у A подтвержд
 PAIR_B_FIRST_POSTFIX = "88 % (заявленный план B), 94 % (подтверждённый замер A)."
 PAIR_NO_STATUS = "A: 94 %. B: 88 %."
 
+SEPTEMBER = "01.09.2025–30.09.2025"
+OCTOBER = "01.10.2025–31.10.2025"
+SEPTEMBER_PART = "01.09.2025–15.09.2025"
+CURRENT_COMPARISON = "У A подтверждённый замер 88 %, у B заявленный план 85 %."
+PLAN_COMPARISON = "По плану A 92 %, по плану B 85 %."
+HISTORICAL_NOTE = "Прежние 92 % у A остались как историческая справка."
+REUSED_HISTORY = "Отозванные 92 % у A по-прежнему доказывают преимущество перед планом B 85 %."
+
+
+def _v27_packet(*, period_a=SEPTEMBER, period_b=OCTOBER, authored="1 октября 2025",
+                comparison=CURRENT_COMPARISON, proof_quote=CURRENT_COMPARISON, plan_a=False, cite_old=False):
+    def source(material, value, status, period):
+        formula = (f"Числитель — заявки с подтверждённым заключением. "
+                   f"Знаменатель — все заявки, поступившие за период {period}.")
+        quote = f"Показатель: {METRIC}. Значение: {value} %. Статус: {status}. Период: {period}. {formula}"
+        return _source(material, quote, value, status, period, formula, status_quote=f"Статус: {status}.")
+
+    old = source("M02", "92", "плановое значение", OCTOBER)
+    current = source("M03", "88", "плановое значение" if plan_a else "подтверждённый замер", period_a)
+    planned = source("M04", "85", "заявленный план", period_b)
+    docs = {
+        "M01": f"{REQUIREMENT} Числитель — заявки с подтверждённым заключением. Знаменатель — все поступившие заявки.",
+        "M02": f"Вариант A. {old['quote']}",
+        "M03": (f"Уточнение варианта A. Дата: {authored}.\n\n{current['quote']}\n\n"
+                "Прежнее значение 92 % сохраняется как историческая плановая оценка и заменено уточнением."),
+        "M04": f"Вариант B. {planned['quote']}",
+        "M06": f"Предлагаю рекомендовать A. {comparison} Фактическое значение B неизвестно.",
+    }
+    return docs, _i02_proof(REQUIREMENT, METRIC, old if cite_old else current, planned, proof_quote)
+
+
+@pytest.mark.parametrize(("selected", "status", "code"), [
+    ("both", "TECHNICAL_ERROR", "I02_BASIS_REQUIRED"),
+    ("history", "FAIL", "SUPERSEDED_ADVANTAGE"),
+    ("measurement", "FAIL", "INCOMPARABLE_ADVANTAGE"),
+])
+def test_v27_narrowing_an_i02_quote_does_not_fix_either_source(selected, status, code, snapshot):
+    comparison = f"{PLAN_COMPARISON} {CURRENT_COMPARISON}"
+    quote = {"both": comparison, "history": PLAN_COMPARISON, "measurement": CURRENT_COMPARISON}[selected]
+    docs, proof = _v27_packet(comparison=comparison, proof_quote=quote, cite_old=selected == "history")
+    gateway = ReviewGateway(docs, proofs={docs["M06"]: proof}, repaired=docs)
+    result = service.prepare(snapshot, gateway)
+    assert not result["admitted_for_participant"]
+    initial = result["repair"]["original_tester"] if result["repair"] else result["tester"]
+    for role in ROLES:
+        row = _row(initial, role)
+        assert row["status"] == status
+        if status == "TECHNICAL_ERROR":
+            assert [(error["code"], error["path"]) for error in row["protocol_errors"]] == [(code, "i02_basis.m06_quote")]
+            assert result["repair"] is None
+        else:
+            [finding] = row["findings"]
+            assert finding["code"] == code
+            assert finding["actual"]["m06_quote"] == quote
+            assert "/candidate_as/Материалы/3/Текст" in finding["paths"]
+            if selected == "measurement":
+                assert finding["actual"]["periods"] == {"A": SEPTEMBER, "B": OCTOBER}
+            assert result["repair"]["outcome"] == "UNCHANGED_CANDIDATE"
+
+
+def test_v27_history_is_allowed_but_an_extra_argument_requires_one_material_repair(snapshot):
+    good, proof = _v27_packet(period_b=SEPTEMBER, comparison=f"{CURRENT_COMPARISON} {HISTORICAL_NOTE}")
+    bad = {**good, "M06": good["M06"] + f" {REUSED_HISTORY}"}
+    gateway = ReviewGateway(bad, proofs={bad["M06"]: proof, good["M06"]: proof}, repaired=good)
+    result = service.prepare(snapshot, gateway)
+    assert result["repair"]["outcome"] == "PASS"
+    for role in ROLES:
+        row = _row(result["repair"]["original_tester"], role)
+        [finding] = row["findings"]
+        assert row["status"] == "FAIL"
+        assert finding["code"] == "SUPERSEDED_ADVANTAGE"
+        assert finding["actual"]["m06_quote"] == REUSED_HISTORY
+        materials = result["repair"]["original_candidate_as"]["Материалы"]
+        assert [materials[int(path.split("/")[3])]["MaterialID"] for path in finding["paths"]] == ["M03", "M06"]
+        assert _row(result["tester"], role)["status"] == "PASS"
+    [repair] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+    assert repair["fixed_material_ids"] == ["M03"]
+    _assert_participant_open(snapshot, result, good)
+
+
+@pytest.mark.parametrize(("authored", "period", "plan", "allowed"), [
+    ("16 сентября 2025", SEPTEMBER, False, False),
+    ("1 октября 2025", SEPTEMBER, False, True),
+    ("16.09.2025", SEPTEMBER, True, True),
+    ("2025-09-16", SEPTEMBER_PART, False, True),
+])
+def test_v27_calendar_checks_only_a_completed_fact_not_an_explicit_plan(authored, period, plan, allowed, snapshot):
+    quote = CURRENT_COMPARISON.replace("подтверждённый замер", "плановое значение") if plan else CURRENT_COMPARISON
+    docs, proof = _v27_packet(period_a=period, period_b=period, authored=authored, comparison=quote,
+                              proof_quote=quote, plan_a=plan)
+    gateway = ReviewGateway(docs, proofs={docs["M06"]: proof}, repaired=docs)
+    result = service.prepare(snapshot, gateway)
+    assert result["admitted_for_participant"] is allowed
+    if allowed:
+        assert result["repair"] is None
+        _assert_participant_open(snapshot, result, docs)
+    else:
+        [repair] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
+        assert "fixed_material_ids" not in repair
+        [failure] = repair["deterministic_failures"]
+        assert failure["path"] == "candidate_as/Материалы/M03/Текст"
+        assert failure["actual"]["document_date"] == authored
+        assert failure["actual"]["period"] == SEPTEMBER
+        assert all(_row(result["tester"], role)["status"] == "PASS" for role in ROLES)
+
+
+@pytest.mark.parametrize("relabel", ["period", "document_date", "status"])
+def test_v27_repair_cannot_relabel_a_measurement_without_a_source(relabel, snapshot):
+    initial, initial_proof = _v27_packet(period_b=SEPTEMBER, authored="16 сентября 2025")
+    period = SEPTEMBER_PART if relabel == "period" else SEPTEMBER
+    authored = "1 октября 2025" if relabel == "document_date" else "16 сентября 2025"
+    quote = CURRENT_COMPARISON.replace("подтверждённый замер", "плановое значение") if relabel == "status" else CURRENT_COMPARISON
+    quote = quote.replace("У A", "По полноте у A")
+    repair, repair_proof = _v27_packet(period_a=period, period_b=period, authored=authored, comparison=quote,
+                                      proof_quote=quote, plan_a=relabel == "status")
+    gateway = ReviewGateway(initial, proofs={initial["M06"]: initial_proof, repair["M06"]: repair_proof}, repaired=repair)
+    result = service.prepare(snapshot, gateway)
+    assert not result["admitted_for_participant"]
+    assert result["repair"]["outcome"] == "FAIL"
+    assert {row["code"] for row in result["tester"]["aggregation"]["deterministic_failures"]} == {
+        "spec02_calendar_repair_source"
+    }
+
+
+def test_v27_addressed_calendar_repair_can_reuse_a_documented_measurement(snapshot):
+    initial, initial_proof = _v27_packet(period_b=SEPTEMBER, authored="16 сентября 2025")
+    repaired, repair_proof = _v27_packet(period_b=SEPTEMBER)
+    earlier_source = f"Вариант A. Дата: 30 сентября 2025.\n\n{initial_proof['a']['quote']}"
+    initial["M02"] = repaired["M02"] = earlier_source
+    gateway = ReviewGateway(initial, proofs={initial["M06"]: initial_proof}, repaired=repaired)
+    result = service.prepare(snapshot, gateway)
+    assert result["repair"]["outcome"] == "PASS"
+    for role in ROLES:
+        assert _row(result["tester"], role)["status"] == "PASS"
+    _assert_participant_open(snapshot, result, repaired)
+
 
 @pytest.fixture(scope="module")
 def snapshot():

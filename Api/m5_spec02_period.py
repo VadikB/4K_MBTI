@@ -44,6 +44,11 @@ _PERIOD_FORMULA_FIELD = re.compile(
     re.IGNORECASE,
 )
 _LIST_ITEM = re.compile(r"^(?:[-–—•]|\d+[.)])\s+")
+_DOCUMENT_DATE = re.compile(
+    rf"(?:\bдата\s*[:—–-]\s*|\bот\s+)(?P<date>{_NUMERIC_DATE}|"
+    rf"(?P<day>\d{{1,2}})\s+(?P<month>{_MONTH})\s+(?P<year>{_YEAR}){_YEAR_WORD})(?!\w|\.\d)",
+    re.IGNORECASE,
+)
 
 
 class DatedPeriod(NamedTuple):
@@ -126,6 +131,23 @@ def _resolve_period(text: str) -> DatedPeriod | PeriodConflict | None:
 def cited_period(text: str) -> DatedPeriod | None:
     period = _resolve_period(text)
     return period if isinstance(period, DatedPeriod) else None
+
+
+def document_date(text: str) -> tuple[str, tuple[int, int, int]] | None:
+    """Use a named document date in the header, not dates mentioned in its evidence."""
+    heading = re.split(r"\n\s*\n", text.lstrip(), maxsplit=1)[0]
+    match = _DOCUMENT_DATE.search(heading)
+    if match is None:
+        return None
+    if match["day"]:
+        parts = (int(match["year"]), _MONTH_BY_NAME[match["month"].casefold()], int(match["day"]))
+    else:
+        parts = _date_parts(match["date"])
+    try:
+        date(*parts)
+    except ValueError:
+        return None
+    return match["date"], parts
 
 
 def without_periods(text: str) -> str:
