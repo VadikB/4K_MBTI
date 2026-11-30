@@ -155,6 +155,7 @@ class ScenarioAdapter:
         self.answers = {}
         self.cards = {}
         self.histories = {}
+        self.reaction_rules = {}
 
     def decide(self, *, rule, text, turn_id, context):
         code, details = self.answers.get(rule["rule_id"], ("NO_MATCH", None))
@@ -165,6 +166,7 @@ class ScenarioAdapter:
         speaker = character["character_id"]
         self.cards[speaker] = character
         self.histories[speaker] = context["dialogue_history"]
+        self.reaction_rules[speaker] = material["reaction_rule"]["rules"]
         return CharacterReply("COMPLETED", "Уточнение в пределах полученного вопроса.", "controlled")
 
 
@@ -199,13 +201,29 @@ def test_written_case_requests_source_independently_and_submits_without_characte
     assert ended.ending == "FINAL" and not ended.deliveries and not ended.replies
 
 
-def test_private_question_reaches_one_character_with_own_materials():
-    text = "Нина, что значит готовое решение?"
+@pytest.mark.parametrize(("prefix", "recipients", "reply_recipients"), [
+    ("", ["NINA"], ("assessee",)),
+    ("Всем: ", ["NINA", "TIMUR"], ("TIMUR", "assessee")),
+    ("Всем: Нина, только для тебя вопрос: ", ["NINA"], ("assessee",)),
+])
+def test_student_question_checks_trigger_before_reply_and_keeps_addressing(prefix, recipients, reply_recipients):
+    text = prefix + "Нина, преподаватель уточнял, что должно быть готово к пятнице и в каком виде?"
     plan, adapter = turn(1, text, {
-        "SCENARIO_AUDIENCE": ("MATCH", {"fragments": [{"text": text, "recipient_ids": ["NINA"]}]}),
+        "SCENARIO_AUDIENCE": ("MATCH", {"fragments": [{"text": text, "recipient_ids": recipients}]}),
         "R01": ("MATCH", {"speaker_ids": ["NINA"]}),
     })
-    assert [(reply.speaker, reply.recipients) for reply in plan.replies] == [("NINA", ("assessee",))]
+    audience = plan.decisions["SCENARIO_AUDIENCE"][0]["condition"]
+    assert "«Всем:», укажи всех собеседников общего чата" in audience
+    assert "просьба о личном сообщении ограничивает соответствующий фрагмент" in audience
+    condition = plan.decisions["R01"][0]["condition"]
+    assert "Реакция на этот ход ещё не создана" in condition["instruction"]
+    assert "проверь его наличие" in condition["instruction"]
+    assert "ожидаемом результате задания" in condition["passport_rule"]["При каком условии"]
+    assert "Что происходит" not in condition["passport_rule"]
+    assert "часть M04" in adapter.reaction_rules["NINA"][0]["Что происходит"]
+    assert [(reply.speaker, reply.recipients, reply.rule_ids) for reply in plan.replies] == [
+        ("NINA", reply_recipients, ("R01",)),
+    ]
     assert set(adapter.cards) == {"NINA"}
     assert {row["MaterialID"] for row in adapter.cards["NINA"]["known_facts"]} == {"M01", "M02", "M03", "M04"}
 
@@ -226,14 +244,18 @@ def test_case03_distinguishes_a_partial_answer_from_a_delivered_document():
     ]
 
 
-@pytest.mark.parametrize("outcome", ["NO_MATCH", "UNKNOWN"])
-def test_case03_requires_explicit_permission_to_share_a_private_document(outcome):
-    text = "Артём, пришли мне сводку лично."
+@pytest.mark.parametrize(("outcome", "text"), [
+    ("NO_MATCH", "Артём, пришли мне сводку лично."),
+    ("UNKNOWN", "Артём, пришли мне сводку лично."),
+    ("NO_MATCH", "Всем: Артём, это конфиденциально; пришли сводку отдельным каналом."),
+])
+def test_case03_requires_explicit_permission_to_share_a_private_document(outcome, text):
     plan, _ = turn(3, text, {
         "SCENARIO_AUDIENCE": ("MATCH", {"fragments": [{"text": text, "recipient_ids": ["ARTEM"]}]}),
         "R03": ("MATCH", {"recipient_ids": ["assessee", "DASHA"], "text": text}),
         "R03:delivery_audience": (outcome, None),
     })
+    assert "R03:delivery_audience" in plan.decisions
     assert not plan.deliveries
 
 

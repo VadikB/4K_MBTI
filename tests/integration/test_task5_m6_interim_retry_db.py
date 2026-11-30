@@ -13,8 +13,9 @@ from Api.m6_interim_retry import RetryRefused, RetryTarget, retry
 from scripts.retry_m6_interim_evidence import main
 from tests.integration.test_m10_product_path_db import AssessmentGateway, EvidenceGateway
 from tests.integration.test_specialist_pilot_release_db import (
-    opened_specialist_pilot, pin_original_evidence_mechanism, release_db,
+    opened_specialist_pilot, pin_evidence_mechanism, pin_original_evidence_mechanism, release_db,
 )
+from tests.m6_bundle_repair_fixture import RecordedEvidenceGateway
 
 pytestmark = pytest.mark.integration
 ANSWER = "🧪 Сверил сроки и записал порядок действий."
@@ -81,6 +82,59 @@ def _submit_to_interim(client, as_id, monkeypatch, *, answer=ANSWER):
     readback = client.get(f"/users/assessment/m5/situations/{as_id}/answer-status",
                           params={"request_id": "task5-turn", "turn_id": turn_id})
     assert readback.status_code == 200 and readback.json()["status"] == "accepted"
+
+
+@pytest.fixture
+def failed_versioned_interim(request, pin_evidence_mechanism, release_db, monkeypatch):
+    version = request.param
+    pin_evidence_mechanism(version)
+    pilot = request.getfixturevalue("opened_specialist_pilot")
+    as_id = pilot.first["assessment_situation_id"]
+    _submit_to_interim(pilot.client, as_id, monkeypatch)
+    with release_db() as db:
+        saved = _request(db, as_id)
+        mechanism = db.execute("SELECT mechanism_json FROM m6_processing_requests WHERE id=%s",
+                               (saved["id"],)).fetchone()["mechanism_json"]
+        original = _answer(db, saved["as_db_id"])
+    assert mechanism["ref"] == f"m6_evidence/{version}"
+    failure = RecordedEvidenceGateway(lambda _: "{}", lambda _: "{}")
+    m6_worker_v2.run_request(saved["id"], connection_factory=release_db, gateway=failure)
+    assert len(failure.calls) == 2
+    target = RetryTarget(pilot.assignment_id, UUID(pilot.cycle_id), UUID(as_id), saved["handoff_id"], saved["id"], 1)
+    return target, saved, original, failure.calls[0][1]["content"]
+
+
+@pytest.mark.parametrize("failed_versioned_interim", ["1.0.4"], indirect=True)
+def test_operator_retries_addressed_interim_on_frozen_current_mechanism(failed_versioned_interim, release_db):
+    target, saved, answer, frozen_input = failed_versioned_interim
+    preview = retry(target, connection_factory=release_db)
+    assert preview["eligible"] and not preview["started"]
+    assert preview["error_code"] == "ValidationError"
+
+    class CurrentGateway(EvidenceGateway):
+        def chat(self, messages, **kwargs):
+            assert messages[1]["content"] == frozen_input
+            assert json.loads(frozen_input)["schema_version"] == 3
+            return super().chat(messages, **kwargs)
+
+    result = retry(target, connection_factory=release_db, apply=True, operator="synthetic", gateway=CurrentGateway())
+    assert result["started"] and result["request_status"] == "succeeded"
+    assert result["attempt_no"] == 2 and result["analysis_revision_id"]
+    with release_db() as db:
+        assert _request(db, str(target.situation_id)) == saved
+        assert _answer(db, saved["as_db_id"]) == answer
+        audit = db.execute("""SELECT trace_json->'operator_retry' AS audit FROM m6_processing_attempts
+                              WHERE request_id=%s AND attempt_no=2""", (target.request_id,)).fetchone()["audit"]
+        assert audit == {"principal": "synthetic", "source_attempt_no": 1}
+
+
+@pytest.mark.parametrize("failed_versioned_interim", ["1.0.3"], indirect=True)
+def test_operator_does_not_retry_another_frozen_mechanism(failed_versioned_interim, release_db):
+    target, *_ = failed_versioned_interim
+    gateway = RecordedEvidenceGateway()
+    with pytest.raises(RetryRefused, match="M6_RETRY_REQUEST_HANDOFF_MISMATCH"):
+        retry(target, connection_factory=release_db, apply=True, operator="synthetic", gateway=gateway)
+    assert not gateway.calls
 
 
 @pytest.mark.usefixtures("pin_original_evidence_mechanism")

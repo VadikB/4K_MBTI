@@ -358,6 +358,108 @@ def run_quote_extraction(source, gateway, mechanism=None):
     return evaluate(source, mechanism, definition_checksum(mechanism), gateway=gateway)
 
 
+@pytest.fixture(params=[False, True], ids=['unlinked-signal', 'mixed-composite'])
+def authorship_retry(request):
+    source = material()
+    source['turns'][0]['sequence_no'] = 2
+    source['turns'].insert(0, {'turn_id': 'dasha', 'speaker_type': 'character', 'sequence_no': 1,
+                              'content': 'Помогу оформить слайд.'})
+    corrected = {**quote_candidate('🙂'), 'schema_version': 3, 'repair_notes': []}
+    evidence, = corrected['evidence']
+    del evidence['attribution']
+    evidence['context_refs'] = [{'kind': 'turn', 'id': 'dasha', 'meaning': 'Предшествующая реплика Даши'}]
+    invalid = copy.deepcopy(corrected)
+    invalid['fragments'].append({'id': 'f-dasha', 'turn_id': 'dasha', 'quote': 'Помогу оформить слайд.'})
+    invalid['signals'].append({'id': 's-dasha', 'fragment_id': 'f-dasha', 'observation': 'Предлагает помощь',
+                               'form_description': 'Реплика', 'context_refs': []})
+    if request.param:
+        invalid['evidence'][0].update(type='Composite', bs_ids=['s1', 's-dasha'],
+                                      fragment_ids=['f1', 'f-dasha'], ordered_turn_ids=['dasha', 't1'],
+                                      composite_basis='Две последовательные реплики о работе над слайдом.')
+    return source, invalid, corrected
+
+
+def test_addressed_retry_can_remove_a_fragment_with_confirmed_other_author(authorship_retry):
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source, invalid, corrected = authorship_retry
+    gateway = RecordedQuotes(invalid, corrected)
+    analysis, trace = run_quote_extraction(source, gateway, load_mechanism(SIMPLE_BASIS_REPAIR_REF))
+
+    assert trace['validation_attempts'][0]['validation_errors'] == [
+        {'code': 'M6_FRAGMENT_AUTHOR', 'path': 'fragments.1.turn_id'},
+    ]
+    assert trace['validation_attempts'][1]['status'] == 'accepted'
+    feedback = gateway.calls[1][-1]['content']
+    assert '"excluded_author_fragment_ids":["f-dasha"]' in feedback
+    assert 'Удали из fragments записи с excluded_author_fragment_ids' in feedback
+    assert 'из verified_links и readable_links' in feedback
+    assert 'включи signal_id в bs_ids, а fragment_id в fragment_ids' in feedback
+    assert 'В смешанном Evidence убери только эти основания' in feedback
+    assert 'считается сохранённой и при смене evidence_id или типа Evidence' in feedback
+    assert 'верни пустой список repair_notes' in feedback
+    assert trace['repair_notes'] == []
+    assert analysis['fragments'] == output()['fragments']
+    assert analysis['signals'] == output()['signals']
+    assert analysis['evidence'][0]['fragment_ids'] == ['f1']
+    assert analysis['evidence'][0]['context_refs'] == corrected['evidence'][0]['context_refs']
+    assert analysis['bundles'] == output()['bundles']
+
+
+def test_addressed_retry_still_rejects_returned_other_author_fragment(authorship_retry):
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source, invalid, _ = authorship_retry
+    gateway = RecordedQuotes(invalid, invalid)
+    with pytest.raises(ValueError, match='^M6_FRAGMENT_AUTHOR$') as failure:
+        run_quote_extraction(source, gateway, load_mechanism(SIMPLE_BASIS_REPAIR_REF))
+
+    assert len(gateway.calls) == 2
+    assert [step['error_code'] for step in failure.value.ai_trace['validation_attempts']] == ['M6_FRAGMENT_AUTHOR'] * 2
+
+
+def test_addressed_retry_still_protects_student_evidence_when_removing_other_author(authorship_retry):
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source, invalid, _ = authorship_retry
+    empty = {**output(True), 'schema_version': 3, 'repair_notes': []}
+    gateway = RecordedQuotes(invalid, empty)
+    with pytest.raises(ValueError, match='^M6_FRAGMENT_REPAIR_MISSING$') as failure:
+        run_quote_extraction(source, gateway, load_mechanism(SIMPLE_BASIS_REPAIR_REF))
+
+    first, second = failure.value.ai_trace['validation_attempts']
+    assert first['error_code'] == 'M6_FRAGMENT_AUTHOR'
+    assert {issue['fragment_id'] for issue in second['validation_errors']} == {'f1'}
+
+
+@pytest.mark.parametrize(('defect', 'code'), [
+    ('dropped-evidence', 'M6_FRAGMENT_REPAIR_EVIDENCE_MISSING'),
+    ('note-for-kept-link', 'M6_REPAIR_NOTE_LINK_STILL_PRESENT'),
+])
+def test_addressed_author_repair_rejects_a_dropped_link_or_a_note_for_a_kept_link(
+        authorship_retry, defect, code):
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source, invalid, retry = authorship_retry
+    if defect == 'dropped-evidence':
+        retry['evidence'] = []
+        retry['bundles'][0]['evidence_ids'] = []
+    else:
+        retry['repair_notes'] = [{
+            'evidence_id': 'e1', 'indicator_id': 'K1.I01', 'fragment_id': 'f1',
+            'signal_id': 's1', 'turn_id': 't1', 'reason': 'unclear',
+            'explanation': 'Тот же фрагмент и сигнал остались в Evidence.',
+        }]
+    gateway = RecordedQuotes(invalid, retry)
+    with pytest.raises(ValueError, match=f'^{code}$') as failure:
+        run_quote_extraction(source, gateway, load_mechanism(SIMPLE_BASIS_REPAIR_REF))
+
+    first, second = failure.value.ai_trace['validation_attempts']
+    assert first['error_code'] == 'M6_FRAGMENT_AUTHOR'
+    assert second['error_code'] == code
+    assert {issue['fragment_id'] for issue in second['validation_errors']} == {'f1'}
+
+
 @pytest.mark.parametrize(('text', 'quote', 'span'), [
     ('Сначала сверю сроки. Затем напишу заказчику.', 'сверю сроки', (8, 19)),
     ('🧪 е\u0301 сверю сроки', 'е\u0301 сверю', (2, 10)),

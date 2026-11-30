@@ -48,6 +48,7 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
     from fastapi.testclient import TestClient
     from Api import m5_scenario_runtime as runtime
     from Api.database import get_connection
+    from Api.m10_input_resolver import resolve
     from Api.product_cycle_preparation_queue import product_cycle_preparation_queue as worker
     from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
     from tests.unit.test_m5_student_battery_runtime import ScenarioAdapter
@@ -141,12 +142,22 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
                     if fact['MaterialID'] == 'M06'] == [document['text']]
             assert [turn['content_text'] for turn in adapter.histories['DASHA']
                     if turn['speaker_id'] == 'ARTEM'] == [document['text']]
+            final = 'Даша, итог: обнови слайд по полученной сводке или оставь отметку о незавершённости.'
+            address(final, 'DASHA', {'SCENARIO_CONTROL': ('FINAL', None), 'R08': ('MATCH', {'speaker_ids': ['DASHA']})})
+            send(returning, situation_id, final)
 
     with get_connection() as db:
         trace = runtime.trace(db, situation_id)
+        handoff = runtime.build_c45(db, situation_id, mode='interim')
+        _, material = resolve(db, str(handoff['handoff_id']))
     assert [str(event['event_id']) for event in deliveries(trace)] == [private['event_id'], shared['event_id']]
     assert trace['state']['state_json']['student_material_audiences']['M06'] == ['DASHA', 'assessee']
-    print('STUD.03: M06 private to student, shared unchanged with Dasha, persisted after login, no duplicate', flush=True)
+    assert [item['material_id'] for item in material['materials']] == ['M01', 'M02', 'M07', 'M03', 'M04', 'M06']
+    assert [(event['event_type'], event['payload']['recipient_ids']) for event in material['events']
+            if event['material_id'] == 'M06'] == [
+                ('mandatory_update', ['assessee']), ('information_transferred', ['assessee', 'DASHA']),
+            ]
+    print('STUD.03: M06 private to student, shared unchanged with Dasha, persisted and reached M6', flush=True)
 
 
 def _internal():

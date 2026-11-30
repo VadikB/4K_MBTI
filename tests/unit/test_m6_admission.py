@@ -141,3 +141,65 @@ def test_unresolved_ia_does_not_silently_shrink_joint_population(material_resolv
     assert d['joint']['status']=='INPUT_NOT_READY'
     assert not d['included_revision_ids']
     assert result['skill_outcomes'][0]['outcome']=='result_without_score'
+
+
+@pytest.fixture
+def oversized_joint_contexts(material_resolver):
+    mechanism = load_mechanism(admission.VERSION)
+    contexts = [material_resolver(None, cycle_id='cycle', observations=[observation(n)])[0] for n in range(1, 4)]
+    for context in contexts:
+        other = next(item for item in context['material']['criteria'] if item['id'] != context['criterion']['id'])
+        other['function'] += 'а' * 50000
+    return mechanism, contexts
+
+
+def test_oversized_joint_omits_only_other_criteria_from_transport(oversized_joint_contexts):
+    mechanism, contexts = oversized_joint_contexts
+    original = deepcopy(contexts)
+    full = {'stage': 'joint', 'contexts': original}
+    compact = json.dumps(full, ensure_ascii=False, separators=(',', ':')).encode()
+    assert len(compact) > mechanism['max_input_bytes']
+    gateway = RecordedAdmissionGateway()
+
+    outcome = admission.evaluate('joint', contexts, mechanism, gateway=gateway)
+
+    sent, = gateway.calls
+    assert contexts == original
+    assert outcome['considered_revision_ids'] == [context['revision_id'] for context in original]
+    assert len(outcome['conditions']['refs']) == len(original)
+    for before, after in zip(original, sent['contexts'], strict=True):
+        assert after == {**before, 'material': {**before['material'], 'criteria': [before['criterion']]}}
+    actual_message = outcome['ai_trace']['sent']['messages'][1]['content']
+    assert len(actual_message.encode()) <= mechanism['max_input_bytes']
+    assert outcome['input_checksum'] == admission.definition_checksum(sent)
+
+
+@pytest.mark.parametrize(('fault', 'code'), [
+    ('mismatched-selected-criterion', 'M6_ADMISSION_M2_UNVERIFIED'),
+    ('still-oversized-dialogue', 'M6_ADMISSION_CONTEXT_LIMIT'),
+])
+def test_oversized_joint_fails_closed_if_projection_cannot_preserve_its_basis(oversized_joint_contexts, fault, code):
+    mechanism, contexts = oversized_joint_contexts
+    if fault == 'mismatched-selected-criterion':
+        contexts[0]['criterion'] = {**contexts[0]['criterion'], 'function': 'Unverified altered criterion'}
+    else:
+        contexts[0]['material']['turns'][0]['content'] += 'а' * 150000
+    gateway = RecordedAdmissionGateway()
+
+    with pytest.raises(ValueError, match=f'^{code}$'):
+        admission.evaluate('joint', contexts, mechanism, gateway=gateway)
+
+    assert gateway.calls == []
+
+
+def test_oversized_joint_keeps_reference_validation(oversized_joint_contexts):
+    mechanism, contexts = oversized_joint_contexts
+
+    class ForeignReferenceGateway(RecordedAdmissionGateway):
+        def chat(self, *args, **kwargs):
+            reply = json.loads(super().chat(*args, **kwargs))
+            reply['conditions']['refs'][0]['id'] = contexts[1]['material']['as_id']
+            return json.dumps(reply)
+
+    with pytest.raises(ValueError, match='^M6_ADMISSION_REFERENCE_INVALID$'):
+        admission.evaluate('joint', contexts, mechanism, gateway=ForeignReferenceGateway())

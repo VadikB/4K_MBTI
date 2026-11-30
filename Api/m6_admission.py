@@ -13,11 +13,27 @@ from Api.m6_admission_package import load_mechanism, verify_mechanism
 VERSION = 'm6_substantive_admission/2.0.0'
 
 
+def _joint_transport_context(context: dict) -> dict:
+    material = context['material']
+    indicator = context['target']['indicator_id']
+    criteria = [item for item in material['criteria'] if item['id'] == indicator]
+    if criteria != [context['criterion']]:
+        raise ValueError('M6_ADMISSION_M2_UNVERIFIED')
+    # The full context remains the saved admission basis and reference scope.
+    return {**context, 'material': {**material, 'criteria': criteria}}
+
+
 def evaluate(stage, contexts, mechanism, *, gateway=None):
     verify_mechanism(mechanism, definition_checksum(mechanism))
     value = {'stage': stage, 'contexts': contexts}
     encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
-    if len(encoded.encode()) > mechanism['max_input_bytes']:
+    limit = mechanism['max_input_bytes']
+    if stage == 'joint' and len(encoded.encode()) > limit:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        if len(encoded.encode()) > limit:
+            value = {**value, 'contexts': [_joint_transport_context(context) for context in contexts]}
+            encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    if len(encoded.encode()) > limit:
         raise ValueError('M6_ADMISSION_CONTEXT_LIMIT')
     resolved = _gateway_for(mechanism['operation'], gateway)
     if not resolved.enabled:
