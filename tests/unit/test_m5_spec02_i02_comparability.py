@@ -119,16 +119,19 @@ def test_v27_history_is_allowed_but_an_extra_argument_requires_one_material_repa
     _assert_participant_open(snapshot, result, good)
 
 
-@pytest.mark.parametrize(("authored", "period", "plan", "allowed"), [
-    ("16 сентября 2025", SEPTEMBER, False, False),
-    ("1 октября 2025", SEPTEMBER, False, True),
-    ("16.09.2025", SEPTEMBER, True, True),
-    ("2025-09-16", SEPTEMBER_PART, False, True),
+@pytest.mark.parametrize(("label", "authored", "period", "plan", "allowed"), [
+    ("Дата", "16 сентября 2025", SEPTEMBER, False, False),
+    ("Дата записи", "16 сентября 2025", SEPTEMBER, False, False),
+    ("Дата записи", "1 октября 2025", SEPTEMBER, False, True),
+    ("Дата документа", "16.09.2025", SEPTEMBER, True, True),
+    ("Дата документа", "2025-09-16", SEPTEMBER_PART, False, True),
 ])
-def test_v27_calendar_checks_only_a_completed_fact_not_an_explicit_plan(authored, period, plan, allowed, snapshot):
+def test_v27_calendar_checks_only_a_completed_fact_not_an_explicit_plan(label, authored, period, plan, allowed, snapshot):
     quote = CURRENT_COMPARISON.replace("подтверждённый замер", "плановое значение") if plan else CURRENT_COMPARISON
     docs, proof = _v27_packet(period_a=period, period_b=period, authored=authored, comparison=quote,
                               proof_quote=quote, plan_a=plan)
+    header = "Документы от 1 октября 2025. " if label == "Дата записи" else ""
+    docs["M03"] = docs["M03"].replace("Дата:", f"{header}{label}:", 1)
     gateway = ReviewGateway(docs, proofs={docs["M06"]: proof}, repaired=docs)
     result = service.prepare(snapshot, gateway)
     assert result["admitted_for_participant"] is allowed
