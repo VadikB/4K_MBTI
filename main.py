@@ -15,6 +15,8 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from Api.database import ensure_core_schema, get_connection, get_connection_pool_stats
+from Api import educational_project_organizations
+from Api.educational_project_organization_routes import router as educational_project_router
 from Api.routes import router as users_router
 from Api.integration_assessment_configuration_routes import router as integration_configurations_router
 from Api.telegram_channel_routes import router as telegram_channel_router
@@ -30,6 +32,7 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(users_router)
 app.include_router(integration_configurations_router)
 app.include_router(telegram_channel_router)
+app.include_router(educational_project_router)
 logger = logging.getLogger("agent4k")
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -42,6 +45,14 @@ if os.getenv("AGENT4K_ISOLATED_STAND") == "1":
     with get_connection() as connection:
         check_schema(connection)
 ensure_core_schema()
+if educational_project_organizations.registration_enabled(settings):
+    with get_connection() as educational_project_connection:
+        educational_project_connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            ("educational-project-organization-schema",),
+        )
+        educational_project_organizations.ensure_schema(educational_project_connection)
+        educational_project_connection.commit()
 if settings.tg_student_channel_enabled:
     from Api.telegram_channel import ensure_schema as ensure_telegram_schema
     with get_connection() as telegram_schema_connection:
