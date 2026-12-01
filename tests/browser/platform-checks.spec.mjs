@@ -25,7 +25,7 @@ async function open(page, fields) {
   await page.goto(preview.base + checksUrl(fields));
 }
 
-test('the catalogue, independent profiles and receipt URLs work on narrow screens', async ({ page }) => {
+test('the catalogue is responsive and receipts return to the selected publication', async ({ page }) => {
   let unavailable = false;
   let items = [firstRun, reportRun];
   await page.route(checksRequests, async route => {
@@ -43,12 +43,28 @@ test('the catalogue, independent profiles and receipt URLs work on narrow screen
       first_milestone: url.searchParams.get('release_id') === '2' ? firstRun : null,
       availability: { start_available: false } } });
   });
-  await page.setViewportSize({ width: 320, height: 800 });
   await open(page);
   const checks = page.locator('#platform-checks');
   await expect(checks.getByRole('link', { name: 'Открыть контур' })).toHaveCount(2);
   await expect(checks.getByRole('heading', { name: 'Журнал проверок' })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const [upper, lower] = await checks.locator('.check-catalogue article').evaluateAll(rows => rows.map(row => {
+      const { top, bottom } = row.getBoundingClientRect();
+      const [copy, actions] = Array.from(row.children, element => element.getBoundingClientRect());
+      return { top, bottom, copyBottom: copy.bottom, copyRight: copy.right, actionsLeft: actions.left, actionsTop: actions.top };
+    }));
+    expect(lower.top).toBeGreaterThanOrEqual(upper.bottom);
+    for (const row of [upper, lower]) {
+      if (width === 1440) {
+        expect(row.actionsLeft).toBeGreaterThan(row.copyRight);
+        expect(row.actionsTop).toBeLessThan(row.copyBottom);
+      } else {
+        expect(row.actionsTop).toBeGreaterThan(row.copyBottom);
+      }
+    }
+  }
   const neutral = checks.locator('article').filter({ hasText: 'От начала оценки до отчёта' });
   await neutral.getByRole('link', { name: 'Открыть контур' }).click();
   await expect(checks.getByRole('heading', { name: 'От начала оценки до отчёта', exact: true })).toBeVisible();
@@ -62,6 +78,16 @@ test('the catalogue, independent profiles and receipt URLs work on narrow screen
   await expect(checks.getByText('Личный отчёт открыт', { exact: true })).toHaveCount(0);
   await page.reload();
   await expect(checks.getByText(first, { exact: true })).toBeVisible();
+  const back = checks.getByRole('link', { name: 'К журналу проверок' });
+  await back.click();
+  await expect(page).toHaveURL(preview.base + checksUrl({ profile: 'assessment', mode: 'program', release: 2 }));
+  await expect(checks.getByLabel('Опубликованная версия')).toHaveValue('2');
+  await expect(checks.getByText('Пока нет прогона этой версии.', { exact: true })).toBeVisible();
+  for (const fields of [{ run: first }, { run: first, return_release: 7 }, { run: first, return_release: 'https://other.invalid' }]) {
+    await page.goto(preview.base + checksUrl(fields));
+    await expect(checks.getByText(first, { exact: true })).toBeVisible();
+    await expect(back).toHaveAttribute('href', checksUrl({ profile: 'first' }));
+  }
   await page.goto(preview.base + checksUrl({ run: full }));
   await expect(checks.getByRole('list').getByText('Личный отчёт открыт', { exact: true })).toBeVisible();
   await page.goto(preview.base + checksUrl({ run: unknown }));

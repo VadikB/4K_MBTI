@@ -2,11 +2,15 @@
 import copy
 import hashlib
 import json
+import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
+from Api.platform_checks import CheckJournal
 from scripts.assessment_first_case import summarize_runs
+from scripts.platform_check_evidence import project_evidence
 
 FIXTURE = Path(__file__).resolve().parents[1] / 'browser/fixtures/first-case-success.json'
 
@@ -69,6 +73,46 @@ def test_invalid_receipt_never_passes_or_crashes(tmp_path, contents):
     (directory / 'first-case-receipt.json').write_text(contents)
     complete(directory)
     assert result(tmp_path) == 'FAIL'
+
+
+@pytest.mark.parametrize("answers,times_out", [(0, False), (1, False), (0, True), (1, True)])
+def test_first_admission_stage_needs_positive_validator_result(tmp_path, monkeypatch, answers, times_out):
+    run_id = uuid4().hex
+    directory = successful_run(tmp_path, run_id)
+    run = json.loads((directory / 'run.json').read_text())
+    run.update(profile='assessment-first-case/1.1', provider_mode='real')
+    save(directory, 'run', run)
+    cycle_id, session_id, as_id = (str(uuid4()) for _ in range(3))
+    for name in ('source-to-runtime-receipt', 'first-case-receipt'):
+        receipt = json.loads((directory / (name + '.json')).read_text())
+        receipt['cycle']['cycle_id'] = cycle_id
+        receipt['sessions'][0]['session_id'] = session_id
+        receipt['assessment_situation']['assessment_situation_id'] = as_id
+        receipt['presented_as']['assessment_situation_id'] = as_id
+        if name == 'first-case-receipt':
+            receipt['assessment_answers'] = answers
+        save(directory, name, receipt)
+    complete(directory, run_id)
+    save(directory, 'process-result', {'run_id': run_id, 'exit_code': 0})
+    (directory / 'cleanup.json').unlink()
+
+    if times_out:
+        def timeout(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+
+        monkeypatch.setattr(subprocess, 'run', timeout)
+
+    projected = project_evidence(CheckJournal(tmp_path / "journal"), directory)
+    assert projected.status == 'incomplete'
+    assert projected.cleanup == 'needs_review'
+    if answers == 0 and not times_out:
+        assert projected.assessment_answers == 0
+        assert [(stage.stage, str(stage.cycle_id)) for stage in projected.stages] == [
+            ('first_case_started', cycle_id),
+        ]
+    else:
+        assert projected.assessment_answers is None
+        assert projected.stages == []
 
 
 def test_failure_exit_without_failure_artifact_is_not_pass(tmp_path):

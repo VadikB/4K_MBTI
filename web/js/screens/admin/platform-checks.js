@@ -66,7 +66,8 @@ const statusText = (run) => run.status === 'stopped' && budgetStops.has(run.reas
 const releaseName = (release) => release ? esc(release.code) + ' · ' + esc(release.version) : '';
 const link = (href, label, style = 'text-link') =>
   '<a class="' + style + '" href="' + esc(href) + '">' + label + '</a>';
-const receiptLink = (run, text = esc(run.run_id)) => link(checksUrl({ run: run.run_id }), text);
+const receiptLink = (run, text = esc(run.run_id), returnRelease) =>
+  link(checksUrl({ run: run.run_id, returnRelease }), text);
 const pill = (run) => '<span class="check-status" data-status="' + esc(run.status) + '">' + statusText(run) + '</span>';
 const details = (items) => '<dl class="check-details">' + items.filter(([, value]) => value !== null && value !== undefined)
   .map(([label, value]) => '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join('') + '</dl>';
@@ -74,12 +75,13 @@ const heading = (title, description = '', trailing = '') =>
   '<header class="check-heading"><div><h1 id="platform-checks-title" tabindex="-1">' + title + '</h1>' +
   (description ? '<p>' + description + '</p>' : '') + '</div>' + trailing + '</header>';
 
-export function checksUrl({ profile, run, program = false, release } = {}) {
+export function checksUrl({ profile, run, program = false, release, returnRelease } = {}) {
   const params = new URLSearchParams({ screen: 'admin-platform-checks' });
   if (run) params.set('run', run);
   if (profile) params.set('profile', profile);
   if (program || release) params.set('mode', 'program');
   if (release) params.set('release', release);
+  if (run && returnRelease) params.set('return_release', returnRelease);
   return '/?' + params;
 }
 
@@ -87,8 +89,9 @@ function catalogue() {
   return heading('Контролируемые проверки', 'Выберите сценарий на учебных данных или откройте сохранённую квитанцию.') +
     '<section class="check-card"><h2>Синтетические контуры</h2><div class="check-catalogue">' +
     Object.entries(profiles).map(([id, profile], index) =>
-      '<article><p class="check-muted">Контур ' + (index + 1) + '</p><h3>' + profile.title + '</h3><p>' + profile.description +
-      '</p><div class="check-actions">' + link(checksUrl({ profile: id }), 'Открыть контур', 'ghost-button') +
+      '<article><div><p class="check-muted">Контур ' + (index + 1) + '</p><h3>' + profile.title +
+      '</h3><p>' + profile.description + '</p></div><div class="check-actions">' +
+      link(checksUrl({ profile: id }), 'Открыть контур', 'ghost-button') +
       (id === 'assessment' ? link(checksUrl({ profile: id, program: true }), 'Проверить версию программы') : '') +
       '</div></article>').join('') + '</div></section>';
 }
@@ -162,14 +165,14 @@ function configuration(route, data, { programs, selected, programFailed, pending
     '<div class="check-actions">' +
     (availability?.start_available || pending ? '<button class="primary-button compact-primary" type="button" data-check="start">' +
       (pending ? 'Проверить запуск' : 'Запустить') + '</button>' : '') + modeLink + '</div>' +
-    (data?.first_milestone ? '<p class="check-notice">Для этой версии подтверждён первый допуск. ' +
-      receiptLink(data.first_milestone, 'Квитанция первого допуска') + '</p>' : '') +
+    (selected && data?.first_milestone ? '<p class="check-notice">Для этой версии подтверждён первый допуск. ' +
+      receiptLink(data.first_milestone, 'Квитанция первого допуска', selected.id) + '</p>' : '') +
     '<p class="check-message" role="status">' + esc(message) + '</p></section>' +
     '<section class="check-card"><h2>Что проверяется</h2><ol class="check-steps">' +
     profiles[profile].route.map(step => '<li>' + step + '</li>').join('') + '</ol></section></div>';
 }
 
-function receipt(run, message) {
+function receipt(run, message, returnRelease) {
   const confirmed = run.stages?.at(-1);
   const known = run.status === 'succeeded' && run.profile === 'first'
     ? 'После явного старта показана первая допущенная ситуация. Оценочных ответов — 0.'
@@ -177,9 +180,10 @@ function receipt(run, message) {
       ? 'Сбор закрыт, Results готовы, личный Report открыт в том же Cycle.'
       : reasons[run.reason] || (confirmed ? 'Квитанция подтверждает указанный этап.' : 'Подтверждённый этап пока неизвестен.');
   const ref = run.release;
+  const fromVersion = run.profile === 'first' && ref && String(ref.id) === returnRelease;
   const back = run.profile ? checksUrl({
-    profile: run.profile,
-    release: run.profile === 'assessment' ? ref?.id : null,
+    profile: fromVersion ? 'assessment' : run.profile,
+    release: fromVersion || run.profile === 'assessment' ? ref?.id : null,
   }) : checksUrl();
   return link(back, '← К журналу проверок') +
     heading(profiles[run.profile]?.title || 'Квитанция проверки', esc(run.run_id), pill(run)) +
@@ -228,6 +232,7 @@ export async function mountPlatformChecks(root, { isCurrent, actorId }) {
   const params = new URLSearchParams(window.location.search);
   const profile = params.get('profile');
   const runId = params.get('run');
+  const returnRelease = params.get('return_release');
   const release = params.get('release');
   const program = profile === 'assessment' && (params.get('mode') === 'program' || Boolean(release));
   const route = { profile, program, release };
@@ -243,7 +248,7 @@ export async function mountPlatformChecks(root, { isCurrent, actorId }) {
     }
   };
   const draw = () => {
-    if (run) return render(receipt(run, message));
+    if (run) return render(receipt(run, message, returnRelease));
     if (runId) return render(link(checksUrl(), '← К журналу проверок') +
       heading(sourceFailed ? 'Источник квитанций недоступен' : 'Квитанция не найдена') +
       (sourceFailed ? '<button type="button" class="ghost-button" data-check="refresh">Обновить</button>' : ''));

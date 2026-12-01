@@ -98,6 +98,11 @@ def test_first_milestone_and_checksum_use_exact_published_release(checks):
     assert http.get(URL, params={"profile": "assessment", "release_id": 3}).json()["first_milestone"] is None
     assert http.get(URL, params={"profile": "assessment", "release_id": 41}).status_code == 404
     assert http.get(URL, params={"profile": "assessment"}).json()["items"][0]["run_id"] == neutral.run_id
+    journal.put(first.model_copy(update={"stages": []}))
+    invalid = http.get(URL + f"/runs/{first.run_id}").json()
+    assert invalid["status"] == "incomplete"
+    assert invalid["assessment_answers"] is None
+    journal.put(first)
     save_file(journal.sources / f"{SOURCE_SHA}.json", b"{}")
     assert http.get(URL + "/programs").json()["items"][0]["compatibility"] == "source_unavailable"
     assert http.get(URL + f"/runs/{first.run_id}").json()["status"] == "incomplete"

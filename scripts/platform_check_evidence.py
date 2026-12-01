@@ -83,6 +83,70 @@ def first_stage(receipt: dict) -> Stage:
                  session_id=receipt["sessions"][0]["session_id"])
 
 
+def check_progress(directory: Path, run_id: str) -> list[Stage]:
+    run = read_receipt(directory, "run")
+    progress = read_receipt(directory, "execution-progress")
+    records = progress.get("stages")
+    if (run.get("run_id") != run_id or run.get("profile") != "assessment-execution-contour/2"
+            or progress.get("run_id") != run_id or not isinstance(records, list)
+            or not 1 <= len(records) <= 32):
+        return []
+    initial = read_receipt(directory, "first-case-receipt")
+    try:
+        stages = [Stage.model_validate(item) for item in records]
+        cycle_id = initial["cycle"]["cycle_id"]
+        initial_as = initial["assessment_situation"]["assessment_situation_id"]
+    except (ValueError, KeyError, TypeError):
+        return []
+    if (type(initial.get("assessment_answers")) is not int or initial["assessment_answers"] != 0
+            or any(str(stage.cycle_id) != cycle_id for stage in stages)
+            or stages[0].stage != "first_case_started" or records[0].get("status") != "milestone"
+            or stages[0].assessment_situation_id is None or str(stages[0].assessment_situation_id) != initial_as):
+        return []
+    receipt = read_receipt(directory, "execution-contour-receipt")
+    export = read_receipt(directory, "terminal-execution-export")
+    if any(item and (item.get("run_id") != run_id or item.get("cycle_id") != cycle_id)
+           for item in (receipt, export)):
+        return []
+
+    # A checkpoint can prove execution up to collection closure. The terminal
+    # validator separately verifies Results and opening the personal Report.
+    if stages[-1].stage == "report_opened":
+        stages.pop()
+    collection_close = stages.pop() if stages[-1].stage == "collection_closed" else None
+    closed_situations = stages[1:]
+    situation_ids = [stage.assessment_situation_id for stage in closed_situations]
+    if (len(set(situation_ids)) != len(situation_ids)
+            or (situation_ids and situation_ids[0] != stages[0].assessment_situation_id)
+            or any(stage.stage != "assessment_situation_closed" or not stage.assessment_situation_id
+                   or not stage.session_id or record.get("status") != "completed"
+                   or type(record.get("position")) is not int or record["position"] != position
+                   or record.get("close_status") not in ("closed", "terminated")
+                   for position, (stage, record) in enumerate(zip(closed_situations, records[1:]), 1))):
+        return []
+    if export:
+        situations = export.get("situations")
+        if not isinstance(situations, list):
+            return []
+        by_id = {item["assessment_situation_id"]: item for item in situations if isinstance(item, dict)
+                 and isinstance(item.get("assessment_situation_id"), str)}
+        for stage, record in zip(closed_situations, records[1:]):
+            readback = by_id.get(str(stage.assessment_situation_id), {})
+            if (readback.get("session_id") != str(stage.session_id)
+                    or readback.get("status") != record["close_status"]):
+                return []
+    if collection_close and closed_situations:
+        record = records[len(stages)]
+        export_c46 = export.get("c46")
+        if (record.get("status") == "completed" and collection_close.c46_revision_id
+                and isinstance(export_c46, dict) and export_c46.get("id") == str(collection_close.c46_revision_id)
+                and export.get("collection_status") in ("collection_closed", "calculation_pending", "calculated")
+                and record.get("close_reason") and export.get("close_reason") == record["close_reason"]
+                and record.get("closed_at") and export.get("collection_closed_at") == record["closed_at"]):
+            stages.append(collection_close)
+    return stages
+
+
 def project_evidence(journal: CheckJournal, directory: Path, *, playwright_report=None) -> CheckRun:
     raw = read_receipt(directory, "run")
     run_id = raw["run_id"]
@@ -129,18 +193,23 @@ def project_evidence(journal: CheckJournal, directory: Path, *, playwright_repor
         # saved start, zero answers, budgets and source-to-runtime provenance.
         summary = summarize_runs(directory.parent, exit_code, controlled_provider=controlled)
         outcome = next(item for item in summary["runs"] if item["evidence_directory"] == str(directory))
-        checks = outcome["validation_errors"]
-        if is_first and first and not {
-            "FIRST_CASE_EVIDENCE_INVALID", "PRESENTATION_SCREENSHOT_MISSING", "PUBLISHED_RELEASE_EVIDENCE_INVALID",
-        }.intersection(checks):
-            run.stages = [first_stage(first)]
-            run.assessment_answers = 0
+        if is_first:
+            answers = first.get("assessment_answers")
+            if outcome.get("first_case_verified") is not True or type(answers) is not int or answers != 0:
+                return run
+            try:
+                run.stages = [first_stage(first)]
+            except (ValueError, KeyError, TypeError, IndexError):
+                return run
+            run.assessment_answers = answers
         if outcome["result"] not in ("PASS", "PASS TECH"):
             return run
     if not is_first:
         errors = validate_completion(directory, run=raw, first_case=first, completion=saved,
                                      cleanup=read_receipt(directory, "cleanup"), process_exit=exit_code)
         if errors:
+            if not publication:
+                run.stages = check_progress(directory, run_id)
             return run
         execution = read_receipt(directory, "execution-contour-receipt")
         run.stages = [Stage.model_validate(stage) for stage in execution["stages"]]

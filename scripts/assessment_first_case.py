@@ -213,6 +213,7 @@ def summarize_runs(directory, exit_code, *, controlled_provider=False):
             except (ValueError, TypeError, KeyError):
                 errors.append('PUBLISHED_RELEASE_EVIDENCE_INVALID')
                 source_path = None
+        first_case_verified = False
         if bootstrap:
             case = receipt.get('case') if isinstance(receipt.get('case'), dict) else {}
             def digest(value):
@@ -237,14 +238,17 @@ def summarize_runs(directory, exit_code, *, controlled_provider=False):
                         + ([str(source_path)] if source_path else [])
                         + (['--controlled-provider'] if controlled_provider else []),
                         capture_output=True, timeout=30)
-                    if checked.returncode:
+                    first_case_verified = checked.returncode == 0
+                    if not first_case_verified:
                         errors.append('FIRST_CASE_EVIDENCE_INVALID')
                 except (OSError, subprocess.TimeoutExpired):
                     errors.append('EVIDENCE_VALIDATOR_UNAVAILABLE')
             else:
                 errors.append('FIRST_CASE_EVIDENCE_INVALID')
-            if not (run_directory / 'first-case.png').is_file():
+            screenshot_present = (run_directory / 'first-case.png').is_file()
+            if not screenshot_present:
                 errors.append('PRESENTATION_SCREENSHOT_MISSING')
+            first_case_verified = first_case_verified and screenshot_present and (not is_published or source_path is not None)
             if composite:
                 try:
                     from tests.assessment_completion_evidence import validate_completion
@@ -260,6 +264,7 @@ def summarize_runs(directory, exit_code, *, controlled_provider=False):
         runs.append({'run': run, 'cleanup': cleanup,
             'result': ('PASS_BOOTSTRAP_ONLY' if bootstrap else 'PASS TECH' if controlled_provider else 'PASS') if not errors else 'FAIL',
             'completion': completion, 'process_exit_code': process_exit, 'validation_errors': errors,
+            'first_case_verified': first_case_verified,
             'evidence_directory': str(run_directory),
             'failure': read('failure') if (run_directory / 'failure.json').exists() else None,
             'provider_completed_requests': len(completions),

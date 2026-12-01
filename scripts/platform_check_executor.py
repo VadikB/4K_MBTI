@@ -14,11 +14,11 @@ import time
 import psycopg
 
 from Api.platform_checks import (
-    ASSESSMENT_LIMITS, FIRST_LIMITS, CheckJournal, CheckRun, Executor, Stage, now, save_file,
+    ASSESSMENT_LIMITS, FIRST_LIMITS, CheckJournal, CheckRun, Executor, now, save_file,
 )
 from scripts.assessment_first_case import ROOT, browser_environment, code_identity, preflight
 from scripts.owned_process import OwnedProcess, run_bounded
-from scripts.platform_check_evidence import cleanup_status, project_evidence, read_receipt, register_source
+from scripts.platform_check_evidence import check_progress, cleanup_status, project_evidence, read_receipt, register_source
 from scripts.test_stand import admin_params
 from tests.path_start_release_source import load_release_receipt
 
@@ -34,22 +34,6 @@ def claim(journal: CheckJournal) -> CheckRun | None:
             queued.status, queued.started_at = "running", now()
             journal.put(queued)
         return queued
-
-
-def check_progress(directory: Path, run_id: str) -> list[Stage]:
-    progress = read_receipt(directory, "execution-progress")
-    if progress.get("run_id") != run_id or not isinstance(progress.get("stages"), list):
-        return []
-    try:
-        stages = [Stage.model_validate(item) for item in progress["stages"]]
-    except ValueError:
-        return []
-    if not stages or stages[0].stage != "first_case_started" or len({stage.cycle_id for stage in stages}) != 1:
-        return []
-    # A saved checkpoint can confirm up to collection closure. A Report claim
-    # needs the validated terminal receipt, export and browser screenshot.
-    return [stage for stage in stages if stage.stage in
-            {"first_case_started", "assessment_situation_closed", "collection_closed"}]
 
 
 def settle_stop(directory, run, env):

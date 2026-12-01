@@ -1,8 +1,11 @@
 import hashlib
 import json
+from uuid import uuid4
 
 import pytest
 
+from Api.platform_checks import CheckJournal
+from scripts.platform_check_evidence import project_evidence
 from tests.assessment_completion_evidence import validate_completion
 
 
@@ -12,59 +15,64 @@ def write(path, value):
 
 
 def evidence(tmp_path):
-    run = {"run_id": "run-1", "database": "product4k_pytest_run1",
+    run_id = uuid4().hex
+    cycle_id, as_id, second_as_id, session_id, c46_id, report_id, results_id = (str(uuid4()) for _ in range(7))
+    run = {"run_id": run_id, "database": "product4k_pytest_" + run_id,
            "profile": "assessment-execution-contour/2", "code": {"sha": "a" * 40,
            "branch": "codex/exec-contour-fix-01", "files": {
                "tests/assessment_completion_evidence.py": "a" * 64,
-               "tests/assessment_execution_export.py": "b" * 64}}}
-    first = {"cycle": {"cycle_id": "cycle-1"},
-             "sessions": [{"session_id": "session-1"}],
-             "assessment_situation": {"assessment_situation_id": "as-1"},
+               "tests/assessment_execution_export.py": "b" * 64}},
+           "provider_transport": "controlled_fixture", "started_at": "2026-11-10T09:00:00Z"}
+    first = {"cycle": {"cycle_id": cycle_id},
+             "sessions": [{"session_id": session_id}],
+             "assessment_situation": {"assessment_situation_id": as_id},
              "assessment_answers": 0}
     screenshot = tmp_path / "available-report.png"
     screenshot.write_bytes(b"synthetic png evidence")
     first_hash = write(tmp_path / "first-case-receipt.json", first)
-    export = {"run_id": "run-1", "cycle_id": "cycle-1", "owner_user_id": 1,
+    export = {"run_id": run_id, "cycle_id": cycle_id, "owner_user_id": 1,
               "collection_status": "calculated", "close_reason": "route_completed",
-              "collection_closed_at": "2026-11-10T10:00:00Z", "c46": {"id": "c46-1"},
-              "situations": [{"assessment_situation_id": "as-1", "session_id": "session-1", "status": "closed",
+              "collection_closed_at": "2026-11-10T10:00:00Z", "c46": {"id": c46_id},
+              "situations": [{"assessment_situation_id": as_id, "session_id": session_id, "status": "closed",
                               "final_handoff_id": "handoff-1", "assessee_turns": 1,
                               "finalization_status": "queued", "interim_handoffs": 1, "c54_receipts": 1}],
-              "pipeline": {"status": "ready", "latest_report_id": "report-1",
-                           "latest_results_revision_id": "results-1"},
-              "results": {"id": "results-1", "c46_revision_id": "c46-1"},
-              "report": {"id": "report-1", "status": "ready", "audience": "assessee",
-                         "revision_no": 1, "created_by": 1, "result_revision_id": "results-1"}}
+              "pipeline": {"status": "ready", "latest_report_id": report_id,
+                           "latest_results_revision_id": results_id},
+              "results": {"id": results_id, "c46_revision_id": c46_id},
+              "report": {"id": report_id, "status": "ready", "audience": "assessee",
+                         "revision_no": 1, "created_by": 1, "result_revision_id": results_id}}
+    export["situations"].append({**export["situations"][0], "assessment_situation_id": second_as_id})
     export_hash = write(tmp_path / "terminal-execution-export.json", export)
     receipt = {
-        "contract": "assessment-execution-contour/2", "run_id": "run-1",
-        "cycle_id": "cycle-1", "initial_assessment_situation_id": "as-1",
-        "report_id": "report-1", "results_revision_id": "results-1", "report_opened": True,
-        "situation_count": 1,
+        "contract": "assessment-execution-contour/2", "run_id": run_id,
+        "cycle_id": cycle_id, "initial_assessment_situation_id": as_id,
+        "report_id": report_id, "results_revision_id": results_id, "report_opened": True,
+        "situation_count": 2,
         "first_case_receipt": {"file": "first-case-receipt.json", "sha256": first_hash,
                                "assessment_answers": 0},
         "terminal_export": {"file": "terminal-execution-export.json", "sha256": export_hash},
         "stages": [
-            {"stage": "first_case_started", "status": "milestone", "cycle_id": "cycle-1",
-             "assessment_situation_id": "as-1"},
+            {"stage": "first_case_started", "status": "milestone", "cycle_id": cycle_id,
+             "assessment_situation_id": as_id},
             {"stage": "assessment_situation_closed", "status": "completed", "position": 1,
-             "cycle_id": "cycle-1", "session_id": "session-1", "assessment_situation_id": "as-1", "close_status": "closed",
+             "cycle_id": cycle_id, "session_id": session_id, "assessment_situation_id": as_id, "close_status": "closed",
              "final_handoff_id": "handoff-1", "finalization_status": "queued",
              "assessee_turns_before": 0, "assessee_turns": 1,
              "interim_handoffs": 1, "c54_receipts": 1},
-            {"stage": "collection_closed", "status": "completed", "cycle_id": "cycle-1",
+            {"stage": "collection_closed", "status": "completed", "cycle_id": cycle_id,
              "close_reason": "route_completed", "closed_at": "2026-11-10T10:00:00Z",
-             "c46_revision_id": "c46-1"},
-            {"stage": "report_opened", "status": "completed", "cycle_id": "cycle-1",
-             "report_id": "report-1", "results_revision_id": "results-1", "report_revision_no": 1,
+             "c46_revision_id": c46_id},
+            {"stage": "report_opened", "status": "completed", "cycle_id": cycle_id,
+             "report_id": report_id, "results_revision_id": results_id, "report_revision_no": 1,
              "owner_user_id": 1, "screenshot": screenshot.name,
              "screenshot_sha256": hashlib.sha256(screenshot.read_bytes()).hexdigest()},
         ],
     }
+    receipt["stages"].insert(2, {**receipt["stages"][1], "position": 2, "assessment_situation_id": second_as_id})
     digest = write(tmp_path / "execution-contour-receipt.json", receipt)
-    completion = {"run_id": "run-1", "status": "completed", "exit_code": 0,
+    completion = {"run_id": run_id, "status": "completed", "exit_code": 0,
                   "receipt_file": "execution-contour-receipt.json", "receipt_sha256": digest}
-    cleanup = {"run_id": "run-1", "owner_verified": True,
+    cleanup = {"run_id": run_id, "database": run["database"], "owner_verified": True,
                "database_absent": True, "state_absent": True}
     return run, first, completion, cleanup, receipt
 
@@ -73,6 +81,52 @@ def test_completion_evidence_accepts_terminal_chain(tmp_path):
     run, first, completion, cleanup, _ = evidence(tmp_path)
     assert validate_completion(tmp_path, run=run, first_case=first,
                                completion=completion, cleanup=cleanup, process_exit=0) == []
+
+
+@pytest.mark.parametrize("checkpoint", [
+    "matching", "foreign_run", "foreign_cycle", "foreign_situation", "foreign_session", "foreign_export", "missing_export",
+])
+def test_import_without_cleanup_keeps_only_owned_checkpoints(tmp_path, checkpoint):
+    run, first, completion, cleanup, receipt = evidence(tmp_path)
+    run_id, cycle_id = run["run_id"], first["cycle"]["cycle_id"]
+    for name, value in (("run", run), ("completion", completion), ("cleanup", cleanup),
+                        ("process-result", {"run_id": run_id, "exit_code": 0})):
+        write(tmp_path / f"{name}.json", value)
+    progress = {"run_id": run_id, "stages": receipt["stages"]}
+    if checkpoint == "foreign_run":
+        progress["run_id"] = uuid4().hex
+    elif checkpoint == "foreign_cycle":
+        foreign_cycle = str(uuid4())
+        for stage in progress["stages"]:
+            stage["cycle_id"] = foreign_cycle
+    elif checkpoint in ("foreign_situation", "foreign_session"):
+        field = "assessment_situation_id" if checkpoint == "foreign_situation" else "session_id"
+        progress["stages"][2][field] = str(uuid4())
+    write(tmp_path / "execution-progress.json", progress)
+
+    journal = CheckJournal(tmp_path / "journal")
+    confirmed = project_evidence(journal, tmp_path)
+    assert confirmed.status == "succeeded"
+    assert confirmed.stages[-1].stage == "report_opened"
+
+    (tmp_path / "cleanup.json").unlink()
+    export_path = tmp_path / "terminal-execution-export.json"
+    if checkpoint == "foreign_export":
+        export = json.loads(export_path.read_text())
+        export["cycle_id"] = str(uuid4())
+        write(export_path, export)
+    elif checkpoint == "missing_export":
+        export_path.unlink()
+    partial = project_evidence(journal, tmp_path)
+    assert partial.status == "incomplete"
+    assert partial.cleanup == "needs_review"
+    assert {str(stage.cycle_id) for stage in partial.stages} <= {cycle_id}
+    expected = ["first_case_started", "assessment_situation_closed", "assessment_situation_closed"]
+    if checkpoint == "matching":
+        expected.append("collection_closed")
+    if checkpoint.startswith("foreign"):
+        expected = []
+    assert [stage.stage for stage in partial.stages] == expected
 
 
 @pytest.mark.parametrize("mutation,expected", [
