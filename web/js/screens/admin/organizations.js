@@ -3407,6 +3407,8 @@ export const renderAdminOrganizations = () => {
       const history = adminOrganizationsList.querySelector('.organization-history');
       mountOrganizationHistory(history, selectedOrganization, {
         actorId, isCurrent, onPurged, purgePreviewAvailable, physicalPurgeAvailable,
+        isAvailabilityVisible: () => state.currentScreen === 'admin-organizations' &&
+          platformOrganizationView === 'history' && selectedOrganizationId === id,
         onAvailability: (organizationId, isActive) => {
           const item = organizationById(organizationId);
           if (!item) return;

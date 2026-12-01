@@ -22,5 +22,6 @@ test('ARCH30 removes obsolete transfer conflict copy', () => {
 test('ARCH30 keeps deactivation reversible through an explicit restore action', () => {
   assert.match(history, /Восстановить организацию/);
   assert.match(history, /\/restore'/);
-  assert.match(history, /dialog\.returnValue !== 'confirm'/);
+  assert.match(history, /button\(verb, 'confirm-lifecycle'/);
+  assert.match(history, /trigger\.dataset\.historyAction === 'confirm-lifecycle'\) confirmAvailability\(\)/);
 });
