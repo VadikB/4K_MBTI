@@ -52,7 +52,7 @@ def _present_next(participant, cycle_id, situation_id, user_id):
     with get_connection() as db:
         _resolve_interim_for_finish(db, get_connection, situation_id, user_id=user_id)
     cycle_path = f'/users/assessment/m7/cycles/{cycle_id}'
-    _ok(participant.post(cycle_path + '/finish-situation', json={'idempotency_key': 'finish-' + situation_id}))
+    finished = _ok(participant.post(cycle_path + '/finish-situation', json={'idempotency_key': 'finish-' + situation_id}))
     operation_id = 'next:' + situation_id
     job = worker._claim()
     assert job['operation_id'] == operation_id
@@ -60,8 +60,9 @@ def _present_next(participant, cycle_id, situation_id, user_id):
     operation = _ok(participant.get(f'/users/assessment/cycles/preparation/{operation_id}'))
     assert operation['status'] == 'completed', operation
     ready = _ok(participant.get(f'/users/assessment/cycles/{cycle_id}/runtime'))['next_presentation']
-    _ok(participant.post(cycle_path + '/present-next', json=ready), 201)
-    return ready['assessment_situation_id']
+    presented = _ok(participant.post(cycle_path + '/present-next', json=ready), 201)['runtime']['current_situation']
+    assert presented['assessment_situation_id'] == ready['assessment_situation_id'] and presented['status'] == 'active'
+    return presented['assessment_situation_id'], finished
 
 
 def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, user_id, email):
@@ -99,7 +100,7 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
         for _ in range(2):
             adapter.answers = {'SCENARIO_CONTROL': ('FINAL', None)}
             send(participant, situation_id, 'Передаю окончательный вывод и указываю пределы проверки.')
-            situation_id = _present_next(participant, cycle_id, situation_id, user_id)
+            situation_id, _ = _present_next(participant, cycle_id, situation_id, user_id)
         with get_connection() as db:
             case = db.execute('''SELECT v.case_id, v.case_version FROM m5_case_versions v
                 JOIN m5_assessment_situations s ON s.case_version_id=v.id WHERE s.assessment_situation_id=%s''',
@@ -148,9 +149,14 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
                     if fact['MaterialID'] == 'M06'] == [document['text']]
             assert [turn['content_text'] for turn in adapter.histories['DASHA']
                     if turn['speaker_id'] == 'ARTEM'] == [document['text']]
-            final = 'Даша, итог: обнови слайд по полученной сводке или оставь отметку о незавершённости.'
+            assert '16 уникальных ответов' in document['text'] and '8 из 16, то есть 50%' in document['text']
+            final = ('Даша, итог: в исправленной сводке 16 уникальных ответов, трудности у 8 из 16 (50%). '
+                     'Обнови слайд или оставь отметку о незавершённости.')
             address(final, 'DASHA', {'SCENARIO_CONTROL': ('FINAL', None), 'R08': ('MATCH', {'speaker_ids': ['DASHA']})})
-            send(returning, situation_id, final)
+            command, response = send(returning, situation_id, final)
+            accepted_turn = response['turn']
+            assert accepted_turn['turn_id'] == command['turn_id'] and accepted_turn['content_text'] == final
+            assert any(event['event_type'] == 'scenario_completed' for event in response['events'])
 
     with get_connection() as db:
         trace = runtime.trace(db, situation_id)
@@ -163,8 +169,22 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
             if event['material_id'] == 'M06'] == [
                 ('mandatory_update', ['assessee']), ('information_transferred', ['assessee', 'DASHA']),
             ]
-    print('STUD.03: M06 private to student, shared unchanged with Dasha, persisted and reached M6', flush=True)
-    return situation_id
+
+    next_id, finished = _present_next(participant, cycle_id, situation_id, user_id)
+    assert finished['assessment_situation_id'] == situation_id and finished['status'] == 'between_situations'
+    final_handoff_id = finished['handoff_id']
+    with get_connection() as db:
+        handoff = db.execute('SELECT mode,receiver_status,boundary_sequence FROM m5_c45_handoffs WHERE handoff_id=%s',
+                             (final_handoff_id,)).fetchone()
+        _, final_material = resolve(db, final_handoff_id)
+    assert (handoff['mode'], handoff['receiver_status']) == ('final', 'accepted')
+    assert (final_material['cycle_id'], final_material['as_id']) == (cycle_id, situation_id)
+    saved_turn, = [turn for turn in final_material['turns'] if turn['turn_id'] == command['turn_id']]
+    assert (saved_turn['speaker_type'], saved_turn['content']) == ('assessee', final)
+    assert shared['sequence_no'] < saved_turn['sequence_no'] <= handoff['boundary_sequence']
+    assert deliveries(final_material) == deliveries(material)
+    print(f'STUD.03: M06 preserved in accepted final C45 {final_handoff_id}, opened next AS {next_id}', flush=True)
+    return next_id
 
 
 def _check_stud04_report(participant, *, cycle_id, situation_id, user_id, trial):
@@ -215,7 +235,7 @@ def _check_stud04_report(participant, *, cycle_id, situation_id, user_id, trial)
         if not trial:
             for _ in range(3):
                 send('Передаю окончательный вывод и указываю пределы проверки.', final=True)
-                situation_id = _present_next(participant, cycle_id, situation_id, user_id)
+                situation_id, _ = _present_next(participant, cycle_id, situation_id, user_id)
         with get_connection() as db:
             case = db.execute('''SELECT v.case_id, v.case_version FROM m5_case_versions v
                 JOIN m5_assessment_situations s ON s.case_version_id=v.id WHERE s.assessment_situation_id=%s''',
@@ -516,9 +536,8 @@ def _internal():
                 print(f'{kind}: cycle={cycle_id}, first_card={card["assessment_situation_id"]}', flush=True)
                 situation_id = card['assessment_situation_id']
                 if kind == 'college':
-                    last = _check_stud03_addressed_delivery(app, participant, cycle_id=cycle_id,
-                                                            first_card=situation_id, user_id=user_id, email=email)
-                    situation_id = _present_next(participant, cycle_id, last, user_id)
+                    situation_id = _check_stud03_addressed_delivery(app, participant, cycle_id=cycle_id,
+                                                                    first_card=situation_id, user_id=user_id, email=email)
                 _check_stud04_report(participant, cycle_id=cycle_id, situation_id=situation_id,
                                      user_id=user_id, trial=kind == 'college')
 
