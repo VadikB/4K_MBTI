@@ -88,7 +88,7 @@ class OwnedProcess:
 
 
 def run_bounded(command, *, registry, deadline_seconds, no_progress_seconds,
-                progress_file, **kwargs):
+                progress_file, observe=None, **kwargs):
     if any(not math.isfinite(value) or value <= 0 for value in (deadline_seconds, no_progress_seconds)):
         raise ValueError('RUN_LIMITS_MUST_BE_POSITIVE')
     owner = OwnedProcess(registry)
@@ -99,6 +99,16 @@ def run_bounded(command, *, registry, deadline_seconds, no_progress_seconds,
     try:
         while process.poll() is None:
             now = time.monotonic()
+            reason = observe() if observe else None
+            if reason:
+                # Let Playwright run its finally blocks. The owned-group check
+                # below still gives teardown a finite wall-clock bound.
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    pass
+                break
             try:
                 target = Path(progress_file)
                 if target.is_dir():

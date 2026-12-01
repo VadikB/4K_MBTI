@@ -1,6 +1,7 @@
 import { adminFailureCopy } from '../../assessment-processing-status.js';
 import { mountInvitationDetails } from './invitation-details.js';
 import { mountPreparationProblems } from './support-preparation.js';
+import { checksUrl, mountPlatformChecks } from './platform-checks.js';
 import { invitationMessage, invitationFacts, invitationSummary, invitationCommonMessage, exactInvitationItems, invitationLinkMessage, safeInvitationItem } from './invitation-presentation.js';
 import { renderPreparation, preparationPresentation } from '../../preparation-status.js';
 import { createOperationId, readApiResponse, fetchWithDeadline as fetch, previewAccountPurge,
@@ -3120,7 +3121,9 @@ const renderPlatformOrganizationProgram = (org, publishedPrograms) => {
     (current ? '<p class="platform-org-note">При смене версии новые назначения используют её. Прежние оценки сохраняют свои снимки.</p>'
       : '<p class="platform-org-note">Подключите опубликованную программу для назначения участников.</p>')
       : '<p class="platform-org-note">Восстановите организацию, чтобы подключить программу.</p>') +
-    '</form></section>';
+    '</form>' + (program.status === 'confirmed' && current?.program_definition_id ?
+      '<p><a class="text-link" href="' + escapeHtml(checksUrl({ profile: 'assessment', release: current.program_definition_id })) +
+      '">Проверить версию программы</a></p>' : '') + '</section>';
 };
 
 const renderPlatformOrganizationOverview = (org, publishedPrograms) => {
@@ -3348,7 +3351,7 @@ export const renderAdminOrganizations = () => {
   const problems = document.getElementById('platform-problems');
   problems?.classList.add('hidden');
   problems?.replaceChildren();
-  document.getElementById('platform-availability')?.classList.add('hidden');
+  document.getElementById('platform-checks')?.classList.add('hidden');
   adminOrganizationsPanel.querySelector('.admin-organizations-shell')?.classList.remove('hidden');
   document.querySelector('[data-admin-area="assessment"]')?.classList.toggle('hidden', isSuperadmin);
   document.getElementById('admin-organization-create-form')?.closest('section')?.classList.toggle('hidden', !showingCreate);
@@ -3907,7 +3910,7 @@ export const openAdminOrganizations = async ({
     preparationProblemReadGeneration += 1;
     preparationProblemCounts = null;
     document.getElementById('platform-problems')?.classList.add('hidden');
-    document.getElementById('platform-availability')?.classList.add('hidden');
+    document.getElementById('platform-checks')?.classList.add('hidden');
   }
   adminOrganizationsList.innerHTML = '<p class="report-empty-state">Загружаем организации...</p>';
   const isCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
@@ -3945,19 +3948,20 @@ export const openPlatformAvailability = (section) => {
   adminOrganizationsPanel.dataset.superadmin = 'true';
   adminOrganizationsPanel.classList.remove('hidden');
   adminOrganizationsPanel.querySelector('.admin-organizations-shell')?.classList.add('hidden');
-  const availability = document.getElementById('platform-availability');
+  const checks = document.getElementById('platform-checks');
   const problems = document.getElementById('platform-problems');
-  availability.classList.toggle('hidden', section !== 'checks');
+  checks.classList.toggle('hidden', section !== 'checks');
   problems.classList.toggle('hidden', section !== 'problems');
   const identityEpoch = state.identityEpoch;
   if (section === 'problems') {
+    checks.replaceChildren();
     mountPreparationProblems(problems, () => state.identityEpoch === identityEpoch &&
       state.currentScreen === 'admin-platform-problems' && !adminOrganizationsPanel.classList.contains('hidden'));
   } else {
     problems.replaceChildren();
-    document.getElementById('platform-availability-title').textContent = 'Проверки';
-    document.getElementById('platform-availability-description').textContent =
-      'Контролируемые проверки будут доступны после подключения изолированного исполнителя.';
+    void mountPlatformChecks(checks, { actorId: currentIdentityKey(), isCurrent: () =>
+      state.identityEpoch === identityEpoch && state.currentScreen === 'admin-platform-checks' &&
+      !adminOrganizationsPanel.classList.contains('hidden') });
   }
   renderAdminOrganizationAccount(undefined, true);
   document.querySelectorAll('[data-platform-section]').forEach((link) => {

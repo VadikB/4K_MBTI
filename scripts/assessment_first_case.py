@@ -289,6 +289,21 @@ def record_process_result(directory, previous, exit_code):
             # Summary fails closed on malformed/missing evidence.
             continue
 
+def browser_environment(env, *, python_path, directory, port, identity, controlled,
+                        bounded=False, actions=None, visuals=None, completion=False):
+    env = dict(env, BROWSER_PYTHON=str(python_path), P4K_FULL_PATH='1',
+               P4K_REAL_PROVIDER='0' if controlled else '1',
+               P4K_EVIDENCE_DIRECTORY=str(directory.resolve()), P4K_PORT=str(port),
+               P4K_CODE_IDENTITY=json.dumps(identity))
+    if controlled:
+        env['P4K_CONTROLLED_PROVIDER'] = '1'
+    if bounded:
+        env.update(P4K_PATH_BOUNDED='1', P4K_PATH_ACTION_LIMIT=str(actions), P4K_PATH_VISUAL_LIMIT=str(visuals))
+    if completion:
+        env['P4K_COMPLETION_PROFILE'] = '1'
+    return env
+
+
 def main()->int:
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--directory',type=Path,default=ROOT/'.test-stand/assessment-first-case');p.add_argument('--port',type=int,default=18861);p.add_argument('--preflight-only',action='store_true');p.add_argument('--env-file',type=Path);p.add_argument('--python',default=str(ROOT/'.venv/bin/python'));p.add_argument('--db-admin-port',type=int,default=55432)
     p.add_argument('--check-bootstrap', action='store_true', help='Repeat create/bootstrap/minimal seed/destroy without LLM')
@@ -365,15 +380,10 @@ def main()->int:
         (a.directory / 'runner-result.json').write_text(json.dumps(
             summary, ensure_ascii=False, indent=2) + '\n')
         return summary['exit_code']
-    env.update(BROWSER_PYTHON=a.python,P4K_FULL_PATH='1',P4K_REAL_PROVIDER='0' if a.controlled_provider else '1',
-               P4K_EVIDENCE_DIRECTORY=str(a.directory.resolve()),P4K_PORT=str(a.port),
-               P4K_CODE_IDENTITY=json.dumps(identity))
-    if a.controlled_provider: env['P4K_CONTROLLED_PROVIDER'] = '1'
-    if bounded:
-        env.update(P4K_PATH_BOUNDED='1',P4K_PATH_ACTION_LIMIT=str(a.path_action_limit),
-                   P4K_PATH_VISUAL_LIMIT=str(a.path_visual_limit))
-    if a.profile == 'ac18-to-report':
-        env['P4K_COMPLETION_PROFILE'] = '1'
+    env = browser_environment(env, python_path=a.python, directory=a.directory, port=a.port,
+                              identity=identity, controlled=a.controlled_provider, bounded=bounded,
+                              actions=a.path_action_limit, visuals=a.path_visual_limit,
+                              completion=a.profile == 'ac18-to-report')
     previous = set(a.directory.glob('*/run.json'))
     from scripts.owned_process import run_bounded
     outcome = run_bounded(['npx','playwright','test','tests/browser/path29-participant.spec.mjs',

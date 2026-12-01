@@ -158,7 +158,7 @@ export async function completeStartedAssessment({
   answerFor = (position) => `Синтетический технический ответ для ситуации ${position}. Уточняю условия, фиксирую решение и проверяю понимание участников.`,
   clarificationFor = (position) => `Синтетическое уточнение ${position}: поясняю основание решения и границы договорённости.`,
   advanceWorkers = async () => {}, maxSituations = 12, reloadAtBoundary = false,
-  stopAfterFirstNext = false, onNextAccepted = async () => null, limits = {},
+  stopAfterFirstNext = false, onNextAccepted = async () => null, onStage = () => {}, limits = {},
 }) {
   const budget = new DriverBudget(limits, path.join(evidenceDir, 'driver-progress.json'));
   const runtime = async (...args) => {
@@ -177,11 +177,15 @@ export async function completeStartedAssessment({
     page.acceptanceDialogHandler = true;
   }
   const stages = [];
+  const recordStage = (stage) => {
+    stages.push(stage);
+    onStage(stages);
+  };
   const before = await runtime(page, base, cycleId);
   if (before.cycle_id !== cycleId || before.current_situation?.assessment_situation_id !== initialSituationId) {
     throw new Error('COMPOSITE_INITIAL_CONTEXT_MISMATCH');
   }
-  stages.push({ stage: 'first_case_started', cycle_id: cycleId,
+  recordStage({ stage: 'first_case_started', cycle_id: cycleId,
     assessment_situation_id: initialSituationId, status: 'milestone' });
 
   const seen = new Set();
@@ -285,7 +289,7 @@ export async function completeStartedAssessment({
         || !closedAs.session_id || !closedAs.final_handoff_id || !closedAs.finalization_status) {
       throw new Error('COMPOSITE_AS_CLOSE_NOT_PROVEN');
     }
-    stages.push({ stage: 'assessment_situation_closed', position, cycle_id: cycleId,
+    recordStage({ stage: 'assessment_situation_closed', position, cycle_id: cycleId,
       session_id: closedAs.session_id, assessment_situation_id: situationId, clarified, status: 'completed',
       close_status: closedAs.status, final_handoff_id: closedAs.final_handoff_id,
       finalization_status: closedAs.finalization_status, assessee_turns_before: initialTurnCount,
@@ -304,7 +308,7 @@ export async function completeStartedAssessment({
     const nextOperation = snapshot.preparation_operation;
     const hooked = await onNextAccepted({ page, base, cycleId, position, situationId, operation: nextOperation });
     if (hooked?.ownershipChanged && stopAfterFirstNext) {
-      stages.push({ stage: 'explicit_next_presented', status: 'completed', cycle_id: cycleId,
+      recordStage({ stage: 'explicit_next_presented', status: 'completed', cycle_id: cycleId,
         previous_assessment_situation_id: situationId,
         next_assessment_situation_id: hooked.nextSituationId,
         operation_id: nextOperation.operation_id,
@@ -328,7 +332,7 @@ export async function completeStartedAssessment({
     if (stopAfterFirstNext) {
       const nextSituationId = snapshot.current_situation?.assessment_situation_id;
       if (!nextSituationId || nextSituationId === situationId) throw new Error('COMPOSITE_NEXT_AS_NOT_PRESENTED');
-      stages.push({ stage: 'explicit_next_presented', status: 'completed', cycle_id: cycleId,
+      recordStage({ stage: 'explicit_next_presented', status: 'completed', cycle_id: cycleId,
         previous_assessment_situation_id: situationId,
         next_assessment_situation_id: nextSituationId });
       return { contract: 'assessment-first-next/1', run_id: runId,
@@ -346,7 +350,7 @@ export async function completeStartedAssessment({
       || !exported.collection_closed_at || !exported.c46?.id) {
     throw new Error('COMPOSITE_COLLECTION_CLOSE_NOT_PROVEN');
   }
-  stages.push({ stage: 'collection_closed', status: 'completed', cycle_id: cycleId,
+  recordStage({ stage: 'collection_closed', status: 'completed', cycle_id: cycleId,
     close_reason: exported.close_reason, closed_at: exported.collection_closed_at,
     c46_revision_id: exported.c46.id });
 
@@ -381,7 +385,7 @@ export async function completeStartedAssessment({
   }
   const screenshot = path.join(evidenceDir, 'available-report.png');
   await page.screenshot({ path: screenshot, fullPage: true });
-  stages.push({ stage: 'report_opened', status: 'completed', cycle_id: cycleId,
+  recordStage({ stage: 'report_opened', status: 'completed', cycle_id: cycleId,
     report_id: report.id, results_revision_id: report.results_revision_id,
     report_revision_no: report.revision_no, owner_user_id: userId,
     screenshot: path.basename(screenshot), screenshot_sha256: sha256(screenshot) });
