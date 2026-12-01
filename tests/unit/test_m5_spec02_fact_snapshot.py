@@ -116,7 +116,7 @@ def _snapshot(inputs, bound):
 
 class FactsGateway(PilotGateway):
     def __init__(self, *, material_defect=None, review_basis=None, context=CORPORATE_CONTEXT,
-                 p00_addition=None, p00_proof=None, repaired_context=None):
+                 p00_addition=None, p00_proof=None, repaired_context=None, repaired_p00_addition=None):
         super().__init__()
         self.material_defect = material_defect
         self.review_basis = facts.PROOF_REFS if review_basis is None else review_basis
@@ -124,6 +124,7 @@ class FactsGateway(PilotGateway):
         self.p00_addition = p00_addition
         self.p00_proof = p00_proof or {}
         self.repaired_context = repaired_context
+        self.repaired_p00_addition = repaired_p00_addition
 
     def chat_with_trace(self, messages, **kwargs):
         response = super().chat_with_trace(messages, **kwargs)
@@ -137,8 +138,9 @@ class FactsGateway(PilotGateway):
                 if material["MaterialID"] == "P00":
                     context = self.repaired_context if repairing and self.repaired_context is not None else self.context
                     material["Текст"] = context + "\n\n" + material["Текст"]
-                    if self.p00_addition and not repairing:
-                        material["Текст"] += "\n\n" + self.p00_addition
+                    addition = self.repaired_p00_addition if repairing else self.p00_addition
+                    if addition:
+                        material["Текст"] += "\n\n" + addition
                 if self.material_defect == material["MaterialID"] and not repairing:
                     if self.material_defect == "M04":
                         material["Текст"] = material["Текст"].replace("01.07.2025–31.07.2025", "01.08.2025–31.08.2025")
@@ -279,6 +281,40 @@ def test_p00_inline_deadline_requires_a_case_record_even_with_both_full_profile_
         assert service._material_text(accepted, material_id) == service._material_text(rejected, material_id)
     assert all(next(row for row in rows if row["check_id"] == facts.P00_CHECK)["status"] == "PASS"
                for rows in prepared["tester"]["independent_checks"].values())
+    functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=bound["preparation_key"])
+
+
+@pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
+def test_p00_follow_up_promise_requires_the_case_record_even_inside_profile_sentence(choices, snapshot_inputs, scheme):
+    bound = choices[scheme][0]
+    snapshot = _snapshot(snapshot_inputs, bound)
+    follow_up = next(record["text"] for record in snapshot["spec02_records"] if record["ref"] == "M05.limit")
+    promise = next(sentence for sentence in follow_up.split(". ") if "12:00" in sentence)
+    confirmed = service.prepare(snapshot, FactsGateway(context=B2B_CONTEXT, p00_addition=follow_up))
+    assert confirmed["admitted_for_participant"] and confirmed["repair"] is None
+
+    changed = B2B_CONTEXT.removesuffix(".") + ", а " + promise[0].lower() + promise[1:].replace("12:00", "11:00")
+    gateway = FactsGateway(context=changed, p00_addition=follow_up, repaired_context=B2B_CONTEXT,
+                           repaired_p00_addition=follow_up)
+    prepared = service.prepare(snapshot, gateway)
+    repair = prepared["repair"]
+    assert repair is not None and repair["outcome"] == "PASS"
+    original = repair["original_tester"]
+    assert not original["aggregation"]["admitted_for_participant"]
+    for rows in original["independent_checks"].values():
+        check = next(row for row in rows if row["check_id"] == facts.P00_CHECK)
+        assert check["status"] == "PASS"
+        assert check["p00_basis"] == {"context_quote": changed, "profile_evidence": [
+            {"profile_ref": WORK_REF, "profile_quote": WORK},
+        ]}
+    [request] = [payload for route, _, payload in gateway.calls if ":generation:repair:" in route]
+    [finding] = request["deterministic_failures"]
+    assert finding["code"] == facts.P00_UNSOURCED and finding["path"] == "candidate_as/Материалы/P00/Текст"
+    assert finding["actual"] == changed and "11:00" in finding["reason"]
+    assert prepared["admitted_for_participant"]
+    shown = prepared["compiled_case"]["participant_presentation"]["introduction"]
+    assert shown == confirmed["compiled_case"]["participant_presentation"]["introduction"]
+    assert B2B_CONTEXT in shown and follow_up in shown and shown.count("12:00") == 1 and "11:00" not in shown
     functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=bound["preparation_key"])
 
 

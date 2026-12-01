@@ -7,7 +7,7 @@ import json
 import re
 
 from Api.m5_case_runtime import checksum
-from Api.m5_source_calculations import duration_quote
+from Api.m5_source_calculations import CLOCK, duration_quote
 from Api.m5_spec02_period import cited_period
 
 
@@ -24,6 +24,7 @@ P00_CHECK = "common.professional_consistency"
 P00_UNSOURCED = "SPEC02_P00_UNSOURCED_TEXT"
 MATERIAL_FAILURES = {"SPEC02_RECORD_MISMATCH", "SPEC02_EXTRA_CLAIM", "INCOMPARABLE_ADVANTAGE", P00_UNSOURCED}
 _UNNUMBERED = re.compile(r"\b(?:P00|M0[1-6])\b|\bверсия\s*[:№]?\s*(?:\d+\.)+\d+\b", re.IGNORECASE)
+_CLOCK_TIME = re.compile(rf"(?<![\w:]){CLOCK}(?![\w:])")
 
 
 def select(rules: dict, *, source: dict, preparation_key: str, cycle_id: str) -> dict:
@@ -229,12 +230,17 @@ def material_findings(candidate: dict, records: list[dict], *, p00: dict | None 
         if material_id == "P00" and p00 is not None:
             context, unbound = _p00_parts(texts[material_id], records, p00)
             reason = "Свяжи профессиональный контекст P00 с профилем M4. Условия и сроки бери из закреплённых записей ситуации."
-            if context is not None and (duration := duration_quote(context)) is not None:
+            if context is not None:
+                clock = _CLOCK_TIME.search(context)
+                deadline = clock[0] if clock else duration_quote(context)
+            else:
+                deadline = None
+            if deadline is not None:
                 # The profile paragraph can only describe work. Case deadlines use the record blocks checked above.
                 unbound = context
-                reason = (f"Добавленный в профессиональный абзац P00 срок «{duration}» требует "
-                          "закреплённой записи ситуации, подтверждающей действие и срок. "
-                          "Убери его из абзаца M4. При наличии такой разрешённой записи используй её целиком после P00.task.")
+                reason = (f"В профессиональном абзаце P00 указан срок «{deadline}». "
+                          "Обещание требует закреплённой записи ситуации, подтверждающей, кто, что и к какому моменту предоставит. "
+                          "Убери обещание из абзаца M4. Если его подтверждает разрешённая запись, используй её целиком после P00.task.")
             if unbound is not None:
                 findings.append({
                     "code": P00_UNSOURCED, "material_id": material_id, "record_ref": "P00.task",
