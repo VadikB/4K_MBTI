@@ -161,6 +161,12 @@ class ControlledV06Gateway(V04Gateway):
     def review_response(self, routing, payload, checks):
         if payload["candidate_as"]["CaseID"] == "CASE.SPEC.02":
             for row in checks:
+                if row["check_id"] == "common.professional_consistency" and payload.get("spec02_p00"):
+                    material = next(item for item in payload["candidate_as"]["Материалы"] if item["MaterialID"] == "P00")
+                    ref = "profile/user_context/regular_tasks"
+                    row["p00_basis"] = {"context_quote": material["Текст"].split("\n\n")[1], "profile_evidence": [{
+                        "profile_ref": ref, "profile_quote": payload["spec02_p00"]["profile_sources"][ref][0],
+                    }]}
                 if row["check_id"] == I02:
                     if payload.get("spec02_records"):
                         row.update(reason="У A выше плановая комплектность заявок на той же июльской базе, что у B.",

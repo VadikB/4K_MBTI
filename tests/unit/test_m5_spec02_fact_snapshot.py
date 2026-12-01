@@ -13,7 +13,7 @@ from Api.cycle_execution_manifest import (
 from Api.m5_battery_contract import load_scenario
 from Api.m5_battery_profile import review
 from Api.product_cycle_preparation_queue import ProductCyclePreparationQueue
-from tests.unit.test_m5_battery_v06_profile_fit import DECISIONS, LIMITS, PROFILE, SPEC02, WORK, FitGateway, cases, evidence
+from tests.unit.test_m5_battery_v06_profile_fit import DECISIONS, LIMITS, PROFILE, SPEC02, FitGateway, cases, evidence
 from tests.unit.test_m5_pilot_review import PilotGateway
 from tests.unit.test_m5_spec02_acceptance import ADVANTAGE, SCENARIO
 
@@ -23,6 +23,10 @@ RULES_PATH = ROOT / M5_SPEC02_FACT_RULES
 RULES = json.loads(RULES_PATH.read_bytes())
 SOURCE = {"path": M5_SPEC02_FACT_RULES, "sha256": service.checksum(RULES_PATH.read_bytes())}
 CYCLE = "a236ba11-9600-4fc6-84d0-13ee08f97021"
+WORK = "В корпоративных продажах сопоставляю способы проверки заявок по рабочим журналам."
+WORK_REF = "profile/user_context/regular_tasks"
+CORPORATE_CONTEXT = "В корпоративных продажах вы сопоставляете способы проверки заявок по рабочим журналам."
+B2B_CONTEXT = CORPORATE_CONTEXT.replace("корпоративных продажах", "B2B-продажах")
 
 
 def _choice(key):
@@ -92,14 +96,15 @@ def snapshot_inputs():
     gateway = FitGateway({SPEC02: {"work": evidence("regular_tasks", WORK),
                                   "decision": evidence("decision_situations", DECISIONS),
                                   "authority": evidence("constraints_and_interactions", LIMITS)}})
-    fit = review(PROFILE, [design], gateway, operation_id="spec02-facts")[SPEC02]
-    return case, fit
+    profile = {"user_context": {**PROFILE["user_context"], "regular_tasks": WORK}}
+    fit = review(profile, [design], gateway, operation_id="spec02-facts")[SPEC02]
+    return case, fit, profile
 
 
 def _snapshot(inputs, bound):
-    case, fit = inputs
+    case, fit, profile = inputs
     return service.build_passport_snapshot(
-        case_version=case, profile=PROFILE, operation_id=bound["preparation_key"], synthetic=True,
+        case_version=case, profile=profile, operation_id=bound["preparation_key"], synthetic=True,
         as_package=ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"],
         battery_scenario_package=SCENARIO, battery_profile_fit=fit, battery_pilot=True,
         participant_grounding_package=ROOT / M5_PARTICIPANT_GROUNDING_PACKAGE,
@@ -110,10 +115,16 @@ def _snapshot(inputs, bound):
 
 
 class FactsGateway(PilotGateway):
-    def __init__(self, *, material_defect=None, review_basis=None):
+    def __init__(self, *, material_defect=None, review_basis=None, context=CORPORATE_CONTEXT,
+                 p00_addition=None, p00_proof=None):
         super().__init__()
         self.material_defect = material_defect
         self.review_basis = facts.PROOF_REFS if review_basis is None else review_basis
+        self.context = context
+        self.p00_addition = p00_addition
+        self.p00_proof = {"context_quote": context, "profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": WORK}]}
+        if p00_proof is not None:
+            self.p00_proof.update(p00_proof)
 
     def chat_with_trace(self, messages, **kwargs):
         response = super().chat_with_trace(messages, **kwargs)
@@ -124,7 +135,9 @@ class FactsGateway(PilotGateway):
                 material["Текст"] = "\n\n".join(record["text"] for record in payload["spec02_records"]
                                                 if record["material_id"] == material["MaterialID"])
                 if material["MaterialID"] == "P00":
-                    material["Текст"] = "Вы сравниваете способы проверки по рабочим журналам.\n\n" + material["Текст"]
+                    material["Текст"] = self.context + "\n\n" + material["Текст"]
+                    if self.p00_addition and ":repair:" not in routing:
+                        material["Текст"] += "\n\n" + self.p00_addition
                 if self.material_defect == material["MaterialID"] and ":repair:" not in routing:
                     if self.material_defect == "M04":
                         material["Текст"] = material["Текст"].replace("01.07.2025–31.07.2025", "01.08.2025–31.08.2025")
@@ -135,6 +148,9 @@ class FactsGateway(PilotGateway):
 
     def review_response(self, routing, payload, checks):
         for row in checks:
+            if row["check_id"] == facts.P00_CHECK:
+                assert "p00_basis" in payload["required_output"]
+                row["p00_basis"] = deepcopy(self.p00_proof)
             if row["check_id"] == ADVANTAGE:
                 # Reviewer can use their own terminology and rely on the same record.
                 row.update(reason="Плановая полнота входящего комплекта у A выше на той же группе заявок.",
@@ -145,6 +161,77 @@ class FactsGateway(PilotGateway):
 def _i02(tested):
     return [next(row for row in checks if row["check_id"] == ADVANTAGE)
             for checks in tested["independent_checks"].values()]
+
+
+@pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
+@pytest.mark.parametrize("context,addition,admit", [
+    (CORPORATE_CONTEXT, None, True),
+    (B2B_CONTEXT, None, True),
+    (B2B_CONTEXT, "Ответьте заказчику в течение 3 рабочих дней.", False),
+    (CORPORATE_CONTEXT, "Ответьте заказчику в течение трёх рабочих дней.", False),
+])
+def test_p00_profile_phrase_and_deadline_controls(choices, snapshot_inputs, scheme, context, addition, admit):
+    snapshot = _snapshot(snapshot_inputs, choices[scheme][0])
+    gateway = FactsGateway(context=context, p00_addition=addition)
+    original = service.generate(snapshot, gateway)
+    tested = service.test_candidate(snapshot, original, gateway)
+    assert tested["aggregation"]["admitted_for_participant"] is admit
+    assert {row["status"] for row in _i02(tested)} == {"PASS"}
+    if not admit:
+        [finding] = tested["aggregation"]["deterministic_failures"]
+        assert finding["code"] == facts.P00_UNSOURCED
+        assert finding["path"] == "candidate_as/Материалы/P00/Текст"
+        assert finding["actual"] == addition
+    shown = service._material_text(original["candidate_as"], "P00")
+    assert context in shown and (addition is None or addition in shown)
+
+
+@pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
+def test_p00_accepts_the_frozen_follow_up_and_repairs_a_changed_deadline(choices, snapshot_inputs, scheme):
+    snapshot = _snapshot(snapshot_inputs, choices[scheme][0])
+    follow_up = next(record["text"] for record in snapshot["spec02_records"] if record["ref"] == "M05.limit")
+    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=follow_up)
+    original = service.generate(snapshot, gateway)
+    assert service.test_candidate(snapshot, original, gateway)["aggregation"]["admitted_for_participant"]
+
+    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=follow_up.replace("к 12:00", "к 11:00"))
+    prepared = service.prepare(snapshot, gateway)
+    assert prepared["admitted_for_participant"] and prepared["repair"]["outcome"] == "PASS"
+    [request] = [payload for route, _, payload in gateway.calls if ":generation:repair:" in route]
+    assert [row["code"] for row in request["deterministic_failures"]] == [facts.P00_UNSOURCED]
+    assert request["spec02_p00"] == snapshot["spec02_p00"]
+    assert request["spec02_records"] == snapshot["spec02_records"]
+    assert request["fixed_material_ids"] == ["M03"]
+
+
+@pytest.mark.parametrize("proof,field", [
+    ({"context_quote": CORPORATE_CONTEXT}, "context_quote"),
+    ({"profile_evidence": []}, "profile_evidence"),
+    ({"profile_evidence": [{"profile_ref": "profile/user_context/position_or_status", "profile_quote": WORK}]},
+     "profile_evidence.0.profile_ref"),
+    ({"profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": "В B2B-продажах утверждаю сроки."}]},
+     "profile_evidence.0.profile_quote"),
+])
+def test_p00_does_not_accept_a_reviewer_proof_for_other_text_or_source(choices, snapshot_inputs, proof, field):
+    snapshot = _snapshot(snapshot_inputs, choices["weakens"][0])
+    prepared = service.prepare(snapshot, FactsGateway(context=B2B_CONTEXT, p00_proof=proof))
+    assert not prepared["admitted_for_participant"] and prepared["repair"] is None
+    for rows in prepared["tester"]["independent_checks"].values():
+        row = next(item for item in rows if item["check_id"] == facts.P00_CHECK)
+        assert row["status"] == "TECHNICAL_ERROR"
+        assert row["protocol_errors"][0]["path"] == f"p00_basis.{field}"
+
+
+def test_p00_old_profile_proof_cannot_cover_a_deadline_appended_in_the_same_sentence(choices, snapshot_inputs):
+    snapshot = _snapshot(snapshot_inputs, choices["weakens"][0])
+    changed = B2B_CONTEXT.removesuffix(".") + " и должны завершить сверку за три рабочих дня."
+    gateway = FactsGateway(context=changed, p00_proof={"context_quote": B2B_CONTEXT})
+    candidate = service.generate(snapshot, gateway)
+    reviewed = service.test_candidate(snapshot, candidate, gateway)
+    assert not reviewed["aggregation"]["admitted_for_participant"]
+    assert {row["protocol_errors"][0]["path"] for row in reviewed["aggregation"]["incomplete_checks"]} == {
+        "p00_basis.context_quote",
+    }
 
 
 @pytest.mark.parametrize("scheme", ["weakens", "strengthens"])

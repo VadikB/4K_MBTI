@@ -138,6 +138,7 @@ def assert_provider_sources(saved, selected):
         assert sent["profile"] == source["grounded_profile"]
         assert sent["participant_grounding"] == source["participant_grounding"]
         assert sent["spec02_records"] == body(original)["spec02_records"]
+        assert sent["spec02_p00"] == body(original)["spec02_p00"]
     rejected = body(repaired)["rejected_candidate_as"]
     assert any(FUNCTION_SUBSTITUTION in row["Текст"] for row in rejected["Материалы"])
     assert any(item["findings"] for item in body(repaired)["blocking_failures"])
@@ -153,6 +154,7 @@ def assert_provider_sources(saved, selected):
                 assert sent["profile"] == source["grounded_profile"]
                 assert sent["participant_grounding"] == source["participant_grounding"]
                 assert sent["spec02_records"] == body(original)["spec02_records"]
+                assert sent["spec02_p00"] == body(original)["spec02_p00"]
                 assert record["scenario_source"] == scenario
                 if record["required_check_ids"] == ["invariant:CASE.SPEC.02.I02"]:
                     assert "case_content_contract" not in sent

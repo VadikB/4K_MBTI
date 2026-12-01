@@ -474,11 +474,11 @@ class ProductCyclePreparationQueue:
     def _freeze_spec02_facts(connection, job: dict, request: dict, *, cycle: dict, rules_path,
                              program_ref: dict, case_version: str) -> dict:
         from Api.m5_spec02_facts import select
-        from Api.cycle_execution_manifest import M5_SPEC02_FACT_RULES
+        from Api.cycle_execution_manifest import ROOT
 
         source_bytes = rules_path.read_bytes()
         rules = json.loads(source_bytes)
-        source = {"path": M5_SPEC02_FACT_RULES, "sha256": hashlib.sha256(source_bytes).hexdigest()}
+        source = {"path": rules_path.relative_to(ROOT).as_posix(), "sha256": hashlib.sha256(source_bytes).hexdigest()}
         catalog = cycle["catalog_ref_json"]
         scope = {"program_code": program_ref.get("code"), "program_version": program_ref.get("version"),
                  "catalog_id": catalog.get("id"), "catalog_version": catalog.get("version"),
@@ -576,7 +576,7 @@ class ProductCyclePreparationQueue:
         from Api.m5_runtime_rules import resolve_preparation_binding
         from Api.m5_storage import resolve_cycle_base_role
         from Api.cycle_execution_manifest import (
-            M5_SPEC02_FACT_RULES, ROOT,
+            M5_SPEC02_FACT_RULE_PATHS, ROOT,
             resolve_cycle_dependency, resolve_participant_grounding, resolve_review_response,
             resolve_spec02_material_rules,
         )
@@ -713,7 +713,8 @@ class ProductCyclePreparationQueue:
                     material_rules_path = resolve_spec02_material_rules(frozen_cycle)
                     spec02_facts = None
                     if (decision["selected_case_id"] == "CASE.SPEC.02"
-                            and material_rules_path == ROOT / M5_SPEC02_FACT_RULES):
+                            and material_rules_path is not None
+                            and material_rules_path.relative_to(ROOT).as_posix() in M5_SPEC02_FACT_RULE_PATHS):
                         program = result["plan"]["plan"]["pilot_plan_binding"]["program_ref"]
                         spec02_facts = self._freeze_spec02_facts(
                             connection, job, request, cycle=frozen_cycle, rules_path=material_rules_path,

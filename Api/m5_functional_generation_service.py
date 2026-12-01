@@ -21,7 +21,7 @@ from Api import m5_participant_grounding as participant_grounding
 from Api import m5_passport_generation as passport_generation
 from Api import m5_review_clarification as review_clarification
 from Api import m5_spec02_facts
-from Api.cycle_execution_manifest import M5_SPEC02_FACT_RULES, M5_SPEC02_MATERIAL_RULES
+from Api.cycle_execution_manifest import M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_MATERIAL_RULES
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_addressed_contract import validate_scenario_contract
 from Api.m5_passport import allowed_profile, missing
@@ -302,12 +302,15 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
         **({"battery_pilot": True} if battery_pilot else {}),
         **({"event_material_delivery": delivery} if delivery is not None else {}),
     }
-    if (refs.get("spec02_material_rules") or {}).get("path") == M5_SPEC02_FACT_RULES:
+    material_rules = _spec02_material_rules(snapshot)
+    if material_rules and "facts" in material_rules:
         snapshot[m5_spec02_facts.SNAPSHOT_KEY] = deepcopy(spec02_fact_snapshot)
         snapshot["spec02_records"] = m5_spec02_facts.validated_records(
-            _spec02_material_rules(snapshot), spec02_fact_snapshot,
+            material_rules, spec02_fact_snapshot,
             source=refs["spec02_material_rules"], case_version=projected["version"],
         )
+        if "p00_record_refs" in material_rules:
+            snapshot["spec02_p00"] = m5_spec02_facts.p00_sources(material_rules, profile_view, grounding["participant_grounding"])
     elif spec02_fact_snapshot is not None:
         raise ValueError("M5_SPEC02_FACT_SCOPE_INVALID")
     # Resolve all mandatory checks before entering the provider.
@@ -325,7 +328,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
                     raise ValueError("M5_BATTERY_REVIEW_REQUIRES_DIAGNOSTIC_PASSPORT")
                 snapshot["applicability_plan"] = build_plan(
                     snapshot, protocol, _frozen_file(snapshot, "case_content_contract"), m2,
-                    material_rules=_spec02_material_rules(snapshot),
+                    material_rules=material_rules,
                 )
                 return snapshot
             content = None if battery else passport_generation.read_case_content_contract(
@@ -424,7 +427,7 @@ def deterministic_checks(snapshot: dict[str, Any], candidate: Any) -> dict[str, 
                     }
                 check("spec02_measurement_after_document_date", calendar is None, **diagnostic)
             if records := snapshot.get("spec02_records"):
-                findings = m5_spec02_facts.material_findings(candidate, records)
+                findings = m5_spec02_facts.material_findings(candidate, records, p00=snapshot.get("spec02_p00"))
                 for finding in findings:
                     check(finding["code"], False, finding["actual"],
                           path=f"candidate_as/Материалы/{finding['material_id']}/Текст",
@@ -679,8 +682,8 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
         payload = {**payload, "required_output": required_output, "review_dispatch": dispatch}
     basis_version = batch_checks[0].get("i02_basis_version")
     if basis_version == 9:
-        fields = ("candidate_as", "profile", "participant_grounding", "spec02_records", "protocol", "review_dispatch",
-                  "applicability_plan", "protected_checks")
+        fields = ("candidate_as", "profile", "participant_grounding", "spec02_records", "spec02_p00", "protocol",
+                  "review_dispatch", "applicability_plan", "protected_checks")
         payload = {key: payload[key] for key in fields if key in payload}
         payload["required_output"] = {"checks": [{
             "check_id": batch_checks[0]["check_id"], "status": "PASS|FAIL", "reason": "Одно короткое обоснование.",
@@ -780,6 +783,15 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
             "вне adversarial_review. Не добавляй это поле в другие строки."
         )
         payload = {**payload, "required_output": required_output}
+    if "spec02_p00" in payload and any(row["check_id"] == m5_spec02_facts.P00_CHECK for row in batch_checks):
+        payload["required_output"] = {**payload["required_output"], "p00_basis": {
+            "placement": "Только в строке common.professional_consistency при PASS, рядом с reason.",
+            "context_quote": "Весь профессиональный абзац P00 дословно.",
+            "profile_evidence": [{
+                "profile_ref": "Ключ источника из spec02_p00.profile_sources.",
+                "profile_quote": "Дословная выдержка этого источника M4.",
+            }],
+        }}
     if passport:
         payload = passport_generation.compact_review_payload(payload, batch_checks)
     return {"role": "user", "content": json.dumps(
@@ -986,7 +998,9 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     path = snapshot["refs"]["spec02_material_rules"]["path"]
     if path != M5_SPEC02_MATERIAL_RULES_V1:
         fields.add("i02_basis")
-    required = fields | {"facts"} if path == M5_SPEC02_FACT_RULES else fields
+    required = fields | ({"facts"} if path in M5_SPEC02_FACT_RULE_PATHS else set())
+    if path == M5_SPEC02_FACT_RULES:
+        required.add("p00_record_refs")
     if (not isinstance(rules, dict) or rules.keys() != required
             or any(not isinstance(rules[key], str) or not rules[key].strip() for key in fields)
             or ("facts" in rules and not isinstance(rules["facts"], dict))):
@@ -1132,7 +1146,7 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
     review_basis = {
         "candidate_as": concrete_candidate if isinstance(concrete_candidate, dict) else None,
         "missing_required_paths": generation["deterministic_validation"].get("missing_required_paths", ()),
-        **({"spec02_records": snapshot["spec02_records"]} if "spec02_records" in snapshot else {}),
+        **{key: snapshot[key] for key in ("spec02_records", "spec02_p00") if key in snapshot},
     }
     protocol_ref = (snapshot.get("refs") or {}).get("protocol_package") or {}
     response_contract = (snapshot.get("refs") or {}).get("review_response")
@@ -1389,14 +1403,14 @@ def _fixed_measurement_source(snapshot: dict, candidate: dict, aggregation: dict
     rules_path = (snapshot["refs"].get("spec02_material_rules") or {}).get("path")
     if rules_path not in (
         M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES_V6,
-        M5_SPEC02_MATERIAL_RULES_V7, M5_SPEC02_MATERIAL_RULES, M5_SPEC02_FACT_RULES,
+        M5_SPEC02_MATERIAL_RULES_V7, M5_SPEC02_MATERIAL_RULES, *M5_SPEC02_FACT_RULE_PATHS,
     ):
         return None
     materials = candidate.get("Материалы") if isinstance(candidate, dict) else None
     if not isinstance(materials, list):
         return None
     m03 = next((row for row in materials if isinstance(row, dict) and row.get("MaterialID") == "M03"), None)
-    if m03 is None or (rules_path not in {M5_SPEC02_MATERIAL_RULES, M5_SPEC02_FACT_RULES}
+    if m03 is None or (rules_path not in {M5_SPEC02_MATERIAL_RULES, *M5_SPEC02_FACT_RULE_PATHS}
                        and not has_confirmed_measurement(m03.get("Текст"))):
         return None
 
@@ -1739,7 +1753,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         material_rules_path = ROOT / path if path in (
             M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES_V3,
             M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES_V6,
-            M5_SPEC02_MATERIAL_RULES_V7, M5_SPEC02_MATERIAL_RULES, M5_SPEC02_FACT_RULES,
+            M5_SPEC02_MATERIAL_RULES_V7, M5_SPEC02_MATERIAL_RULES, *M5_SPEC02_FACT_RULE_PATHS,
         ) else None
     else:
         as_path = resolve_cycle_dependency(cycle, "m5_functional_as")
@@ -1779,17 +1793,19 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         raise ValueError("PILOT_PLAN_PARTICIPANT_GROUNDING_MISMATCH")
     if refs.get("spec02_material_rules") != _spec02_material_rules_ref(material_rules_path, projected["case_id"]):
         raise ValueError("PILOT_PLAN_SPEC02_MATERIAL_RULES_MISMATCH")
+    material_rules = _spec02_material_rules(source)
     plan = m5_battery_review.build_plan(
         {**source, "battery_scenario": scenario, "battery_pilot": pilot},
-        protocol, as_path / "case-content-contract.json", m2,
-        material_rules=_spec02_material_rules(source),
+        protocol, as_path / "case-content-contract.json", m2, material_rules=material_rules,
     )
-    if (refs.get("spec02_material_rules") or {}).get("path") == M5_SPEC02_FACT_RULES:
+    if material_rules and "facts" in material_rules:
         plan["spec02_records"] = m5_spec02_facts.validated_records(
-            _spec02_material_rules(source), source.get(m5_spec02_facts.SNAPSHOT_KEY),
+            material_rules, source.get(m5_spec02_facts.SNAPSHOT_KEY),
             source=refs["spec02_material_rules"], case_version=projected["version"],
             cycle_id=str(cycle["cycle_id"]) if cycle is not None else None,
         )
+        if "p00_record_refs" in material_rules:
+            plan["spec02_p00"] = m5_spec02_facts.p00_sources(material_rules, grounded_profile, basis)
     if response_contract:
         plan["review_instruction"] = _frozen_file({"refs": response_contract}, "instruction").read_text(encoding="utf-8")
     if grounding_path is not None:
@@ -1808,7 +1824,7 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
         return False
     spec02_records = plan.get("spec02_records")
     review_basis = {"candidate_as": candidate, "missing_required_paths": deterministic.get("missing_required_paths", ()),
-                    **({"spec02_records": spec02_records} if spec02_records else {})}
+                    **{key: plan[key] for key in ("spec02_records", "spec02_p00") if key in plan}}
     raw_checks = []
     for batch in batches:
         for check_id in batch["required_check_ids"]:
@@ -1837,7 +1853,7 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
                 if instruction is not None and {"role": "system", "content": instruction} not in initial_messages:
                     return False
                 if spec02_records and not m5_spec02_facts.sent_with_records(initial_messages, spec02_records,
-                                                                          candidate=candidate):
+                                                                          candidate=candidate, p00=plan.get("spec02_p00")):
                     return False
                 raw = json.loads(calls[0 if clarification else -1]["response_content"])
                 rows = _bound_batch_checks(raw, batch_definitions)

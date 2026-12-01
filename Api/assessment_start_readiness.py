@@ -111,8 +111,9 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
         _require(protocol == plan["protocol"], "REVIEW_PROTOCOL_MISMATCH")
         if records := plan.get("spec02_records"):
             original = repair.get("original_generation_operation") if repair else generation
-            _require(not m5_spec02_facts.material_findings(candidate, records), "M5_SPEC02_FACT_MATERIAL_MISMATCH")
-            _require(all(m5_spec02_facts.sent_with_records(((item or {}).get("sent") or {}).get("messages") or [], records)
+            p00 = plan.get("spec02_p00")
+            _require(not m5_spec02_facts.material_findings(candidate, records, p00=p00), "M5_SPEC02_FACT_MATERIAL_MISMATCH")
+            _require(all(m5_spec02_facts.sent_with_records(((item or {}).get("sent") or {}).get("messages") or [], records, p00=p00)
                          for item in (original, generation)), "M5_SPEC02_FACT_DISPATCH_MISMATCH")
         if grounding := plan.get("participant_grounding_payload"):
             original = repair.get("original_generation_operation") if repair else generation

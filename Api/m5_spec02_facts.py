@@ -19,7 +19,9 @@ PROOF_REFS = {
     "argument_ref": "M06.completeness",
 }
 I02_MATERIALS = {"M01", "M02", "M03", "M04", "M06"}
-MATERIAL_FAILURES = {"SPEC02_RECORD_MISMATCH", "SPEC02_EXTRA_CLAIM", "INCOMPARABLE_ADVANTAGE"}
+P00_CHECK = "common.professional_consistency"
+P00_UNSOURCED = "SPEC02_P00_UNSOURCED_TEXT"
+MATERIAL_FAILURES = {"SPEC02_RECORD_MISMATCH", "SPEC02_EXTRA_CLAIM", "INCOMPARABLE_ADVANTAGE", P00_UNSOURCED}
 _UNNUMBERED = re.compile(r"\b(?:P00|M0[1-6])\b|\bверсия\s*[:№]?\s*(?:\d+\.)+\d+\b", re.IGNORECASE)
 
 
@@ -104,7 +106,78 @@ def matching_review_basis(basis: dict) -> str | None:
     return None
 
 
-def sent_with_records(messages: list[dict], records: list[dict], *, candidate: dict | None = None) -> bool:
+def p00_sources(rules: dict, profile: dict, grounding: dict) -> dict:
+    """Use the already-bound M4 evidence, with separate sources for case conditions."""
+    allowed_refs = rules["p00_record_refs"]
+    if (not isinstance(allowed_refs, list) or not all(isinstance(ref, str) for ref in allowed_refs)
+            or len(set(allowed_refs)) != len(allowed_refs)
+            or not set(allowed_refs) <= rules["facts"]["records"].keys() - {"P00.task"}):
+        raise ValueError("M5_SPEC02_P00_RECORD_REFS_INVALID")
+    paths = grounding["sources"]["function"] + grounding["sources"]["subject"]
+    work_sources = {}
+    for path in dict.fromkeys(paths):
+        value = profile
+        for component in path.removeprefix("profile/").split("/"):
+            value = value[component]
+        values = [value] if isinstance(value, str) else value if isinstance(value, (tuple, list)) else []
+        quotes = [item for item in values if isinstance(item, str) and item.strip()]
+        if quotes:
+            work_sources[path] = quotes
+    return {"opening": grounding["p00"]["task_opening"], "profile_sources": work_sources,
+            "record_refs": allowed_refs}
+
+
+def _materials(candidate: dict) -> dict[str, str]:
+    rows = candidate.get("Материалы")
+    return {row["MaterialID"]: row["Текст"]
+            for row in rows if isinstance(row, dict) and isinstance(row.get("MaterialID"), str)
+            and isinstance(row.get("Текст"), str)} if isinstance(rows, list) else {}
+
+
+def _p00_parts(text: str, records: list[dict], sources: dict) -> tuple[str | None, str | None]:
+    paragraphs = [part.strip() for part in re.split(r"\n[^\S\n]*\n", text.strip()) if part.strip()]
+    source_text = {record["ref"]: record["text"] for record in records}
+    opening, task = sources["opening"], source_text["P00.task"]
+    approved = {source_text[ref] for ref in sources["record_refs"]}
+    if len(paragraphs) < 3 or paragraphs[0] != opening or paragraphs[2] != task:
+        return None, "\n\n".join(part for part in paragraphs if part not in {opening, task}) or text
+    context = paragraphs[1]
+    if context in {opening, task} or context in approved or re.search(r"[.!?;]\s+\S", context):
+        return None, context
+    # Outside the one M4 paragraph, every additional block is a whole case record.
+    for paragraph in paragraphs[3:]:
+        if paragraph not in approved:
+            return None, paragraph
+        approved.remove(paragraph)
+    return context, None
+
+
+def check_p00_basis(basis: object, candidate: dict, records: list[dict], sources: dict) -> str | None:
+    context, material_error = _p00_parts(_materials(candidate).get("P00", ""), records, sources)
+    if material_error is not None:
+        # A defect in the material is handled by the deterministic check and its repair.
+        return None
+    if not isinstance(basis, dict):
+        return "p00_basis"
+    if basis.get("context_quote") != context:
+        return "p00_basis.context_quote"
+    evidence = basis.get("profile_evidence")
+    if not isinstance(evidence, list) or not evidence:
+        return "p00_basis.profile_evidence"
+    for index, item in enumerate(evidence):
+        path = f"p00_basis.profile_evidence.{index}"
+        ref = item.get("profile_ref") if isinstance(item, dict) else None
+        if not isinstance(ref, str) or ref not in sources["profile_sources"]:
+            return f"{path}.profile_ref"
+        quote = item.get("profile_quote")
+        if (not isinstance(quote, str) or not quote.strip()
+                or not any(quote in source for source in sources["profile_sources"][ref])):
+            return f"{path}.profile_quote"
+    return None
+
+
+def sent_with_records(messages: list[dict], records: list[dict], *, candidate: dict | None = None,
+                      p00: dict | None = None) -> bool:
     for message in messages:
         if message.get("role") != "user":
             continue
@@ -112,7 +185,7 @@ def sent_with_records(messages: list[dict], records: list[dict], *, candidate: d
             data = json.loads(message["content"])
         except (KeyError, ValueError, TypeError):
             continue
-        if (isinstance(data, dict) and data.get("spec02_records") == records
+        if (isinstance(data, dict) and data.get("spec02_records") == records and data.get("spec02_p00") == p00
                 and (candidate is None or data.get("candidate_as") == candidate)):
             return True
     return False
@@ -125,12 +198,10 @@ def presentation_matches(candidate: dict, presentation: dict) -> bool:
             and shown == [(material, docs[material]) for material in MATERIAL_IDS[1:]])
 
 
-def material_findings(candidate: dict, records: list[dict]) -> list[dict]:
+def material_findings(candidate: dict, records: list[dict], *, p00: dict | None = None) -> list[dict]:
     """Verify the actual public text; private facts alone cannot admit a document."""
-    materials = candidate.get("Материалы")
-    docs = {row["MaterialID"]: " ".join(row["Текст"].split())
-            for row in materials if isinstance(row, dict) and isinstance(row.get("MaterialID"), str)
-            and isinstance(row.get("Текст"), str)} if isinstance(materials, list) else {}
+    texts = _materials(candidate)
+    docs = {key: " ".join(value.split()) for key, value in texts.items()}
     findings = []
     for material_id in MATERIAL_IDS:
         remaining = docs.get(material_id, "")
@@ -153,6 +224,15 @@ def material_findings(candidate: dict, records: list[dict]) -> list[dict]:
             findings.append({"code": code, "material_id": material_id, "record_ref": record["ref"],
                              "actual": actual, "expected": expected, "reason": reason})
         if any(finding["material_id"] == material_id for finding in findings):
+            continue
+        if material_id == "P00" and p00 is not None:
+            _, unbound = _p00_parts(texts[material_id], records, p00)
+            if unbound is not None:
+                findings.append({
+                    "code": P00_UNSOURCED, "material_id": material_id, "record_ref": "P00.task",
+                    "actual": unbound, "expected": {"profile_paragraph": "M4", "case_records": ["P00.task", *p00["record_refs"]]},
+                    "reason": "Свяжи профессиональный контекст P00 с профилем M4. Условия и сроки бери из закреплённых записей ситуации.",
+                })
             continue
         if (material_id == "M06" and remaining.strip()) or re.search(r"\d", _UNNUMBERED.sub("", remaining)):
             findings.append({"code": "SPEC02_EXTRA_CLAIM", "material_id": material_id,

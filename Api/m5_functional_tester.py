@@ -361,7 +361,7 @@ def finding_errors(item: dict[str, Any], *, candidate_as: dict | None = None,
 def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: dict | None = None,
                       missing_required_paths: Iterable[str] = (), reviewer: str = "tester",
                       review_paths_version: str | None = None, passport_version: str | None = None,
-                      spec02_records: list[dict] | None = None) -> list[dict[str, Any]]:
+                      spec02_records: list[dict] | None = None, spec02_p00: dict | None = None) -> list[dict[str, Any]]:
     battery_review = plan.get("protocol", {}).get("scope") in BATTERY_REVIEW_SCOPES
     updated_paths = (review_paths_version or plan.get("protocol", {}).get("version")) in SERVER_BOUND_REVIEW_PACKAGES
     fact_id_field = "ФактID" if updated_paths and passport_version == "1.1" else "FactID"
@@ -445,7 +445,7 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
             proof = item.get("i02_basis", nested.get("i02_basis"))
             conflicting = "i02_basis" in item and "i02_basis" in nested and proof != nested["i02_basis"]
             material_defects = (
-                [finding for finding in m5_spec02_facts.material_findings(candidate_as, spec02_records)
+                [finding for finding in m5_spec02_facts.material_findings(candidate_as, spec02_records, p00=spec02_p00)
                  if finding["material_id"] in m5_spec02_facts.I02_MATERIALS]
                 if spec02_records and candidate_as is not None else []
             )
@@ -567,6 +567,18 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                         "actual": actual,
                         "expected": basis["requirement"],
                     }]
+        p00_basis = None
+        if (status == "PASS" and definition["check_id"] == m5_spec02_facts.P00_CHECK
+                and spec02_p00 is not None and candidate_as is not None):
+            proposed_basis = item.get("p00_basis")
+            field = m5_spec02_facts.check_p00_basis(proposed_basis, candidate_as, spec02_records, spec02_p00)
+            if field:
+                status = "TECHNICAL_ERROR"
+                reason = "Свяжи весь профессиональный абзац P00 с дословной выдержкой из указанного источника M4."
+                protocol_errors.append({"error_class": "verification_protocol", "code": "P00_BASIS_REQUIRED",
+                                        "reason": reason, "check_id": definition["check_id"], "path": field})
+            elif isinstance(proposed_basis, dict):
+                p00_basis = proposed_basis
         evidence_paths = item.get("evidence_paths") if isinstance(item.get("evidence_paths"), list) else []
         if updated_paths and candidate_as is not None and not protocol_errors:
             def pointer(path):
@@ -583,6 +595,7 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
         normalized.append({
             **deepcopy(definition), "status": status, "reason": reason,
             **({"i02_basis": i02_basis} if i02_basis is not None else {}),
+            **({"p00_basis": p00_basis} if p00_basis is not None else {}),
             "evidence_paths": evidence_paths,
             "findings": [finding for finding in findings if isinstance(finding, dict)],
             "adversarial_review": adversarial,

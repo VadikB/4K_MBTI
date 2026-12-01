@@ -8,7 +8,7 @@ from pathlib import Path
 
 from Api.m5_battery_contract import source_case_version
 from Api.cycle_execution_manifest import (
-    M5_SPEC02_FACT_RULES, M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES_V4,
+    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES_V4,
     M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES_V6, M5_SPEC02_MATERIAL_RULES_V7,
 )
 from Api.m5_functional_tester import STUDENT_BATTERY_REVIEW_PROTOCOL, STUDENT_BATTERY_REVIEW_SCOPE, checksum
@@ -171,7 +171,8 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
             version = {
                 M5_SPEC02_MATERIAL_RULES_V3: 3, M5_SPEC02_MATERIAL_RULES_V4: 4,
                 M5_SPEC02_MATERIAL_RULES_V5: 5, M5_SPEC02_MATERIAL_RULES_V6: 6,
-                M5_SPEC02_MATERIAL_RULES_V7: 7, M5_SPEC02_MATERIAL_RULES: 8, M5_SPEC02_FACT_RULES: 9,
+                M5_SPEC02_MATERIAL_RULES_V7: 7, M5_SPEC02_MATERIAL_RULES: 8,
+                **dict.fromkeys(M5_SPEC02_FACT_RULE_PATHS, 9),
             }.get(snapshot["refs"]["spec02_material_rules"]["path"])
             if version:
                 by_id[I02]["i02_basis_version"] = version
