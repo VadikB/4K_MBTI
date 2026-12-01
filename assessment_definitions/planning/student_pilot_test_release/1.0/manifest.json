@@ -1,0 +1,20 @@
+{
+  "contract": "student_pilot_test_release/1",
+  "accepted_application_sha": "27c21180cdf1e9c62a5d650c4df6293584a60b25",
+  "accepted_isolated_manifest_sha256": "684fb8636e012f5b0d0335cc931e558e24d1e8d9b7070d70455431e7f1f83ab1",
+  "participant_context_questionnaire": {
+    "artifact_id": "participant-context-student",
+    "version": "1.0",
+    "sha256": "3704600ee6b304531f48e33f5e1a422b570e19650613160036a60d70c1b776d8"
+  },
+  "m7_plan_manifest_sha256": "729bbbf04a87a995d004b15965146a2672164e297725370da62376d281351ec0",
+  "student_role_checksum": "955838abd503e40a6ed5af7a3af93bebc3f4df9f51babc3a44eb15cc1b686b55",
+  "database": "agent4k_test",
+  "public_origin": "https://test.4k-assistant.ru",
+  "cycle_timing": {
+    "time_budget_seconds": 3600,
+    "calendar_window_seconds": 259200
+  },
+  "participant_notice": "Вас ждут пять учебных ситуаций. На оценку отведено 60 минут активного времени. Окно прохождения — 72 часа. В отчёт войдут результаты, для которых в ходе оценки получено достаточно данных",
+  "decision_basis": "Решение владельца о первом предметном выпуске student_pilot@1.0 на общем TEST по результатам приёмки PR №322. На рабочем провайдере в изолированном контуре завершены 5 из 5 ситуаций, открыт отчёт, сверены радар и PDF. В STUD.03 адресная передача M06 подтверждена в событиях и финальном C45. В STUD.04 управляемые прогоны подтвердили исключение K3.I10 и K3.I11 при раннем итоге, отдельный допуск K3.I10 при состоявшейся пробе с откликом и необходимость конкретного отклика с возможностью доработки для K3.I11."
+}

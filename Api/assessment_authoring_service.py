@@ -249,17 +249,9 @@ class AssessmentAuthoringService:
                 raise ValueError("Configuration catalog must remain published.")
             if make_default and catalog["manifest_json"].get("diagnostic_only") is True:
                 raise ValueError("M5_DIAGNOSTIC_CONFIGURATION_CANNOT_BE_DEFAULT")
-        prompt_bundle = load_active_prompt_bundle(connection)
-        agent_definitions = load_published_agent_definition_bundle(
-            connection,
-            methodology_definition=dict(current["methodology_definition"] or {}),
+        prompt_bundle = self.configuration_prompt_bundle(
+            connection, methodology_definition=dict(current["methodology_definition"] or {}),
         )
-        self._validate_evaluator_prompt_bundle(
-            methodology_definition=dict(current["methodology_definition"] or {}),
-            prompt_bundle=prompt_bundle,
-            agent_definitions=agent_definitions,
-        )
-        prompt_bundle["agent_definitions"] = agent_definitions
         if make_default:
             connection.execute("UPDATE assessment_configurations SET is_default = FALSE WHERE id <> %s", (configuration_id,))
         updated = connection.execute(
@@ -283,6 +275,17 @@ class AssessmentAuthoringService:
             comment=comment,
         )
         return dict(updated)
+
+    def configuration_prompt_bundle(self, connection, *, methodology_definition: dict[str, Any]) -> dict[str, Any]:
+        prompt_bundle = load_active_prompt_bundle(connection)
+        agent_definitions = load_published_agent_definition_bundle(
+            connection, methodology_definition=methodology_definition,
+        )
+        self._validate_evaluator_prompt_bundle(
+            methodology_definition=methodology_definition, prompt_bundle=prompt_bundle,
+            agent_definitions=agent_definitions,
+        )
+        return {**prompt_bundle, "agent_definitions": agent_definitions}
 
     def _validate_evaluator_prompt_bundle(
         self,
