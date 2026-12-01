@@ -34,6 +34,13 @@
     background: #fff;
 }
 .check-card h2 { margin: 0 0 14px; font-size: 20px; line-height: 1.3; }
+.check-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+}
+.check-grid > .check-card:only-child { grid-column: 1 / -1; }
 .check-catalogue {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -84,16 +91,18 @@
     padding: 4px 9px;
     border-radius: 12px;
     color: var(--palette-graphite-900);
-    background: var(--palette-graphite-100);
+    background: var(--palette-graphite-050);
     font-size: 13px;
     line-height: 1.35;
 }
-.check-status[data-status="succeeded"] { background: #e4f4ed; color: #15533d; }
+.check-status[data-status="succeeded"] { background: var(--success-soft); color: var(--success); }
 .check-status:is([data-status="stopped"], [data-status="stopping"], [data-status="incomplete"]) {
-    background: #fff0cf;
-    color: #744700;
+    background: var(--warning-soft);
 }
-.check-status[data-status="failed"] { background: #fbe6e6; color: #85292f; }
+.check-status[data-status="failed"] {
+    background: rgb(from var(--palette-error) r g b / 0.1);
+    color: var(--danger);
+}
 .check-steps { margin: 0; padding-left: 22px; }
 .check-steps li + li { margin-top: 12px; }
 .check-steps .check-details { margin: 4px 0; font-size: 14px; }
@@ -103,7 +112,8 @@
     .platform-checks { padding: 20px 16px 28px; }
     .check-heading h1 { font-size: 24px; }
     .check-card { padding: 14px; }
-    .check-catalogue, .check-details > div { grid-template-columns: minmax(0, 1fr); }
+    .check-grid, .check-catalogue, .check-details > div { grid-template-columns: minmax(0, 1fr); }
+    .check-grid { gap: 0; }
     .check-journal thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .check-journal :is(tbody, tr, th, td) { display: block; }
     .check-journal th:first-child { width: auto; }

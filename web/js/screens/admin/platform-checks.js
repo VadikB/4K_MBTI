@@ -7,10 +7,14 @@ const profiles = {
   first: {
     title: 'До первой ситуации',
     description: 'Явно начать оценку и увидеть первую допущенную ситуацию до оценочных ответов.',
+    route: ['Подготовка учебной организации и точной публикации', 'Подготовка и допуск первой ситуации',
+      'Сверка ситуации после явного старта', 'Подтверждение нуля оценочных ответов'],
   },
   assessment: {
     title: 'От начала оценки до отчёта',
     description: 'Пройти оценку в одном цикле, завершить сбор ответов и открыть личный отчёт.',
+    route: ['Явный старт оценки', 'Оценочные ответы и переходы между ситуациями', 'Закрытие сбора ответов',
+      'Проверка готовых Results', 'Открытие личного Report в том же Cycle'],
   },
 };
 const stages = {
@@ -142,7 +146,7 @@ function configuration(route, data, { programs, selected, programFailed, pending
     ? link(checksUrl({ profile }), 'Открыть контур без выбора программы')
     : link(checksUrl({ profile, program: true }), 'Проверить версию программы')) : '';
   return link(checksUrl(), '← К списку проверок') + heading(profiles[profile].title, profiles[profile].description) +
-    '<section class="check-card"><h2>' + (program ? 'Версия программы' : 'Область проверки') + '</h2>' +
+    '<div class="check-grid"><section class="check-card"><h2>' + (program ? 'Версия программы' : 'Область проверки') + '</h2>' +
     (program ? programSelection(programs, selected, release, programFailed) : '') +
     details([
       ['Среда', 'Изолированный стенд и учебные аккаунты'],
@@ -160,7 +164,9 @@ function configuration(route, data, { programs, selected, programFailed, pending
       (pending ? 'Проверить запуск' : 'Запустить') + '</button>' : '') + modeLink + '</div>' +
     (data?.first_milestone ? '<p class="check-notice">Для этой версии подтверждён первый допуск. ' +
       receiptLink(data.first_milestone, 'Квитанция первого допуска') + '</p>' : '') +
-    '<p class="check-message" role="status">' + esc(message) + '</p></section>';
+    '<p class="check-message" role="status">' + esc(message) + '</p></section>' +
+    '<section class="check-card"><h2>Что проверяется</h2><ol class="check-steps">' +
+    profiles[profile].route.map(step => '<li>' + step + '</li>').join('') + '</ol></section></div>';
 }
 
 function receipt(run, message) {
@@ -177,7 +183,7 @@ function receipt(run, message) {
   }) : checksUrl();
   return link(back, '← К журналу проверок') +
     heading(profiles[run.profile]?.title || 'Квитанция проверки', esc(run.run_id), pill(run)) +
-    '<section class="check-card"><h2>Результат</h2><p>' + known + '</p>' +
+    '<div class="check-grid"><section class="check-card"><h2>Результат</h2><p>' + known + '</p>' +
     details([
       ['Начало, МСК', formatDate(run.started_at || run.requested_at)],
       ['Окончание, МСК', run.finished_at ? formatDate(run.finished_at) : null],
@@ -204,7 +210,7 @@ function receipt(run, message) {
         ['Ревизия закрытия сбора', stage.c46_revision_id ? esc(stage.c46_revision_id) : null],
         ['Results', stage.results_revision_id && stage.stage !== 'report_opened' ? esc(stage.results_revision_id) : null],
         ['Report', stage.report_id ? esc(stage.report_id) + ' · редакция ' + esc(stage.report_revision_no) : null],
-      ]) + '</li>').join('') + '</ol></section>' : '');
+      ]) + '</li>').join('') + '</ol></section>' : '') + '</div>';
 }
 
 async function request(path, body) {

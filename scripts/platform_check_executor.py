@@ -66,6 +66,7 @@ def settle_stop(directory, run, env):
     with psycopg.connect(**admin_params(env.get("STAND_ADMIN_URL")), autocommit=True) as connection:
         exists = connection.execute("SELECT 1 FROM pg_database WHERE datname=%s",
                                     ("product4k_pytest_" + run.run_id,)).fetchone()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     save_file(directory / "stop-cleanup.json", json.dumps({
         "run_id": run.run_id, "database_absent": exists is None, "state_absent": True,
     }).encode())

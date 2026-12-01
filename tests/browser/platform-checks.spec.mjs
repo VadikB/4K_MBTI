@@ -63,7 +63,7 @@ test('the catalogue, independent profiles and receipt URLs work on narrow screen
   await page.reload();
   await expect(checks.getByText(first, { exact: true })).toBeVisible();
   await page.goto(preview.base + checksUrl({ run: full }));
-  await expect(checks.getByText('Личный отчёт открыт', { exact: true })).toBeVisible();
+  await expect(checks.getByRole('list').getByText('Личный отчёт открыт', { exact: true })).toBeVisible();
   await page.goto(preview.base + checksUrl({ run: unknown }));
   await expect(checks.getByText('Квитанция неполная', { exact: true })).toBeVisible();
   await page.goto(preview.base + checksUrl({ profile: 'assessment', release: 7 }));
