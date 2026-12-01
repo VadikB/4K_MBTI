@@ -19,6 +19,7 @@ from fastapi.encoders import jsonable_encoder
 
 from Api.database import get_connection
 from Api import preparation_observation as observation
+from Api.m5_spec02_facts import SNAPSHOT_KEY as SPEC02_FACT_SNAPSHOT
 
 logger = logging.getLogger("agent4k.product_cycle_preparation")
 HEARTBEAT_INTERVAL_SECONDS = 30.0
@@ -37,7 +38,7 @@ def semantic_request(request: dict) -> dict:
 def _command_request(request: dict) -> dict:
     # These fields are derived by the server, never transport payload identity.
     return {key: value for key, value in request.items()
-            if key not in {"preparation_key", "next_preparation_scope"}}
+            if key not in {"preparation_key", "next_preparation_scope", SPEC02_FACT_SNAPSHOT}}
 
 
 def _owned_profile_snapshot(connection, *, profile_id: int, user_id: int) -> dict | None:
@@ -250,7 +251,7 @@ class ProductCyclePreparationQueue:
                           request_checksum,created_at,updated_at,completed_at
                    FROM product_cycle_preparation_operations op
                    WHERE user_id=%s AND status IN ('queued','running','completed','failed')
-                     AND ((request_json - 'idempotency_key' - 'preparation_key')=%s::jsonb
+                     AND ((request_json - 'idempotency_key' - 'preparation_key' - 'spec02_fact_snapshot')=%s::jsonb
                           OR (request_json->>'kind'='next' AND %s='next'
                               AND request_json->>'cycle_id'=%s
                               AND ((request_json->'next_preparation_scope') - 'plan_revision_id')
@@ -281,6 +282,8 @@ class ProductCyclePreparationQueue:
                     return observation.attach(connection, result)
             request["preparation_key"] = ((existing["request_json"].get("preparation_key")
                 or existing["request_json"]["idempotency_key"]) if existing else request["idempotency_key"])
+            if existing and SPEC02_FACT_SNAPSHOT in existing["request_json"]:
+                request[SPEC02_FACT_SNAPSHOT] = existing["request_json"][SPEC02_FACT_SNAPSHOT]
             self._guard_request(connection, request, user_id=user_id)
             request_text = _canonical(request)
             request_checksum = hashlib.sha256(request_text.encode()).hexdigest()
@@ -467,6 +470,39 @@ class ProductCyclePreparationQueue:
         if not row or row["status"] != "running" or row["attempt_token"] != job["attempt_token"]:
             raise RuntimeError("PRODUCT_CYCLE_PREPARATION_ATTEMPT_STALE")
 
+    @staticmethod
+    def _freeze_spec02_facts(connection, job: dict, request: dict, *, cycle: dict, rules_path,
+                             program_ref: dict, case_version: str) -> dict:
+        from Api.m5_spec02_facts import select
+        from Api.cycle_execution_manifest import M5_SPEC02_FACT_RULES
+
+        source_bytes = rules_path.read_bytes()
+        rules = json.loads(source_bytes)
+        source = {"path": M5_SPEC02_FACT_RULES, "sha256": hashlib.sha256(source_bytes).hexdigest()}
+        catalog = cycle["catalog_ref_json"]
+        scope = {"program_code": program_ref.get("code"), "program_version": program_ref.get("version"),
+                 "catalog_id": catalog.get("id"), "catalog_version": catalog.get("version"),
+                 "package_version": catalog.get("package_version"), "case_version": case_version}
+        if scope != rules["facts"]["scope"] or cycle.get("assignment_id") is None:
+            raise ValueError("M5_SPEC02_FACT_SCOPE_INVALID")
+        key = request["preparation_key"]
+        cycle_id = str(cycle["cycle_id"])
+        if saved := request.get(SPEC02_FACT_SNAPSHOT):
+            if saved.get("preparation_key") != key or saved.get("cycle_id") != cycle_id:
+                raise ValueError("M5_SPEC02_FACT_SNAPSHOT_MISMATCH")
+            return saved
+        facts = select(rules, source=source, preparation_key=key, cycle_id=cycle_id)
+        request[SPEC02_FACT_SNAPSHOT] = facts
+        request_text = _canonical(request)
+        updated = connection.execute(
+            """UPDATE product_cycle_preparation_operations SET request_json=%s::jsonb,request_checksum=%s
+               WHERE id=%s AND status='running' AND attempt_token=%s""",
+            (request_text, hashlib.sha256(request_text.encode()).hexdigest(), job["id"], job["attempt_token"]),
+        )
+        if updated.rowcount != 1:
+            raise RuntimeError("PRODUCT_CYCLE_PREPARATION_ATTEMPT_STALE")
+        return facts
+
     @contextmanager
     def _lease_heartbeat(self, job: dict):
         stop = threading.Event()
@@ -540,6 +576,7 @@ class ProductCyclePreparationQueue:
         from Api.m5_runtime_rules import resolve_preparation_binding
         from Api.m5_storage import resolve_cycle_base_role
         from Api.cycle_execution_manifest import (
+            M5_SPEC02_FACT_RULES, ROOT,
             resolve_cycle_dependency, resolve_participant_grounding, resolve_review_response,
             resolve_spec02_material_rules,
         )
@@ -673,6 +710,15 @@ class ProductCyclePreparationQueue:
                     provider_path = resolve_cycle_dependency(dict(frozen_cycle), "provider_contract") / "manifest.json"
                     profile_fit = next((row["profile_fit"] for row in result["plan"]["plan"]["route"]
                                         if row["case_id"] == decision["selected_case_id"] and "profile_fit" in row), None)
+                    material_rules_path = resolve_spec02_material_rules(frozen_cycle)
+                    spec02_facts = None
+                    if (decision["selected_case_id"] == "CASE.SPEC.02"
+                            and material_rules_path == ROOT / M5_SPEC02_FACT_RULES):
+                        program = result["plan"]["plan"]["pilot_plan_binding"]["program_ref"]
+                        spec02_facts = self._freeze_spec02_facts(
+                            connection, job, request, cycle=frozen_cycle, rules_path=material_rules_path,
+                            program_ref=program, case_version=decision["selected_case_version"],
+                        )
             saving_started = perf_counter()
             if needs_generation:
                 with get_connection() as connection:
@@ -687,7 +733,7 @@ class ProductCyclePreparationQueue:
                     selected_base_role=selected_base_role, as_package=as_package,
                     review_response_package=resolve_review_response(frozen_cycle),
                     participant_grounding_package=resolve_participant_grounding(frozen_cycle),
-                    spec02_material_rules_path=resolve_spec02_material_rules(frozen_cycle),
+                    spec02_material_rules_path=material_rules_path, spec02_fact_snapshot=spec02_facts,
                     m2_path=m2_path, m3_path=m3_path, runtime_rule_ref=runtime_rule_ref,
                     package_ref=generation_package_ref, battery_profile_fit=profile_fit,
                     provider_contract=load_provider_contract(provider_path),
@@ -712,6 +758,7 @@ class ProductCyclePreparationQueue:
                         "stage": "functional_tester_admission",
                         "plan": {"cycle_id": str(result["plan"]["cycle_id"])},
                         "generated": generated,
+                        **({SPEC02_FACT_SNAPSHOT: spec02_facts} if spec02_facts else {}),
                     }
                     outcome = generated["tester"]["aggregation"]["status"]
                     failure_code = ("M5_FUNCTIONAL_VERIFICATION_INCOMPLETE" if outcome == "INCOMPLETE"

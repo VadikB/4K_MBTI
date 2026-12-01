@@ -100,7 +100,7 @@ def assert_provider_sources(saved, selected):
     assert cycle_execution_manifest.resolve_participant_grounding(selected) == (
         ROOT / cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_PACKAGE
     )
-    material_rules_path = ROOT / cycle_execution_manifest.M5_SPEC02_MATERIAL_RULES
+    material_rules_path = ROOT / cycle_execution_manifest.M5_SPEC02_FACT_RULES
     assert cycle_execution_manifest.resolve_spec02_material_rules(selected) == material_rules_path
     snapshot = saved["execution_payload_json"]["ai_operations"]["functional_personalization"]
     source = snapshot["source_snapshot"]
@@ -137,6 +137,7 @@ def assert_provider_sources(saved, selected):
     for sent in (body(original), body(repaired)):
         assert sent["profile"] == source["grounded_profile"]
         assert sent["participant_grounding"] == source["participant_grounding"]
+        assert sent["spec02_records"] == body(original)["spec02_records"]
     rejected = body(repaired)["rejected_candidate_as"]
     assert any(FUNCTION_SUBSTITUTION in row["Текст"] for row in rejected["Материалы"])
     assert any(item["findings"] for item in body(repaired)["blocking_failures"])
@@ -151,6 +152,7 @@ def assert_provider_sources(saved, selected):
                 sent = body(record)
                 assert sent["profile"] == source["grounded_profile"]
                 assert sent["participant_grounding"] == source["participant_grounding"]
+                assert sent["spec02_records"] == body(original)["spec02_records"]
                 assert record["scenario_source"] == scenario
                 if record["required_check_ids"] == ["invariant:CASE.SPEC.02.I02"]:
                     assert "case_content_contract" not in sent
@@ -249,9 +251,10 @@ def test_v06_assignment_to_report_and_pdf_in_local_test(release_db, monkeypatch,
         assert resolved["late_readiness"]["status"] == "ready_to_prepare"
         frozen = participant_client.put(acquaintance + "/answers", json={"confirm": False, "answers": draft})
         assert frozen.status_code == 409 and frozen.json()["detail"].startswith("W02_ANSWERS_FROZEN:")
-        payload(participant_client.post("/users/assessment/cycles/prepare", json={
+        command = {
             "idempotency_key": "v06-prepare", "selected_skills": ["K1", "K2", "K3", "K4"],
-        }), 202)
+        }
+        payload(participant_client.post("/users/assessment/cycles/prepare", json=command), 202)
         worker = preparation.product_cycle_preparation_queue
         job = worker._claim()
         assert job["operation_id"] == "v06-prepare"
@@ -260,6 +263,11 @@ def test_v06_assignment_to_report_and_pdf_in_local_test(release_db, monkeypatch,
         server_ms = round((perf_counter() - started) * 1000, 2)
         operation = payload(participant_client.get("/users/assessment/cycles/preparation/v06-prepare"))
         assert operation["status"] == "completed", operation
+        for key in ("v06-prepare", "v06-repeat-command"):
+            duplicate = payload(participant_client.post("/users/assessment/cycles/prepare",
+                                                        json={**command, "idempotency_key": key}), 202)
+            assert duplicate["status"] == "completed" and duplicate["operation_id"] == "v06-prepare"
+            assert "spec02_fact_snapshot" not in json.dumps(duplicate)
         prepared = payload(participant_client.get(acquaintance))["prepared_plan"]
         cycle = prepared["cycle_id"]
         assert prepared["start_readiness"]["pilot_admission"]["program_ref"]["version"] == "2.1"
@@ -300,8 +308,13 @@ def test_v06_assignment_to_report_and_pdf_in_local_test(release_db, monkeypatch,
             selected = connection.execute("""SELECT assignment_id,catalog_ref_json,execution_manifest_json,
                         execution_manifest_checksum
                 FROM m5_cycles WHERE cycle_id=%s""", (cycle,)).fetchone()
+            [saved_command] = connection.execute("""SELECT request_json,attempts
+                FROM product_cycle_preparation_operations WHERE user_id=%s""", (participant,)).fetchall()
         assert (saved["case_id"], saved["case_version"]) == ("CASE.SPEC.02", "v0.9-pilot.1")
         assert selected["assignment_id"] == assignment and selected["catalog_ref_json"]["version"] == "1.4.5"
+        assert saved_command["attempts"] == 1
+        trace = saved["execution_payload_json"]["ai_operations"]["functional_personalization"]
+        assert saved_command["request_json"]["spec02_fact_snapshot"] == trace["source_snapshot"]["spec02_fact_snapshot"]
         assert_provider_sources(saved, selected)
         semantic = DeepSeekSemanticAdapter(TurnGateway({}, control="FINAL"),
             operation=saved["execution_payload_json"]["ai_operations"]["semantic_decision"])

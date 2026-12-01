@@ -146,7 +146,13 @@ class ControlledV06Gateway(V04Gateway):
         if ":generation:" in routing and (documents := DOCUMENTS.get(data["case"]["CaseID"])):
             candidate = json.loads(response.content)
             for material in candidate["Материалы"]:
-                material["Название"], material["Текст"] = documents[material["MaterialID"]]
+                material_id = material["MaterialID"]
+                title, text = documents[material_id]
+                if records := data.get("spec02_records"):
+                    text = "\n\n".join(record["text"] for record in records if record["material_id"] == material_id)
+                    if material_id == "P00":
+                        text = "Вы сопоставляете способы проверки заявок по журналам.\n\n" + text
+                material["Название"], material["Текст"] = title, text
                 if self.wrong_average and material["MaterialID"] == "M05":
                     material["Текст"] = M05_BASIS + M05_DERIVED + M05_LIMIT
             response.content = json.dumps(candidate, ensure_ascii=False)
@@ -156,8 +162,13 @@ class ControlledV06Gateway(V04Gateway):
         if payload["candidate_as"]["CaseID"] == "CASE.SPEC.02":
             for row in checks:
                 if row["check_id"] == I02:
-                    row.update(reason="Плановые трудозатраты A ниже: 24 часа против 32 у B на одну и ту же партию.",
-                               i02_basis=I02_BASIS)
+                    if payload.get("spec02_records"):
+                        row.update(reason="У A выше плановая комплектность заявок на той же июльской базе, что у B.",
+                                   i02_basis={"requirement_ref": "M01.completeness", "a_ref": "M02.completeness",
+                                              "b_ref": "M04.completeness", "argument_ref": "M06.completeness"})
+                    else:
+                        row.update(reason="Плановые трудозатраты A ниже: 24 часа против 32 у B на одну и ту же партию.",
+                                   i02_basis=I02_BASIS)
                 if row["check_id"] != M05_CHECK:
                     continue
                 row["evidence_paths"] = [M05_PATH]
@@ -169,7 +180,9 @@ class ControlledV06Gateway(V04Gateway):
                         "actual": "112 выведено из той же серии",
                     }])
                 else:
-                    reason = "500 за пять дней и 112 за одну смену относятся к разным сериям по указанным журналам."
+                    reason = ("Замер B относится к завершённым стандартным заявкам, а сложные в выборку не входили."
+                              if payload.get("spec02_records") else
+                              "500 за пять дней и 112 за одну смену относятся к разным сериям по указанным журналам.")
                     row.update(reason=reason, adversarial_review={"candidate_conflicts": [M05_PATH], "resolution": reason})
         return super().review_response(routing, payload, checks)
 

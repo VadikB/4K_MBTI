@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
+from Api import m5_spec02_facts
 from Api.m5_spec02_advantage import (
     AdditionalArgument, PeriodMismatch, ReviewBasisIssue, SourceBasisMismatch, SourceBasisMissing, SourcePeriodConflict,
     verified_advantage, verified_source_advantage,
@@ -359,7 +360,8 @@ def finding_errors(item: dict[str, Any], *, candidate_as: dict | None = None,
 
 def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: dict | None = None,
                       missing_required_paths: Iterable[str] = (), reviewer: str = "tester",
-                      review_paths_version: str | None = None, passport_version: str | None = None) -> list[dict[str, Any]]:
+                      review_paths_version: str | None = None, passport_version: str | None = None,
+                      spec02_records: list[dict] | None = None) -> list[dict[str, Any]]:
     battery_review = plan.get("protocol", {}).get("scope") in BATTERY_REVIEW_SCOPES
     updated_paths = (review_paths_version or plan.get("protocol", {}).get("version")) in SERVER_BOUND_REVIEW_PACKAGES
     fact_id_field = "ФактID" if updated_paths and passport_version == "1.1" else "FactID"
@@ -438,7 +440,41 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                         )))):
                     status, reason = "TECHNICAL_ERROR", "PASS защищённой проверки с неполным adversarial review не допускается."
         i02_basis = None
-        if status == "PASS" and definition.get("i02_basis_required"):
+        if status == "PASS" and definition.get("i02_basis_version") == 9:
+            nested = adversarial if adversarial is not None else {}
+            proof = item.get("i02_basis", nested.get("i02_basis"))
+            conflicting = "i02_basis" in item and "i02_basis" in nested and proof != nested["i02_basis"]
+            material_defects = (
+                [finding for finding in m5_spec02_facts.material_findings(candidate_as, spec02_records)
+                 if finding["material_id"] in m5_spec02_facts.I02_MATERIALS]
+                if spec02_records and candidate_as is not None else []
+            )
+            if material_defects:
+                status, reason = "FAIL", material_defects[0]["reason"]
+                findings = [{
+                    "code": defect["code"], "severity": "blocking", "reason": defect["reason"],
+                    "requirement_ref": definition["check_id"],
+                    "paths": [f"candidate_as/Материалы/{defect['material_id']}/Текст"],
+                    "actual": defect["actual"], "expected": defect["expected"],
+                } for defect in material_defects]
+            else:
+                field = m5_spec02_facts.matching_review_basis(proof) if isinstance(proof, dict) else None
+                if not spec02_records or not reason or not isinstance(proof, dict) or field or conflicting:
+                    status = "TECHNICAL_ERROR"
+                    code = "I02_BASIS_CONFLICT" if conflicting else "I02_BASIS_REQUIRED"
+                    reason = ("Две копии основания I02 в одной строке проверки различаются." if conflicting else
+                              "Укажи основание I02 со ссылками на проверенные записи M01, M02, M04 и M06.")
+                    if field and not conflicting:
+                        reason = f"Ссылка должна вести на запись {m5_spec02_facts.PROOF_REFS[field]} для этого сравнения."
+                    path = f"i02_basis.{field}" if field and not conflicting else "i02_basis"
+                    protocol_errors.append({
+                        "error_class": "verification_protocol", "code": code, "reason": reason,
+                        "check_id": definition["check_id"], "path": path,
+                    })
+                else:
+                    i02_basis = proof
+                    nested.pop("i02_basis", None)
+        elif status == "PASS" and definition.get("i02_basis_required"):
             nested = adversarial if adversarial is not None else {}
             basis = item.get("i02_basis", nested.get("i02_basis"))
             conflicting_basis = ("i02_basis" in item and "i02_basis" in nested and basis != nested["i02_basis"])

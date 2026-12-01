@@ -107,6 +107,7 @@ def clarification_messages(plan: dict, checks: list[dict], *, review_basis: dict
         "previous_rows": previous_rows,
         "applicability_plan": {"required_checks": definitions},
         "required_output": {**required_output, "clarification_id": clarification_id},
+        **({"spec02_records": initial_payload["spec02_records"]} if "spec02_records" in initial_payload else {}),
     }
     system_messages = [{"role": "system", "content": instruction}]
     if grounding_review and any(row.get("participant_basis_paths") for row in definitions):
