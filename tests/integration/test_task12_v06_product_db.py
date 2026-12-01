@@ -117,7 +117,7 @@ def assert_provider_sources(saved, selected):
     assert source["refs"]["review_response"]["version"] == "1.0.0"
     assert source["refs"]["participant_grounding"]["version"] == "2.0.0"
     material_rules_ref = source["refs"]["spec02_material_rules"]
-    assert material_rules_ref["path"] == str(material_rules_path.relative_to(ROOT))
+    assert material_rules_ref["path"] == material_rules_path.relative_to(ROOT).as_posix()
     assert material_rules_ref["sha256"] == hashlib.sha256(material_rules_path.read_bytes()).hexdigest()
     material_rules = json.loads(material_rules_path.read_bytes())
     assert source["grounded_profile"]["user_context"]["regular_tasks"] == TASKS
