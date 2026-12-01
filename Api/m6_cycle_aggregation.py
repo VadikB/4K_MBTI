@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+from Api.m6_admission_contracts import OPPORTUNITY_NOT_ARISEN
+
 LEVELS = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
 
 
@@ -38,14 +40,21 @@ def calculate(*, hierarchy: list[dict], observations: list[dict], decisions: lis
 
     contributions, admissions = {}, []
     interpreted: set[str] = set()
-    opportunities = {i for i, rows in by_indicator.items() if any(x.get("opportunity") == "PRESENT" for x in rows)}
+    opportunities: set[str] = set()
     reasons: dict[str, str] = {}
+    opportunity_reasons: dict[str, str] = {}
     for indicator in sorted(all_indicators):
         rows = by_indicator.get(indicator, [])
         assessed = [x for x in rows if x.get("outcome") in LEVELS]
         decision = decision_map.get(indicator)
         if assessed and decision is None:
             raise ValueError("M6_ADMISSION_DECISION_REQUIRED")
+        unavailable = {x["revision_id"] for x in (decision or {}).get("individual", [])
+                       if x.get("reason_code") == OPPORTUNITY_NOT_ARISEN}
+        if any(x.get("opportunity") == "PRESENT" and x["revision_id"] not in unavailable for x in rows):
+            opportunities.add(indicator)
+        elif unavailable:
+            opportunity_reasons[indicator] = OPPORTUNITY_NOT_ARISEN
         if decision:
             selected = set(decision.get("included_revision_ids", []))
             actual = {x["revision_id"] for x in assessed}
@@ -121,7 +130,7 @@ def calculate(*, hierarchy: list[dict], observations: list[dict], decisions: lis
     def coverages(indicators: set[str], label: str) -> dict:
         component_ids = {c["component_id"] for s in hierarchy for c in s["components"] if set(c["indicator_ids"]) & indicators}
         return {"scope": label,
-            "opportunities": _coverage(indicators, opportunities, reasons, composition_version),
+            "opportunities": _coverage(indicators, opportunities, {**reasons, **opportunity_reasons}, composition_version),
             "indicator_assessments": _coverage(indicators, interpreted, reasons, composition_version),
             "admissible_contributions": _coverage(indicators, set(contributions), reasons, composition_version),
             "components_with_score": _coverage(component_ids, components_with_score, {}, composition_version),

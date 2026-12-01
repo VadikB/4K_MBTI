@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from Api.assessment_configuration import definition_checksum
 from Api.m5_rule_engine import _call_with_trace, _gateway_for
-from Api.m6_admission_contracts import Individual, Joint, validate_refs
+from Api.m6_admission_contracts import Individual, Joint, OPPORTUNITY_NOT_ARISEN, validate_refs
 from Api.m6_admission_material import resolve
 from Api.m6_admission_package import load_mechanism, verify_mechanism
 
@@ -122,6 +122,10 @@ def decide_prepared(prepared: dict, *, gateway=None) -> tuple[str, list[dict], l
         admitted = []
         for context in contexts:
             rid = context['revision_id']
+            if 'm5_conditional_opportunity' in context:
+                individual.append({'revision_id': rid, 'status': 'NOT_ADMITTED',
+                                   'reason_code': OPPORTUNITY_NOT_ARISEN})
+                continue
             try:
                 result = evaluate('individual', [context], mechanism, gateway=gateway)
             except Exception as exc:

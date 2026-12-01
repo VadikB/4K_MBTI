@@ -76,6 +76,26 @@ def test_exclusion_changes_denominator_not_required_coverage(material_resolver):
     assert result['skill_outcomes'][0]['outcome']=='no_result'
 
 
+def test_conditional_rejection_is_limited_to_its_saved_situation(material_resolver, monkeypatch):
+    def resolve(*args, **kwargs):
+        context, = material_resolver(*args, **kwargs)
+        if context['revision_id'] == 'r1':
+            context['m5_conditional_opportunity'] = {'indicator_id': 'K1.I13', 'status': 'NOT_ARISEN'}
+        return [context]
+
+    monkeypatch.setattr(admission, 'resolve', resolve)
+    gateway = RecordedAdmissionGateway()
+    decision, result = run([observation(1, 'L0'), observation(2, 'L3')], gateway)
+
+    assert decision['individual'][0]['reason_code'] == 'M6_ADMISSION_OPPORTUNITY_NOT_ARISEN'
+    assert decision['included_revision_ids'] == ['r2']
+    assert decision['excluded_revision_ids'] == ['r1']
+    assert decision['sufficiency']['distinct_as_count'] == 1
+    assert [[item['revision_id'] for item in call['contexts']] for call in gateway.calls] == [['r2'], ['r2']]
+    assert result['coverage']['cycle_plan']['opportunities']['included_ids'] == ['K1.I13']
+    assert result['indicator_contributions'][0]['score']['value'] == 3
+
+
 @pytest.mark.parametrize('stage',['individual','joint'])
 def test_failure_not_ie_and_no_fallback(material_resolver,stage):
     d,result=run([observation(1)],RecordedAdmissionGateway(fail=stage))
