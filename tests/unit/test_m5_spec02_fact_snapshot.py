@@ -368,3 +368,60 @@ def test_bad_public_record_gets_one_repair_with_the_same_facts(choices, snapshot
     before = next(row["Текст"] for row in request["rejected_candidate_as"]["Материалы"] if row["MaterialID"] == "M03")
     after = next(row["Текст"] for row in prepared["candidate_as"]["Материалы"] if row["MaterialID"] == "M03")
     assert before == after
+
+
+class M02Gateway(FactsGateway):
+    def __init__(self, transform, **kwargs):
+        super().__init__(**kwargs)
+        self.transform = transform
+
+    def chat_with_trace(self, messages, **kwargs):
+        response = super().chat_with_trace(messages, **kwargs)
+        routing, _, _ = self.calls[-1]
+        if ":generation:" in routing:
+            candidate = json.loads(response.content)
+            material = next(row for row in candidate["Материалы"] if row["MaterialID"] == "M02")
+            material["Текст"] = self.transform(material["Текст"])
+            response.content = json.dumps(candidate, ensure_ascii=False)
+        return response
+
+
+@pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
+def test_m02_slot_and_p00_single_sentence_with_semicolon_reach_both_roles(choices, snapshot_inputs, scheme):
+    snapshot = _snapshot(snapshot_inputs, choices[scheme][0])
+    records = snapshot["spec02_records"]
+    follow_up = next(row["text"] for row in records if row["ref"] == "M05.limit")
+    context = B2B_CONTEXT.removesuffix(".") + "; это моя регулярная задача."
+    gateway = M02Gateway(lambda _: RULES["m02_text_slot"], context=context, p00_addition=follow_up)
+    prepared = service.prepare(snapshot, gateway)
+
+    assert prepared["admitted_for_participant"] and prepared["repair"] is None
+    assert prepared["author_content_binding"]["record_bound_materials"] == ["M02"]
+    candidate = prepared["candidate_as"]
+    assert service._material_text(candidate, "M02") == "\n\n".join(
+        row["text"] for row in records if row["material_id"] == "M02"
+    )
+    for _, _, payload in gateway.calls:
+        if "review_dispatch" in payload:
+            assert payload["candidate_as"] == candidate
+    assert facts.presentation_matches(candidate, prepared["compiled_case"]["participant_presentation"])
+    functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=snapshot["operation_id"])
+
+
+@pytest.mark.parametrize("defect", ["duration", "status", "missing", "duplicate", "character"])
+def test_submitted_m02_record_changes_still_fail(choices, snapshot_inputs, defect):
+    snapshot = _snapshot(snapshot_inputs, choices["weakens"][0])
+    record = next(row["text"] for row in snapshot["spec02_records"] if row["ref"] == "M02.duration")
+    changed = {
+        "duration": record.replace("Средний срок — ", "Средний срок — 9", 1),
+        "status": record.replace("исходный план", "подтверждённый замер", 1),
+        "missing": "",
+        "duplicate": record + "\n\n" + record,
+        "character": record.replace("–", "-", 1),
+    }[defect]
+    gateway = M02Gateway(lambda text: text.replace(record, changed))
+    prepared = service.prepare(snapshot, gateway)
+    assert not prepared["admitted_for_participant"]
+    assert "record_bound_materials" not in prepared["author_content_binding"]
+    [finding] = prepared["tester"]["aggregation"]["deterministic_failures"]
+    assert (finding["code"], finding["record_ref"]) == ("SPEC02_RECORD_MISMATCH", "M02.duration")

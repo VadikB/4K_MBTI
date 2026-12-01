@@ -21,7 +21,9 @@ from Api import m5_participant_grounding as participant_grounding
 from Api import m5_passport_generation as passport_generation
 from Api import m5_review_clarification as review_clarification
 from Api import m5_spec02_facts
-from Api.cycle_execution_manifest import M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_MATERIAL_RULES
+from Api.cycle_execution_manifest import (
+    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V10, M5_SPEC02_MATERIAL_RULES,
+)
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_addressed_contract import validate_scenario_contract
 from Api.m5_passport import allowed_profile, missing
@@ -999,8 +1001,11 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     if path != M5_SPEC02_MATERIAL_RULES_V1:
         fields.add("i02_basis")
     required = fields | ({"facts"} if path in M5_SPEC02_FACT_RULE_PATHS else set())
-    if path == M5_SPEC02_FACT_RULES:
+    if path in {M5_SPEC02_FACT_RULES_V10, M5_SPEC02_FACT_RULES}:
         required.add("p00_record_refs")
+    if path == M5_SPEC02_FACT_RULES:
+        fields.update(("m02_text_slot", "p00_sentence_ends"))
+        required.update(fields)
     if (not isinstance(rules, dict) or rules.keys() != required
             or any(not isinstance(rules[key], str) or not rules[key].strip() for key in fields)
             or ("facts" in rules and not isinstance(rules["facts"], dict))):
@@ -1031,6 +1036,10 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
         candidate = participant_grounding.bind_p00(
             candidate, snapshot["profile"], snapshot["participant_grounding"], snapshot["participant_grounding_rules"],
         )
+    bound_m02 = False
+    if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") == M5_SPEC02_FACT_RULES:
+        rules = _spec02_material_rules(snapshot)
+        candidate, bound_m02 = m5_spec02_facts.bind_m02(candidate, snapshot["spec02_records"], rules["m02_text_slot"])
     provider_checksum = checksum(proposed)
     preserved = False
     if fixed_m03 and isinstance(candidate, dict) and isinstance(candidate.get("Материалы"), list):
@@ -1048,6 +1057,7 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
             "provider_candidate_checksum": provider_checksum,
             "bound_candidate_checksum": candidate_checksum,
             "changed": provider_checksum != candidate_checksum,
+            **({"record_bound_materials": ["M02"]} if bound_m02 else {}),
             **({"preserved_materials": ["M03"]} if preserved else {}),
             **({"event_material_changes": changes} if changes else {}),
             **({"event_condition_changes": condition_changes} if condition_changes else {}),

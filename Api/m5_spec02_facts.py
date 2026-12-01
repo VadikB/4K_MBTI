@@ -126,7 +126,20 @@ def p00_sources(rules: dict, profile: dict, grounding: dict) -> dict:
         if quotes:
             work_sources[path] = quotes
     return {"opening": grounding["p00"]["task_opening"], "profile_sources": work_sources,
-            "record_refs": allowed_refs}
+            "record_refs": allowed_refs,
+            **({"sentence_ends": rules["p00_sentence_ends"]} if "p00_sentence_ends" in rules else {})}
+
+
+def bind_m02(candidate: dict, records: list[dict], slot: str) -> tuple[dict, bool]:
+    """Fill the reserved M02 text before checks. A submitted body still faces admission unchanged."""
+    materials = candidate.get("Материалы")
+    if not isinstance(materials, list):
+        return candidate, False
+    for index, row in enumerate(materials):
+        if isinstance(row, dict) and row.get("MaterialID") == "M02" and row.get("Текст") == slot:
+            text = "\n\n".join(record["text"] for record in records if record["material_id"] == "M02")
+            return {**candidate, "Материалы": [*materials[:index], {**row, "Текст": text}, *materials[index + 1:]]}, True
+    return candidate, False
 
 
 def _materials(candidate: dict) -> dict[str, str]:
@@ -144,7 +157,8 @@ def _p00_parts(text: str, records: list[dict], sources: dict) -> tuple[str | Non
     if len(paragraphs) < 3 or paragraphs[0] != opening or paragraphs[2] != task:
         return None, "\n\n".join(part for part in paragraphs if part not in {opening, task}) or text
     context = paragraphs[1]
-    if context in {opening, task} or context in approved or re.search(r"[.!?;]\s+\S", context):
+    sentence_ends = re.escape(sources.get("sentence_ends", ".!?;"))
+    if context in {opening, task} or context in approved or re.search(rf"[{sentence_ends}]\s+\S", context):
         return None, context
     # Outside the one M4 paragraph, every additional block is a whole case record.
     for paragraph in paragraphs[3:]:
