@@ -195,16 +195,47 @@ def test_p00_profile_phrase_and_deadline_controls(choices, snapshot_inputs, sche
 
 
 @pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
-def test_p00_accepts_the_frozen_follow_up_and_repairs_a_changed_deadline(choices, snapshot_inputs, scheme):
+@pytest.mark.parametrize("source,replacement", [
+    ("к 12:00", "к 11:00"),
+    ("специалист по качеству сможет представить", "вы обязаны представить"),
+])
+def test_p00_maps_the_frozen_follow_up_and_repairs_a_changed_claim(choices, snapshot_inputs, scheme, source, replacement):
     snapshot = _snapshot(snapshot_inputs, choices[scheme][0])
-    follow_up = next(record["text"] for record in snapshot["spec02_records"] if record["ref"] == "M05.limit")
-    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=follow_up)
-    original = service.generate(snapshot, gateway)
-    assert service.test_candidate(snapshot, original, gateway)["aggregation"]["admitted_for_participant"]
+    follow_up = next(record for record in snapshot["spec02_records"] if record["ref"] == "M05.limit")
+    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=follow_up["text"])
+    confirmed = service.prepare(snapshot, gateway)
+    assert confirmed["admitted_for_participant"] and confirmed["repair"] is None
+    reviewers = set()
+    for _, _, payload in gateway.calls:
+        dispatch = payload.get("review_dispatch")
+        if not dispatch or facts.P00_CHECK not in dispatch["check_ids"]:
+            assert "p00_paragraph_sources" not in payload
+            continue
+        reviewers.add(dispatch["reviewer"])
+        assert payload["candidate_as"] == confirmed["candidate_as"]
+        opening, professional, task, optional = payload["p00_paragraph_sources"]
+        assert opening["basis"]["kind"] == "opening"
+        assert professional["basis"] == {"kind": "professional_context", "field": "spec02_p00.profile_sources"}
+        assert task["basis"]["record"]["ref"] == "P00.task"
+        assert optional == {
+            "paragraph_no": 4, "candidate_text": follow_up["text"], "basis": {"kind": "case_record", "record": follow_up},
+        }
+    assert reviewers == {"tester", "challenger"}
+    functional_gate(service.build_persistence_trace(snapshot, confirmed), operation_id=snapshot["operation_id"])
 
-    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=follow_up.replace("к 12:00", "к 11:00"))
+    unbound = follow_up["text"].replace(source, replacement)
+    assert unbound != follow_up["text"]
+    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=unbound)
     prepared = service.prepare(snapshot, gateway)
     assert prepared["admitted_for_participant"] and prepared["repair"]["outcome"] == "PASS"
+    assert not prepared["repair"]["original_tester"]["aggregation"]["admitted_for_participant"]
+    original_reviews = [payload for _, _, payload in gateway.calls
+                        if "p00_paragraph_sources" in payload and payload["review_dispatch"]["round"] == 1]
+    assert {payload["review_dispatch"]["reviewer"] for payload in original_reviews} == {"tester", "challenger"}
+    for payload in original_reviews:
+        assert payload["p00_paragraph_sources"][-1] == {
+            "paragraph_no": 4, "candidate_text": unbound, "basis": {"kind": "unbound"},
+        }
     [request] = [payload for route, _, payload in gateway.calls if ":generation:repair:" in route]
     assert [row["code"] for row in request["deterministic_failures"]] == [facts.P00_UNSOURCED]
     assert request["spec02_p00"] == snapshot["spec02_p00"]

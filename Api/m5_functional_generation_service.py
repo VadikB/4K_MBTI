@@ -22,7 +22,8 @@ from Api import m5_passport_generation as passport_generation
 from Api import m5_review_clarification as review_clarification
 from Api import m5_spec02_facts
 from Api.cycle_execution_manifest import (
-    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V10, M5_SPEC02_MATERIAL_RULES,
+    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V9, M5_SPEC02_FACT_RULES_V11,
+    M5_SPEC02_MATERIAL_RULES,
 )
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_addressed_contract import validate_scenario_contract
@@ -794,6 +795,11 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
                 "profile_quote": "Дословная выдержка этого источника M4.",
             }],
         }}
+    p00_paragraphs = m5_spec02_facts.review_paragraphs(
+        payload.get("candidate_as"), payload.get("spec02_records"), payload.get("spec02_p00"), batch_checks,
+    )
+    if p00_paragraphs is not None:
+        payload = {**payload, "p00_paragraph_sources": p00_paragraphs}
     if passport:
         payload = passport_generation.compact_review_payload(payload, batch_checks)
     return {"role": "user", "content": json.dumps(
@@ -1000,12 +1006,15 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     path = snapshot["refs"]["spec02_material_rules"]["path"]
     if path != M5_SPEC02_MATERIAL_RULES_V1:
         fields.add("i02_basis")
-    required = fields | ({"facts"} if path in M5_SPEC02_FACT_RULE_PATHS else set())
-    if path in {M5_SPEC02_FACT_RULES_V10, M5_SPEC02_FACT_RULES}:
-        required.add("p00_record_refs")
-    if path == M5_SPEC02_FACT_RULES:
+    if path in {M5_SPEC02_FACT_RULES_V11, M5_SPEC02_FACT_RULES}:
         fields.update(("m02_text_slot", "p00_sentence_ends"))
-        required.update(fields)
+    if path == M5_SPEC02_FACT_RULES:
+        fields.add("p00_review_sources")
+    required = set(fields)
+    if path in M5_SPEC02_FACT_RULE_PATHS:
+        required.add("facts")
+        if path != M5_SPEC02_FACT_RULES_V9:
+            required.add("p00_record_refs")
     if (not isinstance(rules, dict) or rules.keys() != required
             or any(not isinstance(rules[key], str) or not rules[key].strip() for key in fields)
             or ("facts" in rules and not isinstance(rules["facts"], dict))):
@@ -1037,7 +1046,9 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
             candidate, snapshot["profile"], snapshot["participant_grounding"], snapshot["participant_grounding_rules"],
         )
     bound_m02 = False
-    if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") == M5_SPEC02_FACT_RULES:
+    if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") in {
+        M5_SPEC02_FACT_RULES_V11, M5_SPEC02_FACT_RULES,
+    }:
         rules = _spec02_material_rules(snapshot)
         candidate, bound_m02 = m5_spec02_facts.bind_m02(candidate, snapshot["spec02_records"], rules["m02_text_slot"])
     provider_checksum = checksum(proposed)
@@ -1862,9 +1873,13 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
                     return False
                 if instruction is not None and {"role": "system", "content": instruction} not in initial_messages:
                     return False
-                if spec02_records and not m5_spec02_facts.sent_with_records(initial_messages, spec02_records,
-                                                                          candidate=candidate, p00=plan.get("spec02_p00")):
-                    return False
+                if spec02_records:
+                    p00 = plan.get("spec02_p00")
+                    paragraphs = m5_spec02_facts.review_paragraphs(candidate, spec02_records, p00, batch_definitions)
+                    if not m5_spec02_facts.sent_with_records(
+                        initial_messages, spec02_records, candidate=candidate, p00=p00, p00_paragraph_sources=paragraphs,
+                    ):
+                        return False
                 raw = json.loads(calls[0 if clarification else -1]["response_content"])
                 rows = _bound_batch_checks(raw, batch_definitions)
                 if clarification:

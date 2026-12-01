@@ -149,8 +149,38 @@ def _materials(candidate: dict) -> dict[str, str]:
             and isinstance(row.get("Текст"), str)} if isinstance(rows, list) else {}
 
 
+def _paragraphs(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"\n[^\S\n]*\n", text.strip()) if part.strip()]
+
+
+def review_paragraphs(candidate: dict | None, records: list[dict] | None, sources: dict | None,
+                      checks: list[dict]) -> list[dict] | None:
+    """Locate sources in the candidate; the reviewer still assesses the whole text."""
+    if not (isinstance(candidate, dict) and records and sources and any(
+        item["check_id"] == P00_CHECK and isinstance(item.get("requirement"), dict)
+        and "p00_review_sources" in item["requirement"] for item in checks
+    )):
+        return None
+
+    allowed = {record["text"]: record for record in records if record["ref"] in sources["record_refs"]}
+    task = next(record for record in records if record["ref"] == "P00.task")
+    result = []
+    for number, text in enumerate(_paragraphs(_materials(candidate).get("P00", "")), start=1):
+        basis = {"kind": "unbound"}
+        if number == 1 and text == sources["opening"]:
+            basis = {"kind": "opening", "field": "spec02_p00.opening"}
+        elif number == 2:
+            basis = {"kind": "professional_context", "field": "spec02_p00.profile_sources"}
+        elif number == 3 and text == task["text"]:
+            basis = {"kind": "case_record", "record": task}
+        elif number > 3 and (record := allowed.pop(text, None)) is not None:
+            basis = {"kind": "case_record", "record": record}
+        result.append({"paragraph_no": number, "candidate_text": text, "basis": basis})
+    return result
+
+
 def _p00_parts(text: str, records: list[dict], sources: dict) -> tuple[str | None, str | None]:
-    paragraphs = [part.strip() for part in re.split(r"\n[^\S\n]*\n", text.strip()) if part.strip()]
+    paragraphs = _paragraphs(text)
     source_text = {record["ref"]: record["text"] for record in records}
     opening, task = sources["opening"], source_text["P00.task"]
     approved = {source_text[ref] for ref in sources["record_refs"]}
@@ -193,7 +223,7 @@ def check_p00_basis(basis: object, candidate: dict, records: list[dict], sources
 
 
 def sent_with_records(messages: list[dict], records: list[dict], *, candidate: dict | None = None,
-                      p00: dict | None = None) -> bool:
+                      p00: dict | None = None, p00_paragraph_sources: list[dict] | None = None) -> bool:
     for message in messages:
         if message.get("role") != "user":
             continue
@@ -202,6 +232,7 @@ def sent_with_records(messages: list[dict], records: list[dict], *, candidate: d
         except (KeyError, ValueError, TypeError):
             continue
         if (isinstance(data, dict) and data.get("spec02_records") == records and data.get("spec02_p00") == p00
+                and data.get("p00_paragraph_sources") == p00_paragraph_sources
                 and (candidate is None or data.get("candidate_as") == candidate)):
             return True
     return False
