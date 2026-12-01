@@ -1,4 +1,4 @@
-import { createOperationId, fetchWithDeadline, readApiResponse } from '../../api.js';
+import { createOperationId, fetchWithDeadline, getSessionGeneration, readApiResponse } from '../../api.js';
 import { escapeHtml } from '../../utils/format.js';
 
 const organizationUrl = (id) => '/users/admin/organizations/' + Number(id);
@@ -34,7 +34,7 @@ const readHistory = async (id) => {
   return result;
 };
 
-const lifecycleRequests = new Map();
+let lifecycleSession;
 const changeAvailability = async (id, active, isCurrent) => {
   let commandError = null;
   try {
@@ -48,8 +48,7 @@ const changeAvailability = async (id, active, isCurrent) => {
     throw commandError;
   }
   // The write endpoint returns a registry. The read below addresses the original organization.
-  const history = await readHistory(id);
-  return { history, expected: active };
+  return readHistory(id);
 };
 
 const storagePrefix = (actorId) => 'agent4k.organizationPurge.' + actorId + '.';
@@ -203,16 +202,25 @@ const previewContent = (organization, preview) => {
 };
 
 export function mountOrganizationHistory(root, organization, context) {
-  const { actorId, isCurrent, onAvailability, onPurged, purgePreviewAvailable, physicalPurgeAvailable } = context;
+  const { actorId, isCurrent, isAvailabilityVisible, onAvailability,
+    onPurged, purgePreviewAvailable, physicalPurgeAvailable } = context;
   const id = Number(organization.id);
-  const lifecycleKey = actorId + ':' + id;
+  const sessionGeneration = getSessionGeneration();
+  if (lifecycleSession?.sessionGeneration !== sessionGeneration || lifecycleSession?.actorId !== actorId) {
+    lifecycleSession = { sessionGeneration, actorId, operations: new Map() };
+  }
+  const availabilityOperations = lifecycleSession.operations;
   let executionAvailable = physicalPurgeAvailable;
   const visible = () => root.isConnected && isCurrent();
+  const lifecycleCurrent = () => isCurrent() && sessionGeneration === getSessionGeneration();
+  const lifecycleVisible = () => root.isConnected && lifecycleCurrent() && isAvailabilityVisible();
   root.innerHTML = '<section class="platform-org-summary-panel" aria-labelledby="org-history-heading">' +
     '<h3 id="org-history-heading" tabindex="-1">Журнал организации</h3><div data-history-events></div></section>' +
     '<section class="platform-org-summary-panel" aria-labelledby="org-availability-heading">' +
     '<h3 id="org-availability-heading">Управление доступностью</h3>' +
-    '<p data-availability-note></p><div class="org-history-actions" data-lifecycle-actions></div>' +
+    '<p id="org-availability-note"></p><div class="org-history-actions" data-lifecycle-actions hidden></div>' +
+    '<div class="org-lifecycle-confirmation" id="org-lifecycle-confirmation" role="group" ' +
+    'aria-labelledby="org-lifecycle-title" aria-describedby="org-availability-note org-lifecycle-organization" hidden></div>' +
     '<p data-lifecycle-status class="platform-org-note" tabindex="-1" role="status"></p></section>' +
     '<section class="platform-org-summary-panel org-history-details" aria-labelledby="org-purge-heading">' +
     '<h3 id="org-purge-heading" tabindex="-1">Полное удаление организации</h3><p>' +
@@ -226,63 +234,110 @@ export function mountOrganizationHistory(root, organization, context) {
   const list = root.querySelector('[data-history-events]');
   const actions = root.querySelector('[data-lifecycle-actions]');
   const status = root.querySelector('[data-lifecycle-status]');
-  const note = root.querySelector('[data-availability-note]');
+  const note = root.querySelector('#org-availability-note');
+  const confirmation = root.querySelector('#org-lifecycle-confirmation');
   let active = null;
+  let reading = false;
   const applyHistory = (history) => {
-    if (!visible()) return;
     active = history.is_active;
     onAvailability(id, active);
     list.innerHTML = timeline(history.events);
-    note.textContent = active ? 'Организация станет неактивной. Состав, назначения, отчёты и история сохранятся.'
-      : 'Восстановление возвращает доступ в границах текущих ролей. Состав, назначения и отчёты сохранены.';
-    actions.innerHTML = button(active ? 'Деактивировать организацию' : 'Восстановить организацию', 'confirm-lifecycle');
+    note.textContent = active
+      ? 'Деактивация переводит организацию в неактивные. Состав, назначения, отчёты и история сохраняются для восстановления.'
+      : 'Доступ вернётся по текущим ролям. Состав, назначения, отчёты и история сохранены.';
   };
-  const check = async (pending, focus = false) => {
-    actions.replaceChildren();
-    status.textContent = pending ? 'Проверяем состояние после команды…' : 'Читаем состояние организации…';
+  const collapseConfirmation = () => {
+    confirmation.hidden = true;
+    confirmation.replaceChildren();
+  };
+  const check = async (focus = false) => {
+    if (reading || !lifecycleVisible()) return;
+    reading = true;
+    const operation = availabilityOperations.get(id);
+    status.textContent = operation ? 'Проверяем состояние после команды…' : 'Читаем состояние организации…';
+    if (focus) status.focus({ preventScroll: true });
+    confirmation.querySelectorAll('button').forEach((item) => { item.disabled = true; });
+    actions.hidden = true;
+    let message;
+    let canChange = false;
+    let canRead = true;
     try {
-      const result = pending ? await pending : { history: await readHistory(id) };
-      if (!visible() || !result) return;
-      applyHistory(result.history);
-      status.textContent = result.expected === undefined ? '' : result.expected === active
-        ? (active ? 'Организация восстановлена.' : 'Организация деактивирована.')
-        : 'Сервер пока показывает прежнее состояние. Можно проверить состояние ещё раз.';
-      if (result.expected !== undefined && result.expected !== active) {
-        actions.insertAdjacentHTML('beforeend', button('Проверить состояние', 'read-history'));
+      const history = operation?.pending ? await operation.pending : await readHistory(id);
+      if (!lifecycleVisible() || !history) return;
+      applyHistory(history);
+      canChange = true;
+      canRead = Boolean(operation && operation.expected !== active);
+      message = '';
+      if (operation && canRead) {
+        message = 'Сервер пока показывает прежнее состояние. Можно проверить состояние ещё раз.';
+      } else if (operation) {
+        availabilityOperations.delete(id);
+        message = active ? 'Организация восстановлена.' : 'Организация деактивирована.';
       }
     } catch (error) {
-      if (!visible()) return;
-      status.textContent = pending ? 'Не удалось подтвердить состояние после команды. Проверьте текущее состояние.'
+      if (!lifecycleVisible()) return;
+      message = operation ? 'Не удалось подтвердить состояние после команды. Проверьте текущее состояние.'
         : error.message;
       if (active === null) list.textContent = 'Журнал сейчас недоступен.';
-      actions.innerHTML = button('Проверить состояние', 'read-history');
+    } finally {
+      reading = false;
     }
-    if (focus) (status.textContent ? status : actions.querySelector('button')).focus({ preventScroll: true });
+    const restoreFocus = document.activeElement === status && (canRead || !message);
+    collapseConfirmation();
+    status.textContent = message;
+    actions.innerHTML = (canChange
+      ? button(active ? 'Деактивировать организацию' : 'Восстановить организацию', 'open-lifecycle',
+        'ghost-button compact-ghost', ' aria-controls="org-lifecycle-confirmation" aria-expanded="false"')
+      : '') + (canRead ? button('Проверить состояние', 'read-history') : '');
+    actions.hidden = false;
+    if (restoreFocus) {
+      actions.querySelector(canRead ? '[data-history-action="read-history"]' : 'button')?.focus({ preventScroll: true });
+    }
   };
-  const confirm = (trigger) => {
-    const desired = !active;
-    const verb = desired ? 'Восстановить' : 'Деактивировать';
-    const dialog = document.createElement('dialog');
-    dialog.className = 'admin-member-card-dialog org-lifecycle-dialog';
-    dialog.setAttribute('aria-labelledby', 'org-lifecycle-title');
-    dialog.innerHTML = '<form method="dialog"><h3 id="org-lifecycle-title">' + verb + ' организацию?</h3><p>' +
-      escapeHtml(organization.name) + ' · ' + escapeHtml(organization.code) + '</p><p>Администраторов · ' +
-      Number(organization.admins?.length || 0) + ', отчётов · ' + Number(organization.reports_count || 0) +
-      '</p><p>' + note.textContent +
-      '</p><div class="org-history-actions"><button class="ghost-button compact-ghost" value="cancel" autofocus>Отмена</button>' +
-      '<button class="primary-button compact-primary" value="confirm">' + verb + '</button></div></form>';
-    root.append(dialog);
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      if (!visible()) return;
-      if (dialog.returnValue !== 'confirm') return trigger.focus();
-      if (lifecycleRequests.has(lifecycleKey)) return;
-      const pending = changeAvailability(id, desired, isCurrent).finally(() => lifecycleRequests.delete(lifecycleKey));
-      lifecycleRequests.set(lifecycleKey, pending);
-      void check(pending, true);
-    }, { once: true });
-    dialog.showModal();
+  const openConfirmation = (trigger) => {
+    if (active === null || reading || !confirmation.hidden) return;
+    const verb = active ? 'Деактивировать' : 'Восстановить';
+    const admins = organization.admins?.length ?? 'нет данных';
+    const reports = Number.isSafeInteger(organization.reports_count) ? organization.reports_count : 'нет данных';
+    confirmation.innerHTML = '<div class="org-lifecycle-summary"><h4 id="org-lifecycle-title">' +
+      verb + ' организацию?</h4><p id="org-lifecycle-organization">' +
+      escapeHtml(organization.name) + ' · ' + escapeHtml(organization.code) +
+      ' · администраторов: ' + admins + ' · отчётов: ' + reports + '.</p></div>' +
+      '<div class="org-history-actions">' + button(verb, 'confirm-lifecycle', 'primary-button compact-primary') +
+      button('Отмена', 'cancel-lifecycle') + '</div>';
+    trigger.setAttribute('aria-expanded', 'true');
+    actions.hidden = true;
+    confirmation.hidden = false;
+    confirmation.querySelector('[data-history-action="cancel-lifecycle"]').focus();
   };
+  const cancelConfirmation = () => {
+    collapseConfirmation();
+    actions.hidden = false;
+    const trigger = actions.querySelector('[data-history-action="open-lifecycle"]');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.focus();
+  };
+  const confirmAvailability = () => {
+    if (confirmation.hidden || reading || availabilityOperations.get(id)?.pending) return;
+    const operation = { expected: !active, pending: null };
+    availabilityOperations.set(id, operation);
+    operation.pending = changeAvailability(id, operation.expected, lifecycleCurrent)
+      .finally(() => { operation.pending = null; });
+    void check(true);
+  };
+  actions.closest('section').addEventListener('click', (event) => {
+    const trigger = event.target.closest('[data-history-action]');
+    if (!trigger || !lifecycleVisible()) return;
+    if (trigger.dataset.historyAction === 'open-lifecycle') openConfirmation(trigger);
+    if (trigger.dataset.historyAction === 'cancel-lifecycle') cancelConfirmation();
+    if (trigger.dataset.historyAction === 'confirm-lifecycle') confirmAvailability();
+    if (trigger.dataset.historyAction === 'read-history') void check(true);
+  });
+  root.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || reading || confirmation.hidden || !lifecycleVisible()) return;
+    event.preventDefault();
+    cancelConfirmation();
+  });
 
   const purge = root.querySelector('[data-org-purge]');
   const showPreviewButton = (message = '', focus = false) => {
@@ -364,10 +419,8 @@ export function mountOrganizationHistory(root, organization, context) {
   root.addEventListener('click', (event) => {
     const trigger = event.target.closest('[data-history-action]');
     if (!trigger || !visible()) return;
-    if (trigger.dataset.historyAction === 'confirm-lifecycle') confirm(trigger);
-    if (trigger.dataset.historyAction === 'read-history') void check(lifecycleRequests.get(lifecycleKey), true);
     if (trigger.dataset.historyAction === 'preview') void showPreview(trigger);
     if (trigger.dataset.historyAction === 'close-preview') showPreviewButton('', true);
   });
-  void check(lifecycleRequests.get(lifecycleKey));
+  void check();
 }
