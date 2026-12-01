@@ -6,6 +6,10 @@ from uuid import UUID
 from Api import m6_repository, m6_worker_v2
 from Api.m5_cycle_runtime import _remaining_collecting_seconds
 from Api.m5_scenario_runtime import latest_material_sequence
+from Api.m6_package_v2 import PREVIOUS_REF, SIMPLE_BASIS_REPAIR_REF
+
+
+OPERATOR_RETRY_REFS = (PREVIOUS_REF, SIMPLE_BASIS_REPAIR_REF)
 
 
 @dataclass(frozen=True)
@@ -47,8 +51,9 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
         FROM m6_processing_requests r JOIN m5_c45_handoffs h ON h.handoff_id=r.handoff_id
           AND h.assessment_situation_db_id=r.as_db_id
         WHERE r.id=%s AND r.as_db_id=%s AND r.handoff_id=%s AND r.mode='interim' AND h.mode='interim'
-          AND r.mechanism_json->>'ref'='m6_evidence/1.0.1' AND NOT r.synthetic_confirmed"""
-        + (" FOR UPDATE OF r" if lock else ""), (target.request_id, situation["id"], target.handoff_id)).fetchone()
+          AND r.mechanism_json->>'ref' IN (%s, %s) AND NOT r.synthetic_confirmed"""
+        + (" FOR UPDATE OF r" if lock else ""),
+        (target.request_id, situation["id"], target.handoff_id, *OPERATOR_RETRY_REFS)).fetchone()
     if request is None:
         raise RetryRefused("M6_RETRY_REQUEST_HANDOFF_MISMATCH")
 
