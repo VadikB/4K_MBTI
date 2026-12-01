@@ -122,7 +122,7 @@ function programSelection(programs, selected, requested, failed) {
     '<input type="hidden" name="mode" value="program"><label>Опубликованная версия<select name="release" required>' +
     '<option value="">Выберите версию</option>' + programs.map((release) =>
       '<option value="' + Number(release.id) + '"' + (release === selected ? ' selected' : '') + '>' +
-      esc(release.name) + ' · ' + releaseName(release) + '</option>').join('') +
+      esc(release.version) + ' · ' + esc(release.name) + '</option>').join('') +
     '</select></label><button class="ghost-button" type="submit">Показать версию</button></form>' +
     (requested && !selected ? '<p role="status">Эта версия отсутствует в опубликованном каталоге.</p>' : '');
 }

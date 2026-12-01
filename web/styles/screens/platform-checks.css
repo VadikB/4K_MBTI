@@ -13,6 +13,7 @@
     outline: 2px solid var(--participant-focus);
     outline-offset: 3px;
 }
+.platform-checks :is(.text-link, .text-button) { color: var(--palette-outcome-link); }
 .check-heading, .check-actions {
     display: flex;
     flex-wrap: wrap;
