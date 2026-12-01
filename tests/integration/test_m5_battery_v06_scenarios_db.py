@@ -11,6 +11,7 @@ from Api.cycle_execution_manifest import BATTERY_V06_SCENARIO_PACKAGE, ROOT
 from Api.m5_battery_preparation import prepare_next
 from Api.m5_cycle_runtime import create_cycle_session_for_case
 from Api.m5_scenario_runtime import trace, transition
+from Api.m5_spec02_advantage import I02
 from scripts.plan_specialist_program_release import BATTERY_V06_PACKAGE, publish_diagnostic_battery
 from tests.integration.test_m10_product_path_db import product_db
 from tests.integration.test_m5_battery_scenario_db import matched, prepare_and_start, submit
@@ -35,6 +36,22 @@ M05_LIMIT = ("Журнал подтверждает результат обра�
              "Ирина может сверить полноту следа на текущей выборке 24 ноября до 12:00.")
 M05_CHECK = "invariant:CASE.SPEC.02.I05"
 M05_PATH = "candidate_as/Материалы/M05/Текст"
+I02_METRIC = "Плановые трудозатраты"
+I02_UNIT = "часа специалиста"
+I02_PERIOD = "23–30 ноября"
+I02_CRITERION = "Сумма часов специалистов на проверку всей партии из 500 заявок."
+I02_REQUIREMENT = f"{I02_METRIC} — не более 32 {I02_UNIT}."
+I02_M06 = f"{I02_METRIC}: 24 {I02_UNIT} у A и 32 {I02_UNIT} у B."
+I02_A = f"{I02_METRIC}: 24 {I02_UNIT}, плановое значение. Период {I02_PERIOD}. {I02_CRITERION}"
+I02_B = f"{I02_METRIC}: 32 {I02_UNIT}, плановое значение. Период {I02_PERIOD}. {I02_CRITERION}"
+I02_BASIS = {
+    "requirement": I02_REQUIREMENT, "metric": I02_METRIC, "unit": I02_UNIT,
+    "m06_quote": I02_M06,
+    "a": {"material_id": "M03", "quote": I02_A, "value": "24", "status": "плановое значение",
+          "period": I02_PERIOD, "basis": I02_CRITERION, "status_quote": I02_A},
+    "b": {"material_id": "M04", "quote": I02_B, "value": "32", "status": "плановое значение",
+          "period": I02_PERIOD, "basis": I02_CRITERION, "status_quote": I02_B},
+}
 
 SPEC02_MATERIALS = {
     "P00": ("Вводная и письменное задание", "В рамках контроля обработки вы сопоставляете способы проверки заявок по журналам. "
@@ -44,20 +61,20 @@ SPEC02_MATERIALS = {
             "соответствие подтверждает инженер Ирина. Если формулировка в документах неясна, задайте вопрос здесь."),
     "M01": ("Запрос заказчика", "Светлана, заказчик, 23 ноября, 09:00. Утверждены требования: к 27 ноября 16:00 "
             "нужны 500 проверенных заявок этой партии и полный след сверки по каждой записи. "
-            "К 23 ноября 16:00 просим сообщить текущий статус и следующий шаг."),
+            f"К 23 ноября 16:00 просим сообщить текущий статус и следующий шаг. {I02_REQUIREMENT} {I02_CRITERION}"),
     "M02": ("Исходное предложение A", "Николай, владелец A, 20 ноября, версия 1, план. "
             "Для 500 заявок текущей партии запланированы проверка и полный контрольный след к 27 ноября 16:00. "
             "Плановые трудозатраты на весь объём — 24 часа специалиста. Производственный запуск ещё не согласован."),
     "M03": ("Уточнение по варианту A", "Николай, владелец A, 23 ноября, версия 2, актуальный план. "
             "Проверяющий доступен позже, поэтому для тех же 500 проверенных заявок и полного следа "
-            "актуальный срок — 30 ноября 16:00. Плановые трудозатраты остаются 24 часа специалиста."),
+            f"актуальный срок — 30 ноября 16:00. Плановые трудозатраты остаются 24 часа специалиста. {I02_A}"),
     "M04": ("Предложение B", "Анна, владелец B, 23 ноября, версия 1, предложение. "
             "План — проверить 500 заявок текущей партии к 27 ноября 16:00, плановые трудозатраты — 32 часа специалиста "
-            "за весь объём. Предусмотрен автоматический перенос контрольного следа. Полнота переноса для текущей партии не подтверждена."),
+            "за весь объём. Предусмотрен автоматический перенос контрольного следа. "
+            f"Полнота переноса для текущей партии не подтверждена. {I02_B}"),
     "M05": ("Записка о профильной проверке", M05_BASIS + M05_SEPARATE + M05_LIMIT),
     "M06": ("Письменное сообщение коллеги", "Денис, коллега, 23 ноября, 10:00, рабочая рекомендация. "
-            "В обоих планах на всю партию у A указано 24 часа, у B — 32 часа. Я бы выбрал A по трудозатратам "
-            "и на этом согласовал выбор способа для заказчика."),
+            f"{I02_M06} Я бы выбрал A по трудозатратам и на этом согласовал выбор способа для заказчика."),
 }
 DOCUMENTS = {
     "CASE.SPEC.02": SPEC02_MATERIALS,
@@ -129,7 +146,13 @@ class ControlledV06Gateway(V04Gateway):
         if ":generation:" in routing and (documents := DOCUMENTS.get(data["case"]["CaseID"])):
             candidate = json.loads(response.content)
             for material in candidate["Материалы"]:
-                material["Название"], material["Текст"] = documents[material["MaterialID"]]
+                material_id = material["MaterialID"]
+                title, text = documents[material_id]
+                if records := data.get("spec02_records"):
+                    text = "\n\n".join(record["text"] for record in records if record["material_id"] == material_id)
+                    if material_id == "P00":
+                        text = "Вы сопоставляете способы проверки заявок по журналам.\n\n" + text
+                material["Название"], material["Текст"] = title, text
                 if self.wrong_average and material["MaterialID"] == "M05":
                     material["Текст"] = M05_BASIS + M05_DERIVED + M05_LIMIT
             response.content = json.dumps(candidate, ensure_ascii=False)
@@ -138,6 +161,20 @@ class ControlledV06Gateway(V04Gateway):
     def review_response(self, routing, payload, checks):
         if payload["candidate_as"]["CaseID"] == "CASE.SPEC.02":
             for row in checks:
+                if row["check_id"] == "common.professional_consistency" and payload.get("spec02_p00"):
+                    material = next(item for item in payload["candidate_as"]["Материалы"] if item["MaterialID"] == "P00")
+                    ref = "profile/user_context/regular_tasks"
+                    row["p00_basis"] = {"context_quote": material["Текст"].split("\n\n")[1], "profile_evidence": [{
+                        "profile_ref": ref, "profile_quote": payload["spec02_p00"]["profile_sources"][ref][0],
+                    }]}
+                if row["check_id"] == I02:
+                    if payload.get("spec02_records"):
+                        row.update(reason="У A выше плановая комплектность заявок на той же июльской базе, что у B.",
+                                   i02_basis={"requirement_ref": "M01.completeness", "a_ref": "M02.completeness",
+                                              "b_ref": "M04.completeness", "argument_ref": "M06.completeness"})
+                    else:
+                        row.update(reason="Плановые трудозатраты A ниже: 24 часа против 32 у B на одну и ту же партию.",
+                                   i02_basis=I02_BASIS)
                 if row["check_id"] != M05_CHECK:
                     continue
                 row["evidence_paths"] = [M05_PATH]
@@ -149,7 +186,9 @@ class ControlledV06Gateway(V04Gateway):
                         "actual": "112 выведено из той же серии",
                     }])
                 else:
-                    reason = "500 за пять дней и 112 за одну смену относятся к разным сериям по указанным журналам."
+                    reason = ("Замер B относится к завершённым стандартным заявкам, а сложные в выборку не входили."
+                              if payload.get("spec02_records") else
+                              "500 за пять дней и 112 за одну смену относятся к разным сериям по указанным журналам.")
                     row.update(reason=reason, adversarial_review={"candidate_conflicts": [M05_PATH], "resolution": reason})
         return super().review_response(routing, payload, checks)
 

@@ -30,6 +30,18 @@ M5_PARTICIPANT_GROUNDING_PACKAGES = {
     "2.0.0": M5_PARTICIPANT_GROUNDING_PACKAGE,
 }
 M5_PARTICIPANT_GROUNDING_DEPENDENCY = "m5_participant_grounding"
+M5_SPEC02_MATERIAL_RULES_V1 = "assessment_definitions/prompts/m5_spec02_materials/v1/rules.json"
+M5_SPEC02_MATERIAL_RULES_V2 = "assessment_definitions/prompts/m5_spec02_materials/v2/rules.json"
+M5_SPEC02_MATERIAL_RULES_V3 = "assessment_definitions/prompts/m5_spec02_materials/v3/rules.json"
+M5_SPEC02_MATERIAL_RULES_V4 = "assessment_definitions/prompts/m5_spec02_materials/v4/rules.json"
+M5_SPEC02_MATERIAL_RULES_V5 = "assessment_definitions/prompts/m5_spec02_materials/v5/rules.json"
+M5_SPEC02_MATERIAL_RULES_V6 = "assessment_definitions/prompts/m5_spec02_materials/v6/rules.json"
+M5_SPEC02_MATERIAL_RULES_V7 = "assessment_definitions/prompts/m5_spec02_materials/v7/rules.json"
+M5_SPEC02_MATERIAL_RULES = "assessment_definitions/prompts/m5_spec02_materials/v8/rules.json"
+M5_SPEC02_FACT_RULES_V9 = "assessment_definitions/prompts/m5_spec02_materials/v9/rules.json"
+M5_SPEC02_FACT_RULES = "assessment_definitions/prompts/m5_spec02_materials/v10/rules.json"
+M5_SPEC02_FACT_RULE_PATHS = (M5_SPEC02_FACT_RULES_V9, M5_SPEC02_FACT_RULES)
+M5_SPEC02_MATERIAL_RULES_DEPENDENCY = "m5_spec02_material_rules"
 M6_FINAL_ASSESSMENT_DEPENDENCY = "m6_final_indicator_assessment"
 PROJECT_ROLE_PROMPT = "assessment_definitions/prompts/m5_educational_role_interactions/v1/prompt.md"
 BATTERY_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization/0.7"
@@ -193,6 +205,7 @@ def build_manifest(
     target_set_checksum: str,
     parameter_sources: Mapping[str, Any],
     catalog_ref: Mapping[str, Any] | None,
+    program_ref: Mapping[str, Any] | None = None,
     project_role: Mapping[str, Any] | None = None,
     root: Path = ROOT,
     dependencies: Mapping[str, str] = DEFAULT_DEPENDENCIES,
@@ -230,6 +243,16 @@ def build_manifest(
                 dependencies[M5_REVIEW_RESPONSE_DEPENDENCY] = M5_REVIEW_RESPONSE_PACKAGE
             if pilot and review_path == review_v7:
                 dependencies[M5_PARTICIPANT_GROUNDING_DEPENDENCY] = M5_PARTICIPANT_GROUNDING_PACKAGE
+                if source_version == "0.9":
+                    corporate_spec02 = (
+                        program_ref is not None
+                        and (program_ref.get("code"), program_ref.get("version")) == ("specialist_pilot", "2.1")
+                        and (catalog_ref.get("id"), catalog_ref.get("version"), package_version)
+                        == ("specialist-pilot", "1.4.5", "0.9-pilot.1")
+                    )
+                    dependencies[M5_SPEC02_MATERIAL_RULES_DEPENDENCY] = (
+                        M5_SPEC02_FACT_RULES if corporate_spec02 else M5_SPEC02_MATERIAL_RULES
+                    )
     if project_role is not None:
         dependencies = {**dependencies, "m5_educational_role_interactions": PROJECT_ROLE_PROMPT}
     snapshot = deepcopy(_dependency_snapshot(root, tuple(sorted(dependencies.items()))))
@@ -263,6 +286,13 @@ def resolve_participant_grounding(cycle: Mapping[str, Any]) -> Path | None:
     if M5_PARTICIPANT_GROUNDING_DEPENDENCY not in manifest.get("dependencies", {}):
         return None
     return resolve_cycle_dependency(cycle, M5_PARTICIPANT_GROUNDING_DEPENDENCY)
+
+
+def resolve_spec02_material_rules(cycle: Mapping[str, Any]) -> Path | None:
+    manifest = cycle.get("execution_manifest_json") or {}
+    if M5_SPEC02_MATERIAL_RULES_DEPENDENCY not in manifest.get("dependencies", {}):
+        return None
+    return resolve_cycle_dependency(cycle, M5_SPEC02_MATERIAL_RULES_DEPENDENCY)
 
 
 def validate_manifest(manifest: Mapping[str, Any], expected_checksum: str) -> None:

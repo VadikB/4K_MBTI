@@ -194,11 +194,14 @@ def exercise_case_matrix(product_db, cycle, session, number, *, gateway, scenari
     assert {role: {row["status"] for row in rows} for role, rows in tester["independent_checks"].items()} == {
         "tester": {"PASS"}, "challenger": {"PASS"},
     }
-    roles = {}
+    role_batches = {}
     for _, _, body in gateway.calls:
         if dispatch := body.get("review_dispatch"):
-            roles.setdefault(dispatch["reviewer"], []).extend(dispatch["check_ids"])
+            role_batches.setdefault(dispatch["reviewer"], []).append((dispatch["batch_no"], dispatch["check_ids"]))
             assert review_checksum(body["candidate_as"]) == generation["candidate_checksum"]
+    # Concurrent reviewer calls can reach the gateway out of batch order.
+    roles = {role: [check_id for _, check_ids in sorted(batches) for check_id in check_ids]
+             for role, batches in role_batches.items()}
     required = [row["check_id"] for row in tester["independent_checks"]["tester"]]
     assert roles == {"tester": required, "challenger": required}
     assert review_checksum(accepted) == generation["candidate_checksum"]
