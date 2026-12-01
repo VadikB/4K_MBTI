@@ -268,7 +268,28 @@
 }
 .org-history-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .org-history-actions button, .org-history-details button { min-height: 44px; white-space: normal; }
-.org-history-actions [hidden], .org-history-details [hidden], .organization-history [role="status"]:empty { display: none; }
+.org-history-actions[hidden], .org-history-actions [hidden], .org-history-details [hidden],
+.organization-history [role="status"]:empty { display: none; }
+.org-lifecycle-confirmation:not([hidden]) { display: grid; gap: 15px; }
+.org-lifecycle-summary {
+    padding: 14px 16px;
+    border-radius: var(--radius-sm);
+    background: var(--palette-canvas);
+}
+.org-lifecycle-summary h4 { margin: 0; font: 600 16px/24px var(--font-body); }
+.org-lifecycle-summary p { color: var(--palette-outcome-text); font-size: 14px; line-height: 20px; }
+.org-lifecycle-confirmation .org-history-actions { gap: 9px; }
+.organization-history .org-lifecycle-confirmation .org-history-actions button {
+    min-height: 48px;
+    padding: 11px 23px;
+    font: 600 16px/24px var(--font-body);
+}
+.organization-history .org-lifecycle-confirmation .primary-button { border: 1px solid transparent; }
+.organization-history .org-lifecycle-confirmation .ghost-button {
+    background: var(--palette-white);
+    border-color: var(--participant-border);
+}
+.organization-history .org-lifecycle-confirmation .org-history-actions .ghost-button { font-weight: 500; }
 .org-history-details {
     display: grid;
     min-width: 0;
@@ -295,12 +316,14 @@
 [data-org-account-result]:empty { display: none; }
 [data-org-account-result] p { margin: 0 0 8px; }
 [data-org-account-result] .org-history-actions button { min-height: 44px; }
-.organization-history :is(button, summary, input):focus-visible, .org-lifecycle-dialog button:focus-visible {
+.organization-history :is(button, summary, input):focus-visible {
     outline: 2px solid var(--palette-outcome-link);
     outline-offset: 2px;
 }
-.org-lifecycle-dialog form { display: grid; gap: 12px; overflow-wrap: anywhere; }
-.org-lifecycle-dialog :is(h3, p) { margin: 0; }
+.organization-history .org-lifecycle-confirmation button:focus-visible {
+    outline: 2px solid var(--palette-outcome-link);
+    outline-offset: 3px;
+}
 @media (max-width: 460px) {
     .org-history-timeline li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .platform-org-card-nav a { min-height: 44px; }
