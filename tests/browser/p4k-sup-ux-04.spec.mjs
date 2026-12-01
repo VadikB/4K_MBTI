@@ -1,10 +1,11 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
 
 const evidence = process.env.P4K_UX04_SCREENSHOTS;
 const reference = process.env.P4K_UX04_REFERENCE_URL;
+const appVersion = /^version = "([^"]+)"$/m.exec(await readFile(new URL('../../pyproject.toml', import.meta.url), 'utf8'))[1];
 let preview;
 test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18964 }); });
 test.afterAll(async () => { await preview?.close(); });
@@ -15,6 +16,24 @@ const createOrganization = (id, code, name, active, reports) => ({
 });
 const historyLink = (page) => page.getByRole('link', { name: 'Журнал и операции' });
 const badge = (page) => page.locator('[data-platform-org-state]');
+const availability = (page) => page.getByRole('region', { name: 'Управление доступностью' });
+const writes = (state) => state.requests.filter(({ method }) => method !== 'GET');
+const organizationUrl = (id) => '/users/admin/organizations/' + id;
+const lifecycleCases = [
+  { id: 3, code: 'vector', name: 'ООО «Вектор»', admins: 2, reports: 8, verb: 'Деактивировать',
+    before: 'Активна', after: 'Неактивна', result: 'Организация деактивирована.',
+    consequence: /Состав, назначения, отчёты и история сохраняются/,
+    command: { method: 'DELETE', pathname: organizationUrl(3) } },
+  { id: 5, code: 'liniya', name: 'АНО «Линия»', admins: 1, reports: 3, verb: 'Восстановить',
+    before: 'Неактивна', after: 'Активна', result: 'Организация восстановлена.',
+    consequence: /Доступ вернётся по текущим ролям/,
+    command: { method: 'POST', pathname: organizationUrl(5) + '/restore' } },
+];
+const lifecycleTrigger = (page, org) => availability(page).getByRole('button', { name: org.verb + ' организацию', exact: true });
+const lifecycleConfirm = (page, org) => availability(page).getByRole('button', { name: org.verb, exact: true });
+const historyRead = (org) => ({ method: 'GET', pathname: organizationUrl(org.id) + '/history' });
+const waitForCall = (page, call) => page.waitForRequest((request) =>
+  request.method() === call.method && new URL(request.url()).pathname === call.pathname);
 const showPurge = async (page) => {
   await page.getByRole('button', { name: 'Посмотреть состав удаления' }).click();
   await expect(page.getByRole('heading', { name: 'Состав полного удаления' })).toBeVisible();
@@ -29,7 +48,8 @@ async function fixture(page, { superadmin = true } = {}) {
   ];
   liniya.admins = [{ user_id: 51, email: 'n.fomina@example.test', full_name: 'Нина Фомина' }];
   const state = { items: [vector, liniya], requests: [], posts: [], receipt: null, execution: false,
-    blocked: false, stale: false, dropWrite: false, receiptMode: 'exact' };
+    blocked: false, stale: false, dropWrite: false, receiptMode: 'exact', lifecycleWriteLost: false,
+    lifecycleRead: 'exact', lifecycleWriteGate: null, lifecycleReadGate: null };
   const dashboard = { is_superadmin: superadmin, metrics: [], insights: [], activity_series: [], competency_average: [] };
   const listing = () => ({ is_superadmin: superadmin, purge_preview_available: true,
     physical_purge_available: state.execution, items: superadmin ? state.items : [vector], assessment_programs: [] });
@@ -43,7 +63,8 @@ async function fixture(page, { superadmin = true } = {}) {
       authenticated: true, user: { id: 18, email: 'synthetic@example.test', full_name: 'Синтетический оператор' },
       is_admin: true, admin_dashboard: dashboard,
     });
-    if (pathname === '/users/version') return json({ version: '2.1.65' });
+    if (pathname === '/users/version') return json({ version: appVersion });
+    if (pathname === '/users/session/logout') return json({ ok: true });
     if (pathname === '/users/admin/dashboard') return json(dashboard);
     if (pathname === '/users/admin/organizations') return json(listing());
     if (pathname === '/users/admin/support/preparation') return json({ items: [], next_before: null });
@@ -62,8 +83,10 @@ async function fixture(page, { superadmin = true } = {}) {
       return json({ ok: true, organization_id: id, operation_id: state.receiptMode === 'wrong' ? 'different' : operation[1] });
     }
     if (!item) return json({}, 404);
-    if (target[2] === '/history') {
-      return json({ organization_id: id, is_active: item.is_active, events: [
+    if (target[2] === '/history' && method === 'GET') {
+      await state.lifecycleReadGate;
+      if (state.lifecycleRead === 'down') return json({}, 503);
+      return json({ organization_id: state.lifecycleRead === 'wrong' ? id + 1 : id, is_active: item.is_active, events: [
         ...(id === 3 ? [
           { kind: 'administrator_added', occurred_at: '2026-11-20T10:30:00', subject: 'Анна Белова', actor: 'Синтетический оператор' },
           { kind: 'program_connected', occurred_at: '2026-11-18T14:12:00', subject: 'Пилот 4К · 1.2', actor: null },
@@ -72,8 +95,9 @@ async function fixture(page, { superadmin = true } = {}) {
       ] });
     }
     if ((method === 'DELETE' && !target[2]) || (method === 'POST' && target[2] === '/restore')) {
+      await state.lifecycleWriteGate;
       item.is_active = method === 'POST';
-      return route.abort('connectionreset');
+      return state.lifecycleWriteLost ? route.abort('connectionreset') : json(listing());
     }
     if (target[2] === '/purge-preview') return json({
       target_id: id, target_type: 'organization', fingerprint: (state.stale ? 'a' : 'b').repeat(64),
@@ -115,36 +139,167 @@ async function openHistory(page, name) {
   await expect(page.getByText('Создана организация', { exact: true })).toBeVisible();
 }
 
-test('lifecycle confirms by ID once after a lost response and restores keyboard focus', async ({ page }) => {
+for (const org of lifecycleCases) {
+  test(org.verb + ': confirmation and keyboard order stay inside the organization page', async ({ page }) => {
+    const state = await fixture(page);
+    await openHistory(page, org.name);
+    await expect(page).toHaveURL(new RegExp('org=' + org.id + '&view=history'));
+    if (org.id === 3) {
+      await expect(page.getByText('Автор · Синтетический оператор')).toBeVisible();
+      await expect(page.locator('time').first()).toHaveAttribute('datetime', '2026-11-20T10:30:00');
+    }
+    const trigger = lifecycleTrigger(page, org);
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    const confirmation = availability(page).getByRole('group', { name: org.verb + ' организацию?' });
+    const cancel = confirmation.getByRole('button', { name: 'Отмена' });
+    await expect(confirmation).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(confirmation).toContainText(org.name + ' · ' + org.code + ' · администраторов: ' +
+      org.admins + ' · отчётов: ' + org.reports + '.');
+    await expect(availability(page)).toContainText(org.consequence);
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(lifecycleConfirm(page, org)).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Посмотреть состав удаления' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await expect(cancel).toBeFocused();
+    await cancel.click();
+    await expect(confirmation).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(writes(state)).toEqual([]);
+  });
+
+  for (const responseLost of [false, true]) {
+    test(org.verb + ': one write and an exact read after ' + (responseLost ? 'a lost response' : 'success'), async ({ page }) => {
+      const state = await fixture(page);
+      await openHistory(page, org.name);
+      await expect(badge(page)).toHaveText(org.before);
+      await lifecycleTrigger(page, org).click();
+      const confirm = lifecycleConfirm(page, org);
+      const reading = Promise.withResolvers();
+      state.lifecycleReadGate = reading.promise;
+      state.lifecycleWriteLost = responseLost;
+      const before = state.requests.length;
+      try {
+        const read = waitForCall(page, historyRead(org));
+        await confirm.dblclick();
+        await read;
+        await expect(confirm).toBeDisabled();
+        await expect(lifecycleTrigger(page, org)).toBeHidden();
+        await expect(badge(page)).toHaveText(org.before);
+        await expect(availability(page).getByRole('status')).toHaveText('Проверяем состояние после команды…');
+        expect(writes(state)).toEqual([org.command]);
+      } finally {
+        reading.resolve();
+      }
+      await expect(badge(page)).toHaveText(org.after);
+      await expect(availability(page).getByRole('status')).toHaveText(org.result);
+      expect(state.requests.slice(before).filter(({ pathname }) => pathname.startsWith(organizationUrl(org.id))))
+        .toEqual([org.command, historyRead(org)]);
+      await expect(page.locator('.org-history-timeline li')).toHaveCount(org.id === 3 ? 3 : 1);
+      await page.reload();
+      await expect(badge(page)).toHaveText(org.after);
+      await page.getByRole('link', { name: 'Обзор' }).click();
+      await expect(page.getByText('Готовые отчёты:')).toContainText(String(org.reports));
+    });
+  }
+
+  test(org.verb + ': an unknown outcome is checked by GET and rejects a different ID', async ({ page }) => {
+    const state = await fixture(page);
+    await openHistory(page, org.name);
+    await lifecycleTrigger(page, org).click();
+    state.lifecycleWriteLost = true;
+    state.lifecycleRead = 'down';
+    const before = state.requests.length;
+    await lifecycleConfirm(page, org).click();
+    const feedback = availability(page).getByRole('status');
+    const check = availability(page).getByRole('button', { name: 'Проверить состояние', exact: true });
+    await expect(feedback).toContainText('Не удалось подтвердить состояние после команды.');
+    await expect(check).toBeFocused();
+    await expect(lifecycleTrigger(page, org)).toBeHidden();
+    await expect(badge(page)).toHaveText(org.before);
+
+    state.lifecycleRead = 'wrong';
+    await check.click();
+    await expect(feedback).toContainText('Не удалось подтвердить состояние после команды.');
+    await expect(badge(page)).toHaveText(org.before);
+    state.lifecycleRead = 'exact';
+    await check.click();
+    await expect(feedback).toHaveText(org.result);
+    await expect(badge(page)).toHaveText(org.after);
+    expect(state.requests.slice(before)).toEqual([org.command, historyRead(org), historyRead(org), historyRead(org)]);
+  });
+}
+
+test('a late lifecycle result leaves the other organization and its focus alone', async ({ page }) => {
   const state = await fixture(page);
-  await openHistory(page, 'ООО «Вектор»');
-  await expect(page).toHaveURL(/org=3&view=history/);
-  await expect(page.getByText('Автор · Синтетический оператор')).toBeVisible();
-  await expect(page.locator('time').first()).toHaveAttribute('datetime', '2026-11-20T10:30:00');
-  const deactivate = page.getByRole('button', { name: 'Деактивировать организацию' });
-  await deactivate.focus();
-  await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(deactivate).toBeFocused();
+  const [original, other] = lifecycleCases;
+  state.items.find((item) => item.id === other.id).is_active = true;
+  await openHistory(page, original.name);
+  await lifecycleTrigger(page, original).click();
+  const writing = Promise.withResolvers();
+  state.lifecycleWriteGate = writing.promise;
+  const registry = page.getByRole('navigation', { name: 'Путь к организации' }).getByRole('link', { name: 'Организации' });
+  try {
+    const sent = waitForCall(page, original.command);
+    await lifecycleConfirm(page, original).click();
+    await sent;
+    await registry.click();
+    await openHistory(page, other.name);
+    await expect(badge(page)).toHaveText(original.before);
+    await availability(page).getByRole('button', { name: 'Деактивировать организацию', exact: true }).click();
+    const cancel = availability(page).getByRole('button', { name: 'Отмена' });
+    await expect(cancel).toBeFocused();
+    const read = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === historyRead(original).pathname);
+    writing.resolve();
+    await (await read).finished();
+    await expect(badge(page)).toHaveText(original.before);
+    await expect(cancel).toBeFocused();
+    await expect(availability(page)).toContainText(other.name);
+    await expect(availability(page).getByRole('status')).toBeHidden();
+  } finally {
+    writing.resolve();
+  }
+  await registry.click();
+  await openHistory(page, original.name);
+  await expect(badge(page)).toHaveText(original.after);
+  await expect(availability(page).getByRole('status')).toHaveText(original.result);
+  expect(writes(state)).toEqual([original.command]);
+});
+
+test('sign-out prevents the previous session from reading back the pending command', async ({ page }) => {
+  const state = await fixture(page);
+  const [org] = lifecycleCases;
+  await openHistory(page, org.name);
+  await lifecycleTrigger(page, org).click();
+  const writing = Promise.withResolvers();
+  state.lifecycleWriteGate = writing.promise;
   const before = state.requests.length;
-  await deactivate.click();
-  await dialog.getByRole('button', { name: 'Деактивировать' }).click();
-  await expect(badge(page)).toHaveText('Неактивна');
-  await expect(page.getByText('Организация деактивирована.', { exact: true })).toBeVisible();
-  expect(state.requests.slice(before).filter(({ pathname }) => pathname.includes('/organizations/3'))).toEqual([
-    { method: 'DELETE', pathname: '/users/admin/organizations/3' },
-    { method: 'GET', pathname: '/users/admin/organizations/3/history' },
-  ]);
-  await expect(page.locator('.org-history-timeline li')).toHaveCount(3);
-  await page.reload();
-  await expect(badge(page)).toHaveText('Неактивна');
-  await page.getByRole('button', { name: 'Восстановить организацию' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Восстановить' }).click();
-  await expect(badge(page)).toHaveText('Активна');
-  await page.getByRole('link', { name: 'Обзор' }).click();
-  await expect(page.getByText('Готовые отчёты:')).toContainText('8');
+  try {
+    const sent = waitForCall(page, org.command);
+    await lifecycleConfirm(page, org).click();
+    await sent;
+    await page.locator('#admin-organizations-account-name').click();
+    await page.locator('#admin-organizations-logout-button').click();
+    await expect(page.locator('#admin-organizations-panel')).toBeHidden();
+    const response = page.waitForResponse((result) =>
+      result.request().method() === org.command.method && new URL(result.url()).pathname === org.command.pathname);
+    writing.resolve();
+    await (await response).finished();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    expect(state.requests.slice(before)).toContainEqual(org.command);
+    expect(state.requests.slice(before)).not.toContainEqual(historyRead(org));
+  } finally {
+    writing.resolve();
+  }
 });
 
 test('preview enforces safeguards and reload recovers the original purge receipt by GET', async ({ page }) => {
@@ -251,68 +406,95 @@ test('product and v1.6 comparison at 1440, 390 and 320 px', async ({ page, brows
   test.skip(!reference || !evidence, 'Visual comparison requires local reference and an evidence directory.');
   await mkdir(evidence, { recursive: true });
   const metrics = [];
-  const measure = (target, selector) => target.locator(selector).evaluate((element) => ({
-    viewport: innerWidth, document: document.documentElement.scrollWidth,
-    headingWidth: element.getBoundingClientRect().width, color: getComputedStyle(element).color,
-    font: getComputedStyle(element).fontFamily, fontSize: getComputedStyle(element).fontSize,
-  }));
+  const documentWidth = (target) => target.evaluate(() => document.documentElement.scrollWidth);
+  const measure = (target, selectors) => target.getByRole('heading', { name: 'Управление доступностью' })
+    .evaluate((heading, { summary, confirm, cancel }) => {
+      const section = heading.closest('section');
+      const region = section.getBoundingClientRect();
+      const elements = { description: heading.nextElementSibling, summary: section.querySelector(summary),
+        confirm: section.querySelector(confirm), cancel: section.querySelector(cancel) };
+      return {
+        viewport: innerWidth,
+        document: document.documentElement.scrollWidth,
+        section: { x: region.x, width: region.width, height: region.height },
+        font: getComputedStyle(heading).fontFamily,
+        elements: Object.fromEntries(Object.entries(elements).map(([name, element]) => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return [name, { x: rect.x - region.x, y: rect.y - region.y, width: rect.width, height: rect.height,
+            background: style.backgroundColor, fontSize: style.fontSize,
+            outline: style.outlineStyle, outlineWidth: style.outlineWidth, outlineColor: style.outlineColor,
+            outlineOffset: style.outlineOffset, focused: element === document.activeElement }];
+        })),
+      };
+    }, selectors);
   const state = await fixture(page);
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
     const demo = await browser.newPage({ viewport: { width, height: 1000 }, locale: 'ru-RU' });
-    for (const [key, id, label] of [['vector', 3, 'Активна'], ['liniya', 5, 'Неактивна']]) {
-      await page.goto(preview.base + '/?screen=admin-organizations&org=' + id + '&view=history');
+    for (const org of lifecycleCases) {
+      await page.goto(preview.base + '/?screen=admin-organizations&org=' + org.id + '&view=history');
       await expect(page.getByText('Создана организация', { exact: true })).toBeVisible();
-      await expect(badge(page)).toHaveText(label);
-      await demo.goto(reference + '/v1.6/?screen=organization-history&org=' + key + '&view=screen');
-      const title = demo.getByRole('heading', { name: 'Журнал организации' });
-      await expect(title).toBeVisible();
-      const product = await measure(page, '#org-history-heading');
-      const prototype = await measure(demo, 'h2:has-text("Журнал организации")');
-      expect(product.document).toBe(width);
-      expect(product.font).toContain('Onest');
-      metrics.push({ key, width, product, reference: prototype });
-      await page.screenshot({ path: path.join(evidence, width + '-' + key + '-01-product.png'), fullPage: true });
-      await demo.screenshot({ path: path.join(evidence, width + '-' + key + '-01-reference.png'), fullPage: true });
-      const operation = page.getByRole('button', { name: id === 3 ? 'Деактивировать организацию' : 'Восстановить организацию' });
+      await expect(badge(page)).toHaveText(org.before);
+      await demo.goto(reference + '/v1.6/?screen=organization-history&org=' + org.code + '&view=screen');
+      await expect(demo.getByRole('heading', { name: 'Журнал организации' })).toBeVisible();
+      const operation = lifecycleTrigger(page, org);
       await operation.focus();
       await page.keyboard.press('Enter');
-      await expect(page.getByRole('dialog').getByRole('button', { name: 'Отмена' })).toBeFocused();
-      await page.keyboard.press('Tab');
-      const confirm = page.getByRole('dialog').getByRole('button', { name: id === 3 ? 'Деактивировать' : 'Восстановить' });
-      await expect(confirm).toBeFocused();
-      expect(await confirm.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
-      await demo.locator('[data-act="org-lifecycle-open"]').click();
-      await page.screenshot({ path: path.join(evidence, width + '-' + key + '-02-product.png'), fullPage: true });
-      await demo.screenshot({ path: path.join(evidence, width + '-' + key + '-02-reference.png'), fullPage: true });
+      await expect(availability(page).getByRole('button', { name: 'Отмена' })).toBeFocused();
+      await demo.locator('[data-act="org-lifecycle-open"]').focus();
+      await demo.keyboard.press('Enter');
+      await demo.locator('[data-act="org-lifecycle-confirm"]').focus();
+      await demo.keyboard.press('Tab');
+      await expect(demo.locator('[data-act="org-dismiss"]')).toBeFocused();
+      await Promise.all([page, demo].map((target) => target.evaluate(async () => {
+        await document.fonts.ready;
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      })));
+      const product = await measure(page, { summary: '.org-lifecycle-summary',
+        confirm: '[data-history-action="confirm-lifecycle"]', cancel: '[data-history-action="cancel-lifecycle"]' });
+      const prototype = await measure(demo, { summary: 'div.org-details',
+        confirm: '[data-act="org-lifecycle-confirm"]', cancel: '[data-act="org-dismiss"]' });
+      for (const measured of [product, prototype]) {
+        expect(measured.document).toBe(width);
+        expect(measured.font).toContain('Onest');
+        const { description, summary, confirm, cancel } = measured.elements;
+        expect(summary.y).toBeGreaterThanOrEqual(description.y + description.height);
+        expect(confirm.y).toBeGreaterThanOrEqual(summary.y + summary.height);
+        expect(confirm.height).toBeGreaterThanOrEqual(48);
+        expect(cancel.height).toBeGreaterThanOrEqual(48);
+        expect(cancel.x + cancel.width).toBeLessThan(measured.section.width);
+        expect(cancel.focused).toBe(true);
+        expect(cancel.outline).toBe('solid');
+      }
+      metrics.push({ organization: org.code, width, product, reference: prototype });
+      const filename = width + '-' + org.code;
+      await page.screenshot({ path: path.join(evidence, filename + '-product.png'), fullPage: true });
+      await demo.screenshot({ path: path.join(evidence, filename + '-reference.png'), fullPage: true });
       await page.keyboard.press('Escape');
       await expect(operation).toBeFocused();
       await showPurge(page);
       await expect(page.getByRole('heading', { name: 'Состав полного удаления' })).toBeFocused();
-      expect((await measure(page, '[data-purge-preview-title]')).document).toBe(width);
-      await demo.getByText('Полное удаление организации', { exact: true }).click();
-      await demo.getByRole('button', { name: 'Посмотреть состав удаления' }).click();
-      await page.screenshot({ path: path.join(evidence, width + '-' + key + '-03-product.png'), fullPage: true });
-      await demo.screenshot({ path: path.join(evidence, width + '-' + key + '-03-reference.png'), fullPage: true });
-      if (id === 3) {
+      expect(await documentWidth(page)).toBe(width);
+      if (org.id === 3) {
         state.execution = state.blocked = true;
         const close = page.getByRole('button', { name: 'Закрыть просмотр' });
         const open = page.getByRole('button', { name: 'Посмотреть состав удаления' });
         await close.click();
         await open.click();
         await expect(page.getByText('Аккаунт защищён настройками доступа')).toBeVisible();
-        expect((await measure(page, '[data-purge-preview-title]')).document).toBe(width);
-        await page.screenshot({ path: path.join(evidence, width + '-' + key + '-04-product-blocked.png'), fullPage: true });
+        expect(await documentWidth(page)).toBe(width);
         state.blocked = false;
         await close.click();
         await open.click();
         await expect(page.getByRole('button', { name: 'Удалить полностью' })).toBeVisible();
-        expect((await measure(page, '[data-purge-preview-title]')).document).toBe(width);
-        await page.screenshot({ path: path.join(evidence, width + '-' + key + '-05-product-enabled.png'), fullPage: true });
+        expect(await documentWidth(page)).toBe(width);
         state.execution = false;
       }
     }
     await demo.close();
   }
-  await writeFile(path.join(evidence, 'measurements.json'), JSON.stringify(metrics, null, 2) + '\n');
+  await writeFile(path.join(evidence, 'measurements.json'), JSON.stringify({
+    sourceHeadSha: preview.identity.source_head_sha, appVersion, chromium: browser.version(), comparisons: metrics,
+  }, null, 2) + '\n');
 });

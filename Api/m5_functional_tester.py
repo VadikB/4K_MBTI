@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from Api.m5_participant_grounding import FINDING as PARTICIPANT_GROUNDING_FINDING
+from Api import m5_spec02_facts
+from Api.m5_spec02_advantage import (
+    AdditionalArgument, PeriodMismatch, ReviewBasisIssue, SourceBasisMismatch, SourceBasisMissing, SourcePeriodConflict,
+    verified_advantage, verified_source_advantage,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -355,7 +360,8 @@ def finding_errors(item: dict[str, Any], *, candidate_as: dict | None = None,
 
 def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: dict | None = None,
                       missing_required_paths: Iterable[str] = (), reviewer: str = "tester",
-                      review_paths_version: str | None = None, passport_version: str | None = None) -> list[dict[str, Any]]:
+                      review_paths_version: str | None = None, passport_version: str | None = None,
+                      spec02_records: list[dict] | None = None, spec02_p00: dict | None = None) -> list[dict[str, Any]]:
     battery_review = plan.get("protocol", {}).get("scope") in BATTERY_REVIEW_SCOPES
     updated_paths = (review_paths_version or plan.get("protocol", {}).get("version")) in SERVER_BOUND_REVIEW_PACKAGES
     fact_id_field = "ФактID" if updated_paths and passport_version == "1.1" else "FactID"
@@ -433,6 +439,146 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                             not isinstance(path, str) or not path.strip() for path in conflicts
                         )))):
                     status, reason = "TECHNICAL_ERROR", "PASS защищённой проверки с неполным adversarial review не допускается."
+        i02_basis = None
+        if status == "PASS" and definition.get("i02_basis_version") == 9:
+            nested = adversarial if adversarial is not None else {}
+            proof = item.get("i02_basis", nested.get("i02_basis"))
+            conflicting = "i02_basis" in item and "i02_basis" in nested and proof != nested["i02_basis"]
+            material_defects = (
+                [finding for finding in m5_spec02_facts.material_findings(candidate_as, spec02_records, p00=spec02_p00)
+                 if finding["material_id"] in m5_spec02_facts.I02_MATERIALS]
+                if spec02_records and candidate_as is not None else []
+            )
+            if material_defects:
+                status, reason = "FAIL", material_defects[0]["reason"]
+                findings = [{
+                    "code": defect["code"], "severity": "blocking", "reason": defect["reason"],
+                    "requirement_ref": definition["check_id"],
+                    "paths": [f"candidate_as/Материалы/{defect['material_id']}/Текст"],
+                    "actual": defect["actual"], "expected": defect["expected"],
+                } for defect in material_defects]
+            else:
+                field = m5_spec02_facts.matching_review_basis(proof) if isinstance(proof, dict) else None
+                if not spec02_records or not reason or not isinstance(proof, dict) or field or conflicting:
+                    status = "TECHNICAL_ERROR"
+                    code = "I02_BASIS_CONFLICT" if conflicting else "I02_BASIS_REQUIRED"
+                    reason = ("Две копии основания I02 в одной строке проверки различаются." if conflicting else
+                              "Укажи основание I02 со ссылками на проверенные записи M01, M02, M04 и M06.")
+                    if field and not conflicting:
+                        reason = f"Ссылка должна вести на запись {m5_spec02_facts.PROOF_REFS[field]} для этого сравнения."
+                    path = f"i02_basis.{field}" if field and not conflicting else "i02_basis"
+                    protocol_errors.append({
+                        "error_class": "verification_protocol", "code": code, "reason": reason,
+                        "check_id": definition["check_id"], "path": path,
+                    })
+                else:
+                    i02_basis = proof
+                    nested.pop("i02_basis", None)
+        elif status == "PASS" and definition.get("i02_basis_required"):
+            nested = adversarial if adversarial is not None else {}
+            basis = item.get("i02_basis", nested.get("i02_basis"))
+            conflicting_basis = ("i02_basis" in item and "i02_basis" in nested and basis != nested["i02_basis"])
+            basis_version = definition.get("i02_basis_version")
+            advantage = None
+            scoped_status_quotes = {}
+            if not conflicting_basis:
+                advantage = (verified_source_advantage(
+                    candidate_as, basis, separate_status=basis_version in (4, 5, 6, 7, 8),
+                    entire_argument=basis_version == 8,
+                    scoped_status_quotes=scoped_status_quotes,
+                ) if basis_version in (3, 4, 5, 6, 7, 8) else verified_advantage(candidate_as, basis))
+            if conflicting_basis or not reason or advantage is None or isinstance(advantage, (SourceBasisMissing, ReviewBasisIssue)):
+                status = "TECHNICAL_ERROR"
+                code = "I02_BASIS_REQUIRED"
+                field = "i02_basis"
+                reason = "PASS по I02 без проверяемого основания в M01, документах A и B и доводе M06."
+                if conflicting_basis:
+                    code, reason = "I02_BASIS_CONFLICT", "Две копии основания I02 в одной строке проверки различаются."
+                elif isinstance(advantage, SourceBasisMissing):
+                    missing = " и ".join(advantage.parts)
+                    reason = f"Для {advantage.side} в записи показателя {advantage.material_id} нужно однозначно определить {missing}."
+                elif isinstance(advantage, ReviewBasisIssue):
+                    field = f"i02_basis.{advantage.field}"
+                    reason = advantage.reason
+                protocol_errors.append({
+                    "error_class": "verification_protocol",
+                    "code": code,
+                    "check_id": definition["check_id"], "path": field, "reason": reason,
+                })
+            else:
+                i02_basis = basis
+                if scoped_status_quotes:
+                    i02_basis = {**basis, **{role: {**basis[role], "status_quote": quote}
+                                            for role, quote in scoped_status_quotes.items()}}
+                nested.pop("i02_basis", None)
+                if advantage is not True:
+                    status = "FAIL"
+                    code, reason = {
+                        "SUPERSEDED_ADVANTAGE": ("SUPERSEDED_ADVANTAGE", "M06 опирается на значение A, отозванное в M03."),
+                        "STATUS_INCONSISTENCY": ("STATUS_INCONSISTENCY", "Статус величины в доводе не совпадает с источником."),
+                        "UNSUPPORTED_ADVANTAGE": ("UNSUPPORTED_ADVANTAGE", "Источник не подтверждает действующее значение или план."),
+                        "INCOMPARABLE_ADVANTAGE": ("INCOMPARABLE_ADVANTAGE", "Периоды или базы подсчёта A и B различаются."),
+                        "COMPARISON_LIMITS_MISSING": ("COMPARISON_LIMITS_MISSING", "В M06 укажи, где замер и где план, и границу вывода по плану."),
+                    }.get(advantage if isinstance(advantage, str) else None, ("I02_NO_ADVANTAGE",
+                        "Сопоставимые величины из довода M06 не дают A преимущества по указанному требованию M01."))
+                    actual = {"A": basis["a"]["value"], "B": basis["b"]["value"], "unit": basis["unit"]}
+                    if basis_version == 8:
+                        actual["m06_quote"] = basis["m06_quote"]
+                    source_ids = ("M01", basis["a"]["material_id"], "M04", "M06")
+                    if advantage == "SUPERSEDED_ADVANTAGE":
+                        source_ids = tuple(dict.fromkeys((*source_ids, "M03")))
+                    if isinstance(advantage, AdditionalArgument):
+                        code = "SUPERSEDED_ADVANTAGE" if advantage.superseded else "ADDITIONAL_ADVANTAGE_UNVERIFIED"
+                        reason = (f"M06 дополнительно обосновывает рекомендацию отозванным в M03 значением: «{advantage.quote}»."
+                                  if advantage.superseded else
+                                  f"M06 содержит дополнительную величину в доводе: «{advantage.quote}». "
+                                  "Оставь одно проверяемое сравнение. Отдельно можешь обозначить прежнее значение как историческое.")
+                        source_ids = ("M03", "M06") if advantage.superseded else ("M06",)
+                        actual = {"m06_quote": advantage.quote}
+                    elif isinstance(advantage, PeriodMismatch):
+                        code, reason = "INCOMPARABLE_ADVANTAGE", "В M06 сопоставлены величины A и B за разные периоды."
+                        actual["periods"] = {"A": advantage.a, "B": advantage.b}
+                    elif isinstance(advantage, SourcePeriodConflict):
+                        code = "SOURCE_PERIOD_CONFLICT"
+                        reason = (f"В {advantage.material_id} квартал «{advantage.period.quarter}» "
+                                  f"не совпадает с датами «{advantage.period.dates}» для величины из довода M06.")
+                        actual["period_conflict"] = {"material_id": advantage.material_id,
+                                                     **advantage.period._asdict()}
+                    elif isinstance(advantage, SourceBasisMismatch):
+                        code = "INCOMPARABLE_ADVANTAGE"
+                        details = ", ".join(f"{source} «{definition}»" for source, definition in advantage.sources.items())
+                        reason = f"Различается {advantage.component} доли: {details}."
+                        actual["basis_conflict"] = {"component": advantage.component, "sources": advantage.sources}
+                        if advantage.missing_period_event:
+                            sources = ", ".join(advantage.missing_period_event)
+                            reason = (f"M01 задаёт знаменатель «{advantage.sources['M01']}». "
+                                      f"В {sources} не указано, по какому событию заявка относится к периоду "
+                                      f"«{basis['a']['period']}». "
+                                      "Подтверди общую базу для исходных величин по документам или выбери другой "
+                                      "документированный довод. Сохрани определение M01.")
+                            actual["basis_conflict"]["missing_period_event"] = list(advantage.missing_period_event)
+                            source_ids = (*advantage.sources, "M06")
+                    elif code == "INCOMPARABLE_ADVANTAGE":
+                        actual["periods"] = {role.upper(): basis[role]["period"] for role in ("a", "b")}
+                    findings = [{
+                        "code": code, "severity": "blocking", "reason": reason,
+                        "requirement_ref": definition["check_id"],
+                        "paths": [f"candidate_as/Материалы/{material}/Текст" for material in source_ids],
+                        "actual": actual,
+                        "expected": basis["requirement"],
+                    }]
+        p00_basis = None
+        if (status == "PASS" and definition["check_id"] == m5_spec02_facts.P00_CHECK
+                and spec02_p00 is not None and candidate_as is not None):
+            proposed_basis = item.get("p00_basis")
+            field = m5_spec02_facts.check_p00_basis(proposed_basis, candidate_as, spec02_records, spec02_p00)
+            if field:
+                status = "TECHNICAL_ERROR"
+                reason = "Свяжи весь профессиональный абзац P00 с дословной выдержкой из указанного источника M4."
+                protocol_errors.append({"error_class": "verification_protocol", "code": "P00_BASIS_REQUIRED",
+                                        "reason": reason, "check_id": definition["check_id"], "path": field})
+            elif isinstance(proposed_basis, dict):
+                p00_basis = proposed_basis
         evidence_paths = item.get("evidence_paths") if isinstance(item.get("evidence_paths"), list) else []
         if updated_paths and candidate_as is not None and not protocol_errors:
             def pointer(path):
@@ -448,6 +594,8 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
                 finding["paths"] = [pointer(path) for path in finding["paths"]]
         normalized.append({
             **deepcopy(definition), "status": status, "reason": reason,
+            **({"i02_basis": i02_basis} if i02_basis is not None else {}),
+            **({"p00_basis": p00_basis} if p00_basis is not None else {}),
             "evidence_paths": evidence_paths,
             "findings": [finding for finding in findings if isinstance(finding, dict)],
             "adversarial_review": adversarial,

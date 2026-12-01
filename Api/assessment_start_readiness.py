@@ -5,6 +5,7 @@ Coverage status is not admission. PM-03 remains the AS admission authority.
 from __future__ import annotations
 
 from Api.m5_case_runtime import checksum
+from Api import m5_spec02_facts
 from Api.pilot_plan_admission import _require, pairs, project_plan, validate_snapshot
 
 CONTRACT = "m7_start_readiness/1"
@@ -108,6 +109,12 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
         _require(package and refs.get("battery_scenario"), "REVIEW_SOURCE_MISMATCH")
         plan = frozen_battery_review_plan(source, cycle=cycle, case_version=case_version)
         _require(protocol == plan["protocol"], "REVIEW_PROTOCOL_MISMATCH")
+        if records := plan.get("spec02_records"):
+            original = repair.get("original_generation_operation") if repair else generation
+            p00 = plan.get("spec02_p00")
+            _require(not m5_spec02_facts.material_findings(candidate, records, p00=p00), "M5_SPEC02_FACT_MATERIAL_MISMATCH")
+            _require(all(m5_spec02_facts.sent_with_records(((item or {}).get("sent") or {}).get("messages") or [], records, p00=p00)
+                         for item in (original, generation)), "M5_SPEC02_FACT_DISPATCH_MISMATCH")
         if grounding := plan.get("participant_grounding_payload"):
             original = repair.get("original_generation_operation") if repair else generation
             _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [], grounding)
@@ -264,6 +271,12 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
             functional_gate(trace, operation_id=result.get("preparation_operation_id"),
                             cycle=cycle if source_case else None,
                             case_version=source_case["content_json"] if source_case else None)
+            if facts := (trace.get("source_snapshot") or {}).get(m5_spec02_facts.SNAPSHOT_KEY):
+                _require(cycle.get("assignment_id") is not None
+                         and op["request_json"].get(m5_spec02_facts.SNAPSHOT_KEY) == facts,
+                         "M5_SPEC02_FACT_SNAPSHOT_MISMATCH")
+                _require(m5_spec02_facts.presentation_matches(trace["accepted_as"], situation["snapshot_json"]["participant_payload"]),
+                         "M5_SPEC02_PARTICIPANT_MATERIAL_MISMATCH")
             _require(trace.get("compiled_case_checksum") == situation["snapshot_json"]["case_ref"]["checksum"]
                      and trace["accepted_as"].get("CaseID") == selected["selected_case_id"]
                      and str(trace["accepted_as"].get("CaseVersion")) == str(selected["selected_case_version"])

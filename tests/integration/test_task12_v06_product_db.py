@@ -100,6 +100,8 @@ def assert_provider_sources(saved, selected):
     assert cycle_execution_manifest.resolve_participant_grounding(selected) == (
         ROOT / cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_PACKAGE
     )
+    material_rules_path = ROOT / cycle_execution_manifest.M5_SPEC02_FACT_RULES
+    assert cycle_execution_manifest.resolve_spec02_material_rules(selected) == material_rules_path
     snapshot = saved["execution_payload_json"]["ai_operations"]["functional_personalization"]
     source = snapshot["source_snapshot"]
     catalog = manifest["runtime_refs"]["catalog_ref"]
@@ -114,6 +116,10 @@ def assert_provider_sources(saved, selected):
     assert source["refs"]["protocol_package"]["version"] == "7.0.0"
     assert source["refs"]["review_response"]["version"] == "1.0.0"
     assert source["refs"]["participant_grounding"]["version"] == "2.0.0"
+    material_rules_ref = source["refs"]["spec02_material_rules"]
+    assert material_rules_ref["path"] == str(material_rules_path.relative_to(ROOT))
+    assert material_rules_ref["sha256"] == hashlib.sha256(material_rules_path.read_bytes()).hexdigest()
+    material_rules = json.loads(material_rules_path.read_bytes())
     assert source["grounded_profile"]["user_context"]["regular_tasks"] == TASKS
     assert source["grounded_profile"]["user_context"]["decision_situations"] == DECISIONS
     assert source["grounded_profile"]["user_context"]["constraints_and_interactions"] == AUTHORITY
@@ -125,9 +131,14 @@ def assert_provider_sources(saved, selected):
     original = snapshot["repair"]["original_generation_operation"]
     repaired = snapshot["repair"]["repair_generation_operation"]
     assert body(original)["scenario_contract"]["ref"] == body(repaired)["scenario_contract"]["ref"] == scenario
+    for operation in (original, repaired):
+        assert material_rules["generation"] in operation["sent"]["messages"][0]["content"]
+    assert repaired["sent"]["messages"][-2] == {"role": "system", "content": material_rules["repair"]}
     for sent in (body(original), body(repaired)):
         assert sent["profile"] == source["grounded_profile"]
         assert sent["participant_grounding"] == source["participant_grounding"]
+        assert sent["spec02_records"] == body(original)["spec02_records"]
+        assert sent["spec02_p00"] == body(original)["spec02_p00"]
     rejected = body(repaired)["rejected_candidate_as"]
     assert any(FUNCTION_SUBSTITUTION in row["Текст"] for row in rejected["Материалы"])
     assert any(item["findings"] for item in body(repaired)["blocking_failures"])
@@ -136,12 +147,19 @@ def assert_provider_sources(saved, selected):
     review_requests = []
     for round_no, tested in enumerate((snapshot["repair"]["original_tester"], snapshot["tester"]), start=1):
         reviewed_hashes = {}
+        material_rules_reviewers = set()
         for operation in ("provider_operation", "challenger_operation"):
             for record in tested[operation]["batches"]:
                 sent = body(record)
                 assert sent["profile"] == source["grounded_profile"]
                 assert sent["participant_grounding"] == source["participant_grounding"]
-                assert sent["scenario_source"] == scenario
+                assert sent["spec02_records"] == body(original)["spec02_records"]
+                assert sent["spec02_p00"] == body(original)["spec02_p00"]
+                assert record["scenario_source"] == scenario
+                if record["required_check_ids"] == ["invariant:CASE.SPEC.02.I02"]:
+                    assert "case_content_contract" not in sent
+                else:
+                    assert sent["scenario_source"] == scenario
                 assert (sent["candidate_as"]["CaseID"], sent["candidate_as"]["CaseVersion"]) == (
                     "CASE.SPEC.02", saved["case_version"],
                 )
@@ -150,8 +168,15 @@ def assert_provider_sources(saved, selected):
                 assert dispatch["round"] == round_no
                 assert candidate_sha256 == dispatch["candidate_sha256"] == tested["reviewed_candidate_checksum"]
                 reviewed_hashes.setdefault(dispatch["reviewer"], set()).add(candidate_sha256)
+                checks = sent.get("protected_checks", sent.get("applicability_plan", {}).get("required_checks", []))
+                for check in checks:
+                    if check["check_id"] == "invariant:CASE.SPEC.02.I02":
+                        assert check["source_ref"]["spec02_material_rules"] == material_rules_ref
+                        assert check["requirement"]["spec02_materials"] == material_rules["review"]
+                        material_rules_reviewers.add(dispatch["reviewer"])
                 review_requests.append({**sent, "candidate_sha256": candidate_sha256})
         assert reviewed_hashes["tester"] == reviewed_hashes["challenger"]
+        assert material_rules_reviewers == {"tester", "challenger"}
     assert {item["review_dispatch"]["reviewer"] for item in review_requests} == {"tester", "challenger"}
     assert any(check.get("source_ref", {}).get("case_content", {}).get("version") == "2.1.4"
                for item in review_requests
@@ -228,9 +253,10 @@ def test_v06_assignment_to_report_and_pdf_in_local_test(release_db, monkeypatch,
         assert resolved["late_readiness"]["status"] == "ready_to_prepare"
         frozen = participant_client.put(acquaintance + "/answers", json={"confirm": False, "answers": draft})
         assert frozen.status_code == 409 and frozen.json()["detail"].startswith("W02_ANSWERS_FROZEN:")
-        payload(participant_client.post("/users/assessment/cycles/prepare", json={
+        command = {
             "idempotency_key": "v06-prepare", "selected_skills": ["K1", "K2", "K3", "K4"],
-        }), 202)
+        }
+        payload(participant_client.post("/users/assessment/cycles/prepare", json=command), 202)
         worker = preparation.product_cycle_preparation_queue
         job = worker._claim()
         assert job["operation_id"] == "v06-prepare"
@@ -239,6 +265,11 @@ def test_v06_assignment_to_report_and_pdf_in_local_test(release_db, monkeypatch,
         server_ms = round((perf_counter() - started) * 1000, 2)
         operation = payload(participant_client.get("/users/assessment/cycles/preparation/v06-prepare"))
         assert operation["status"] == "completed", operation
+        for key in ("v06-prepare", "v06-repeat-command"):
+            duplicate = payload(participant_client.post("/users/assessment/cycles/prepare",
+                                                        json={**command, "idempotency_key": key}), 202)
+            assert duplicate["status"] == "completed" and duplicate["operation_id"] == "v06-prepare"
+            assert "spec02_fact_snapshot" not in json.dumps(duplicate)
         prepared = payload(participant_client.get(acquaintance))["prepared_plan"]
         cycle = prepared["cycle_id"]
         assert prepared["start_readiness"]["pilot_admission"]["program_ref"]["version"] == "2.1"
@@ -279,8 +310,13 @@ def test_v06_assignment_to_report_and_pdf_in_local_test(release_db, monkeypatch,
             selected = connection.execute("""SELECT assignment_id,catalog_ref_json,execution_manifest_json,
                         execution_manifest_checksum
                 FROM m5_cycles WHERE cycle_id=%s""", (cycle,)).fetchone()
+            [saved_command] = connection.execute("""SELECT request_json,attempts
+                FROM product_cycle_preparation_operations WHERE user_id=%s""", (participant,)).fetchall()
         assert (saved["case_id"], saved["case_version"]) == ("CASE.SPEC.02", "v0.9-pilot.1")
         assert selected["assignment_id"] == assignment and selected["catalog_ref_json"]["version"] == "1.4.5"
+        assert saved_command["attempts"] == 1
+        trace = saved["execution_payload_json"]["ai_operations"]["functional_personalization"]
+        assert saved_command["request_json"]["spec02_fact_snapshot"] == trace["source_snapshot"]["spec02_fact_snapshot"]
         assert_provider_sources(saved, selected)
         semantic = DeepSeekSemanticAdapter(TurnGateway({}, control="FINAL"),
             operation=saved["execution_payload_json"]["ai_operations"]["semantic_decision"])

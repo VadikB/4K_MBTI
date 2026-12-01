@@ -1,11 +1,12 @@
 """Controlled SPEC.02 probes for the deterministic and semantic admission controls."""
 
 import json
+from decimal import Decimal
 
 import pytest
 
 from Api import m5_functional_generation_service as service
-from Api.cycle_execution_manifest import M5_BATTERY_PILOT_REVIEW_PACKAGES, ROOT
+from Api.cycle_execution_manifest import M5_BATTERY_PILOT_REVIEW_PACKAGES, M5_SPEC02_MATERIAL_RULES_V1, ROOT
 from Api.m5_battery_contract import load_scenario
 from Api.m5_battery_profile import review
 from Api.m5_source_calculations import quantity_basis_division_checks
@@ -24,6 +25,7 @@ M02 = "candidate_as/Материалы/M02/Текст"
 M03 = "candidate_as/Материалы/M03/Текст"
 M04 = "candidate_as/Материалы/M04/Текст"
 M05 = "candidate_as/Материалы/M05/Текст"
+M06 = "candidate_as/Материалы/M06/Текст"
 
 PERSON_DAYS = ("Значение 3,4 рабочих дня на заявку получено как отношение суммарных "
                "трудозатрат 8 160 человеко-дней к объёму 2 400 заявок.")
@@ -98,10 +100,9 @@ def test_quantities_are_typed_located_and_recomputed(documents, expected):
     assert [(item["code"], item["status"]) for item in decisions] == expected
 
 
-@pytest.fixture(scope="module")
-def scenario_snapshot():
+def snapshot_for_scenario(scenario, **rules):
     case = cases()[SPEC02]
-    design = load_scenario(case, SCENARIO)
+    design = load_scenario(case, scenario)
     gateway = FitGateway({SPEC02: {"work": evidence("regular_tasks", WORK),
                                   "decision": evidence("decision_situations", DECISIONS),
                                   "authority": evidence("constraints_and_interactions", LIMITS)}})
@@ -109,8 +110,13 @@ def scenario_snapshot():
     return service.build_passport_snapshot(
         case_version=case, profile=PROFILE, operation_id="spec02-acceptance", synthetic=True,
         as_package=ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"],
-        battery_scenario_package=SCENARIO, battery_profile_fit=fit,
+        battery_scenario_package=scenario, battery_profile_fit=fit, **rules,
     )
+
+
+@pytest.fixture(scope="module")
+def scenario_snapshot():
+    return snapshot_for_scenario(SCENARIO)
 
 
 class ControlledMaterials(PilotGateway):
@@ -222,3 +228,158 @@ def test_repair_rechecks_both_materials_and_keeps_refusal_if_contradiction_persi
     }
     rounds = {payload["review_dispatch"]["round"] for _, _, payload in gateway.calls if "review_dispatch" in payload}
     assert rounds == ({1} if repair is None else {1, 2})
+
+
+@pytest.fixture(scope="module")
+def comparison_snapshot():
+    return snapshot_for_scenario(SCENARIO, spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES_V1)
+
+
+def comparison_documents(previous, current, other, a_completeness, b_completeness):
+    previous_days, current_days, other_days = (Decimal(value.replace(",", ".")) for value in (previous, current, other))
+    assert previous_days < other_days < current_days
+    completeness_definition = "Полный след профильной проверки включает все обязательные разделы чек-листа заказчика."
+    plan_basis = (f"{completeness_definition} В плане 2 400 заявок, которые будут закрыты с 1 по 31 октября 2025. "
+                  "Доля считается среди всех проверенных заявок этого объёма.")
+    return {
+        "P00": PACKET["P00"] + " Проверьте, достаточен ли довод коллеги для общей рекомендации.",
+        "M01": PACKET["M01"].replace("Сопоставлять заявки", "Для среднего срока сопоставлять заявки")
+               + f" {completeness_definition} Для полноты сравнивайте планы по одному октябрьскому объёму.",
+        "M02": PACKET["M02"].replace("2,5", previous) + f" {plan_basis} Целевая доля A по плану — {a_completeness}%.",
+        "M03": PACKET["M03"].replace("3,4", current) + f" {plan_basis} Целевая доля A {a_completeness}% остаётся плановой.",
+        "M04": PACKET["M04"].replace("2,8", other) + " Срок относится к 2 400 завершённым заявкам. "
+               f"{plan_basis} Целевая доля B по плану — {b_completeness}%.",
+        "M06": f"Коллега, v1 от 6 октября. {previous} рабочих дня на заявку — прежняя плановая оценка A "
+               "на сентябрь, заменённая уточнением M03. По октябрьским планам M03 и M04 доля заявок "
+               f"с полным следом профильной проверки у A {a_completeness}%, у B {b_completeness}%. "
+               "Я считаю этот плановый показатель достаточным, чтобы сегодня рекомендовать A заказчику.",
+    }
+
+
+class ComparisonGateway(ControlledMaterials):
+    def __init__(self, initial, repaired=None, *, findings_by_text=None):
+        super().__init__(initial, repaired)
+        self.findings_by_text = findings_by_text or {}
+
+    def review_response(self, routing, payload, checks):
+        definitions = ((payload.get("applicability_plan") or {}).get("required_checks") or payload["protected_checks"])
+        review_definitions = {row["check_id"]: row for row in definitions}
+        documents = {row["MaterialID"]: row["Текст"] for row in payload["candidate_as"]["Материалы"]}
+        reviewer = payload["review_dispatch"]["reviewer"]
+        for row in checks:
+            if row["check_id"] not in (CONSISTENCY, ADVANTAGE):
+                continue
+            definition = review_definitions[row["check_id"]]
+            assert definition["protected"]
+            rule = definition["requirement"]["spec02_materials"]
+            assert "SUPERSEDED_ADVANTAGE" in rule and "INCORRECT_COMPARISON" in rule
+            if row["check_id"] != ADVANTAGE:
+                continue
+            defect = self.findings_by_text.get((documents["M06"], reviewer))
+            if defect:
+                code, paths, reason = defect
+                row.update(status="FAIL", reason=reason, evidence_paths=paths, findings=[{
+                    "code": code, "severity": "blocking", "paths": paths, "reason": reason,
+                    "requirement_ref": ADVANTAGE,
+                }])
+        return super().review_response(routing, payload, checks)
+
+
+def advantage_verdicts(reviewed):
+    return {role: next(row["status"] for row in checks if row["check_id"] == ADVANTAGE)
+            for role, checks in reviewed["independent_checks"].items()}
+
+
+@pytest.mark.parametrize(("previous", "current", "other", "a_completeness", "b_completeness"), [
+    ("2,5", "3,4", "2,8", 96, 88),
+    ("1,9", "4,0", "3,5", 92, 86),
+], ids=["first-values", "different-values"])
+def test_historical_duration_can_accompany_one_comparable_planned_advantage(
+    comparison_snapshot, previous, current, other, a_completeness, b_completeness,
+):
+    documents = comparison_documents(previous, current, other, a_completeness, b_completeness)
+    gateway = ComparisonGateway(documents)
+    result = service.prepare(comparison_snapshot, gateway)
+    assert result["admitted_for_participant"] and result["repair"] is None
+    assert advantage_verdicts(result["tester"]) == {"tester": "PASS", "challenger": "PASS"}
+    assert service.review_dispatches_match(result["tester"], candidate_sha256=result["candidate_checksum"], review_round=1)
+    public = result["compiled_case"]["participant_presentation"]
+    assert public["introduction"] == documents["P00"]
+    assert [row["material_id"] for row in public["initial_materials"]] == [f"M{index:02d}" for index in range(1, 7)]
+    assert public["initial_materials"][-1]["text"] == documents["M06"]
+
+
+@pytest.mark.parametrize(("original", "different", "reason"), [
+    ("с 1 по 31 октября", "с 1 по 30 ноября", "Для полноты A указан октябрь, а для полноты B ноябрь."),
+    ("все обязательные разделы", "любой один раздел", "Разные критерии полноты меняют числитель доли."),
+], ids=["different-period", "different-numerator"])
+def test_one_advantage_needs_a_common_measurement_basis(comparison_snapshot, original, different, reason):
+    corrected = comparison_documents("2,5", "3,4", "2,8", 96, 88)
+    different_basis = corrected["M04"].replace(original, different)
+    assert different_basis != corrected["M04"]
+    claimed_advantage = corrected["M06"].replace("v1", "v0")
+    defect = ("UNSUPPORTED_ADVANTAGE", [M03, M04, M06], reason)
+    gateway = ComparisonGateway(
+        {**corrected, "M04": different_basis, "M06": claimed_advantage}, corrected,
+        findings_by_text={(claimed_advantage, role): defect for role in ("tester", "challenger")},
+    )
+    result = service.prepare(comparison_snapshot, gateway)
+
+    assert advantage_verdicts(result["repair"]["original_tester"]) == {"tester": "FAIL", "challenger": "FAIL"}
+    assert advantage_verdicts(result["tester"]) == {"tester": "PASS", "challenger": "PASS"}
+    assert result["repair"]["outcome"] == "PASS"
+    assert result["admitted_for_participant"]
+
+
+@pytest.mark.parametrize(("defect_source", "reviewer", "repair_succeeds", "durations"), [
+    ("M02", "tester", True, ("2,5", "3,4", "2,8")),
+    ("M03", "challenger", True, ("1,9", "4,0", "3,5")),
+    ("M03", "challenger", True, ("4,4", "6,7", "6,2")),
+    ("M03", "challenger", False, ("1,9", "4,0", "3,5")),
+], ids=["correct-but-superseded", "current-but-incorrect", "incorrect-with-different-values",
+        "still-incorrect-after-one-repair"])
+def test_duration_defects_reach_one_repair_and_both_roles_review_the_change(
+    comparison_snapshot, defect_source, reviewer, repair_succeeds, durations,
+):
+    previous, current, other = durations
+    if defect_source == "M02":
+        premise = f"В плане M02 срок A был {previous} рабочих дня на заявку."
+        defect = ("SUPERSEDED_ADVANTAGE", [M02, M03, M04, M06],
+                  "Сравнение численно верно, но M03 заменил оценку A из M02.")
+    else:
+        premise = f"По актуальному замеру M03 у A срок {current} рабочих дня на заявку."
+        defect = ("INCORRECT_COMPARISON", [M03, M04, M06],
+                  f"Использован актуальный срок A, но {current} больше {other}.")
+    invalid_m06 = (f"Коллега, v1 от 6 октября. {premise} Это меньше заявленных B в M04 {other} рабочих дня. "
+                   "Поэтому предлагаю сегодня рекомендовать A заказчику.")
+    corrected = comparison_documents(previous, current, other, 96, 88)
+    initial = {**corrected, "M06": invalid_m06}
+    repaired = corrected if repair_succeeds else {**initial, "M06": invalid_m06.replace("v1", "v2")}
+    findings = {(invalid_m06, reviewer): defect}
+    if not repair_succeeds:
+        findings[(repaired["M06"], reviewer)] = defect
+    gateway = ComparisonGateway(initial, repaired, findings_by_text=findings)
+    result = service.prepare(comparison_snapshot, gateway)
+
+    before = result["repair"]["original_tester"]
+    before_verdicts = {"tester": "PASS", "challenger": "PASS", reviewer: "FAIL"}
+    assert result["repair"]["original_deterministic_validation"]["status"] == "PASS"
+    assert advantage_verdicts(before) == before_verdicts
+    assert advantage_verdicts(result["tester"]) == (
+        {"tester": "PASS", "challenger": "PASS"} if repair_succeeds else before_verdicts
+    )
+    assert service.review_dispatches_match(before, candidate_sha256=before["candidate_checksum"], review_round=1)
+    assert service.review_dispatches_match(result["tester"], candidate_sha256=result["candidate_checksum"], review_round=2)
+    assert result["candidate_checksum"] != before["candidate_checksum"]
+    [request] = [data for routing, _, data in gateway.calls if ":generation:repair:" in routing]
+    assert not request["deterministic_failures"]
+    [blocking] = request["blocking_failures"]
+    assert (blocking["check_id"], blocking["reviewer"]) == (ADVANTAGE, reviewer)
+    [finding] = blocking["findings"]
+    material_paths = {f"candidate_as/Материалы/{row['MaterialID']}/Текст": f"/candidate_as/Материалы/{index}/Текст"
+                      for index, row in enumerate(request["rejected_candidate_as"]["Материалы"])}
+    assert finding["code"] == defect[0]
+    assert finding["paths"] == [material_paths[path] for path in defect[1]]
+    assert result["repair"]["outcome"] == ("PASS" if repair_succeeds else "FAIL")
+    assert result["admitted_for_participant"] is repair_succeeds
+    assert (result["compiled_case"] is not None) is repair_succeeds

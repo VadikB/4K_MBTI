@@ -7,16 +7,22 @@ from copy import deepcopy
 from pathlib import Path
 
 from Api.m5_battery_contract import source_case_version
+from Api.cycle_execution_manifest import (
+    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V3, M5_SPEC02_MATERIAL_RULES_V4,
+    M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES_V6, M5_SPEC02_MATERIAL_RULES_V7,
+)
 from Api.m5_functional_tester import STUDENT_BATTERY_REVIEW_PROTOCOL, STUDENT_BATTERY_REVIEW_SCOPE, checksum
 from Api.m5_participant_grounding import CASE_AUTHORITY, CHECK_IDS
 from Api.m5_passport_v12 import INVARIANT_LINKS, REFERENCE_ID, student_location_keys
+from Api.m5_spec02_advantage import I02
 
 
 def _source_field(label: str) -> str:
     return re.sub(r"^(\d+(?:\.\d+)?)\s+", r"\1/", label.strip())
 
 
-def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict) -> dict:
+def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
+               material_rules: dict | None = None) -> dict:
     case, design = snapshot["case_version"], snapshot["battery_scenario"]
     student = design.get("student")
     if student:
@@ -153,6 +159,23 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict) ->
         item["finding_evidence_sections"] = list(dict.fromkeys(
             [*item["finding_evidence_sections"], *extra["finding_evidence_sections"]]
         ))
+
+    if material_rules:
+        for check_id in ("common.professional_consistency", I02):
+            item = by_id[check_id]
+            item["requirement"]["spec02_materials"] = material_rules["review"]
+            item["source_ref"]["spec02_material_rules"] = snapshot["refs"]["spec02_material_rules"]
+        if "i02_basis" in material_rules:
+            by_id[I02]["i02_basis_required"] = True
+            by_id[I02]["requirement"]["i02_basis"] = material_rules["i02_basis"]
+            version = {
+                M5_SPEC02_MATERIAL_RULES_V3: 3, M5_SPEC02_MATERIAL_RULES_V4: 4,
+                M5_SPEC02_MATERIAL_RULES_V5: 5, M5_SPEC02_MATERIAL_RULES_V6: 6,
+                M5_SPEC02_MATERIAL_RULES_V7: 7, M5_SPEC02_MATERIAL_RULES: 8,
+                **dict.fromkeys(M5_SPEC02_FACT_RULE_PATHS, 9),
+            }.get(snapshot["refs"]["spec02_material_rules"]["path"])
+            if version:
+                by_id[I02]["i02_basis_version"] = version
 
     if basis := snapshot.get("participant_grounding"):
         source_paths = sorted({CASE_AUTHORITY, *(path for paths in basis["sources"].values() for path in paths)})
