@@ -122,12 +122,19 @@ _BASE_REFERENCE = re.compile(
     rf"(?P<ids>{_REFERENCE_TAIL})\b|\((?:см\.\s*)?(?P<parenthetical>{_REFERENCE_TAIL})\)", re.IGNORECASE,
 )
 _DAY_KINDS = {"days", "work_days", "calendar_days"}
+_DURATION_KINDS = _DAY_KINDS | {"hours", "minutes", "shifts"}
 
 
 def _unit_kind(text: str | None) -> str | None:
     if text:
         return next((kind for kind, pattern in _UNIT_BY_TEXT if pattern.fullmatch(text)), None)
     return None
+
+
+def duration_quote(text: str) -> str | None:
+    """Find a duration with a numeric or written amount and return its exact wording."""
+    return next((match[0] for match in _QUANTITY.finditer(text)
+                 if _unit_kind(match["unit"]) in _DURATION_KINDS), None)
 
 
 def _quantity_number(text: str) -> Decimal:

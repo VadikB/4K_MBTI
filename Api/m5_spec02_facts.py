@@ -7,6 +7,7 @@ import json
 import re
 
 from Api.m5_case_runtime import checksum
+from Api.m5_source_calculations import duration_quote
 from Api.m5_spec02_period import cited_period
 
 
@@ -226,12 +227,19 @@ def material_findings(candidate: dict, records: list[dict], *, p00: dict | None 
         if any(finding["material_id"] == material_id for finding in findings):
             continue
         if material_id == "P00" and p00 is not None:
-            _, unbound = _p00_parts(texts[material_id], records, p00)
+            context, unbound = _p00_parts(texts[material_id], records, p00)
+            reason = "Свяжи профессиональный контекст P00 с профилем M4. Условия и сроки бери из закреплённых записей ситуации."
+            if context is not None and (duration := duration_quote(context)) is not None:
+                # The profile paragraph can only describe work. Case deadlines use the record blocks checked above.
+                unbound = context
+                reason = (f"Добавленный в профессиональный абзац P00 срок «{duration}» требует "
+                          "закреплённой записи ситуации, подтверждающей действие и срок. "
+                          "Убери его из абзаца M4. При наличии такой разрешённой записи используй её целиком после P00.task.")
             if unbound is not None:
                 findings.append({
                     "code": P00_UNSOURCED, "material_id": material_id, "record_ref": "P00.task",
                     "actual": unbound, "expected": {"profile_paragraph": "M4", "case_records": ["P00.task", *p00["record_refs"]]},
-                    "reason": "Свяжи профессиональный контекст P00 с профилем M4. Условия и сроки бери из закреплённых записей ситуации.",
+                    "reason": reason,
                 })
             continue
         if (material_id == "M06" and remaining.strip()) or re.search(r"\d", _UNNUMBERED.sub("", remaining)):

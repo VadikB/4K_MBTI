@@ -116,29 +116,30 @@ def _snapshot(inputs, bound):
 
 class FactsGateway(PilotGateway):
     def __init__(self, *, material_defect=None, review_basis=None, context=CORPORATE_CONTEXT,
-                 p00_addition=None, p00_proof=None):
+                 p00_addition=None, p00_proof=None, repaired_context=None):
         super().__init__()
         self.material_defect = material_defect
         self.review_basis = facts.PROOF_REFS if review_basis is None else review_basis
         self.context = context
         self.p00_addition = p00_addition
-        self.p00_proof = {"context_quote": context, "profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": WORK}]}
-        if p00_proof is not None:
-            self.p00_proof.update(p00_proof)
+        self.p00_proof = p00_proof or {}
+        self.repaired_context = repaired_context
 
     def chat_with_trace(self, messages, **kwargs):
         response = super().chat_with_trace(messages, **kwargs)
         routing, _, payload = self.calls[-1]
         if ":generation:" in routing:
+            repairing = ":repair:" in routing
             candidate = json.loads(response.content)
             for material in candidate["Материалы"]:
                 material["Текст"] = "\n\n".join(record["text"] for record in payload["spec02_records"]
                                                 if record["material_id"] == material["MaterialID"])
                 if material["MaterialID"] == "P00":
-                    material["Текст"] = self.context + "\n\n" + material["Текст"]
-                    if self.p00_addition and ":repair:" not in routing:
+                    context = self.repaired_context if repairing and self.repaired_context is not None else self.context
+                    material["Текст"] = context + "\n\n" + material["Текст"]
+                    if self.p00_addition and not repairing:
                         material["Текст"] += "\n\n" + self.p00_addition
-                if self.material_defect == material["MaterialID"] and ":repair:" not in routing:
+                if self.material_defect == material["MaterialID"] and not repairing:
                     if self.material_defect == "M04":
                         material["Текст"] = material["Текст"].replace("01.07.2025–31.07.2025", "01.08.2025–31.08.2025")
                     else:
@@ -150,7 +151,12 @@ class FactsGateway(PilotGateway):
         for row in checks:
             if row["check_id"] == facts.P00_CHECK:
                 assert "p00_basis" in payload["required_output"]
-                row["p00_basis"] = deepcopy(self.p00_proof)
+                p00 = service._material_text(payload["candidate_as"], "P00")
+                row["p00_basis"] = {
+                    "context_quote": p00.split("\n\n")[1],
+                    "profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": WORK}],
+                    **deepcopy(self.p00_proof),
+                }
             if row["check_id"] == ADVANTAGE:
                 # Reviewer can use their own terminology and rely on the same record.
                 row.update(reason="Плановая полнота входящего комплекта у A выше на той же группе заявок.",
@@ -232,6 +238,48 @@ def test_p00_old_profile_proof_cannot_cover_a_deadline_appended_in_the_same_sent
     assert {row["protocol_errors"][0]["path"] for row in reviewed["aggregation"]["incomplete_checks"]} == {
         "p00_basis.context_quote",
     }
+
+
+@pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
+@pytest.mark.parametrize("duration", ["3 рабочих дня", "три рабочих дня", "36 часов"])
+def test_p00_inline_deadline_requires_a_case_record_even_with_both_full_profile_quotes(
+        choices, snapshot_inputs, scheme, duration):
+    bound = choices[scheme][0]
+    snapshot = _snapshot(snapshot_inputs, bound)
+    changed = B2B_CONTEXT.removesuffix(".") + f" и должны завершить сверку за {duration}."
+    gateway = FactsGateway(context=changed, repaired_context=B2B_CONTEXT)
+    prepared = service.prepare(snapshot, gateway)
+    repair = prepared["repair"]
+    assert repair is not None and repair["outcome"] == "PASS"
+    assert prepared["admitted_for_participant"]
+    rejected = repair["original_candidate_as"]
+    old_review = repair["original_tester"]
+    assert not old_review["aggregation"]["admitted_for_participant"]
+    assert not old_review["aggregation"]["incomplete_checks"]
+    assert changed in service._material_text(rejected, "P00")
+    for role, checks in old_review["independent_checks"].items():
+        check = next(row for row in checks if row["check_id"] == facts.P00_CHECK)
+        assert check["reviewer"] == role and check["status"] == "PASS"
+        assert check["candidate_checksum"] == repair["original_candidate_checksum"]
+        assert check["p00_basis"] == {
+            "context_quote": changed,
+            "profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": WORK}],
+        }
+    [request] = [payload for route, _, payload in gateway.calls if ":generation:repair:" in route]
+    [finding] = request["deterministic_failures"]
+    assert finding["code"] == facts.P00_UNSOURCED
+    assert finding["path"] == "candidate_as/Материалы/P00/Текст"
+    assert finding["actual"] == changed and duration in finding["reason"]
+    assert request["spec02_records"] == snapshot["spec02_records"]
+    assert request["fixed_material_ids"] == ["M03"]
+    accepted = prepared["candidate_as"]
+    shown = service._material_text(accepted, "P00")
+    assert B2B_CONTEXT in shown and duration not in shown
+    for material_id in facts.MATERIAL_IDS[1:]:
+        assert service._material_text(accepted, material_id) == service._material_text(rejected, material_id)
+    assert all(next(row for row in rows if row["check_id"] == facts.P00_CHECK)["status"] == "PASS"
+               for rows in prepared["tester"]["independent_checks"].values())
+    functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=bound["preparation_key"])
 
 
 @pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
