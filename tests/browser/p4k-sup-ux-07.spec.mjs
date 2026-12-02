@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
+import { writeFile } from 'node:fs/promises';
+import { observePlatformNavigation } from './fixtures/platform-navigation-evidence.mjs';
 
 const cycle = 'f3fb5364-6e1d-4448-81e8-ae6ae81600af';
 const reference = 'RPT-' + cycle.toUpperCase();
@@ -218,4 +220,104 @@ test('UX-07 pins the first confirmed Report before retrying an open without an e
   await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
   expect(statusReads).toBe(1);
   expect(reads).toBe(2);
+});
+
+test('P4K-SUP-UX-NAV-02 AC1 restores the scoped problems queue and exact Report', async ({ page }, info) => {
+  const nav = await observePlatformNavigation(page);
+  const preparation = '/users/admin/support/preparation';
+  const address = (fields) => preview.base + '/?' + new URLSearchParams({ screen: 'admin-platform-problems', ...fields });
+  const scope = { org: 3, kind: 'report' };
+  const pageOne = address(scope);
+  const pageTwo = address({ ...scope, before: 42 });
+  const detail = { ...scope, issue: reference, report_id: reportId };
+  const report = page.locator('#platform-problems');
+  const menu = page.locator('.platform-navigation');
+  const cursors = [], reportReads = [];
+  await page.route('**' + preparation + '**', (route) =>
+    route.fulfill({ json: { items: [], next_before: null } }));
+  await page.route('**' + support + '**', (route) => {
+    const url = new URL(route.request().url());
+    expect(route.request().method()).toBe('GET');
+    if (url.pathname === supportPath) {
+      reportReads.push(url.searchParams.get('report_id'));
+      return route.fulfill({ json: limited });
+    }
+    expect(url.pathname).toBe(support);
+    expect(url.searchParams.get('organization_id')).toBe('3');
+    const before = url.searchParams.get('before');
+    cursors.push(before);
+    return route.fulfill({ json: before ? { items: [limited], next_before: null } : { items: [failed], next_before: 42 } });
+  });
+
+  try {
+    await page.goto(preview.base + '/demo/superadmin/confirmed/');
+    await page.locator('#platform-org-registry').getByRole('link', { name: 'Синтетическая ИТ-организация', exact: true }).click();
+    const card = page.locator('[data-organization-id="3"]');
+    await expect(card.getByRole('heading', { name: 'Проблемы организации' })).toBeVisible();
+    const initial = await nav.record('Карточка организации');
+    await nav.clearTransitions();
+    const measure = (label, url) => nav.assertInternal(label, initial, 'problems', url);
+
+    await card.getByRole('link', { name: 'Открыть список' }).click();
+    await expect(report.getByLabel('Организация')).toHaveValue('3');
+    await expect(report.getByText('Неразрешённых сбоев подготовки следующей ситуации нет.')).toBeVisible();
+    await measure('Проблемы организации', address({ org: 3 }));
+    await report.getByRole('link', { name: 'Отчёты', exact: true }).click();
+    await expect(report.getByRole('link', { name: 'Отчёт не собран', exact: true })).toBeVisible();
+    await expect(report.getByRole('link', { name: 'Отчёты', exact: true })).toHaveAttribute('aria-current', 'page');
+    await measure('Тип Отчёты', pageOne);
+
+    await report.getByRole('link', { name: 'Более ранние случаи' }).click();
+    const row = report.getByRole('link', { name: 'Отчёт готов с ограничениями', exact: true });
+    await expect(row).toBeVisible();
+    const paged = await measure('Страница с курсором', pageTwo);
+    await page.goBack();
+    await expect(report.getByRole('link', { name: 'Отчёт не собран', exact: true })).toBeVisible();
+    const back = await measure('Назад к новым случаям', pageOne);
+    expect(back.length).toBe(paged.length);
+    await page.goForward();
+    await expect(row).toBeVisible();
+    await measure('Вперёд к курсору', pageTwo);
+    expect(cursors).toEqual([null, '42', null, '42']);
+
+    await row.click();
+    await expect(report.getByRole('heading', { name: 'Отчёт готов с ограничениями' })).toBeVisible();
+    await expect(report.getByText('№2', { exact: true })).toBeVisible();
+    await measure('Карточка из очереди', address(detail));
+    await report.getByRole('link', { name: 'К проблемам' }).click();
+    await expect(report.getByLabel('Организация')).toHaveValue('3');
+    await expect(report.getByRole('link', { name: 'Отчёты', exact: true })).toHaveAttribute('aria-current', 'page');
+    await measure('Возврат к фильтру отчётов', pageOne);
+
+    const issue = report.getByRole('searchbox', { name: 'Поиск' });
+    await issue.fill(reference);
+    await issue.press('Enter');
+    const searchUrl = address({ kind: 'report', issue: reference, org: 3, report_id: reportId });
+    await expect(report.getByRole('heading', { name: 'Отчёт готов с ограничениями' })).toBeVisible();
+    await expect(report.getByRole('link', { name: 'Открыть отчёт' })).toHaveAttribute('href', new RegExp('report_id=' + reportId));
+    await measure('Поиск по номеру клавишей Enter', searchUrl);
+    await report.getByRole('link', { name: 'Подготовить передачу' }).click();
+    await expect(report.getByRole('heading', { name: 'Передача разработчику' })).toBeFocused();
+    await expect(report.locator('.support-packet')).toContainText(cycle);
+    const handoffUrl = address({ ...detail, view: 'handoff' });
+    const handoff = await measure('Передача разработчику', handoffUrl);
+    await page.goBack();
+    await expect(report.getByRole('heading', { name: 'Отчёт готов с ограничениями' })).toBeVisible();
+    expect((await measure('Назад к найденному отчёту', searchUrl)).length).toBe(handoff.length);
+    await page.goForward();
+    await expect(report.getByRole('heading', { name: 'Передача разработчику' })).toBeVisible();
+    await measure('Вперёд к передаче отчёта', handoffUrl);
+    await report.getByRole('link', { name: 'К карточке проблемы' }).click();
+    await expect(report.getByText(reportId, { exact: true })).toBeVisible();
+    await measure('Из передачи к точной редакции', address(detail));
+    expect(reportReads).toEqual([null, null]);
+
+    await report.getByRole('link', { name: 'К организации' }).click();
+    await expect(card.getByRole('heading', { name: 'Проблемы организации' })).toBeVisible();
+    await expect(menu.locator('[aria-current="page"]')).toHaveText('Организации');
+    await nav.assertInternal('Из отчёта к организации', initial, 'organizations',
+      preview.base + '/?screen=admin-organizations&org=3');
+  } finally {
+    await writeFile(info.outputPath('nav02-problems.json'), JSON.stringify({ cursors, reportReads, measurements: nav.measurements }, null, 2));
+  }
 });

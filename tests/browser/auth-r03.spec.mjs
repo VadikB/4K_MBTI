@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { capturePathViewports, viewportGeometry, assertViewportGeometry } from './fixtures/path-viewports.mjs';
 import { waitForPasswordCreationForm } from './fixtures/auth-password-form.mjs';
 import { captureFailurePage } from './fixtures/failure-page.mjs';
+import { observePlatformNavigation } from './fixtures/platform-navigation-evidence.mjs';
 
 const root = process.cwd();
 const port = 18764;
@@ -663,6 +664,242 @@ test('P4K-SUP-UX-01 superadmin restores the platform organizations cabinet', asy
   await expect(page.locator('.platform-navigation')).toBeHidden();
   await page.setViewportSize({ width: 390, height: 900 });
   await page.screenshot({ path: info.outputPath('product-signed-out-390.png'), fullPage: true });
+});
+
+test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and history', async ({ page, context }, info) => {
+  const orgApi = '/users/admin/organizations';
+  const problemsApi = '/users/admin/support/preparation';
+  const checksApi = '/users/admin/platform-checks';
+  const restore = { authenticated: true, user: adminUser, is_admin: true, admin_dashboard: { is_superadmin: true } };
+  const tenant = { ...adminOrganization, name: 'Учебная организация NAV-01', assessment_program: null };
+  const nextUser = { ...adminUser, id: 28, email: 'next@example.test', full_name: 'Другой аккаунт' };
+  const { documents, sessionReads, measurements, snapshot, record, clearTransitions } = await observePlatformNavigation(page);
+  const requests = [];
+  const gates = new Map();
+  const hold = (path) => {
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    gates.set(path, pending);
+    return (body) => { gates.delete(path); release(body); };
+  };
+  let owner = adminUser;
+  await context.route('**/users/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    requests.push(path);
+    const pending = gates.get(path);
+    if (pending) return fulfillJson(route, await pending);
+    if (path === '/users/session/restore' || path.endsWith('/session-bootstrap')) {
+      return fulfillJson(route, owner ? { ...restore, user: owner } : { authenticated: false });
+    }
+    if (path === '/users/session/logout') { owner = null; return fulfillJson(route, {}); }
+    if (path === '/users/auth/email/request-link') return fulfillJson(route, { email: nextUser.email, auth_mode: 'password' });
+    if (path === '/users/auth/email/password-login') {
+      owner = nextUser;
+      return fulfillJson(route, { ...restore, exists: true, user: owner });
+    }
+    if (path === orgApi) return fulfillJson(route, {
+      is_superadmin: true, items: owner === adminUser ? [tenant] : [], assessment_programs: [],
+    });
+    if (path === checksApi || path === problemsApi) return fulfillJson(route, { items: [], next_before: null });
+    return fulfillJson(route, {});
+  });
+  const panel = page.locator('#admin-organizations-panel');
+  const menu = panel.locator('.platform-navigation');
+  const link = (section) => menu.locator('[data-platform-section="' + section + '"]');
+  const orgHeading = panel.locator('#admin-organizations-title');
+  const registry = panel.locator('#platform-org-registry');
+  const tab = panel.locator('.platform-org-card-nav [aria-current="page"]');
+  const assertSection = async (section, screen) => {
+    await expect(link(section)).toHaveAttribute('aria-current', 'page');
+    await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
+    expect(new URL(page.url()).searchParams.get('screen')).toBe(screen);
+    await expect(panel.locator('.org-admin-product-header')).toBeVisible();
+  };
+  const waitForRead = async (path, start) => expect.poll(() => requests.slice(start)).toContain(path);
+  const registryUrl = base + '/?screen=admin-organizations';
+
+  try {
+    await page.goto(registryUrl);
+    await expect(registry.getByRole('link', { name: tenant.name, exact: true })).toBeVisible();
+    const initial = await record('Первое открытие');
+    expect(initial.transitions).toContainEqual({ panel: 'session-restore-panel', visible: false });
+    const restoreReads = sessionReads.length;
+    expect(restoreReads).toBe(1);
+    await clearTransitions();
+    const sameDocument = async (label, length) => {
+      const state = await record(label);
+      expect(documents).toHaveLength(1);
+      expect(sessionReads).toHaveLength(restoreReads);
+      expect(state.documentId).toBe(initial.documentId);
+      expect(state.transitions).toEqual([]);
+      expect(state.length).toBe(length);
+      expect(state.scrollWidth).toBeLessThanOrEqual(state.width);
+    };
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const length = (await snapshot()).length;
+      const start = requests.length;
+      const releaseProblems = hold(problemsApi);
+      try {
+        await expect(link('problems')).toHaveAttribute('href', '/?screen=admin-platform-problems');
+        await link('problems').press('Enter');
+        await waitForRead(problemsApi, start);
+        await expect(panel.getByText('Загружаем проблемы…')).toBeVisible();
+        await assertSection('problems', 'admin-platform-problems');
+        await sameDocument('Проблемы · ожидание ' + width, length + 1);
+      } finally { releaseProblems({ items: [], next_before: null }); }
+      await expect(panel.getByText(/Неразрешённых сбоев/)).toBeVisible();
+
+      const releaseChecks = hold(checksApi);
+      try {
+        await link('checks').click();
+        await expect(panel.getByText('Загружаем квитанции…')).toBeVisible();
+        await assertSection('checks', 'admin-platform-checks');
+        await sameDocument('Проверки · ожидание ' + width, length + 2);
+        await page.screenshot({ path: info.outputPath('checks-pending-' + width + '.png') });
+      } finally { releaseChecks({ items: [], next_before: null }); }
+      await expect(panel.getByRole('heading', { name: 'Синтетические контуры' })).toBeVisible();
+
+      const releaseOrgs = hold(orgApi);
+      try {
+        await link('organizations').click();
+        await expect(panel.getByText('Загружаем организации...')).toBeVisible();
+        await assertSection('organizations', 'admin-organizations');
+        await sameDocument('Организации · ожидание ' + width, length + 3);
+      } finally { releaseOrgs({ is_superadmin: true, items: [tenant], assessment_programs: [] }); }
+      await expect(registry.getByRole('link', { name: tenant.name, exact: true })).toBeVisible();
+
+      await page.goBack();
+      await assertSection('checks', 'admin-platform-checks');
+      await expect(panel.getByRole('heading', { name: 'Журнал проверок' })).toBeVisible();
+      await page.goForward();
+      await assertSection('organizations', 'admin-organizations');
+      await expect(registry).toBeVisible();
+      await sameDocument('Назад и вперёд · меню ' + width, length + 3);
+    }
+
+    const length = (await snapshot()).length;
+    const refreshedName = tenant.name + ' · обновлена';
+    const refresh = hold(orgApi);
+    try {
+      await link('organizations').click();
+      await expect(panel.getByText('Загружаем организации...')).toBeVisible();
+      await assertSection('organizations', 'admin-organizations');
+    } finally { refresh({ is_superadmin: true, items: [{ ...tenant, name: refreshedName }], assessment_programs: [] }); }
+    await expect(registry.getByRole('link', { name: refreshedName, exact: true })).toBeVisible();
+    await sameDocument('Повторный клик · реестр обновился', length);
+
+    await registry.getByRole('link', { name: refreshedName, exact: true }).click();
+    const overviewUrl = page.url();
+    expect(new URL(overviewUrl).searchParams.get('org')).toBe('3');
+    await expect(orgHeading).toHaveText(refreshedName);
+    await expect(tab).toHaveText('Обзор');
+    await panel.getByRole('link', { name: 'добавьте сотрудника вашей команды' }).click();
+    const adminsUrl = page.url();
+    expect(new URL(adminsUrl).searchParams.get('view')).toBe('admins');
+    expect(new URL(adminsUrl).hash).toBe('#platform-org-add-admin');
+    await expect(tab).toHaveText('Администраторы');
+    await expect(panel.locator('#platform-org-add-admin')).toBeFocused();
+    await panel.getByRole('link', { name: 'Журнал и операции' }).click();
+    const historyUrl = page.url();
+    expect(new URL(historyUrl).searchParams.get('view')).toBe('history');
+    await expect(tab).toHaveText('Журнал и операции');
+    await expect(panel.locator('#org-history-heading')).toBeVisible();
+
+    await page.goBack();
+    await expect(page).toHaveURL(adminsUrl);
+    await expect(tab).toHaveText('Администраторы');
+    await expect(panel.locator('#platform-org-add-admin')).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(overviewUrl);
+    await expect(tab).toHaveText('Обзор');
+    await expect(panel.locator('#platform-org-overview')).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL(adminsUrl);
+    await expect(tab).toHaveText('Администраторы');
+    await page.goForward();
+    await expect(page).toHaveURL(historyUrl);
+    await expect(tab).toHaveText('Журнал и операции');
+    await expect(panel.locator('#org-history-heading')).toBeVisible();
+    await sameDocument('Назад и вперёд · вкладки и якорь', length + 3);
+
+    await link('organizations').click();
+    await panel.getByRole('link', { name: 'Создать организацию' }).click();
+    const createUrl = page.url();
+    expect(new URL(createUrl).searchParams.get('view')).toBe('create');
+    await expect(panel.locator('#admin-organization-create-form')).toBeVisible();
+    await page.goBack();
+    await expect(registry).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL(createUrl);
+    await expect(panel.locator('#admin-organization-create-form')).toBeVisible();
+    await sameDocument('Назад и вперёд · создание', length + 5);
+
+    const popupEvent = context.waitForEvent('page');
+    await link('checks').click({ modifiers: ['ControlOrMeta'] });
+    const popup = await popupEvent;
+    try {
+      await expect(popup).toHaveURL(base + '/?screen=admin-platform-checks');
+      await expect(popup.locator('#platform-checks-title')).toBeVisible();
+      await expect(page).toHaveURL(createUrl);
+      expect((await snapshot()).length).toBe(length + 5);
+    } finally { await popup.close(); }
+
+    const restoreAgain = hold('/users/18/session-bootstrap');
+    try {
+      await page.reload();
+      await expect(page.locator('#session-restore-panel')).toBeVisible();
+      await expect(panel).toBeHidden();
+    } finally { restoreAgain(restore); }
+    await expect(panel.locator('#admin-organization-create-form')).toBeVisible();
+    const reloaded = await record('Явное обновление');
+    expect(reloaded.documentId).not.toBe(initial.documentId);
+    expect(reloaded.transitions).toContainEqual({ panel: 'session-restore-panel', visible: false });
+    expect(sessionReads).toHaveLength(restoreReads + 1);
+    expect(documents).toHaveLength(2);
+
+    const readStart = requests.length;
+    const releaseOrgs = hold(orgApi);
+    try {
+      await link('organizations').click();
+      await waitForRead(orgApi, readStart);
+      await link('problems').click();
+      await assertSection('problems', 'admin-platform-problems');
+      const oldResponse = page.waitForResponse((response) => new URL(response.url()).pathname === orgApi);
+      releaseOrgs({ is_superadmin: true, items: [{ ...tenant, name: 'Просроченная организация' }], assessment_programs: [] });
+      await (await oldResponse).finished();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await expect(panel.getByText(/Неразрешённых сбоев/)).toBeVisible();
+      await expect(panel.locator('.admin-organizations-shell')).toBeHidden();
+      await record('Быстрый переход · завершился предыдущий запрос');
+    } finally { releaseOrgs({ is_superadmin: true, items: [] }); }
+
+    const checkStart = requests.length;
+    const oldChecks = hold(checksApi);
+    try {
+      await link('checks').click();
+      await waitForRead(checksApi, checkStart);
+      await panel.locator('#admin-organizations-account-name').click();
+      await panel.locator('#admin-organizations-logout-button').click();
+      await expect(page.locator('#auth-panel')).toBeVisible();
+      await page.locator('#email-input').fill(nextUser.email);
+      await page.locator('#request-magic-link-button').click();
+      await page.locator('#magic-token-input').fill('synthetic-existing-password');
+      await page.locator('#verify-magic-link-button').click();
+      await expect(panel.locator('#admin-organizations-account-name')).toHaveText(/Другой аккаунт/);
+      const oldResponse = page.waitForResponse((response) => new URL(response.url()).pathname === checksApi);
+      oldChecks({ items: [{ run_id: 'previous-account-run', profile: 'assessment' }], next_before: null });
+      await (await oldResponse).finished();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await assertSection('organizations', 'admin-organizations');
+      await expect(registry.getByText('Организации не найдены')).toBeVisible();
+      await expect(panel.getByText('previous-account-run')).toHaveCount(0);
+      await expect(panel.locator('#platform-checks')).toBeHidden();
+      await record('Завершился запрос предыдущего аккаунта');
+    } finally { oldChecks({ items: [] }); }
+  } finally {
+    await fs.writeFile(info.outputPath('navigation-measurements.json'), JSON.stringify(measurements, null, 2) + '\n');
+  }
 });
 
 async function reloadSuperadminOrganizations(page) {

@@ -17,6 +17,7 @@ import {
   restoreLocalUserSession,
   loadUserJourneyState,
   resetStaleUserState,
+  isLogoutInProgress,
 } from './session.js';
 import {
   advanceSessionGeneration,
@@ -26,6 +27,7 @@ import {
   fetchWithDeadline,
 } from './api.js';
 import { hideAllPanels, returnToStart, openAcquaintanceWaiting } from './router.js';
+import { initPlatformNavigation, isPlatformScreen, openPlatformRoute } from './platform-navigation.js';
 import { initAppFooter } from './components/app-footer.js';
 import { activateOrganizationInvitation, handleAuthActionToken, initWiring, verifyEmailMagicLinkToken } from './wiring.js';
 import {
@@ -67,6 +69,7 @@ const syncRuntimeReleaseNumber = async () => {
 
 installSessionRequestTracking();
 initWiring();
+initPlatformNavigation();
 initAppFooter();
 void syncRuntimeReleaseNumber();
 
@@ -202,7 +205,7 @@ const bootApp = async () => {
   }
 
   if (state.canAdmin && state.adminDashboard?.is_superadmin &&
-      !['admin-organizations', 'admin-platform-problems', 'admin-platform-checks'].includes(state.currentScreen)) {
+      !isPlatformScreen(state.currentScreen)) {
     state.currentScreen = 'admin-organizations';
     state.activeArea = 'management';
     state.isAdmin = true;
@@ -228,6 +231,7 @@ const bootApp = async () => {
   }
 
   if (state.pendingUser?.id) {
+    if (openPlatformRoute(window.location.href, { preserveUrl: false })) return;
     if (state.currentScreen === 'admin-prompt-lab' && state.isAdmin) {
       void openAdminPromptLabScreen();
       return;
@@ -249,8 +253,8 @@ const bootApp = async () => {
       return;
     }
     if (['admin-platform-problems', 'admin-platform-checks'].includes(state.currentScreen) && state.isAdmin) {
-      const module = await import('./entries/admin-organizations.js');
-      await module.openPlatformAvailability(state.currentScreen.slice('admin-platform-'.length));
+      window.history.replaceState({}, '', '/?screen=admin-organizations');
+      await openAdminOrganizationsScreen();
       return;
     }
     if (state.currentScreen === 'admin-regression-tests' && state.isAdmin) {
@@ -386,7 +390,7 @@ const bootApp = async () => {
 };
 
 window.addEventListener('popstate', () => {
-  void bootApp();
+  if (!isLogoutInProgress() && !openPlatformRoute()) void bootApp();
 });
 
 void bootApp();

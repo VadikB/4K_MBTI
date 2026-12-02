@@ -225,10 +225,9 @@ async function request(path, body) {
   return readApiResponse(response, 'Источник проверок недоступен.');
 }
 
-let mountNumber = 0;
-export async function mountPlatformChecks(root, { isCurrent, actorId }) {
-  const currentMount = ++mountNumber;
-  const active = () => mountNumber === currentMount && isCurrent();
+export function mountPlatformChecks(root, { isCurrent, actorId, navigate }) {
+  let mounted = true;
+  const active = () => mounted && isCurrent();
   const params = new URLSearchParams(window.location.search);
   const profile = params.get('profile');
   const runId = params.get('run');
@@ -263,16 +262,19 @@ export async function mountPlatformChecks(root, { isCurrent, actorId }) {
     if (selected) values.set('release_id', selected.id);
     return values;
   };
-  const recover = async (id) => {
+  const openReceipt = (accepted, replace) => {
+    if (!active() || accepted?.profile !== profile || !accepted.run_id ||
+        !navigate(checksUrl({ run: accepted.run_id }), { replace })) return false;
+    safeStorage.removeItem(key);
+    return true;
+  };
+  const recover = async (id, replace = false) => {
     try {
       const saved = await request('/operations/' + encodeURIComponent(id));
-      if (saved.profile === profile && active()) {
-        safeStorage.removeItem(key);
-        window.location.assign(checksUrl({ run: saved.run_id }));
-        return true;
-      }
-    } catch { /* The same command ID remains available for an explicit retry. */ }
-    return false;
+      return openReceipt(saved, replace);
+    } catch {
+      return false;
+    }
   };
   const readRun = async () => {
     clearTimeout(timer);
@@ -305,13 +307,14 @@ export async function mountPlatformChecks(root, { isCurrent, actorId }) {
       } catch {
         programFailed = true;
       }
-      if (!selected) return draw();
+      if (!active() || !selected) return draw();
     }
     if (profile && !program) {
       const saved = safeStorage.getItem(key);
       pending = Boolean(saved);
-      if (saved && await recover(saved)) return;
+      if (saved && await recover(saved, true)) return;
     }
+    if (!active()) return;
     try {
       data = await request('?' + query());
       sourceFailed = false;
@@ -327,34 +330,39 @@ export async function mountPlatformChecks(root, { isCurrent, actorId }) {
     const action = button.dataset.check;
     busy = true;
     button.disabled = true;
+    let operationId;
     try {
       if (action === 'refresh') await load();
       if (action === 'more') {
         const values = query();
         values.set('before', data.next_before);
         const more = await request('?' + values);
+        if (!active()) return;
         message = '';
         data = { ...data, items: [...data.items, ...more.items], next_before: more.next_before };
         draw();
       }
       if (action === 'start') {
-        const id = safeStorage.getItem(key) || createOperationId();
-        safeStorage.setItem(key, id);
+        const saved = safeStorage.getItem(key);
+        if (saved && await recover(saved)) return;
+        if (!active()) return;
+        operationId = saved || createOperationId();
+        safeStorage.setItem(key, operationId);
         pending = true;
-        const started = await request('/runs', { profile, operation_id: id });
-        if (started.profile === profile && active()) {
-          safeStorage.removeItem(key);
-          window.location.assign(checksUrl({ run: started.run_id }));
-        }
+        const started = await request('/runs', { profile, operation_id: operationId });
+        openReceipt(started);
       }
       if (action === 'stop') {
         clearTimeout(timer);
         ++runRead;
         await request('/runs/' + encodeURIComponent(runId) + '/stop', {});
+        if (!active()) return;
         message = '';
         await readRun();
       }
     } catch (error) {
+      if (!active()) return;
+      if (operationId && error.status !== 409 && await recover(operationId)) return;
       if (action === 'stop') {
         message = 'Проверяем сохранённое состояние после команды остановки.';
         await readRun();
@@ -370,7 +378,12 @@ export async function mountPlatformChecks(root, { isCurrent, actorId }) {
   };
   if (!runId && profile && !Object.hasOwn(profiles, profile)) {
     render(link(checksUrl(), '← К списку проверок') + heading('Контур не найден'));
-    return;
+  } else {
+    void load();
   }
-  await load();
+  return () => {
+    mounted = false;
+    clearTimeout(timer);
+    root.onclick = null;
+  };
 }
