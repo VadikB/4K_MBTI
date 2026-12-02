@@ -97,6 +97,94 @@ def test_retry_spec06_saved_truncation_without_replaying_the_turn(product_db, v0
         assert runtime.trace(db, as_id) == before
 
 
+class C2TransportGateway(RoutingGateway):
+    def __init__(self):
+        super().__init__(spec="transport")
+        self.recipients = ["C2"]
+        self.rules = {"E01_DISCUSS": matched(speaker_ids=["C2"])}
+        self.fail_limit = True
+
+    def chat_with_trace(self, messages, *, routing_key, **params):
+        condition = json.loads(messages[-1]["content"]).get("condition")
+        if self.fail_limit and isinstance(condition, dict) and condition.get("passport_rule", {}).get("ID") == "E02_LIMIT":
+            sent = {"provider": "deepseek", "endpoint": "https://api.deepseek.com/chat/completions",
+                    "model": "deepseek-flash", "parameters": params, "messages": messages}
+            raise LlmGatewayError("DeepSeek network failure", sent=sent,
+                                  provider={"transport_attempts": [{"attempt": 1, "outcome": "network_error"}]})
+        result = super().chat_with_trace(messages, routing_key=routing_key, **params)
+        if isinstance(condition, str) or isinstance(condition, dict) and "finish" in condition:
+            # A different process can serialize the same factual context with another object-key order.
+            user = {**messages[-1], "content": json.dumps(json.loads(messages[-1]["content"]), sort_keys=True)}
+            return LlmResponse(content=result.content, sent={**result.sent, "messages": [messages[0], user]},
+                               provider=result.provider)
+        return result
+
+
+@pytest.mark.parametrize("recovery", ["success", "second_network_failure", "local_preflight"])
+def test_spec06_resumes_saved_c2_after_network_failure(product_db, v04, monkeypatch, recovery):
+    cycle, session = start_case(product_db, v04[0][0], 6)
+    as_id, saved = prepare_and_start(product_db, cycle, session, V04Gateway())
+    question = "C2, могут ли двое работников участвовать 14 июня с 14:00 до 18:00?"
+    gateway = C2TransportGateway()
+    submit = command(product_db, as_id, saved["execution_payload"], question, gateway)
+
+    def retry_allowed():
+        with product_db() as db:
+            situation = db.execute("SELECT * FROM m5_assessment_situations WHERE assessment_situation_id=%s",
+                                   (as_id,)).fetchone()
+            operation = db.execute("SELECT * FROM m5_turn_operations WHERE request_id=%s", (submit["request_id"],)).fetchone()
+            return runtime.can_retry_saved_battery_turn(db, situation=situation, operation=operation)
+
+    with pytest.raises(m5_addressed_scenario.SemanticTurnError, match="SEMANTIC_ADAPTER_ERROR"):
+        runtime.submit_turn_detached(**submit)
+    assert retry_allowed()
+    assert not gateway.character_calls
+    gateway.calls.clear()
+    if recovery == "second_network_failure":
+        with pytest.raises(m5_addressed_scenario.SemanticTurnError, match="SEMANTIC_ADAPTER_ERROR"):
+            runtime.submit_turn_detached(**submit)
+        assert not retry_allowed()
+        with pytest.raises(ValueError, match="M5_SAVED_TURN_RETRY_UNAVAILABLE"):
+            runtime.submit_turn_detached(**submit)
+        assert not gateway.calls and not gateway.character_calls
+        return
+    if recovery == "local_preflight":
+        def fail_preflight(*_args, **_kwargs):
+            raise ValueError("Legacy checkpoint validation failure")
+
+        with monkeypatch.context() as prior:
+            prior.setattr(DeepSeekSemanticAdapter, "restore_decision", fail_preflight)
+            with pytest.raises(ValueError, match="Legacy checkpoint validation failure"):
+                runtime.submit_turn_detached(**submit)
+        assert not gateway.calls and retry_allowed()
+
+    gateway.fail_limit = False
+    accepted = runtime.submit_turn_detached(**submit)
+    reply, = accepted["events"]
+    assert reply["payload_json"]["speaker_id"] == "C2"
+    assert reply["payload_json"]["recipient_ids"] == ["assessee"]
+    recipient, = gateway.character_calls
+    assert recipient["character"]["character_id"] == "C2"
+    assert recipient["assessee_turn"]["content"] == question
+    resumed_rules = [call["condition"]["passport_rule"]["ID"] for call in gateway.calls if "condition" in call]
+    assert resumed_rules[0] == "E02_LIMIT"
+    call_count = len(gateway.calls)
+    with product_db() as db:
+        applied = runtime.trace(db, as_id)
+        prefix = db.execute("""
+            SELECT attempt_no,accepted_result_ref FROM m5_ai_attempts
+            WHERE action_key IN (%s,%s) ORDER BY action_key
+        """, (submit["request_id"] + ":SCENARIO_CONTROL", submit["request_id"] + ":SCENARIO_AUDIENCE")).fetchall()
+    assert len(prefix) == 2 and all(row["attempt_no"] == 1 and row["accepted_result_ref"] for row in prefix)
+    assert sum(str(turn["turn_id"]) == submit["turn_id"] for turn in applied["turns"]) == 1
+    # Treat the first HTTP response as lost and fetch the same receipt twice.
+    for _ in range(2):
+        assert runtime.submit_turn_detached(**submit) == {**accepted, "idempotent": True}
+    assert len(gateway.calls) == call_count
+    with product_db() as db:
+        assert runtime.trace(db, as_id) == applied
+
+
 def test_spec08_clarification_uses_the_speakers_material_scope_without_fact_ids(product_db, v04):
     cycle, session = start_case(product_db, v04[0][0], 8)
     as_id, saved = prepare_and_start(product_db, cycle, session, V04Gateway())
