@@ -202,6 +202,15 @@ class DeepSeekGateway:
                         routing_key or "auto",
                     )
                     choice = body["choices"][0]
+                    if choice.get("finish_reason") == "length":
+                        transport_attempts.append({"attempt": len(transport_attempts) + 1,
+                            "outcome": "truncated",
+                            "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
+                        raise LlmGatewayError("DeepSeek response was truncated", sent=sent,
+                                              provider={"transport_attempts": transport_attempts,
+                                                        "request_id": body.get("id"), "model": body.get("model"),
+                                                        "revision": body.get("system_fingerprint"),
+                                                        "finish_reason": "length", "usage": body.get("usage")})
                     content = choice["message"].get("content")
                     if content is None or not str(content).strip():
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
@@ -209,13 +218,6 @@ class DeepSeekGateway:
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek returned an empty response", sent=sent,
                                               provider={"transport_attempts": transport_attempts})
-                    if choice.get("finish_reason") == "length":
-                        transport_attempts.append({"attempt": len(transport_attempts) + 1,
-                            "outcome": "truncated",
-                            "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
-                        raise LlmGatewayError("DeepSeek response was truncated", sent=sent,
-                                              provider={"transport_attempts": transport_attempts,
-                                                        "finish_reason": "length", "usage": body.get("usage")})
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                         "outcome": "completed",
                         "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})

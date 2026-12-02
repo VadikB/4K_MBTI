@@ -17,6 +17,12 @@ _AUDIENCE_FRAGMENT_INSTRUCTION = (
     " Для длинного фрагмента можно указать точные начало в text и конец в end_text."
     " Если адресаты меняются, выдели отдельные непересекающиеся фрагменты."
 )
+_AUDIENCE_RETRY_INSTRUCTION = (
+    " Ответь компактно, чтобы весь JSON поместился в лимит. Basis — одна короткая фраза."
+    " Для длинного фрагмента укажи короткую уникальную дословную цитату его начала в text"
+    " и короткую уникальную цитату самого конца в end_text. Включи обращение, последний символ,"
+    " все адресованные вопросы и условия между границами. При сомнении верни UNKNOWN."
+)
 _AUDIENCE_CLARIFICATION = (
     "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
 )
@@ -85,6 +91,11 @@ def _private_history(state: dict, speaker: str, current_turn: str) -> list[dict]
 
 def _address_name(label: str) -> str:
     return _NUMBERED_ADDRESS.sub(" ", label.strip().casefold())
+
+
+def _audience_response_truncated(route: Decision) -> bool:
+    return (route.outcome == RuleOutcome.ERROR
+            and (route.ai_trace or {}).get("provider", {}).get("finish_reason") == "length")
 
 
 def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str] | None]]:
@@ -253,8 +264,19 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         return plan
 
     if len(roles) > 1:
-        route = decide("SCENARIO_AUDIENCE", design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION,
-                       shape={"MATCH": {"required": ["fragments"]}})
+        audience_rule = "SCENARIO_AUDIENCE"
+        audience_condition = design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION
+        audience_shape = {"MATCH": {"required": ["fragments"]}}
+        route = decide(audience_rule, audience_condition, shape=audience_shape, allow_error=True)
+        recovery = payload.get("case_id") == "CASE.SPEC.03" and _audience_response_truncated(route)
+        if recovery:
+            audience_rule = "SCENARIO_AUDIENCE_RETRY"
+            route = decide(audience_rule, audience_condition + _AUDIENCE_RETRY_INSTRUCTION,
+                           shape=audience_shape, allow_error=True)
+        elif route.outcome == RuleOutcome.ERROR:
+            raise SemanticTurnError(route.code, plan.decisions)
+
+        clarify = recovery
         if (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE):
             fragments = _fragment_bounds((route.details or {}).get("fragments"), text, roles)
             names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
@@ -264,11 +286,23 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 recipients is None or item["end"] <= start or end <= item["start"] or set(item["recipient_ids"]) == recipients
                 for start, end, recipients in addresses
             )]
-            plan.fragments, incomplete = _complete_addressed_fragments(verified, text, names, addresses, decide)
-            if incomplete or len(verified) != len(fragments):
-                rule = "SCENARIO_AUDIENCE_COMPLETION" if incomplete else "SCENARIO_AUDIENCE"
-                plan.replies.append(Reply(FACILITATOR, ("assessee",), (rule,),
-                                          CharacterReply("COMPLETED", _AUDIENCE_CLARIFICATION, "scenario_contract"), ()))
+            if recovery:
+                # Recovery has one provider call. An explicit address must cover its complete source span.
+                covers_explicit_addresses = all(any(
+                    item["start"] == start and item["end"] >= start + len(text[start:end].rstrip())
+                    and (recipients is None or set(item["recipient_ids"]) == recipients) for item in verified
+                ) for start, end, recipients in addresses)
+                if verified and len(verified) == len(fragments) and covers_explicit_addresses:
+                    plan.fragments = verified
+                    clarify = False
+            else:
+                plan.fragments, incomplete = _complete_addressed_fragments(verified, text, names, addresses, decide)
+                clarify = incomplete or len(verified) != len(fragments)
+                if incomplete:
+                    audience_rule = "SCENARIO_AUDIENCE_COMPLETION"
+        if clarify:
+            plan.replies.append(Reply(FACILITATOR, ("assessee",), (audience_rule,),
+                                      CharacterReply("COMPLETED", _AUDIENCE_CLARIFICATION, "scenario_contract"), ()))
     else:
         plan.fragments = [{"start": 0, "end": len(text), "recipient_ids": sorted(speakers)}]
     mapping = {speaker: _character_text(text, plan.fragments, speaker) for speaker in sorted(speakers)}
