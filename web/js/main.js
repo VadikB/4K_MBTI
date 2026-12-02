@@ -231,7 +231,7 @@ const bootApp = async () => {
   }
 
   if (state.pendingUser?.id) {
-    if (openPlatformRoute()) return;
+    if (openPlatformRoute(window.location.href, { preserveUrl: false })) return;
     if (state.currentScreen === 'admin-prompt-lab' && state.isAdmin) {
       void openAdminPromptLabScreen();
       return;

@@ -14,7 +14,7 @@ export const isPlatformScreen = (screen) => sections.has(screen);
 let routeGeneration = 0;
 
 // History traversal opens the current address. Automatic recovery can update that entry.
-export const openPlatformRoute = (href = window.location.href, { replace = false } = {}) => {
+export const openPlatformRoute = (href = window.location.href, { replace = false, preserveUrl = true } = {}) => {
   const sessionGeneration = getSessionGeneration();
   if (!state.pendingUser?.id || !state.canAdmin || state.adminDashboard?.is_superadmin !== true ||
       state.authenticatedSessionGeneration !== sessionGeneration) return false;
@@ -42,7 +42,7 @@ export const openPlatformRoute = (href = window.location.href, { replace = false
     sessionGeneration === getSessionGeneration() && state.identityEpoch === epoch;
   void loadAdminOrganizations().then((module) => {
     if (!isRouteCurrent() || address !== window.location.href) return;
-    if (screen === 'admin-organizations') return module.openAdminOrganizations({ preserveUrl: true });
+    if (screen === 'admin-organizations') return module.openAdminOrganizations({ preserveUrl });
     return module.openPlatformAvailability(sections.get(screen), { isRouteCurrent, navigate: openPlatformRoute });
   });
   return true;
