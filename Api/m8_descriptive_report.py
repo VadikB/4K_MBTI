@@ -125,6 +125,7 @@ def _validate(output: dict, allowed: dict) -> dict:
     claims = output["claims"]
     if not isinstance(claims, list):
         raise ValueError("M8_DESCRIPTION_CLAIMS_INVALID")
+    validated_claims = []
     for claim in claims:
         required = {"kind", "skill_ids", "basis_refs", "text", "limitations", "context_refs"}
         if not isinstance(claim, dict) or set(claim) != required:
@@ -157,14 +158,24 @@ def _validate(output: dict, allowed: dict) -> dict:
                 raise ValueError("M8_DESCRIPTION_QUOTE_MISMATCH")
         if not isinstance(claim["limitations"], list):
             raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
-        if any(str(item).strip() not in allowed["limitations"] for item in claim["limitations"]):
-            raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+        limitations = []
+        for item in claim["limitations"]:
+            if not isinstance(item, str):
+                raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+            limit = item.strip()
+            if limit not in allowed["limitations"]:
+                # Restore a dropped full stop only when the stored source is exact.
+                limit += "."
+                if limit not in allowed["limitations"]:
+                    raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+            limitations.append(limit)
         if claim["kind"] == "limitation" and text not in allowed["limitations"]:
             raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+        validated_claims.append({**claim, "limitations": limitations})
     grounded_summary = {claim["text"].strip() for claim in claims if claim["kind"] != "quote"}
     if any(text.strip() not in grounded_summary for text in output["summary"]):
         raise ValueError("M8_DESCRIPTION_SUMMARY_INVALID")
-    return output
+    return {"summary": output["summary"], "claims": validated_claims}
 
 
 def _validate_semantic_decision(decision: dict, output: dict) -> dict:
@@ -219,7 +230,14 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             raise RuntimeError("provider unavailable")
         prompt = package["prompt"]
         if package["validator_prompt"] is not None:
-            prompt = _with_output_schema(prompt, package["schema"])
+            prompt = _with_output_schema(
+                prompt + "\nВ limitations скопируй точные строки переданных ограничений целиком, "
+                "включая завершающие знаки препинания. При отсутствии подходящей строки передай []. "
+                "В JSON сначала сформируй claims, затем summary. Для summary скопируй дословно до четырёх "
+                "значений text из готовых нецитатных claims, включая знаки препинания. "
+                "При отсутствии подходящих готовых строк верни summary как [].",
+                package["schema"],
+            )
         raw = gateway.chat([{"role": "system", "content": prompt},
                             {"role": "user", "content": json.dumps(model_input, ensure_ascii=False)}],
                            temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],

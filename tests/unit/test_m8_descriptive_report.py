@@ -233,6 +233,25 @@ def test_response_format_echo_and_excess_summary_still_fail_validation():
         assert len(gateway.calls) == 1
 
 
+def test_limitations_restore_only_an_exact_stored_terminal_period():
+    results, resolved = inputs()
+    candidate = valid_output()
+    original = candidate["claims"][0]["limitations"][0]
+    candidate["claims"][0]["limitations"] = [original.removesuffix(".")]
+    gateway = Gateway(candidate)
+
+    report = generate(results, resolved, gateway=gateway)
+
+    assert report["status"] == "ready"
+    assert report["claims"][0]["limitations"] == [original]
+    semantic = json.loads(gateway.calls[1][0][1]["content"])
+    assert semantic["candidate"]["claims"][0]["limitations"] == [original]
+    assert candidate["claims"][0]["limitations"] == [original.removesuffix(".")]
+
+    candidate["claims"][0]["limitations"] = ["Проверка гипотез недостаточно наблюдалась"]
+    assert generate(results, resolved, gateway=Gateway(candidate))["status"] == "failed"
+
+
 def test_basis_and_quote_must_belong_to_the_claimed_skill():
     results, resolved = inputs()
     other = dict(resolved["projections"][0])
