@@ -172,7 +172,7 @@ def create_substantive(connection, *, cycle_id: str, key: str, expected_composit
 
 
 def create_substantive_detached(*, cycle_id: str, key: str, expected_composition_checksum: str,
-                                created_by: int, gateway=None, connection_factory=None):
+                                created_by: int, gateway=None, connection_factory=None, previous_calculation_id=None):
     """Run substantive admission between two short, hash-fenced DB phases."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
@@ -197,8 +197,14 @@ def create_substantive_detached(*, cycle_id: str, key: str, expected_composition
             source_set=resolve_cycle_dependency(cycle, "source_set") / "manifest.json",
             provider_contract=resolve_cycle_dependency(cycle, "provider_contract"),
         )
+        previous = read(connection, previous_calculation_id) if previous_calculation_id else None
+        if previous is not None:
+            c56 = previous['c56']
+            if (c56['cycle_id'] != cycle_id or c56['composition_checksum'] != expected_composition_checksum
+                    or c56['observations'] != value['observations'] or c56['admission_mechanism'] != VERSION):
+                previous = None
         connection.commit()
-    mechanism, decisions, limitations = decide_prepared(prepared, gateway=gateway)
+    mechanism, decisions, limitations = decide_prepared(prepared, gateway=gateway, previous_calculation=previous)
     with connection_factory() as connection:
         saved = create(
             connection, cycle_id=cycle_id, key=key,

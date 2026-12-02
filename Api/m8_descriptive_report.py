@@ -37,8 +37,10 @@ def load_package(package: Path = PACKAGE) -> dict:
         raise ValueError("CHECKSUM_MISMATCH")
     validator_prompt = ((package / "validator_prompt.md").read_text(encoding="utf-8")
                         if version == "1.2.0" else None)
+    validator_schema = (json.loads((package / "validator_schema.json").read_bytes())
+                        if version == "1.2.0" else None)
     return {"manifest": manifest, "prompt": (package / "prompt.md").read_text(encoding="utf-8"),
-            "validator_prompt": validator_prompt,
+            "validator_prompt": validator_prompt, "validator_schema": validator_schema,
             "schema": json.loads((package / "schema.json").read_text(encoding="utf-8")),
             "package_checksum": checksum({"manifest": manifest, "artifacts": artifacts})}
 
@@ -188,6 +190,12 @@ def _validate_semantic_decision(decision: dict, output: dict) -> dict:
     return decision
 
 
+def _with_output_schema(prompt: str, schema: dict) -> str:
+    return (prompt + "\nВерни только экземпляр JSON по схеме ответа. "
+            "Ключи схемы и настройки формата запроса не входят в ответ.\nJSON Schema:\n"
+            + json.dumps(schema, ensure_ascii=False))
+
+
 def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE) -> dict:
     package = load_package(package_path)
     contract_version = f"m8-descriptive-report/{package['manifest']['version']}"
@@ -209,7 +217,10 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             gateway = DeepSeekGateway()
         if not getattr(gateway, "enabled", True):
             raise RuntimeError("provider unavailable")
-        raw = gateway.chat([{"role": "system", "content": package["prompt"]},
+        prompt = package["prompt"]
+        if package["validator_prompt"] is not None:
+            prompt = _with_output_schema(prompt, package["schema"])
+        raw = gateway.chat([{"role": "system", "content": prompt},
                             {"role": "user", "content": json.dumps(model_input, ensure_ascii=False)}],
                            temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],
                            max_tokens=package["manifest"]["execution"]["max_tokens"],
@@ -219,7 +230,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             return {**metadata, "status": "ready", "failure_reason": None, **output}
         semantic_input = {"contract_version": contract_version, "evidence": model_input, "candidate": output}
         semantic_raw = gateway.chat(
-            [{"role": "system", "content": package["validator_prompt"]},
+            [{"role": "system", "content": _with_output_schema(package["validator_prompt"], package["validator_schema"])},
              {"role": "user", "content": json.dumps(semantic_input, ensure_ascii=False)}],
             temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],
             max_tokens=package["manifest"]["execution"]["max_tokens"],

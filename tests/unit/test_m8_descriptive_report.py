@@ -93,6 +93,12 @@ def test_package_and_grounded_description_are_versioned_and_pii_free():
     assert gateway.calls[0][1]["temperature"] == 0
     assert gateway.calls[0][1]["response_format"] == {"type": "json_object"}
     assert gateway.calls[1][1]["routing_key"] == "m8-description-validation:r1"
+    sent_schemas = [json.loads(messages[0]['content'].rsplit('\nJSON Schema:\n', 1)[1])
+                    for messages, _ in gateway.calls]
+    package = load_package()
+    assert sent_schemas == [package['schema'], package['validator_schema']]
+    assert sent_schemas[0]['properties']['summary']['maxItems'] == 4
+    assert all(schema['additionalProperties'] is False for schema in sent_schemas)
 
 
 def test_v1_package_keeps_frozen_single_pass_behavior():
@@ -214,6 +220,17 @@ def test_forbidden_advice_and_unverified_references_fail_closed():
         assert report["status"] == "failed"
         assert report["claims"] == []
         assert report["failure_reason"] == "DESCRIPTION_GENERATION_FAILED"
+
+
+def test_response_format_echo_and_excess_summary_still_fail_validation():
+    results, resolved = inputs()
+    output = valid_output()
+    output['summary'] *= 5
+    for candidate in ({**output, 'type':'json_object'}, output):
+        gateway = Gateway(candidate)
+        report = generate(results, resolved, gateway=gateway)
+        assert report['status'] == 'failed' and report['claims'] == []
+        assert len(gateway.calls) == 1
 
 
 def test_basis_and_quote_must_belong_to_the_claimed_skill():

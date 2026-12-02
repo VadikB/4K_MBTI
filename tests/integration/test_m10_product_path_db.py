@@ -1429,7 +1429,7 @@ def test_s10_a_owner_path_reaches_versioned_report_without_admin_finalization(pr
         assert connection.execute("SELECT count(*) AS n FROM m8_results").fetchone()["n"]==1
 
 
-def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(product_db):
+def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(product_db, monkeypatch):
     from Api import support_reports
     from Api.m8_results import list_owned_cycles
     factory=product_db
@@ -1477,10 +1477,31 @@ def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(pr
             connection,cycle_id=cycle_id,idempotency_key="owned-recovery",created_by=99)
         assert retry["id"] == replay["id"]
         connection.commit()
-    assert m10_orchestration.advance_once(connection_factory=factory,gateway=RecordedAdmissionGateway())
+    recovery_gateway = RecordedAdmissionGateway()
+    with monkeypatch.context() as patch:
+        def fail_m8(**_kwargs):
+            raise ValueError('M8_REPORT_CONTENT_NOT_PUBLISHABLE')
+        patch.setattr(m10_orchestration.m8_results, 'create_report_detached', fail_m8)
+        assert m10_orchestration.advance_once(connection_factory=factory,gateway=recovery_gateway)
+    with factory() as connection:
+        report_failed = connection.execute("SELECT * FROM m10_pipeline_runs").fetchone()
+        assert report_failed['stage'] == 'report_failed'
+        assert report_failed['latest_calculation_id'] != failed['latest_calculation_id']
+        assert report_failed['latest_results_revision_id'] != failed['latest_results_revision_id']
+        receipt = connection.execute('SELECT * FROM m10_processing_recoveries WHERE id=%s', (retry['id'],)).fetchone()
+        assert (receipt['status'], receipt['calculation_id'], receipt['results_revision_id']) == (
+            'failed', report_failed['latest_calculation_id'], report_failed['latest_results_revision_id'])
+        m10_orchestration.request_processing_recovery(connection, cycle_id=cycle_id,
+            idempotency_key='owned-recovery-report', created_by=99)
+        connection.commit()
+    description_gateway = RecordedAdmissionGateway()
+    assert m10_orchestration.advance_once(connection_factory=factory,gateway=description_gateway)
     with factory() as connection:
         recovered=connection.execute("SELECT * FROM m10_pipeline_runs").fetchone()
         assert (recovered["status"],recovered["stage"]) == ("ready","recovered_report_ready")
+        assert recovered['latest_calculation_id'] == report_failed['latest_calculation_id']
+        assert recovered['latest_results_revision_id'] == report_failed['latest_results_revision_id']
+        assert all('stage' not in call for call in description_gateway.calls)
         latest=read_latest_report(connection,cycle_id,"assessee")
         assert latest["id"] != old_report["id"] and latest["c67"]["processing"]["status"] == "completed"
         assert read_report(connection,old_report["id"]) == old_report
@@ -1491,6 +1512,10 @@ def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(pr
         assert dict(connection.execute("SELECT catalog_ref_json FROM m5_cycles WHERE cycle_id=%s",
                                       (cycle_id,)).fetchone()["catalog_ref_json"] or {}) == frozen_catalog
         assert connection.execute("SELECT count(*) AS n FROM m5_cycle_sessions").fetchone()["n"] == 1
+        assert all(call.get('stage') != 'individual' for call in recovery_gateway.calls)
+        c56 = m10_orchestration.m6_cycle_aggregation_repository.read(connection, recovered['latest_calculation_id'])['c56']
+        assert any(item.get('reused_from_calculation_id') == str(failed['latest_calculation_id'])
+                   for admission in c56['admissions'] for item in admission.get('individual', []))
         connection.commit()
 
 
