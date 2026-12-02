@@ -1,3 +1,8 @@
+# А6 · Адресная доставка SPEC.06 и уточнение SPEC.08, 02.12.2026
+
+[Карточка А6](docs/evc/tasks/a6-addressed-recovery.md) фиксирует две причины отказа M5
+и восстановление сохранённых ходов. Ветка `codex/a6-addressed-recovery` от `e6bede2d`.
+
 # А5 · Время доступности контекста финального M6, 02.12.2026
 
 [Карточка А5](docs/evc/tasks/a5-final-m6-context.md) фиксирует причину `M6_CONTEXT_FUTURE`

@@ -685,6 +685,42 @@ def _applied_turn_receipt(connection, *, row: dict, request_id: str, turn_id: st
     return {**dict(operation["result_json"]), "idempotent": True}
 
 
+def can_retry_saved_battery_turn(connection, *, situation: dict, operation: dict) -> bool:
+    if (operation["status"] != "failed"
+            or operation["error_code"] not in {"SEMANTIC_ADAPTER_ERROR", "SEMANTIC_OUTPUT_INVALID"}):
+        return False
+    payload = situation.get("execution_payload_json")
+    if payload is None:
+        payload = connection.execute(
+            "SELECT execution_payload_json FROM m5_assessment_situations WHERE id=%s", (situation["id"],),
+        ).fetchone()["execution_payload_json"]
+    truncated_audience = (operation["error_code"] == "SEMANTIC_ADAPTER_ERROR"
+                          and m5_battery_scenario.supports_compact_audience(payload))
+    factless_clarification = (
+        operation["error_code"] == "SEMANTIC_OUTPUT_INVALID" and payload.get("case_id") == "CASE.SPEC.08"
+        and any(event["id"] == "E04_CLARIFY" and event["kind"] == "reply" and not event["fact_ids"]
+                for event in (m5_battery_scenario.scenario_contract(payload) or {}).get("events", []))
+    )
+    if not (truncated_audience or factless_clarification):
+        return False
+    failure = connection.execute("""
+        SELECT a.outcome,a.validation_json->>'rule_id' AS rule_id,
+               a.validation_json#>>'{result,basis}' AS basis,a.provider_json->>'finish_reason' AS finish_reason
+        FROM m5_ai_attempts a JOIN m5_scenario_states s
+          ON s.assessment_situation_db_id=a.assessment_situation_db_id
+        WHERE a.assessment_situation_db_id=%s AND starts_with(a.action_key,%s)
+          AND a.attempt_no=%s AND s.revision=%s
+        ORDER BY a.id DESC LIMIT 1
+    """, (situation["id"], operation["request_id"] + ":", operation["attempt_no"],
+          operation["input_revision"])).fetchone()
+    return bool(failure and (
+        (truncated_audience and failure["rule_id"] == "SCENARIO_AUDIENCE"
+         and failure["outcome"] == "technical_failure" and failure["finish_reason"] == "length")
+        or (factless_clarification and failure["rule_id"] == "E04_CLARIFY"
+            and failure["outcome"] == "rejected" and failure["basis"] == "invalid details.fact_ids")
+    ))
+
+
 def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_id: str, content: str,
                          semantic_adapter: SemanticDecisionAdapter | None = None,
                          character_adapter: CharacterResponseAdapter | None = None,
@@ -695,6 +731,7 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
 
     attempt_token = uuid4()
     operation_ref = f"m5-turn:{assessment_situation_id}:{request_id}:{attempt_token}"
+    compact_audience = False
     with connection_factory() as connection:
         row = _as_row(connection, assessment_situation_id, lock=True)
         receipt = _applied_turn_receipt(
@@ -728,6 +765,8 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
                     raise ValueError("M5_STATE_REVISION_CONFLICT")
             if existing_operation["status"] == "pending" and existing_operation["locked_at"] > datetime.now(existing_operation["locked_at"].tzinfo) - timedelta(minutes=2):
                 raise ValueError("M5_TURN_OPERATION_IN_PROGRESS")
+            if payload.get("case_id") == "CASE.SPEC.06":
+                compact_audience = can_retry_saved_battery_turn(connection, situation=row, operation=existing_operation)
             attempt = connection.execute("""
                 UPDATE m5_turn_operations SET status='pending',attempt_token=%s,attempt_no=attempt_no+1,
                     input_revision=%s,locked_at=NOW(),error_code=NULL WHERE id=%s RETURNING *
@@ -768,6 +807,7 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
         if is_addressed:
             addressed_plan = sealed_runtime.plan_turn(
                 payload, factual_state, text=content, turn_id=turn_id, semantic=adapter, character=responder,
+                **({"compact_audience": True} if compact_audience else {}),
             )
         else:
             decisions, replies = _plan_legacy_provider_turn(payload, factual_state, content, turn_id, adapter, responder)

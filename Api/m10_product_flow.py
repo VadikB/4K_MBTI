@@ -459,20 +459,11 @@ def read_runtime(connection, *, cycle_id: str) -> dict:
         ).fetchone()
         if operation:
             answer_processing = {key: operation[key] for key in ('turn_id', 'request_id', 'status')}
-            if (operation['status'] == 'failed' and operation['error_code'] == 'SEMANTIC_ADAPTER_ERROR'
-                    and current['snapshot_json']['case_ref']['id'] == 'CASE.SPEC.03' and current['status'] == 'active'
-                    and status['collection_status'] == 'active' and status['remaining_seconds'] > 0):
-                # Only a persisted, unreconciled truncation authorizes a participant retry.
-                retryable = connection.execute("""
-                    SELECT 1 FROM m5_ai_attempts a JOIN m5_scenario_states s
-                      ON s.assessment_situation_db_id=a.assessment_situation_db_id
-                    WHERE a.assessment_situation_db_id=%s AND a.action_key=%s AND a.attempt_no=%s
-                      AND s.revision=%s AND a.outcome='technical_failure'
-                      AND a.provider_json->>'finish_reason'='length'
-                    """, (current['id'], operation['request_id'] + ':SCENARIO_AUDIENCE',
-                          operation['attempt_no'], operation['input_revision'])).fetchone()
-                if retryable:
-                    answer_processing['retry_allowed'] = True
+            if (current['status'] == 'active' and status['collection_status'] == 'active'
+                    and status['remaining_seconds'] > 0
+                    and m5_scenario_runtime.can_retry_saved_battery_turn(
+                        connection, situation=current, operation=operation)):
+                answer_processing['retry_allowed'] = True
     clarification = None
     if current:
         row = connection.execute(
