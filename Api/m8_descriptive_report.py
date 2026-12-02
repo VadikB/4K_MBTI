@@ -11,6 +11,7 @@ from Api.m5_case_runtime import checksum
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_report/v2"
 SEMANTIC_PACKAGE = ROOT / "assessment_definitions/prompts/m8_semantic_grounding/v2"
+GENERATION_EXECUTION = ROOT / "assessment_definitions/prompts/m8_description_generation_execution/v1/manifest.json"
 CONTRACT_VERSION = "m8-descriptive-report/1.2.0"
 LEGACY_SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/1"
 SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/2"
@@ -59,6 +60,19 @@ def load_semantic_package(package: Path = SEMANTIC_PACKAGE) -> dict:
     files, package_checksum = _checked_artifacts(package, manifest, ("prompt.md", "schema.json"))
     return {"manifest": manifest, "prompt": files["prompt.md"].decode("utf-8"),
             "schema": json.loads(files["schema.json"]), "package_checksum": package_checksum}
+
+
+def _load_generation_execution(contract_version: str) -> dict:
+    raw = GENERATION_EXECUTION.read_bytes()
+    manifest = json.loads(raw)
+    keys = ("schema_version", "id", "version", "status", "scope", "owner", "description_contract", "stage")
+    expected = (1, "m8_description_generation_execution", "1.0.0", "draft", "m8_descriptive_report", "PM-06",
+                contract_version, "generation")
+    max_tokens = manifest.get("max_tokens")
+    if tuple(manifest.get(key) for key in keys) != expected or type(max_tokens) is not int or max_tokens <= 0:
+        raise ValueError("M8_DESCRIPTION_GENERATION_EXECUTION_INVALID")
+    return {"id": manifest["id"], "version": manifest["version"], "checksum": hashlib.sha256(raw).hexdigest(),
+            "max_tokens": max_tokens}
 
 
 def _profile_context(snapshot: dict | None) -> list[dict]:
@@ -266,7 +280,12 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         if not getattr(gateway, "enabled", True):
             raise RuntimeError("provider unavailable")
         prompt = package["prompt"]
+        execution = package["manifest"]["execution"]
+        generation_max_tokens = execution["max_tokens"]
         if package["validator_prompt"] is not None:
+            generation_policy = _load_generation_execution(contract_version)
+            metadata["generation_execution"] = generation_policy
+            generation_max_tokens = generation_policy["max_tokens"]
             prompt = _with_output_schema(
                 prompt + "\nВ limitations скопируй точные строки переданных ограничений целиком, "
                 "включая завершающие знаки препинания. При отсутствии подходящей строки передай []. "
@@ -277,8 +296,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             )
         raw = gateway.chat([{"role": "system", "content": prompt},
                             {"role": "user", "content": json.dumps(model_input, ensure_ascii=False)}],
-                           temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],
-                           max_tokens=package["manifest"]["execution"]["max_tokens"],
+                           temperature=0, timeout_seconds=execution["timeout_seconds"],
+                           max_tokens=generation_max_tokens,
                            routing_key=f"m8-description:{results['revision_id']}", response_format={"type": "json_object"})
         output = _validate(json.loads(raw), allowed)
         if package["validator_prompt"] is None:
@@ -291,8 +310,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         semantic_raw = gateway.chat(
             [{"role": "system", "content": _with_output_schema(validator["prompt"], validator["schema"])},
              {"role": "user", "content": json.dumps(semantic_input, ensure_ascii=False, separators=(",", ":"))}],
-            temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],
-            max_tokens=package["manifest"]["execution"]["max_tokens"],
+            temperature=0, timeout_seconds=execution["timeout_seconds"],
+            max_tokens=execution["max_tokens"],
             routing_key=f"m8-description-validation:{results['revision_id']}", response_format={"type": "json_object"})
         semantic_trace = {"request_contract": SEMANTIC_CONTRACT, "package_checksum": validator["package_checksum"],
                           "raw_response": semantic_raw}

@@ -22,21 +22,21 @@ def _schema_errors(exc):
             for item in exc.errors(include_url=False, include_context=False, include_input=False)]
 
 
-def _long_texts(value):
-    if isinstance(value, str) and len(value.encode('utf-8')) >= 256:
+def _long_texts(value, minimum_bytes):
+    if isinstance(value, str) and len(value.encode('utf-8')) >= minimum_bytes:
         yield value
     elif isinstance(value, dict):
         if set(value) == {_TEXT_REF}:
             raise ValueError('M6_ADMISSION_CONTEXT_LIMIT')
         for child in value.values():
-            yield from _long_texts(child)
+            yield from _long_texts(child, minimum_bytes)
     elif isinstance(value, list):
         for child in value:
-            yield from _long_texts(child)
+            yield from _long_texts(child, minimum_bytes)
 
 
-def _share_duplicate_text(value):
-    counts = Counter(_long_texts(value))
+def _share_duplicate_text(value, *, minimum_bytes=256):
+    counts = Counter(_long_texts(value, minimum_bytes))
     shared = [text for text, count in counts.items() if count > 1]
     indices = {text: index for index, text in enumerate(shared)}
 
@@ -62,6 +62,10 @@ def evaluate(stage, contexts, mechanism, *, gateway=None):
         encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         if len(encoded.encode('utf-8')) > limit:
             encoded = json.dumps(_share_duplicate_text(value), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            if len(encoded.encode('utf-8')) > limit:
+                # The same lossless transport can also share shorter passages without folding identifiers.
+                encoded = json.dumps(_share_duplicate_text(value, minimum_bytes=224), ensure_ascii=False,
+                                     allow_nan=False, separators=(',', ':'))
             prompt += ('\nВ этом входе объект {"$text": n} обозначает точный текст shared_text[n] '
                        '(индексация с нуля). Используй этот текст на месте ссылки. '
                        'Авторство, порядок и область каждой записи задаёт её исходное место в contexts.')

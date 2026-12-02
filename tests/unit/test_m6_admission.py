@@ -180,6 +180,47 @@ def test_large_joint_keeps_all_contexts_and_exact_duplicate_text(material_resolv
     ]
 
 
+def test_joint_shares_shorter_passages_only_when_needed_and_checks_the_utf8_limit(material_resolver):
+    prepared = admission.prepare(Connection(2), cycle_id='cycle', observations=[observation(1), observation(2)])
+    contexts = prepared['indicators'][0]['contexts']
+    mechanism = prepared['mechanism']
+    repeated = 'ё' * 115
+    for context in contexts:
+        context['criterion']['function'] = 'Совместное решение'
+        context['material']['initial_presentation'] = {'repeated': repeated}
+    presentation = contexts[1]['material']['initial_presentation']
+    presentation['distinct'] = 'Совместное решение здесь осталось открытым.'
+    presentation['padding'] = ''
+    value = {'stage':'joint', 'contexts':contexts}
+
+    def packed_size(*, minimum_bytes):
+        packed = admission._share_duplicate_text(value, minimum_bytes=minimum_bytes)
+        return len(json.dumps(packed, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+    limit = mechanism['max_input_bytes']
+    presentation['padding'] = 'x' * (limit - packed_size(minimum_bytes=224))
+    assert packed_size(minimum_bytes=256) > limit
+    assert packed_size(minimum_bytes=224) == limit
+    gateway = RecordedAdmissionGateway(joint='NOT_COMPARABLE')
+    decision = admission.evaluate('joint', contexts, mechanism, gateway=gateway)
+
+    payload, = gateway.calls
+    ref = payload['contexts'][0]['material']['initial_presentation']['repeated']
+    assert payload['shared_text'][ref['$text']] == repeated
+    assert payload['contexts'][1]['material']['initial_presentation']['repeated'] == ref
+    assert payload['contexts'][1]['material']['initial_presentation']['distinct'] == presentation['distinct']
+    assert decision['status'] == 'NOT_COMPARABLE'
+    assert decision['considered_revision_ids'] == ['r1', 'r2']
+    assert [entry['id'] for entry in decision['conditions']['refs']] == ['as1', 'as2']
+
+    gateway.calls.clear()
+    presentation['padding'] += 'x'
+    assert packed_size(minimum_bytes=224) == limit + 1
+    with pytest.raises(ValueError, match='M6_ADMISSION_CONTEXT_LIMIT'):
+        admission.evaluate('joint', contexts, mechanism, gateway=gateway)
+    assert not gateway.calls
+
+
 def test_recovery_reuses_only_exact_accepted_stages(material_resolver):
     prepared = admission.prepare(Connection(2), cycle_id='cycle', observations=[observation(1), observation(2)])
     _, first, _ = admission.decide_prepared(prepared, gateway=RecordedAdmissionGateway(fail='joint'))

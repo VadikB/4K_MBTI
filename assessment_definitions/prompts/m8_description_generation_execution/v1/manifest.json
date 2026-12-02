@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "m8_description_generation_execution",
+  "version": "1.0.0",
+  "status": "draft",
+  "scope": "m8_descriptive_report",
+  "owner": "PM-06",
+  "description_contract": "m8-descriptive-report/1.2.0",
+  "stage": "generation",
+  "max_tokens": 12000
+}

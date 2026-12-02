@@ -1,8 +1,10 @@
+from io import BytesIO
 import json
 from pathlib import Path
 
 import pytest
 
+from Api.llm import deepseek_gateway
 from Api.m8_descriptive_report import build_input, generate, load_package, load_semantic_package
 from test_m8_recommendations import fixture
 
@@ -92,6 +94,9 @@ def test_package_and_grounded_description_are_versioned_and_pii_free():
     assert "private@example.invalid" not in str(report)
     assert gateway.calls[0][1]["temperature"] == 0
     assert gateway.calls[0][1]["response_format"] == {"type": "json_object"}
+    assert [call[1]["max_tokens"] for call in gateway.calls] == [12000, 8000]
+    assert report["generation_execution"]["max_tokens"] == 12000
+    assert report["generation_execution"]["version"] == "1.0.0"
     assert gateway.calls[1][1]["routing_key"] == "m8-description-validation:r1"
     sent_schemas = [json.loads(messages[0]['content'].rsplit('\nJSON Schema:\n', 1)[1])
                     for messages, _ in gateway.calls]
@@ -116,6 +121,46 @@ def test_v1_package_keeps_frozen_single_pass_behavior():
     assert report["status"] == "ready"
     assert report["contract_version"] == "m8-descriptive-report/1.1.0"
     assert len(gateway.calls) == 1
+    assert gateway.calls[0][1]["max_tokens"] == load_package(package)["manifest"]["execution"]["max_tokens"]
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "stop"])
+def test_stock_gateway_rejects_truncation_or_validates_every_complete_item(monkeypatch, finish_reason):
+    results, resolved = inputs()
+    output = valid_output()
+    outgoing = []
+    semantic_reply = {
+        group: [{"index": index, "decision": "supported", "reason_code": "SOURCE_CHECKED"}
+                for index in range(len(output[field]))]
+        for group, field in (("claim_decisions", "claims"), ("summary_decisions", "summary"))
+    }
+
+    def local_reply(request, *, timeout):
+        assert request.full_url == "https://api.deepseek.com/chat/completions"
+        outgoing.append(json.loads(request.data))
+        raw, reason = (output, finish_reason) if len(outgoing) == 1 else (semantic_reply, "stop")
+        return BytesIO(json.dumps({
+            "choices": [{"message": {"content": json.dumps(raw, ensure_ascii=False)}, "finish_reason": reason}],
+            "usage": {"completion_tokens": 12000 if reason == "length" else 200},
+        }).encode())
+
+    monkeypatch.delenv("AGENT4K_SYNTHETIC_ONLY", raising=False)
+    monkeypatch.setattr(deepseek_gateway.request, "urlopen", local_reply)
+    gateway = deepseek_gateway.DeepSeekGateway(api_keys=["offline-fixture"])
+    report = generate(results, resolved, gateway=gateway)
+
+    if finish_reason == "length":
+        assert report["status"] == "failed"
+        assert report["failure_stage"] == "generation" and report["failure_code"] == "LlmGatewayError"
+        assert report["claims"] == report["summary"] == []
+        assert [request["max_tokens"] for request in outgoing] == [12000]
+        return
+
+    assert report["status"] == "ready"
+    assert report["claims"] == output["claims"] and report["summary"] == output["summary"]
+    assert report["semantic_validation"] == {"status": "accepted", **semantic_reply}
+    assert [request["max_tokens"] for request in outgoing] == [12000, 8000]
+    assert json.loads(outgoing[1]["messages"][1]["content"])["candidate"] == output
 
 
 class RejectingSemanticGateway(Gateway):
