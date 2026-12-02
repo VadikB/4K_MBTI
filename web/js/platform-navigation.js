@@ -13,8 +13,8 @@ export const isPlatformScreen = (screen) => sections.has(screen);
 
 let routeGeneration = 0;
 
-// The menu supplies an address. History traversal opens the current address.
-export const openPlatformRoute = (href = window.location.href) => {
+// History traversal opens the current address. Automatic recovery can update that entry.
+export const openPlatformRoute = (href = window.location.href, { replace = false } = {}) => {
   const sessionGeneration = getSessionGeneration();
   if (!state.pendingUser?.id || !state.canAdmin || state.adminDashboard?.is_superadmin !== true ||
       state.authenticatedSessionGeneration !== sessionGeneration) return false;
@@ -30,27 +30,40 @@ export const openPlatformRoute = (href = window.location.href) => {
     return params.toString() + url.hash;
   };
   if (routeAddress(target) !== routeAddress(new URL(window.location.href))) {
-    window.history.pushState({ screen }, '', target);
+    if (replace) window.history.replaceState({ screen }, '', target);
+    else window.history.pushState({ screen }, '', target);
   } else if (!window.history.state) {
     window.history.replaceState({ screen }, '');
   }
   const generation = ++routeGeneration;
   const epoch = state.identityEpoch;
   const address = window.location.href;
+  const isRouteCurrent = () => generation === routeGeneration &&
+    sessionGeneration === getSessionGeneration() && state.identityEpoch === epoch;
   void loadAdminOrganizations().then((module) => {
-    if (generation !== routeGeneration || address !== window.location.href ||
-        sessionGeneration !== getSessionGeneration() || state.identityEpoch !== epoch) return;
+    if (!isRouteCurrent() || address !== window.location.href) return;
     if (screen === 'admin-organizations') return module.openAdminOrganizations({ preserveUrl: true });
-    return module.openPlatformAvailability(sections.get(screen));
+    return module.openPlatformAvailability(sections.get(screen), { isRouteCurrent, navigate: openPlatformRoute });
   });
   return true;
 };
 
 export const initPlatformNavigation = () => {
-  document.querySelector('.platform-navigation')?.addEventListener('click', (event) => {
-    const link = event.target.closest('a[data-platform-section]');
-    if (!link || event.defaultPrevented || event.button !== 0 ||
+  // Existing organization tabs handle their own click before it reaches the document.
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0 ||
         event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest('#admin-organizations-panel a[href]');
+    if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
     if (isLogoutInProgress() || openPlatformRoute(link.href)) event.preventDefault();
+  });
+
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !(form instanceof HTMLFormElement) || form.method !== 'get' ||
+        !form.closest('#admin-organizations-panel') || (form.target && form.target !== '_self')) return;
+    const url = new URL(form.action, window.location.href);
+    url.search = new URLSearchParams(new FormData(form, event.submitter)).toString();
+    if (isLogoutInProgress() || openPlatformRoute(url)) event.preventDefault();
   });
 };

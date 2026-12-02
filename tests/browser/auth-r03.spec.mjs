@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { capturePathViewports, viewportGeometry, assertViewportGeometry } from './fixtures/path-viewports.mjs';
 import { waitForPasswordCreationForm } from './fixtures/auth-password-form.mjs';
 import { captureFailurePage } from './fixtures/failure-page.mjs';
+import { observePlatformNavigation } from './fixtures/platform-navigation-evidence.mjs';
 
 const root = process.cwd();
 const port = 18764;
@@ -672,7 +673,8 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
   const restore = { authenticated: true, user: adminUser, is_admin: true, admin_dashboard: { is_superadmin: true } };
   const tenant = { ...adminOrganization, name: 'Учебная организация NAV-01', assessment_program: null };
   const nextUser = { ...adminUser, id: 28, email: 'next@example.test', full_name: 'Другой аккаунт' };
-  const documents = [], sessionReads = [], requests = [], measurements = [];
+  const { documents, sessionReads, measurements, snapshot, record, clearTransitions } = await observePlatformNavigation(page);
+  const requests = [];
   const gates = new Map();
   const hold = (path) => {
     let release;
@@ -681,11 +683,6 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
     return (body) => { gates.delete(path); release(body); };
   };
   let owner = adminUser;
-  page.on('request', (request) => {
-    const path = new URL(request.url()).pathname;
-    if (request.resourceType() === 'document') documents.push(request.url());
-    if (path === '/users/session/restore' || path.endsWith('/session-bootstrap')) sessionReads.push(path);
-  });
   await context.route('**/users/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     requests.push(path);
@@ -706,39 +703,12 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
     if (path === checksApi || path === problemsApi) return fulfillJson(route, { items: [], next_before: null });
     return fulfillJson(route, {});
   });
-  await context.addInitScript(() => {
-    const panelIds = ['session-restore-panel', 'admin-organizations-panel'];
-    const transitions = [];
-    const hidden = (classes) => (classes || '').split(/\s+/).includes('hidden');
-    const observer = new MutationObserver((records) => {
-      const byPanel = records.filter(({ target }) => panelIds.includes(target.id));
-      for (const [index, { target, oldValue }] of byPanel.entries()) {
-        // The next oldValue also captures changes undone before the callback.
-        const next = byPanel.slice(index + 1).find((record) => record.target === target);
-        const after = hidden(next ? next.oldValue : target.className);
-        if (hidden(oldValue) !== after) transitions.push({ panel: target.id, visible: !after });
-      }
-    });
-    observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true });
-    window.platformNavEvidence = { documentId: Math.random(), transitions };
-  });
   const panel = page.locator('#admin-organizations-panel');
   const menu = panel.locator('.platform-navigation');
   const link = (section) => menu.locator('[data-platform-section="' + section + '"]');
   const orgHeading = panel.locator('#admin-organizations-title');
   const registry = panel.locator('#platform-org-registry');
   const tab = panel.locator('.platform-org-card-nav [aria-current="page"]');
-  const snapshot = () => page.evaluate(() => ({
-    ...window.platformNavEvidence, url: location.href, length: history.length, width: innerWidth,
-    elapsedMs: Math.round(performance.now()),
-    scrollWidth: document.documentElement.scrollWidth,
-    section: document.querySelector('.platform-navigation [aria-current="page"]')?.dataset.platformSection,
-  }));
-  const record = async (label) => {
-    const state = await snapshot();
-    measurements.push({ label, ...state, documents: [...documents], sessionReads: [...sessionReads] });
-    return state;
-  };
   const assertSection = async (section, screen) => {
     await expect(link(section)).toHaveAttribute('aria-current', 'page');
     await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
@@ -755,7 +725,7 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
     expect(initial.transitions).toContainEqual({ panel: 'session-restore-panel', visible: false });
     const restoreReads = sessionReads.length;
     expect(restoreReads).toBe(1);
-    await page.evaluate(() => window.platformNavEvidence.transitions.splice(0));
+    await clearTransitions();
     const sameDocument = async (label, length) => {
       const state = await record(label);
       expect(documents).toHaveLength(1);

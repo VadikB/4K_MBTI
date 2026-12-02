@@ -120,7 +120,7 @@ function invitationHtml(model, queueUrl, handoffUrl, stale, readFailure) {
     '</div><h1 id="platform-problems-title" tabindex="-1">' + title + '</h1>' +
     '<p>Проверка исходной попытки персонального приглашения.</p></div>' +
     statusBadge(stale ? 'invitation_unknown' : stateFor(model)) + '</header>' +
-    '<div class="support-actions"><a class="support-button support-primary" data-support-view="handoff" href="' +
+    '<div class="support-actions"><a class="support-button support-primary" href="' +
     escapeHtml(handoffUrl) + '">Подготовить передачу</a>' + button('Проверить отправку', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
     '<div class="support-grid"><section class="support-card"><h2>Наблюдаемое поведение</h2>' +
@@ -163,7 +163,7 @@ function problemHtml(model, queueUrl, handoffUrl, stale) {
     '</div><h1 id="platform-problems-title" tabindex="-1">' + title + '</h1>' +
     '<p>Подготовка следующей ситуации в назначении ' + numberLabel(model.assignment_id) + '.</p></div>' +
     statusBadge(stale ? 'unconfirmed' : model.state) + '</header>' +
-    '<div class="support-actions"><a class="support-button support-primary" data-support-view="handoff" href="' +
+    '<div class="support-actions"><a class="support-button support-primary" href="' +
     escapeHtml(handoffUrl) + '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
     '<div class="support-grid"><section class="support-card"><h2>Наблюдаемое поведение</h2>' +
@@ -212,7 +212,7 @@ function reportHtml(model, queueUrl, handoffUrl, stale, operation) {
     '</div><h1 id="platform-problems-title" tabindex="-1">' + (missing ? 'Редакция отчёта не найдена' : title) + '</h1>' +
     '<p>Подготовка отчёта по завершённой оценке.</p></div>' +
     statusBadge(stateFor(model)) + '</header>' +
-    '<div class="support-actions"><a class="support-button support-primary" data-support-view="handoff" href="' +
+    '<div class="support-actions"><a class="support-button support-primary" href="' +
     escapeHtml(handoffUrl) + '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
     '<div class="support-grid"><section class="support-card"><h2>Наблюдаемое поведение</h2>' +
@@ -249,7 +249,7 @@ function reportHtml(model, queueUrl, handoffUrl, stale, operation) {
 }
 
 function handoffHtml(model, problemUrl, packet) {
-  return '<a class="support-link" data-support-view="problem" href="' + escapeHtml(problemUrl) + '">← К карточке проблемы</a>' +
+  return '<a class="support-link" href="' + escapeHtml(problemUrl) + '">← К карточке проблемы</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
     '</div><h1 id="platform-problems-title" tabindex="-1">Передача разработчику</h1>' +
     '<p>' + presentation(model)[0] + '</p></div></header>' +
@@ -264,7 +264,15 @@ function handoffHtml(model, problemUrl, packet) {
     ' в закрытой диагностике. Текущий статус можно проверить в карточке этого случая.</p></section></div>';
 }
 
-export function mountPreparationProblems(root, isCurrent) {
+const addressWithoutView = (params) => {
+  const address = new URLSearchParams(params);
+  address.delete('view');
+  address.delete('ui');
+  address.sort();
+  return address.toString();
+};
+
+export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
   const params = new URLSearchParams(window.location.search);
   const reference = (params.get('issue') || '').trim().toUpperCase();
   const positive = (key) => {
@@ -294,7 +302,7 @@ export function mountPreparationProblems(root, isCurrent) {
   const queueUrl = workspaceUrl(queueFields);
   const content = document.createElement('div');
   root.replaceChildren(content);
-  const active = () => root.contains(content) && isCurrent();
+  const active = () => root.contains(content) && isCurrent() && isRouteCurrent();
   let view = params.get('view') === 'handoff' ? 'handoff' : 'problem';
   let model = null;
   let stale = false;
@@ -328,7 +336,7 @@ export function mountPreparationProblems(root, isCurrent) {
       !reportCase && model.state === 'unconfirmed' ? 'Актуального сигнала о ходе подготовки нет.' : ''));
   };
   const readProblem = async (trigger, updated = 'Состояние исходной операции обновлено.') => {
-    if (pending || recovering) return;
+    if (!active() || pending || recovering) return;
     pending = true;
     const refocus = document.activeElement === trigger;
     if (trigger) trigger.setAttribute('aria-disabled', 'true');
@@ -426,15 +434,7 @@ export function mountPreparationProblems(root, isCurrent) {
   };
 
   content.addEventListener('click', async (event) => {
-    const link = event.target.closest('[data-support-view]');
-    if (link && model && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-      event.preventDefault();
-      view = link.dataset.supportView;
-      window.history.pushState({}, '', link.href);
-      renderProblem();
-      content.querySelector('h1').focus();
-      return;
-    }
+    if (!active()) return;
     const control = event.target.closest('[data-support-action]');
     if (control?.dataset.supportAction === 'check') void readProblem(control);
     if (control?.dataset.supportAction === 'recover') void recover(control);
@@ -460,7 +460,21 @@ export function mountPreparationProblems(root, isCurrent) {
     content.innerHTML = '<h1 id="platform-problems-title">' + activeTitle + '</h1>' +
       '<p class="support-notice" data-support-feedback role="status"></p>';
     void readProblem();
-    return;
+    // Keep the last confirmed facts, including read failures, across the two views of this case.
+    return (nextRouteIsCurrent) => {
+      if (!model || !isCurrent() || pending || recovering) return false;
+      const next = new URLSearchParams(window.location.search);
+      const nextView = next.get('view') === 'handoff' ? 'handoff' : 'problem';
+      const nextAddress = addressWithoutView(next);
+      const caseAddress = new URL(workspaceUrl(caseFields()), window.location.href).searchParams;
+      if (nextView === view ||
+          (nextAddress !== addressWithoutView(caseAddress) && nextAddress !== addressWithoutView(params))) return false;
+      isRouteCurrent = nextRouteIsCurrent;
+      view = nextView;
+      renderProblem();
+      content.querySelector('h1')?.focus();
+      return true;
+    };
   }
 
   const scope = organization ? { org: organization } : {};

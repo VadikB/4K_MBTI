@@ -60,11 +60,19 @@ let assignmentViewGeneration = 0;
 let organizationsReadStale = false;
 let organizationsReadStaleReason = '';
 let platformScreenGeneration = 0;
+let stopPlatformChecks;
+let restoreProblemView;
 let platformOrganizationView = 'registry';
 let organizationCreatePending = null;
 let organizationCreateInFlight = false;
 let preparationProblemCounts = null;
 let preparationProblemReadGeneration = 0;
+
+const closePlatformAvailability = () => {
+  stopPlatformChecks?.();
+  stopPlatformChecks = null;
+  restoreProblemView = null;
+};
 
 const currentIdentityKey = () => String(state.pendingUser?.id || '');
 const organizationKey = (organizationId) => currentIdentityKey() + ':' + Number(organizationId);
@@ -550,6 +558,7 @@ const restoreAdminOrganizationsDraft = () => {
 };
 
 const clearAdminOrganizationsSessionState = () => {
+  closePlatformAvailability();
   assignmentViewGeneration += 1;
   selectedOrganizationId = null;
   appealsFilterOrganizations.clear();
@@ -3884,6 +3893,7 @@ export const openAdminOrganizations = async ({
   preserveView = false, navigation = preserveView ? window.history.state?.managementNavigation : null,
   openRegistry = false, preserveUrl = false,
 } = {}) => {
+  closePlatformAvailability();
   const screenGeneration = ++platformScreenGeneration;
   const sessionGeneration = getSessionGeneration();
   captureAdminOrganizationsDraft();
@@ -3960,10 +3970,13 @@ export const openAdminOrganizations = async ({
   if (anchor) document.getElementById(anchor)?.focus();
 };
 
-export const openPlatformAvailability = (section) => {
+export const openPlatformAvailability = (section, { isRouteCurrent, navigate }) => {
+  const screen = 'admin-platform-' + section;
+  if (section === 'problems' && state.currentScreen === screen &&
+    restoreProblemView?.(isRouteCurrent)) return;
+  closePlatformAvailability();
   const screenGeneration = ++platformScreenGeneration;
   const sessionGeneration = getSessionGeneration();
-  const screen = 'admin-platform-' + section;
   const identityEpoch = state.identityEpoch;
   const actorId = currentIdentityKey();
   const isCurrent = () => screenGeneration === platformScreenGeneration && sessionGeneration === getSessionGeneration() &&
@@ -3983,9 +3996,11 @@ export const openPlatformAvailability = (section) => {
   showAdminOrganizationsPanel();
   if (section === 'problems') {
     checks.replaceChildren();
-    mountPreparationProblems(problems, isCurrent);
+    restoreProblemView = mountPreparationProblems(problems, { isCurrent, isRouteCurrent });
   } else {
     problems.replaceChildren();
-    void mountPlatformChecks(checks, { actorId, isCurrent });
+    stopPlatformChecks = mountPlatformChecks(checks, {
+      actorId, isCurrent: () => isCurrent() && isRouteCurrent(), navigate,
+    });
   }
 };
