@@ -70,6 +70,12 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
             "и доступны как context_refs в пределах времени хода. Слова собеседника могут пояснять "
             "обстановку, но не подтверждают действие оцениваемого. При отсутствии основания оставь "
             "сводку по индикатору без свидетельств."
+            "\nВ Signal граница контекста — sequence_no хода его Fragment. В Evidence граница — "
+            "наибольший sequence_no среди ходов его собственных fragment_ids. Сверяй sequence_no "
+            "для turn/event и available_sequence для material. В context_refs, observation, "
+            "interpretation и composite_basis используй только сведения в пределах этой границы. "
+            "Если участник проверяет понимание вопросом, опиши сам вопрос. Ответ собеседника, "
+            "данный позже, ещё не был доступен в момент этого хода."
         )
     prior = None
     verified = None

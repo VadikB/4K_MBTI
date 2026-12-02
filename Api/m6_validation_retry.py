@@ -119,6 +119,37 @@ def _context_reference_hints(messages: list[dict]) -> str:
         return ""
 
 
+def _with_future_context_sequences(issues: list[dict], candidate: dict, material: dict) -> list[dict]:
+    """Resolve the strict validator's future-reference paths against the candidate and pinned input."""
+    if not any(issue["code"] == "M6_CONTEXT_FUTURE" for issue in issues):
+        return issues
+
+    context_sequences = {
+        "turn": {row["turn_id"]: row["sequence_no"] for row in material["turns"]},
+        "event": {row["event_id"]: row["sequence_no"] for row in material["events"]},
+        "material": {row["material_id"]: row["available_sequence"] for row in material["materials"]},
+    }
+    fragment_sequences = {}
+    for fragment in candidate["fragments"]:
+        # Match the validator's choice of the first Fragment when an ID is duplicated.
+        fragment_sequences.setdefault(fragment["id"], context_sequences["turn"][fragment["turn_id"]])
+
+    detailed = []
+    for issue in issues:
+        if issue["code"] == "M6_CONTEXT_FUTURE":
+            field, index, _, ref_index, _ = issue["path"].split(".")
+            record = candidate[field][int(index)]
+            reference = record["context_refs"][int(ref_index)]
+            fragment_ids = [record["fragment_id"]] if field == "signals" else record["fragment_ids"]
+            issue = {
+                **issue, "source_sequence": max(fragment_sequences[identifier] for identifier in fragment_ids),
+                "context_sequence": context_sequences[reference["kind"]][reference["id"]],
+                "context_kind": reference["kind"], "context_id": reference["id"],
+            }
+        detailed.append(issue)
+    return detailed
+
+
 def validation_failure(exc: Exception) -> tuple[str, list[dict]]:
     if isinstance(exc, ValidationError):
         issues = []
@@ -279,6 +310,8 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     failure["missing_indicator_ids"] = missing_ids
                 if not quote_contract and isinstance(exc, ValidationError):
                     issues = issues + _legacy_quote_issues(candidate, evidence_material)
+                if addressed_repair:
+                    issues = _with_future_context_sequences(issues, candidate, evidence_material)
             attempts.append({"attempt_no": attempt_no, "status": "rejected", **failure,
                              "validation_errors": issues})
             if attempt_no == max_attempts:
@@ -320,6 +353,16 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                 if link_review_instruction and any(issue["code"] in {"M6_SEQUENCE_REFERENCE", "M6_SEQUENCE_ORDER"}
                                                    for issue in issues) else ""
             )
+            future_context_feedback = (
+                " В M6_CONTEXT_FUTURE source_sequence — номер хода Fragment для Signal или "
+                "самого позднего хода фрагментов этого Evidence. context_sequence — момент доступности "
+                "ссылки. Удали указанную будущую ссылку и скорректируй зависящие от неё observation, "
+                "interpretation или composite_basis по сведениям, доступным к source_sequence. "
+                "Сохрани обоснованные Fragment, BS и их связи. Для разбора более позднего действия "
+                "нужен относящийся к нему дословный Fragment из хода участника. "
+                "Не добавляй ход собеседника в ordered_turn_ids и не подменяй ссылку случайной."
+                if any("source_sequence" in issue for issue in issues) else ""
+            )
             author_feedback = (_fragment_author_feedback(candidate, evidence_material, issues)
                                if fragment_author_feedback and evidence_material is not None else "")
             current_messages = [
@@ -342,6 +385,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     + _bundle_feedback(missing_ids)
                     + preservation_hints
                     + sequence_feedback
+                    + future_context_feedback
                     + ("\n" + link_review if link_review else "")
                     + author_feedback
                     + context_hints

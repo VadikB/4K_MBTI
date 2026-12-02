@@ -666,3 +666,61 @@ def test_sequence_retry_checks_notes_against_final_links(variant, error):
     assert 'В ordered_turn_ids перечисли ходы фрагментов именно этого Evidence' in feedback
     assert 'Для сохранённой связи запись в repair_notes недопустима.' in feedback
     assert mechanism['retry_instruction'] not in feedback
+
+
+@pytest.mark.parametrize(('field', 'text_field'), [('signals', 'observation'), ('evidence', 'interpretation')])
+def test_context_retry_repairs_only_the_future_claim_and_keeps_its_source(field, text_field):
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source = material()
+    first_step = 'Предлагаю проверить маршрут в пятницу.'
+    followup = 'Тогда проверим маршрут в понедельник вместе с диспетчером.'
+    source['turns'][0]['content'] = first_step
+    source['turns'].extend([
+        {'turn_id': 'customer', 'speaker_type': 'character', 'sequence_no': 2,
+         'content': 'В пятницу диспетчер занят. В понедельник он свободен.'},
+        {'turn_id': 'followup', 'speaker_type': 'assessee', 'sequence_no': 3, 'content': followup},
+    ])
+    fixed = quote_candidate(first_step)
+    fixed.update(schema_version=3, repair_notes=[])
+    del fixed['evidence'][0]['attribution']
+    fixed['signals'][0]['observation'] = 'Участник предложил проверить маршрут в пятницу.'
+    fixed['evidence'][0]['interpretation'] = 'Первый ход предлагает самостоятельный рабочий шаг.'
+    available = {'kind': 'turn', 'id': 'customer', 'meaning': 'Диспетчер свободен в понедельник.'}
+    fixed['fragments'].append({'id': 'f2', 'turn_id': 'followup', 'quote': followup})
+    fixed['signals'].append({
+        **fixed['signals'][0], 'id': 's2', 'fragment_id': 'f2', 'context_refs': [available],
+        'observation': 'Участник уточнил срок проверки по графику диспетчера.',
+    })
+    fixed['evidence'].append({
+        **fixed['evidence'][0], 'id': 'e2', 'fragment_ids': ['f2'], 'bs_ids': ['s2'],
+        'ordered_turn_ids': ['followup'], 'context_refs': [available],
+        'interpretation': 'После ответа заказчика участник увязал проверку с доступностью диспетчера.',
+    })
+    fixed['bundles'][0]['evidence_ids'].append('e2')
+    rejected = copy.deepcopy(fixed)
+    rejected[field][0][text_field] = 'Участник учёл ответ заказчика о графике диспетчера.'
+    rejected[field][0]['context_refs'] = [available]
+    if field == 'evidence':
+        rejected[field][0]['ordered_turn_ids'].append('customer')
+
+    gateway = RecordedQuotes(rejected, fixed)
+    accepted, trace = run_quote_extraction(source, gateway, load_mechanism(SIMPLE_BASIS_REPAIR_REF))
+
+    assert 'В Signal граница контекста — sequence_no хода его Fragment.' in gateway.calls[0][0]['content']
+    assert 'самого позднего хода фрагментов этого Evidence' in gateway.calls[1][-1]['content']
+    issues = trace['validation_attempts'][0]['validation_errors']
+    future = next(issue for issue in issues if issue['code'] == 'M6_CONTEXT_FUTURE')
+    assert future == {
+        'code': 'M6_CONTEXT_FUTURE', 'path': f'{field}.0.context_refs.0.id',
+        'source_sequence': 1, 'context_sequence': 2, 'context_kind': 'turn', 'context_id': 'customer',
+    }
+    assert [row['status'] for row in trace['validation_attempts']] == ['rejected', 'accepted']
+    assert accepted[field][0][text_field] == fixed[field][0][text_field]
+    assert accepted[field][0]['context_refs'] == []
+    assert accepted['evidence'][0]['fragment_ids'] == ['f1']
+    assert accepted['evidence'][0]['bs_ids'] == ['s1']
+    assert accepted['signals'][1]['context_refs'] == [available]
+    assert accepted['evidence'][1]['context_refs'] == [available]
+    assert accepted['evidence'][1]['ordered_turn_ids'] == ['followup']
+    assert trace['repair_notes'] == []

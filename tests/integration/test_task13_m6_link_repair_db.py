@@ -1,4 +1,6 @@
+from contextlib import nullcontext
 from time import perf_counter
+from uuid import UUID
 
 import pytest
 
@@ -6,6 +8,7 @@ from Api import m10_orchestration, m6_assessment_worker_v2, m6_repository, m6_wo
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
 from Api.m6_candidate_v3 import attach_criterion_attribution
+from Api.m6_interim_retry import RetryRefused, RetryTarget, retry
 from tests.integration.test_m10_product_path_db import AssessmentGateway
 from tests.integration.test_specialist_pilot_release_db import opened_specialist_pilot, pin_evidence_mechanism, release_db
 from tests.integration.test_task5_m6_interim_retry_db import InterimAssessmentGateway, _answer, _request, _submit_to_interim
@@ -291,6 +294,81 @@ def test_final_as_schema_controls(release_db, request, monkeypatch, pin_evidence
             assert attempt_row["error_code"] == "M6_SCHEMA_VALIDATION"
             assert any(issue["path"] == path and issue["code"] == "missing"
                        for issue in attempt_row["validation_errors"])
+
+
+def test_retry_final_as_future_context_after_next_card_opens(release_db, opened_specialist_pilot, monkeypatch):
+    pilot = opened_specialist_pilot
+    as_id = pilot.first["assessment_situation_id"]
+    m7_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+    runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+    _submit_to_interim(pilot.client, as_id, monkeypatch, answer=ANSWER)
+    with release_db() as db:
+        interim = _request(db, as_id)
+        original_answer, = _answer(db, interim["as_db_id"])
+
+    def valid(material):
+        return reply(material, "valid-first")
+
+    worker_receipt(release_db, interim, RecordedEvidenceGateway(valid))
+    assess(release_db, interim, InterimAssessmentGateway())
+    assert m10_orchestration.advance_once(connection_factory=release_db)
+    finished = pilot.client.post(m7_path + "/finish-situation", json={"idempotency_key": "future-context-finish"})
+    assert finished.status_code == 200, finished.text
+    with release_db() as db:
+        request, = db.execute("""SELECT id,as_db_id,handoff_id,input_hash,mechanism_hash
+            FROM m6_processing_requests WHERE as_db_id=%s AND mode='final_as'""",
+                               (interim["as_db_id"],)).fetchall()
+    pilot.worker._process(pilot.worker._claim())
+    ready = pilot.client.get(runtime_path).json()["next_presentation"]
+    opened = pilot.client.post(m7_path + "/present-next", json=ready)
+    assert opened.status_code == 201, opened.text
+    assert m10_orchestration.advance_once(connection_factory=release_db)
+
+    def rejected(material):
+        candidate = valid(material)
+        event = max(material["events"], key=lambda row: row["sequence_no"])
+        assert event["sequence_no"] > original_answer["sequence_no"]
+        candidate["evidence"][0]["context_refs"] = [
+            {"kind": "event", "id": event["event_id"], "meaning": "Событие после ответа"},
+        ]
+        return candidate
+
+    state, attempt = worker_receipt(release_db, request, RecordedEvidenceGateway(rejected, rejected))
+    assert state["status"] == "failed" and attempt["error_code"] == "M6_CONTEXT_FUTURE"
+    assert m10_orchestration.advance_once(connection_factory=release_db)
+    runtime = pilot.client.get(runtime_path).json()
+    assert runtime["pipeline"]["error_code"] == "M6_EVIDENCE_FAILED"
+    assert runtime["current_situation"]["assessment_situation_id"] == ready["assessment_situation_id"]
+
+    target = RetryTarget(pilot.assignment_id, UUID(pilot.cycle_id), UUID(as_id), request["handoff_id"], request["id"], 1)
+    assert retry(target, connection_factory=release_db)["eligible"]
+    replacement = RecordedEvidenceGateway(valid)
+    with release_db() as db:
+        db.execute("UPDATE m7_finalization_outbox SET status='failed' WHERE handoff_id=%s", (target.handoff_id,))
+        with pytest.raises(RetryRefused, match="M6_RETRY_SITUATION_NOT_CURRENT"):
+            retry(target, connection_factory=lambda: nullcontext(db), apply=True, operator="test", gateway=replacement)
+        db.rollback()
+    assert not replacement.calls
+
+    result = retry(target, connection_factory=release_db, apply=True, operator="test", gateway=replacement)
+    assert result["mode"] == "final_as" and result["attempt_no"] == 2 and result["started"]
+    assert result["request_status"] == "succeeded" and result["analysis_revision_id"]
+    assert retry(target, connection_factory=release_db, apply=True, operator="test",
+                 gateway=replacement) == {**result, "started": False}
+    assert len(replacement.calls) == 1
+    with release_db() as db:
+        assert _answer(db, request["as_db_id"]) == [original_answer]
+        assert db.execute("""SELECT id,as_db_id,handoff_id,input_hash,mechanism_hash
+            FROM m6_processing_requests WHERE id=%s""", (target.request_id,)).fetchone() == request
+        assert db.execute("""SELECT attempt_no,status,error_code FROM m6_processing_attempts
+            WHERE request_id=%s ORDER BY attempt_no""", (target.request_id,)).fetchall() == [
+            {"attempt_no": 1, "status": "failed", "error_code": "M6_CONTEXT_FUTURE"},
+            {"attempt_no": 2, "status": "succeeded", "error_code": None},
+        ]
+    assess(release_db, request, AssessmentGateway())
+    runtime = pilot.client.get(runtime_path).json()
+    assert runtime["pipeline"].get("error_code") is None
+    assert runtime["current_situation"]["assessment_situation_id"] == ready["assessment_situation_id"]
 
 
 def test_legacy_worker_reproduces_interim_link_loss(release_db, request, monkeypatch, pin_evidence_mechanism):

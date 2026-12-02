@@ -1,4 +1,4 @@
-"""Operator retry for a failed product M6 Evidence request at the current C-45."""
+"""Operator retry for a failed product M6 Evidence request at its canonical C-45."""
 import json
 from dataclasses import dataclass
 from uuid import UUID
@@ -38,16 +38,18 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
         + (" FOR UPDATE" if lock else ""), (cycle["id"], target.situation_id)).fetchone()
     if situation is None:
         raise RetryRefused("M6_RETRY_SITUATION_MISMATCH")
-    request = db.execute("""SELECT r.status,r.lease_token,r.lease_expires_at,
-          h.boundary_sequence,h.receiver_status,r.mechanism_json->>'ref' AS mechanism_ref,
+    request = db.execute("""SELECT r.status,r.mode,r.lease_token,r.lease_expires_at,
+          h.mode AS handoff_mode,h.boundary_sequence,h.receiver_status,r.mechanism_json->>'ref' AS mechanism_ref,
           r.input_json#>>'{material_revision,boundary_sequence}' AS input_boundary,
           r.input_json->>'as_id' AS input_as_id,r.input_json->>'cycle_id' AS input_cycle_id,
           r.input_json#>>'{handoff_ref,id}' AS input_handoff_id,
           r.input_json#>>'{handoff_ref,checksum}' AS input_handoff_hash,h.envelope_checksum
         FROM m6_processing_requests r JOIN m5_c45_handoffs h ON h.handoff_id=r.handoff_id
           AND h.assessment_situation_db_id=r.as_db_id
-        WHERE r.id=%s AND r.as_db_id=%s AND r.handoff_id=%s AND r.mode='interim' AND h.mode='interim'
-          AND r.mechanism_json->>'ref' IN ('m6_evidence/1.0.1','m6_evidence/1.0.4') AND NOT r.synthetic_confirmed"""
+        WHERE r.id=%s AND r.as_db_id=%s AND r.handoff_id=%s AND NOT r.synthetic_confirmed
+          AND ((r.mode='interim' AND h.mode='interim'
+                AND r.mechanism_json->>'ref' IN ('m6_evidence/1.0.1','m6_evidence/1.0.4'))
+            OR (r.mode='final_as' AND h.mode='final' AND r.mechanism_json->>'ref'='m6_evidence/1.0.4'))"""
         + (" FOR UPDATE OF r" if lock else ""), (target.request_id, situation["id"], target.handoff_id)).fetchone()
     if request is None:
         raise RetryRefused("M6_RETRY_REQUEST_HANDOFF_MISMATCH")
@@ -55,17 +57,19 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
     attempt = db.execute("""SELECT a.attempt_no,a.status,a.error_code,
           EXISTS (SELECT 1 FROM m6_processing_attempts source
                   WHERE source.request_id=a.request_id AND source.attempt_no=%s AND source.status='failed'
-                    AND (%s='m6_evidence/1.0.1'
-                         OR source.error_code IN ('M6_FRAGMENT_AUTHOR','M6_REPAIR_NOTE_LINK_STILL_PRESENT'))) AS source_failed,
+                    AND CASE WHEN %s='final_as' THEN source.error_code='M6_CONTEXT_FUTURE'
+                        ELSE %s='m6_evidence/1.0.1'
+                            OR source.error_code IN ('M6_FRAGMENT_AUTHOR','M6_REPAIR_NOTE_LINK_STILL_PRESENT')
+                        END) AS source_failed,
           (SELECT id FROM m6_analysis_revisions revision WHERE revision.request_id=a.request_id) AS analysis_revision_id
         FROM m6_processing_attempts a WHERE a.request_id=%s ORDER BY a.attempt_no DESC LIMIT 1""",
-        (target.failed_attempt, request["mechanism_ref"], target.request_id)).fetchone()
+        (target.failed_attempt, request["mode"], request["mechanism_ref"], target.request_id)).fetchone()
     if not attempt or not attempt["source_failed"]:
         raise RetryRefused("M6_RETRY_EXPECTED_FAILED_ATTEMPT_NOT_FOUND")
     summary = {
         "assignment_id": target.assignment_id, "cycle_id": target.cycle_id,
         "assessment_situation_id": target.situation_id, "handoff_id": target.handoff_id,
-        "request_id": target.request_id, "boundary_sequence": request["boundary_sequence"],
+        "request_id": target.request_id, "mode": request["mode"], "boundary_sequence": request["boundary_sequence"],
         "calendar_deadline": cycle["deadline"], "request_status": request["status"],
         "attempt_no": attempt["attempt_no"], "attempt_status": attempt["status"],
         "error_code": attempt["error_code"], "analysis_revision_id": attempt["analysis_revision_id"],
@@ -76,18 +80,24 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
         return summary
     if request["status"] != "failed" or request["lease_token"] or request["lease_expires_at"]:
         raise RetryRefused("M6_RETRY_REQUEST_NOT_FAILED")
+    final_as = request["mode"] == "final_as"
+    route_state, as_status = ("completed", "closed") if final_as else ("in_progress", "scenario_ended")
     current = db.execute("""SELECT EXISTS (SELECT 1 FROM m7_route_positions p
-          WHERE p.cycle_db_id=%s AND p.current_as_db_id=%s AND p.state='in_progress') AS current_as,
-          clock_timestamp() AS checked_at""", (cycle["id"], situation["id"])).fetchone()
+          WHERE p.cycle_db_id=%s AND p.current_as_db_id=%s AND p.state=%s
+            AND (NOT %s OR EXISTS (
+                SELECT 1 FROM m7_finalization_outbox o WHERE o.assessment_situation_db_id=p.current_as_db_id
+                  AND o.handoff_id=%s AND o.m6_request_id=%s AND o.status='queued'))) AS current_as,
+          clock_timestamp() AS checked_at""",
+        (cycle["id"], situation["id"], route_state, final_as, target.handoff_id, target.request_id)).fetchone()
     if (not cycle["assignment_active"] or cycle["status"] != "active" or cycle["collection_closed_at"]
             or not cycle["deadline"] or current["checked_at"] >= cycle["deadline"]
             or _remaining_collecting_seconds(db, cycle) <= 0):
         raise RetryRefused("M6_RETRY_CYCLE_NOT_OPEN")
-    if not current["current_as"] or situation["status"] != "scenario_ended":
+    if not current["current_as"] or situation["status"] != as_status:
         raise RetryRefused("M6_RETRY_SITUATION_NOT_CURRENT")
     latest = db.execute("""SELECT handoff_id FROM m5_c45_handoffs
-        WHERE assessment_situation_db_id=%s AND mode='interim'
-        ORDER BY boundary_sequence DESC LIMIT 1""", (situation["id"],)).fetchone()
+        WHERE assessment_situation_db_id=%s AND mode=%s
+        ORDER BY boundary_sequence DESC LIMIT 1""", (situation["id"], request["handoff_mode"])).fetchone()
     if (not latest or latest["handoff_id"] != target.handoff_id or request["receiver_status"] != "accepted"
             or request["boundary_sequence"] != latest_material_sequence(db, situation["id"])
             or request["input_boundary"] != str(request["boundary_sequence"])

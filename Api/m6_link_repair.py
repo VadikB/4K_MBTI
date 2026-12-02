@@ -143,6 +143,10 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
     fragments = {row.value["id"]: row for row in indexed_rows(value, "fragments")}
     signals = {row.value["id"]: row for row in indexed_rows(value, "signals")}
     issues = LinkIssues()
+    future_signal_paths = {
+        issue["path"].partition(".context_refs.")[0] for issue in prior.verified.failures
+        if issue["code"] == "M6_CONTEXT_FUTURE" and issue["path"].startswith("signals.")
+    }
     for link in prior.links:
         address, details = link.address, link.details()
         assessment = reviews.get(address)
@@ -165,9 +169,12 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
                     issues.add("M6_FRAGMENT_REPAIR_QUOTE", f"{fpath}.quote", **details)
         if assessment != "irrelevant":
             observation = link.signal.value.get("observation")
+            preserve_observation = assessment == "unclear" or (
+                exact_quote and f"signals.{link.signal.index}" not in future_signal_paths
+            )
             if signal is None or signal.value["fragment_id"] != address.fragment_id:
                 issues.add("M6_FRAGMENT_REPAIR_SIGNAL_MISSING", f"{spath}.fragment_id", **details)
-            elif ((exact_quote or assessment == "unclear") and isinstance(observation, str)
+            elif (preserve_observation and isinstance(observation, str)
                   and observation.strip() and signal.value["observation"] != observation):
                 issues.add("M6_FRAGMENT_REPAIR_OBSERVATION_CHANGED", f"{spath}.observation", **details)
         if assessment is None and _relation(address) not in relations:
