@@ -8,7 +8,7 @@ import secrets
 import subprocess
 import sys
 import socket
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -126,9 +126,16 @@ def main():
     parser.add_argument('--port',type=int,default=18520)
     parser.add_argument('--gateway',choices=['0','1'],default='0')
     parser.add_argument('--provider',choices=['disabled','real'],default='disabled')
+    parser.add_argument('--run-id', help='Reserved run ID for a queued isolated check (create only)')
     parser.add_argument('--no-workers',action='store_true',
                         help='Serve a read-only visual fixture without application startup workers')
     args=parser.parse_args();path=args.state.resolve()
+    if args.run_id:
+        try:
+            if args.action != 'create' or UUID(args.run_id).hex != args.run_id:
+                raise ValueError
+        except ValueError:
+            parser.error('run ID must be a lowercase UUID without separators, for create only')
     if args.action.startswith('_'):
         if os.getenv('AGENT4K_ISOLATED_STAND')!='1':raise ValueError('ISOLATED_STAND_REQUIRED')
         with owned(json.loads(path.read_text())):
@@ -148,7 +155,7 @@ def main():
         p=admin_params(os.getenv('STAND_ADMIN_URL'))
         if path.exists():raise ValueError('State exists; use bootstrap/serve or a new state path')
         p.setdefault('user',os.getenv('USER',''))
-        run=uuid4().hex;name='product4k_pytest_'+run;marker='stand-10.2:'+secrets.token_hex(24)
+        run=args.run_id or uuid4().hex;name='product4k_pytest_'+run;marker='stand-10.2:'+secrets.token_hex(24)
         path.parent.mkdir(parents=True,exist_ok=True)
         state={'run_id':run,'database':name,'owner_marker':marker,'connection':p,'state_path':str(path),
             'port':args.port,'gateway':int(args.gateway),'provider_mode':args.provider,

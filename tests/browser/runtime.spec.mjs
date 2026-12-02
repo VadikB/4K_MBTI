@@ -2,19 +2,31 @@ import { test as base, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { completeStartedAssessment } from './fixtures/assessment-completion-profile.mjs';
+import { persistReceipt } from './fixtures/receipt-file.mjs';
 import { settledAnswerStatus } from './fixtures/answer-status.mjs';
 const root=process.cwd(), python=process.env.BROWSER_PYTHON || path.join(root,'.venv/bin/python');
 const fixture=JSON.parse(fs.readFileSync('tests/browser/fixtures/v1.json','utf8'));
+const executionTitle = 'EXEC-CONTOUR technical profile continues one owned Cycle to an opened Report';
 const test=base.extend({context:async({browser},use)=>{
  const context=await browser.newContext({viewport:{width:1440,height:1000},locale:'ru-RU',acceptDownloads:true});
  try{await use(context);}finally{await context.close();}
 },stand:async({},use,info)=>{
   if(!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
-  const dir=path.join(root,'.test-stand/browser',randomUUID());fs.mkdirSync(dir,{recursive:true});
-  const statePath=path.join(dir,'state.json'),port=18830;
-  const cli=(action)=>{const r=spawnSync(python,['scripts/test_stand.py',action,'--state',statePath,'--port',String(port),'--gateway','1'],{encoding:'utf8'});fs.appendFileSync(path.join(dir,'prepare.log'),r.stdout+r.stderr);if(r.status!==0)throw new Error(action+': '+r.stderr);};
+  const dedicated = info.title === executionTitle && process.env.P4K_PLATFORM_CHECK_EVIDENCE;
+  const dir = dedicated || path.join(root,'.test-stand/browser',randomUUID());
+  fs.mkdirSync(dir,{recursive:true});
+  const statePath = path.join(dir,'state.json');
+  const port = dedicated ? Number(process.env.P4K_PORT) : 18830;
+  const reservedRun = dedicated && process.env.P4K_PLATFORM_CHECK_RUN_ID;
+  const cli = (action) => {
+    const args = ['scripts/test_stand.py', action, '--state', statePath, '--port', String(port), '--gateway', '1'];
+    if (action === 'create' && reservedRun) args.push('--run-id', reservedRun);
+    const result = spawnSync(python, args, { encoding: 'utf8' });
+    fs.appendFileSync(path.join(dir,'prepare.log'), result.stdout + result.stderr);
+    if (result.status !== 0) throw new Error(action + ': ' + result.stderr);
+  };
   let server;
   cli('create');
   try{
@@ -57,7 +69,7 @@ const test=base.extend({context:async({browser},use)=>{
     const url=`http://127.0.0.1:${port}`;
     await expect.poll(async()=>{try{return (await fetch(url+'/health/ready')).status}catch{return 0}},{timeout:30000}).toBe(200);
     const state=JSON.parse(fs.readFileSync(statePath,'utf8'));
-    await use({url,state,dir,cli});
+    await use({url,state,dir,cli,dedicated});
   }finally{
     if(server && server.exitCode===null){
       const ended=new Promise(resolve=>server.once('exit',resolve));
@@ -65,7 +77,14 @@ const test=base.extend({context:async({browser},use)=>{
       await Promise.race([ended,new Promise(resolve=>setTimeout(resolve,5000))]);
       if(server.exitCode===null){server.kill('SIGKILL');await ended;}
     }
-    cli('destroy');
+    if (dedicated && fs.existsSync(path.join(dir, 'start-attempt.json'))
+        && !fs.existsSync(path.join(dir, 'completion.json'))) {
+      persistReceipt(path.join(dir, 'cleanup-deferred.json'), {
+        run_id: reservedRun, reason: 'TERMINAL_EXECUTION_EXPORT_UNVERIFIED', database_preserved: true,
+      });
+    } else {
+      cli('destroy');
+    }
     await info.attach('server-log',{path:path.join(dir,'app.log'),contentType:'text/plain'});
   }
 }});
@@ -438,22 +457,58 @@ test('S10-A and T11-10 positive, clarification and saved Report/PDF',async({page
 
 });
 
-test('EXEC-CONTOUR technical profile continues one owned Cycle to an opened Report',async({page,stand},info)=>{
+test(executionTitle,async({page,stand},info)=>{
  test.setTimeout(240000);
- await login(page,stand);await start(page);
+ const runId = stand.state.run_id;
+ await login(page,stand);
+ if (stand.dedicated) persistReceipt(path.join(stand.dir, 'start-attempt.json'), { run_id: runId });
+ await start(page);
  const first=await runtime(page,stand);
  const cycleId=first.cycle_id;
  const initialSituationId=first.current_situation.assessment_situation_id;
- const receipt=await completeStartedAssessment({
-   page,base:stand.url,cycleId,runId:stand.state.run_id,evidenceDir:stand.dir,
-   initialSituationId,advanceWorkers:async()=>stand.cli('drain'),
+ const code = {
+   sha: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),
+   branch: spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),
+   files: Object.fromEntries(['tests/assessment_completion_evidence.py', 'tests/assessment_execution_export.py']
+     .map(file => [file, createHash('sha256').update(fs.readFileSync(file)).digest('hex')])),
+ };
+ const answerCount = first.trace.turns.filter(turn => turn.speaker_type === 'assessee').length;
+ expect(answerCount).toBe(0);
+ const firstHash = persistReceipt(path.join(stand.dir, 'first-case-receipt.json'), {
+   run_id: runId, cycle: { cycle_id: cycleId }, assessment_situation: { assessment_situation_id: initialSituationId },
+   assessment_answers: answerCount,
  });
+ const firstLink = { file: 'first-case-receipt.json', sha256: firstHash };
+ persistReceipt(path.join(stand.dir, 'run.json'), {
+   run_id: runId, database: stand.state.database, profile: 'assessment-execution-contour/2',
+   provider_transport: 'controlled_fixture', started_at: new Date().toISOString(), code,
+   first_case_receipt: { ...firstLink, cycle_id: cycleId },
+ });
+ let receipt;
+ try {
+   receipt = await completeStartedAssessment({
+     page,base:stand.url,cycleId,runId,evidenceDir:stand.dir,
+     initialSituationId,advanceWorkers:async()=>stand.cli('drain'),
+     onStage: (stages) => persistReceipt(path.join(stand.dir, 'execution-progress.json'), { run_id: runId, stages }),
+   });
+ } catch (error) {
+   const reason = /^(RUN_DEADLINE_EXCEEDED|RUN_NO_PROGRESS_EXCEEDED|DRIVER_RUN_STEP_LIMIT|DRIVER_AS_STEP_LIMIT)$/
+     .test(error.message) ? error.message : 'RUN_FAILED';
+   persistReceipt(path.join(stand.dir, 'driver-stop.json'), { run_id: runId, reason });
+   throw error;
+ }
  expect(receipt.contract).toBe('assessment-execution-contour/2');
  expect(receipt.cycle_id).toBe(cycleId);
  expect(receipt.initial_assessment_situation_id).toBe(initialSituationId);
  expect(receipt.situation_count).toBeGreaterThan(0);
  expect(receipt.report_opened).toBe(true);
  expect(receipt.stages.at(-1).stage).toBe('report_opened');
+ receipt.first_case_receipt = { ...firstLink, assessment_answers: answerCount };
+ const file = 'execution-contour-receipt.json';
+ const digest = persistReceipt(path.join(stand.dir, file), receipt);
+ persistReceipt(path.join(stand.dir, 'completion.json'), {
+   run_id: runId, status: 'completed', exit_code: 0, receipt_file: file, receipt_sha256: digest,
+ });
  await info.attach('execution-contour-receipt',{
    body:JSON.stringify(receipt,null,2),contentType:'application/json',
  });
