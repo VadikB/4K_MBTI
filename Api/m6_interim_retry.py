@@ -55,7 +55,8 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
     attempt = db.execute("""SELECT a.attempt_no,a.status,a.error_code,
           EXISTS (SELECT 1 FROM m6_processing_attempts source
                   WHERE source.request_id=a.request_id AND source.attempt_no=%s AND source.status='failed'
-                    AND (%s='m6_evidence/1.0.1' OR source.error_code='M6_FRAGMENT_AUTHOR')) AS source_failed,
+                    AND (%s='m6_evidence/1.0.1'
+                         OR source.error_code IN ('M6_FRAGMENT_AUTHOR','M6_REPAIR_NOTE_LINK_STILL_PRESENT'))) AS source_failed,
           (SELECT id FROM m6_analysis_revisions revision WHERE revision.request_id=a.request_id) AS analysis_revision_id
         FROM m6_processing_attempts a WHERE a.request_id=%s ORDER BY a.attempt_no DESC LIMIT 1""",
         (target.failed_attempt, request["mechanism_ref"], target.request_id)).fetchone()

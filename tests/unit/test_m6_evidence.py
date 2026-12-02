@@ -621,3 +621,48 @@ def test_source_roles_are_explicit_and_foreign_review_preserves_verified_chain()
     assert [row['id'] for row in accepted['evidence']] == ['e1']
     assert accepted['fragments'][0]['turn_id'] == 't1'
     assert trace['repair_notes'] == reviewed['repair_notes']
+
+
+@pytest.mark.parametrize(('variant', 'error'), [
+    ('kept', None),
+    ('moved', None),
+    ('false-review-after-move', 'M6_REPAIR_NOTE_LINK_STILL_PRESENT'),
+    ('lost-without-review', 'M6_FRAGMENT_REPAIR_EVIDENCE_MISSING'),
+])
+def test_sequence_retry_checks_notes_against_final_links(variant, error):
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source = material()
+    source['turns'].insert(0, {'turn_id': 't0', 'speaker_type': 'assessee', 'sequence_no': 0,
+                               'content': 'Проясняю срок.'})
+    fixed = quote_candidate('🙂')
+    fixed.update(schema_version=3, repair_notes=[])
+    del fixed['evidence'][0]['attribution']
+    rejected = copy.deepcopy(fixed)
+    rejected['evidence'][0]['ordered_turn_ids'].insert(0, 't0')
+    if variant in {'moved', 'false-review-after-move'}:
+        fixed['evidence'][0]['id'] = 'moved'
+        fixed['bundles'][0]['evidence_ids'] = ['moved']
+    if variant == 'false-review-after-move':
+        fixed['repair_notes'] = [{'turn_id': 't1', 'evidence_id': 'e1', 'indicator_id': 'K1.I01',
+                                  'fragment_id': 'f1', 'signal_id': 's1', 'reason': 'unclear',
+                                  'explanation': 'Уточнён порядок ходов, основание сохранено.'}]
+    if variant == 'lost-without-review':
+        fixed['evidence'].clear()
+        fixed['bundles'][0]['evidence_ids'].clear()
+    mechanism = load_mechanism(SIMPLE_BASIS_REPAIR_REF)
+    gateway = RecordedQuotes(rejected, fixed)
+    if error:
+        with pytest.raises(ValueError, match=error) as failure:
+            run_quote_extraction(source, gateway, mechanism)
+        trace = failure.value.ai_trace
+    else:
+        output_value, trace = run_quote_extraction(source, gateway, mechanism)
+        assert output_value['evidence'][0]['fragment_ids'] == ['f1']
+        assert output_value['evidence'][0]['bs_ids'] == ['s1']
+    assert len(gateway.calls) == 2
+    assert trace['validation_attempts'][0]['error_code'] == 'M6_SEQUENCE_REFERENCE'
+    feedback = gateway.calls[1][-1]['content']
+    assert 'В ordered_turn_ids перечисли ходы фрагментов именно этого Evidence' in feedback
+    assert 'Для сохранённой связи запись в repair_notes недопустима.' in feedback
+    assert mechanism['retry_instruction'] not in feedback

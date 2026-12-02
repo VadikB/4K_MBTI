@@ -240,6 +240,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                       response_contract: dict | None = None,
                       evidence_material: dict | None = None, addressed_repair: bool = False,
                       fragment_author_feedback: bool = False,
+                      link_review_instruction: str = "",
                       retry_instruction: str = "", retry_instruction_code: str | None = None) -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
     attempts: list[dict] = []
@@ -310,6 +311,15 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
             include_retry_instruction = retry_instruction and (
                 retry_instruction_code is None or any(issue["code"] == retry_instruction_code for issue in issues)
             )
+            # The frozen Simple/Composite instruction already includes the common rule.
+            link_review = link_review_instruction if not include_retry_instruction else ""
+            sequence_feedback = (
+                " В ordered_turn_ids перечисли ходы фрагментов именно этого Evidence "
+                "в порядке диалога без повторов. Ход, нужный только для понимания контекста, "
+                "не является источником Fragment и остаётся в context_refs, если он был доступен."
+                if link_review_instruction and any(issue["code"] in {"M6_SEQUENCE_REFERENCE", "M6_SEQUENCE_ORDER"}
+                                                   for issue in issues) else ""
+            )
             author_feedback = (_fragment_author_feedback(candidate, evidence_material, issues)
                                if fragment_author_feedback and evidence_material is not None else "")
             current_messages = [
@@ -331,6 +341,8 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                        if quote_contract or quote_indices else "")
                     + _bundle_feedback(missing_ids)
                     + preservation_hints
+                    + sequence_feedback
+                    + ("\n" + link_review if link_review else "")
                     + author_feedback
                     + context_hints
                     + attribution_hints

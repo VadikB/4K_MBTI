@@ -18,6 +18,16 @@ from Api.m6_quote_retry import (
 from Api.m6_validation_retry import call_and_validate, validation_failure
 
 
+LINK_REVIEW_INSTRUCTION = (
+    "Сверь repair_notes с итоговым JSON. Описывай только действительно снятые связи. "
+    "Связь с теми же indicator_id, fragment_id и signal_id сохраняется и при смене evidence_id. "
+    "Для сохранённой связи запись в repair_notes недопустима. Если исправляешь только поля Evidence "
+    "или его форму и сохраняешь все связи, верни repair_notes: []. "
+    "Для снятой связи укажи исходный адрес, turn_id и конкретную причину по ходу и критерию. "
+    "При unclear назови неустановленный признак и сохрани исходные Fragment и BS."
+)
+
+
 def validate_current_analysis(value: dict, material: dict) -> dict:
     return validate_analysis(value, material, enforce_simple_basis=True)
 
@@ -112,6 +122,7 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         evidence_material=material,
         addressed_repair=addressed_repair,
         fragment_author_feedback=ref == SIMPLE_BASIS_REPAIR_REF,
+        link_review_instruction=LINK_REVIEW_INSTRUCTION if ref == SIMPLE_BASIS_REPAIR_REF else "",
         retry_instruction=mechanism["retry_instruction"] if ref == SIMPLE_BASIS_REPAIR_REF else "",
         retry_instruction_code="M6_SIMPLE_BASIS",
     )
