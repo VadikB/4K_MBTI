@@ -75,13 +75,11 @@ def test_invalid_receipt_never_passes_or_crashes(tmp_path, contents):
     assert result(tmp_path) == 'FAIL'
 
 
-@pytest.mark.parametrize("answers,times_out", [(0, False), (1, False), (0, True), (1, True)])
-def test_first_admission_stage_needs_positive_validator_result(tmp_path, monkeypatch, answers, times_out):
+def importable_first_run(tmp_path, *, answers=0, bound=False):
     run_id = uuid4().hex
     directory = successful_run(tmp_path, run_id)
     run = json.loads((directory / 'run.json').read_text())
     run.update(profile='assessment-first-case/1.1', provider_mode='real')
-    save(directory, 'run', run)
     cycle_id, session_id, as_id = (str(uuid4()) for _ in range(3))
     for name in ('source-to-runtime-receipt', 'first-case-receipt'):
         receipt = json.loads((directory / (name + '.json')).read_text())
@@ -91,10 +89,23 @@ def test_first_admission_stage_needs_positive_validator_result(tmp_path, monkeyp
         receipt['presented_as']['assessment_situation_id'] = as_id
         if name == 'first-case-receipt':
             receipt['assessment_answers'] = answers
+        if bound:
+            receipt['run_id'] = run_id
         save(directory, name, receipt)
+    if bound:
+        path = directory / 'first-case-receipt.json'
+        run['first_case_receipt'] = {'file': path.name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                                     'cycle_id': cycle_id}
+    save(directory, 'run', run)
     complete(directory, run_id)
     save(directory, 'process-result', {'run_id': run_id, 'exit_code': 0})
     (directory / 'cleanup.json').unlink()
+    return directory, cycle_id
+
+
+@pytest.mark.parametrize("answers,times_out", [(0, False), (1, False), (0, True), (1, True)])
+def test_first_admission_stage_needs_positive_validator_result(tmp_path, monkeypatch, answers, times_out):
+    directory, cycle_id = importable_first_run(tmp_path, answers=answers)
 
     if times_out:
         def timeout(command, **kwargs):
@@ -113,6 +124,59 @@ def test_first_admission_stage_needs_positive_validator_result(tmp_path, monkeyp
     else:
         assert projected.assessment_answers is None
         assert projected.stages == []
+
+
+@pytest.mark.parametrize('bound', [False, True])
+def test_first_admission_rejects_pair_from_another_runs_cycle(tmp_path, bound):
+    own, _ = importable_first_run(tmp_path, bound=bound)
+    foreign, _ = importable_first_run(tmp_path, bound=bound)
+    for name in ('first-case-receipt.json', 'source-to-runtime-receipt.json'):
+        (own / name).write_bytes((foreign / name).read_bytes())
+    if bound:
+        complete(own, own.name)  # Rehashing completion leaves the original manifest anchor intact.
+    outcome = next(item for item in summarize_runs(tmp_path, 0)['runs'] if item['run']['run_id'] == own.name)
+    assert outcome['first_case_verified'] is False
+    if not bound:
+        assert 'COMPLETION_RECEIPT_MISMATCH' in outcome['validation_errors']
+    projected = project_evidence(CheckJournal(tmp_path / 'journal'), own)
+    assert projected.status == 'incomplete'
+    assert projected.started_at is None
+    assert projected.assessment_answers is None
+    assert projected.stages == []
+
+
+@pytest.mark.parametrize('mutation,verified', [
+    ('missing_cleanup', True), ('missing_completion', True), ('failed_completion', True),
+    ('completion_hash', False), ('completion_run', False), ('manifest_cycle', False),
+    ('preparation_run', False),
+])
+def test_manifest_bound_first_admission_checks_published_claims(tmp_path, mutation, verified):
+    directory, own_cycle = importable_first_run(tmp_path, bound=True)
+    if mutation == 'missing_completion':
+        (directory / 'completion.json').unlink()
+    elif mutation.startswith('completion_') or mutation == 'failed_completion':
+        value = json.loads((directory / 'completion.json').read_bytes())
+        if mutation == 'failed_completion':
+            value.update(status='failed', exit_code=1, receipt_sha256=None)
+        elif mutation == 'completion_hash':
+            value['receipt_sha256'] = '0' * 64
+        else:
+            value['run_id'] = uuid4().hex
+        save(directory, 'completion', value)
+    elif mutation == 'manifest_cycle':
+        value = json.loads((directory / 'run.json').read_bytes())
+        value['first_case_receipt']['cycle_id'] = str(uuid4())
+        save(directory, 'run', value)
+    elif mutation == 'preparation_run':
+        value = json.loads((directory / 'source-to-runtime-receipt.json').read_bytes())
+        value['run_id'] = uuid4().hex
+        save(directory, 'source-to-runtime-receipt', value)
+
+    projected = project_evidence(CheckJournal(tmp_path / 'journal'), directory)
+    assert projected.status == 'incomplete'
+    assert projected.assessment_answers == (0 if verified else None)
+    assert [(stage.stage, str(stage.cycle_id)) for stage in projected.stages] == (
+        [('first_case_started', own_cycle)] if verified else [])
 
 
 def test_failure_exit_without_failure_artifact_is_not_pass(tmp_path):

@@ -475,12 +475,14 @@ test(executionTitle,async({page,stand},info)=>{
  const answerCount = first.trace.turns.filter(turn => turn.speaker_type === 'assessee').length;
  expect(answerCount).toBe(0);
  const firstHash = persistReceipt(path.join(stand.dir, 'first-case-receipt.json'), {
-   cycle: { cycle_id: cycleId }, assessment_situation: { assessment_situation_id: initialSituationId },
+   run_id: runId, cycle: { cycle_id: cycleId }, assessment_situation: { assessment_situation_id: initialSituationId },
    assessment_answers: answerCount,
  });
+ const firstLink = { file: 'first-case-receipt.json', sha256: firstHash };
  persistReceipt(path.join(stand.dir, 'run.json'), {
    run_id: runId, database: stand.state.database, profile: 'assessment-execution-contour/2',
    provider_transport: 'controlled_fixture', started_at: new Date().toISOString(), code,
+   first_case_receipt: { ...firstLink, cycle_id: cycleId },
  });
  let receipt;
  try {
@@ -501,7 +503,7 @@ test(executionTitle,async({page,stand},info)=>{
  expect(receipt.situation_count).toBeGreaterThan(0);
  expect(receipt.report_opened).toBe(true);
  expect(receipt.stages.at(-1).stage).toBe('report_opened');
- receipt.first_case_receipt = { file: 'first-case-receipt.json', sha256: firstHash, assessment_answers: answerCount };
+ receipt.first_case_receipt = { ...firstLink, assessment_answers: answerCount };
  const file = 'execution-contour-receipt.json';
  const digest = persistReceipt(path.join(stand.dir, file), receipt);
  persistReceipt(path.join(stand.dir, 'completion.json'), {

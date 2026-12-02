@@ -37,7 +37,8 @@ test('the catalogue is responsive and receipts return to the selected publicatio
     if (url.pathname === endpoint + '/runs/' + first) return route.fulfill({ json: firstRun });
     if (url.pathname === endpoint + '/runs/' + full) return route.fulfill({ json: reportRun });
     if (url.pathname === endpoint + '/runs/' + unknown) {
-      return route.fulfill({ json: { run_id: unknown, status: 'incomplete', reason: 'RECEIPT_INCOMPLETE' } });
+      return route.fulfill({ json: { run_id: unknown, profile: 'first', status: 'incomplete',
+        reason: 'RECEIPT_INCOMPLETE', stages: [], assessment_answers: null } });
     }
     return route.fulfill({ json: { items: url.searchParams.has('release_id') ? [] : items,
       first_milestone: url.searchParams.get('release_id') === '2' ? firstRun : null,
@@ -92,6 +93,11 @@ test('the catalogue is responsive and receipts return to the selected publicatio
   await expect(checks.getByRole('list').getByText('Личный отчёт открыт', { exact: true })).toBeVisible();
   await page.goto(preview.base + checksUrl({ run: unknown }));
   await expect(checks.getByText('Квитанция неполная', { exact: true })).toBeVisible();
+  await expect(checks.getByText('Пока неизвестен', { exact: true })).toBeVisible();
+  for (const label of ['Cycle', 'AS', 'Session', 'Оценочные ответы на первом допуске']) {
+    await expect(checks.getByText(label, { exact: true })).toHaveCount(0);
+  }
+  await expect(checks.getByText('Оценочных ответов — 0.', { exact: false })).toHaveCount(0);
   await page.goto(preview.base + checksUrl({ profile: 'assessment', release: 7 }));
   await expect(checks.getByText('Для этой версии нужен другой профиль.', { exact: true })).toBeVisible();
   items = [];

@@ -4,8 +4,9 @@ from uuid import uuid4
 
 import pytest
 
-from Api.platform_checks import CheckJournal
+from Api.platform_checks import CheckJournal, CheckRun
 from scripts.platform_check_evidence import project_evidence
+from scripts.platform_check_executor import save_result
 from tests.assessment_completion_evidence import validate_completion
 
 
@@ -14,7 +15,7 @@ def write(path, value):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def evidence(tmp_path):
+def evidence(tmp_path, *, bound=False):
     run_id = uuid4().hex
     cycle_id, as_id, second_as_id, session_id, c46_id, report_id, results_id = (str(uuid4()) for _ in range(7))
     run = {"run_id": run_id, "database": "product4k_pytest_" + run_id,
@@ -29,7 +30,11 @@ def evidence(tmp_path):
              "assessment_answers": 0}
     screenshot = tmp_path / "available-report.png"
     screenshot.write_bytes(b"synthetic png evidence")
+    if bound:
+        first["run_id"] = run_id
     first_hash = write(tmp_path / "first-case-receipt.json", first)
+    if bound:
+        run["first_case_receipt"] = {"file": "first-case-receipt.json", "sha256": first_hash, "cycle_id": cycle_id}
     export = {"run_id": run_id, "cycle_id": cycle_id, "owner_user_id": 1,
               "collection_status": "calculated", "close_reason": "route_completed",
               "collection_closed_at": "2026-11-10T10:00:00Z", "c46": {"id": c46_id},
@@ -83,11 +88,12 @@ def test_completion_evidence_accepts_terminal_chain(tmp_path):
                                completion=completion, cleanup=cleanup, process_exit=0) == []
 
 
+@pytest.mark.parametrize("bound", [False, True])
 @pytest.mark.parametrize("checkpoint", [
     "matching", "foreign_run", "foreign_cycle", "foreign_situation", "foreign_session", "foreign_export", "missing_export",
 ])
-def test_import_without_cleanup_keeps_only_owned_checkpoints(tmp_path, checkpoint):
-    run, first, completion, cleanup, receipt = evidence(tmp_path)
+def test_import_without_cleanup_keeps_only_owned_checkpoints(tmp_path, bound, checkpoint):
+    run, first, completion, cleanup, receipt = evidence(tmp_path, bound=bound)
     run_id, cycle_id = run["run_id"], first["cycle"]["cycle_id"]
     for name, value in (("run", run), ("completion", completion), ("cleanup", cleanup),
                         ("process-result", {"run_id": run_id, "exit_code": 0})):
@@ -127,6 +133,53 @@ def test_import_without_cleanup_keeps_only_owned_checkpoints(tmp_path, checkpoin
     if checkpoint.startswith("foreign"):
         expected = []
     assert [stage.stage for stage in partial.stages] == expected
+
+
+@pytest.mark.parametrize('bound', [False, True])
+@pytest.mark.parametrize('mutation', ['live', 'completion_hash', 'terminal_hash', 'foreign_first_receipt'])
+def test_neutral_progress_requires_a_bound_first_case(tmp_path, bound, mutation):
+    run, first, completion, _, receipt = evidence(tmp_path, bound=bound)
+    write(tmp_path / 'run.json', run)
+    write(tmp_path / 'execution-progress.json', {'run_id': run['run_id'], 'stages': receipt['stages']})
+    if mutation == 'live':
+        (tmp_path / 'execution-contour-receipt.json').unlink()
+        (tmp_path / 'terminal-execution-export.json').unlink()
+    else:
+        if mutation == 'completion_hash':
+            completion['receipt_sha256'] = '0' * 64
+        elif mutation == 'terminal_hash':
+            receipt['first_case_receipt']['sha256'] = '0' * 64
+            completion['receipt_sha256'] = write(tmp_path / 'execution-contour-receipt.json', receipt)
+        elif mutation == 'foreign_first_receipt':
+            first['run_id'] = uuid4().hex
+            receipt['first_case_receipt']['sha256'] = write(tmp_path / 'first-case-receipt.json', first)
+            completion['receipt_sha256'] = write(tmp_path / 'execution-contour-receipt.json', receipt)
+        write(tmp_path / 'completion.json', completion)
+    projected = project_evidence(CheckJournal(tmp_path / 'journal'), tmp_path)
+    assert projected.status == 'incomplete'
+    assert [stage.stage for stage in projected.stages] == (
+        ['first_case_started', 'assessment_situation_closed', 'assessment_situation_closed']
+        if bound and mutation == 'live' else [])
+
+
+def test_executor_replaces_live_progress_if_final_binding_is_invalid(tmp_path):
+    run, _, completion, _, receipt = evidence(tmp_path, bound=True)
+    write(tmp_path / 'run.json', run)
+    write(tmp_path / 'execution-progress.json', {'run_id': run['run_id'], 'stages': receipt['stages']})
+    journal = CheckJournal(tmp_path / 'journal')
+    journal.initialize()
+    projected = project_evidence(journal, tmp_path)
+    assert projected.stages
+    queued = CheckRun(run_id=run['run_id'], profile='assessment', status='running', stages=projected.stages)
+    journal.put(queued)
+    completion['run_id'] = uuid4().hex
+    write(tmp_path / 'completion.json', completion)
+
+    save_result(journal, queued, tmp_path, {'returncode': 0})
+
+    saved = journal.get(run['run_id'])
+    assert saved.status == 'incomplete'
+    assert saved.stages == []
 
 
 @pytest.mark.parametrize("mutation,expected", [

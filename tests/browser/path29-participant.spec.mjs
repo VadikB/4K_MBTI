@@ -440,6 +440,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       ? await (await page.request.get(base + '/__pytest__/path-receipt')).json()
       : null;
     if (fullPath) {
+      expect(preparationReceipt.run_id).toBe(runId);
       save('source-to-runtime-receipt', preparationReceipt);
       terminalPreparationReceiptSaved = isTerminalPreparationReceipt(preparationReceipt);
       await test.info().attach('superadmin-to-preparation-receipt', {
@@ -792,6 +793,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
     }
     if (fullPath) {
       const receipt = await (await page.request.get(base + '/__pytest__/path-receipt')).json();
+      expect(receipt.run_id).toBe(runId);
       const runtimeResponse = await page.request.get(base + '/users/assessment/cycles/' + receipt.cycle.cycle_id + '/runtime');
       expect(runtimeResponse.status()).toBe(200);
       const runtime = await runtimeResponse.json();
@@ -819,7 +821,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
           participant_payload_checksum: checksum(runtime.current_situation.participant_payload),
           dom_introduction_matched: true, screenshot: 'first-case.png',
         } };
-      save('first-case-receipt', finalReceipt);
+      const firstHash = save('first-case-receipt', finalReceipt);
       verifyFirstCase(finalReceipt, preparationReceipt, selectedRelease, { controlledProvider });
       expect(['functional-diagnostic', 'published-pilot']).toContain(state.path29.input_mode);
       expect(receipt.program_definition.id).toBe(state.path29.program_id);
@@ -838,6 +840,9 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       expect(receipt.functional_generation.present).toBe(true);
       expect(receipt.functional_generation.admitted_for_participant).toBe(true);
       expect(receipt.functional_generation.candidate_checksum).toMatch(/^[a-f0-9]{64}$/);
+      const firstLink = { file: 'first-case-receipt.json', sha256: firstHash };
+      save('run', { ...JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')),
+        first_case_receipt: { ...firstLink, cycle_id: receipt.cycle.cycle_id } });
       await test.info().attach('superadmin-to-first-case-readback', {
         body: JSON.stringify({ browser: browser.version(), organization_id: state.path29.organization_id,
           program_id: state.path29.program_id, participant_state: await snapshot(), assessment_answers: 0,
@@ -923,8 +928,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
           } : async () => {},
         });
         contourReceipt.first_case_receipt = {
-          file: 'first-case-receipt.json',
-          sha256: createHash('sha256').update(fs.readFileSync(path.join(dir, 'first-case-receipt.json'))).digest('hex'),
+          ...firstLink,
           assessment_answers: firstCaseReceipt.assessment_answers,
         };
         if (controlledProvider) contourReceipt.provider_transport = 'controlled_fixture';

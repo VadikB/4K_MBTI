@@ -78,8 +78,7 @@ def save_result(journal, run, directory, outcome):
         current.cleanup = cleaned
         if projected and (projected.run_id, projected.profile, projected.release) == (
                 current.run_id, current.profile, current.release):
-            if projected.stages:
-                current.stages = projected.stages
+            current.stages = projected.stages
             current.assessment_answers = projected.assessment_answers
             current.path_budget = projected.path_budget
             current.execution_contract = projected.execution_contract

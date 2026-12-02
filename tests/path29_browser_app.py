@@ -253,6 +253,7 @@ def path_receipt():
         snapshot = situation_value.get('snapshot_json') or {}
         payload = situation_value.get('execution_payload_json') or {}
         return {
+            'run_id': state['run_id'],
             'program_definition': dict(program), 'assessment_configuration': dict(configuration),
             'catalog': dict(catalog), 'case_versions': [dict(item) for item in cases],
             'preparation_operation': ({key: operation[key] for key in

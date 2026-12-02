@@ -264,9 +264,11 @@ class CheckJournal:
         data["source_verified"] = self.source_verified(run.release) if run.release else None
         if run.status == "succeeded":
             if not complete_stages(run):
-                data.update(status="incomplete", reason="RECEIPT_INCOMPLETE", stages=[], assessment_answers=None)
+                data.update(status="incomplete", reason="RECEIPT_INCOMPLETE", stages=[])
             elif run.release and not data["source_verified"]:
                 data.update(status="incomplete", reason="SOURCE_RECEIPT_UNVERIFIED")
+        if not data["stages"]:
+            data["assessment_answers"] = None
         data["stop_available"] = run.status in {"queued", "running"} and worker_available
         if run.status in ACTIVE and self.executor() is None:
             data["reason"] = "EXECUTOR_UNAVAILABLE"

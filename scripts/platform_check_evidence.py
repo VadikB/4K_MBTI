@@ -9,20 +9,13 @@ import json
 from pathlib import Path
 
 from Api.platform_checks import CheckError, CheckJournal, CheckRun, PathBudget, Release, Stage, save_file
-from scripts.assessment_first_case import summarize_runs
+from scripts.assessment_first_case import first_case_bound, read_evidence_receipt, summarize_runs
 from tests.assessment_completion_evidence import validate_completion
 from tests.path_start_release_source import load_release_receipt
 
 
 def read_receipt(directory: Path, name: str) -> dict:
-    path = directory / (name + ".json")
-    try:
-        if path.is_symlink() or path.stat().st_size > 2_000_000:
-            return {}
-        value = json.loads(path.read_bytes())
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return read_evidence_receipt(directory, name)[0]
 
 
 def register_source(journal: CheckJournal, path: Path, digest: str, version: str) -> Release:
@@ -91,7 +84,9 @@ def check_progress(directory: Path, run_id: str) -> list[Stage]:
             or progress.get("run_id") != run_id or not isinstance(records, list)
             or not 1 <= len(records) <= 32):
         return []
-    initial = read_receipt(directory, "first-case-receipt")
+    initial, first_hash = read_evidence_receipt(directory, "first-case-receipt")
+    if not first_case_bound(directory, run, initial, first_hash, read_receipt(directory, "completion")):
+        return []
     try:
         stages = [Stage.model_validate(item) for item in records]
         cycle_id = initial["cycle"]["cycle_id"]
@@ -103,10 +98,8 @@ def check_progress(directory: Path, run_id: str) -> list[Stage]:
             or stages[0].stage != "first_case_started" or records[0].get("status") != "milestone"
             or stages[0].assessment_situation_id is None or str(stages[0].assessment_situation_id) != initial_as):
         return []
-    receipt = read_receipt(directory, "execution-contour-receipt")
     export = read_receipt(directory, "terminal-execution-export")
-    if any(item and (item.get("run_id") != run_id or item.get("cycle_id") != cycle_id)
-           for item in (receipt, export)):
+    if export and (export.get("run_id") != run_id or export.get("cycle_id") != cycle_id):
         return []
 
     # A checkpoint can prove execution up to collection closure. The terminal
@@ -158,12 +151,12 @@ def project_evidence(journal: CheckJournal, directory: Path, *, playwright_repor
     if not controlled and not (raw.get("provider_transport") == "deepseek"
                                or raw.get("provider_mode") == "real"):
         raise ValueError("CHECK_RUN_PROVIDER_UNKNOWN")
-    first = read_receipt(directory, "first-case-receipt")
+    first, first_hash = read_evidence_receipt(directory, "first-case-receipt")
     run = CheckRun(
         run_id=run_id, profile="first" if is_first else "assessment", status="incomplete",
         execution_contract=contract, mode="controlled" if controlled else "real-provider",
         code_sha=(raw.get("code") or {}).get("sha"),
-        started_at=raw.get("started_at") or (first.get("cycle") or {}).get("started_at"),
+        started_at=raw.get("started_at"),
         cleanup=cleanup_status(directory, run_id),
         reason="RECEIPT_INCOMPLETE",
     )
@@ -205,6 +198,8 @@ def project_evidence(journal: CheckJournal, directory: Path, *, playwright_repor
         if outcome["result"] not in ("PASS", "PASS TECH"):
             return run
     if not is_first:
+        if not first_case_bound(directory, raw, first, first_hash, saved):
+            return run
         errors = validate_completion(directory, run=raw, first_case=first, completion=saved,
                                      cleanup=read_receipt(directory, "cleanup"), process_exit=exit_code)
         if errors:

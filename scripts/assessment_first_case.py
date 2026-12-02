@@ -134,6 +134,73 @@ def valid_path_budget(budget, run_id):
                for k in ('actions', 'visuals'))
 
 
+def read_evidence_receipt(directory: Path, name: str) -> tuple[dict, str | None]:
+    path = directory / (name + '.json')
+    try:
+        if not path.is_symlink() and path.stat().st_size <= 2_000_000:
+            data = path.read_bytes()
+            value = json.loads(data)
+            if isinstance(value, dict):
+                return value, hashlib.sha256(data).hexdigest()
+    except (OSError, ValueError):
+        pass
+    return {}, None
+
+
+def completion_receipt_mismatch(completion, filename, digest):
+    if completion.get('receipt_file') != filename or 'receipt_sha256' not in completion:
+        return True
+    claimed = completion['receipt_sha256']
+    if completion.get('status') == 'failed' and claimed is None:
+        return False
+    return digest is None or claimed != digest
+
+
+def first_case_bound(directory, run, first, first_hash, completion, *, before=None):
+    """Verify ownership independently of cleanup, including historic completed runs."""
+    run_id = run.get('run_id')
+    cycle = first.get('cycle')
+    if (not run_id or not first_hash or not isinstance(cycle, dict) or not cycle.get('cycle_id')
+            or type(first.get('assessment_answers')) is not int or first['assessment_answers'] != 0):
+        return False
+    cycle_id = cycle['cycle_id']
+    first_file = 'first-case-receipt.json'
+    modern = 'first_case_receipt' in run
+    proofs = (first,) if before is None else (first, before)
+    if any((modern or 'run_id' in proof) and proof.get('run_id') != run_id for proof in proofs):
+        return False
+    if modern:
+        link = run['first_case_receipt']
+        if (not isinstance(link, dict) or link.get('file') != first_file
+                or link.get('sha256') != first_hash or link.get('cycle_id') != cycle_id):
+            return False
+    terminal_file, terminal_hash = first_file, first_hash
+    if run.get('profile') in ('assessment-execution-contour/1', 'assessment-execution-contour/2'):
+        terminal_file = 'execution-contour-receipt.json'
+        terminal, terminal_hash = read_evidence_receipt(directory, 'execution-contour-receipt')
+        terminal_path = directory / terminal_file
+        if terminal_hash is not None or terminal_path.exists() or terminal_path.is_symlink():
+            first_link = terminal.get('first_case_receipt')
+            situation = first.get('assessment_situation')
+            if (terminal.get('run_id') != run_id or terminal.get('cycle_id') != cycle_id
+                    or not isinstance(situation, dict) or not situation.get('assessment_situation_id')
+                    or terminal.get('initial_assessment_situation_id') != situation['assessment_situation_id']
+                    or not isinstance(first_link, dict) or first_link.get('file') != first_file
+                    or first_link.get('sha256') != first_hash
+                    or type(first_link.get('assessment_answers')) is not int or first_link['assessment_answers'] != 0):
+                return False
+    completion_path = directory / 'completion.json'
+    if completion or completion_path.exists() or completion_path.is_symlink():
+        exit_code = completion.get('exit_code')
+        if (completion.get('run_id') != run_id or type(exit_code) is not int
+                or completion_receipt_mismatch(completion, terminal_file, terminal_hash)):
+            return False
+        if completion.get('status') == 'completed':
+            return exit_code == 0
+        return modern and completion.get('status') == 'failed' and exit_code != 0
+    return modern
+
+
 def summarize_runs(directory, exit_code, *, controlled_provider=False):
     runs = []
     for run_path in sorted(directory.glob('*/run.json')):
@@ -154,7 +221,9 @@ def summarize_runs(directory, exit_code, *, controlled_provider=False):
             budget = read('path-action-budget')
             if not valid_path_budget(budget, run.get('run_id')):
                 errors.append('PATH_BUDGET_INVALID_OR_INCOMPLETE')
-        completion = read('completion')
+        completion, completion_hash = read_evidence_receipt(run_directory, 'completion')
+        if completion_hash is None:
+            errors.append('MISSING_OR_INVALID:completion')
         process_file = run_directory / 'process-result.json'
         process = read('process-result') if process_file.exists() else None
         process_exit = process.get('exit_code') if process is not None else exit_code
@@ -179,15 +248,14 @@ def summarize_runs(directory, exit_code, *, controlled_provider=False):
             errors.append('PROCESS_RESULT_MISSING')
         receipt_name = 'source-provenance' if bootstrap else 'first-case-receipt'
         receipt_path = run_directory / (receipt_name + '.json')
-        receipt = read(receipt_name)
-        terminal_receipt_path = (run_directory / 'execution-contour-receipt.json'
-                                 if composite else receipt_path)
-        try:
-            receipt_digest = hashlib.sha256(terminal_receipt_path.read_bytes()).hexdigest()
-        except OSError:
-            receipt_digest = None
-        if (completion.get('receipt_file') != terminal_receipt_path.name or not receipt_digest
-                or completion.get('receipt_sha256') != receipt_digest):
+        receipt, first_hash = read_evidence_receipt(run_directory, receipt_name)
+        if first_hash is None:
+            errors.append('MISSING_OR_INVALID:' + receipt_name)
+        terminal_name, receipt_digest = receipt_path.name, first_hash
+        if composite:
+            terminal_name = 'execution-contour-receipt.json'
+            _, receipt_digest = read_evidence_receipt(run_directory, 'execution-contour-receipt')
+        if completion_hash is not None and completion_receipt_mismatch(completion, terminal_name, receipt_digest):
             errors.append('COMPLETION_RECEIPT_MISMATCH')
         selected = run.get('published_release_ref')
         source_path = None
@@ -231,7 +299,8 @@ def summarize_runs(directory, exit_code, *, controlled_provider=False):
                                  or receipt.get('release_receipt_sha256') != selected['sha256']):
                 errors.append('PUBLISHED_RELEASE_PROVENANCE_MISMATCH')
         else:
-            if receipt and before:
+            bound = first_case_bound(run_directory, run, receipt, first_hash, completion, before=before)
+            if receipt and before and bound:
                 try:
                     checked = subprocess.run(['node', str(ROOT / 'tests/browser/fixtures/preparation-receipt.mjs'),
                         str(receipt_path), str(run_directory / 'source-to-runtime-receipt.json')]

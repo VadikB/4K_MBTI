@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -129,6 +130,24 @@ def test_report_claim_requires_a_single_confirmed_cycle(checks):
                     [*stages[:-1], stages[-1].model_copy(update={"results_revision_id": uuid4()})]):
         journal.put(run.model_copy(update={"stages": changed}))
         assert http.get(address).json()["status"] == "incomplete"
+
+
+def test_incomplete_receipt_without_stages_hides_unconfirmed_details(checks):
+    http, journal, _ = checks
+    run = CheckRun(run_id=uuid4().hex, profile="first", status="incomplete",
+                   reason="RECEIPT_INCOMPLETE", assessment_answers=1)
+    foreign_details = {field: str(uuid4()) for field in ("cycle_id", "assessment_situation_id", "session_id")}
+    saved = {**run.model_dump(mode="json"), **foreign_details}
+    save_file(journal.runs / f"{run.run_id}.json", json.dumps(saved).encode())
+
+    receipt = http.get(URL + f"/runs/{run.run_id}")
+    assert receipt.status_code == 200
+    data = receipt.json()
+    assert data["status"] == "incomplete"
+    assert data["stages"] == []
+    assert data["assessment_answers"] is None
+    assert all(value not in receipt.text for value in foreign_details.values())
+    assert http.get(URL).json()["items"] == [data]
 
 
 def test_repeated_commands_and_disconnected_executor(checks, monkeypatch):
