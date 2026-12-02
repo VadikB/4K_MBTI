@@ -126,7 +126,7 @@ class BrowserAcceptanceGateway:
         value = json.loads(messages[1]["content"])
         if value.get('contract_version') == 'm8-descriptive-report/1.2.0' and 'candidate' in value:
             candidate=value['candidate']
-            return json.dumps({'status':'accepted',
+            return json.dumps({
                 'claim_decisions':[{'index':i,'decision':'supported','reason_code':'SUPPORTED_FIXTURE'} for i,_ in enumerate(candidate['claims'])],
                 'summary_decisions':[{'index':i,'decision':'supported','reason_code':'SUPPORTED_FIXTURE'} for i,_ in enumerate(candidate['summary'])]},ensure_ascii=False)
         if value.get('contract_version') == 'm8-descriptive-report/1.2.0':

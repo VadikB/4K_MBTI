@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from Api.m5_case_runtime import checksum
 from Api import m8_results, m8_report_access
 from Api import m6_cycle_aggregation_repository as calculations
-from Api.m8_descriptive_report import _validate, _validate_semantic_decision, build_input, load_package
+from Api.m8_descriptive_report import _semantic_json, _validate, _validate_semantic_decision, build_input, load_package
 from Api.m8_recommendation_basis import resolve
 
 
@@ -88,7 +88,7 @@ def _validated_description(connection, results: dict, proposed: dict, *, validat
             response_format={"type": "json_object"})
     except (RuntimeError, TimeoutError, OSError) as exc:
         raise ValueError("M8_CORRECTION_VALIDATOR_UNAVAILABLE") from exc
-    semantic = _validate_semantic_decision(json.loads(raw), output)
+    semantic = _validate_semantic_decision(_semantic_json(raw), output)
     if semantic["status"] != "accepted":
         raise ValueError("M8_CORRECTION_CANDIDATE_REJECTED")
     return {"contract_version": contract_version,

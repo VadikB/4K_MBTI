@@ -3,15 +3,16 @@ from pathlib import Path
 
 import pytest
 
-from Api.m8_descriptive_report import build_input, generate, load_package
+from Api.m8_descriptive_report import build_input, generate, load_package, load_semantic_package
 from test_m8_recommendations import fixture
 
 
 class Gateway:
     enabled = True
 
-    def __init__(self, output):
+    def __init__(self, output, semantic_response=json.dumps):
         self.output = output
+        self.semantic_response = semantic_response
         self.calls = []
 
     def chat(self, messages, **kwargs):
@@ -19,8 +20,7 @@ class Gateway:
         value = json.loads(messages[1]["content"])
         if "candidate" in value:
             candidate = value["candidate"]
-            return json.dumps({
-                "status": "accepted",
+            return self.semantic_response({
                 "claim_decisions": [
                     {"index": index, "decision": "supported", "reason_code": "SUPPORTED_FIXTURE"}
                     for index, _ in enumerate(candidate["claims"])
@@ -29,7 +29,7 @@ class Gateway:
                     {"index": index, "decision": "supported", "reason_code": "SUPPORTED_FIXTURE"}
                     for index, _ in enumerate(candidate["summary"])
                 ],
-            }, ensure_ascii=False)
+            })
         return json.dumps(self.output, ensure_ascii=False)
 
 
@@ -96,8 +96,13 @@ def test_package_and_grounded_description_are_versioned_and_pii_free():
     sent_schemas = [json.loads(messages[0]['content'].rsplit('\nJSON Schema:\n', 1)[1])
                     for messages, _ in gateway.calls]
     package = load_package()
-    assert sent_schemas == [package['schema'], package['validator_schema']]
+    assert sent_schemas == [package['schema'], load_semantic_package()['schema']]
     assert sent_schemas[0]['properties']['summary']['maxItems'] == 4
+    assert sent_schemas[1]['required'] == ['claim_decisions', 'summary_decisions']
+    assert 'status' not in sent_schemas[1]['properties']
+    assert report['semantic_validation_trace']['request_contract'] == 'M8.SemanticGroundingDecision/2'
+    assert report['semantic_validation_trace']['response_contract'] == 'M8.SemanticGroundingDecision/2'
+    assert 'status' not in json.loads(report['semantic_validation_trace']['raw_response'])
     assert all(schema['additionalProperties'] is False for schema in sent_schemas)
 
 
@@ -252,26 +257,73 @@ def test_limitations_restore_only_an_exact_stored_terminal_period():
     assert generate(results, resolved, gateway=Gateway(candidate))["status"] == "failed"
 
 
-def test_inconsistent_validator_status_cannot_publish_supported_items():
+@pytest.mark.parametrize(("decision","stated","expected"), [
+    ("supported","rejected","accepted"),
+    ("insufficient","accepted","rejected"),
+    ("contradicted","accepted","rejected"),
+])
+def test_legacy_aggregate_does_not_override_item_decisions(decision, stated, expected):
     results, resolved = inputs()
 
-    class InconsistentValidator(Gateway):
-        def chat(self, messages, **kwargs):
-            raw = super().chat(messages, **kwargs)
-            if "candidate" not in json.loads(messages[1]["content"]):
-                return raw
-            decision = json.loads(raw)
-            assert decision["status"] == "accepted"
-            assert all(item["decision"] == "supported"
-                       for item in decision["claim_decisions"] + decision["summary_decisions"])
-            decision["status"] = "rejected"
-            return json.dumps(decision)
+    def legacy(reply):
+        reply["claim_decisions"][0]["decision"] = decision
+        return json.dumps({"status": stated, **reply})
 
-    gateway = InconsistentValidator(valid_output())
+    gateway = Gateway(valid_output(), semantic_response=legacy)
     report = generate(results, resolved, gateway=gateway)
 
     assert len(gateway.calls) == 2
-    assert report["status"] == "failed" and report["claims"] == [] and report["summary"] == []
+    assert report["semantic_validation"]["status"] == expected
+    trace = report["semantic_validation_trace"]
+    assert trace["response_contract"] == "M8.SemanticGroundingDecision/1"
+    assert json.loads(trace["raw_response"])["status"] == stated
+    if expected == "accepted":
+        assert report["status"] == "ready" and report["claims"] and report["summary"]
+    else:
+        assert report["status"] == "failed" and report["claims"] == [] and report["summary"] == []
+
+
+@pytest.mark.parametrize(("malformed","failure_code"), [
+    ("missing_index", "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID"),
+    ("duplicate_index", "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID"),
+    ("foreign_index", "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID"),
+    ("boolean_index", "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID"),
+    ("missing_group", "M8_DESCRIPTION_SEMANTIC_OUTPUT_INVALID"),
+    ("duplicate_group", "M8_DESCRIPTION_SEMANTIC_OUTPUT_INVALID"),
+    ("non_text_reason", "M8_DESCRIPTION_SEMANTIC_DECISION_INVALID"),
+    ("unknown_decision", "M8_DESCRIPTION_SEMANTIC_DECISION_INVALID"),
+])
+def test_incomplete_or_malformed_validator_reply_is_technical_failure(malformed, failure_code):
+    results, resolved = inputs()
+
+    def invalid(reply):
+        if malformed == "missing_index":
+            reply["claim_decisions"].pop()
+        elif malformed == "duplicate_index":
+            reply["claim_decisions"][1]["index"] = 0
+        elif malformed == "foreign_index":
+            reply["claim_decisions"][1]["index"] = 2
+        elif malformed == "boolean_index":
+            reply["claim_decisions"][1]["index"] = True
+        elif malformed == "missing_group":
+            del reply["summary_decisions"]
+        elif malformed == "duplicate_group":
+            return json.dumps(reply)[:-1] + ', "summary_decisions": []}'
+        elif malformed == "non_text_reason":
+            reply["summary_decisions"][0]["reason_code"] = 1
+        elif malformed == "unknown_decision":
+            reply["summary_decisions"][0]["decision"] = "approved"
+        return json.dumps(reply)
+
+    gateway = Gateway(valid_output(), semantic_response=invalid)
+    report = generate(results, resolved, gateway=gateway)
+
+    assert len(gateway.calls) == 2
+    assert report["status"] == "failed" and report["claims"] == report["summary"] == []
+    assert report["failure_stage"] == "semantic_validation"
+    assert report["failure_reason"] == "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"
+    assert report["failure_code"] == failure_code
+    assert report["semantic_validation_trace"]["raw_response"]
 
 
 def test_basis_and_quote_must_belong_to_the_claimed_skill():

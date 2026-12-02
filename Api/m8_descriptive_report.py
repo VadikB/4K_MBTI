@@ -10,11 +10,22 @@ from Api.m5_case_runtime import checksum
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_report/v2"
+SEMANTIC_PACKAGE = ROOT / "assessment_definitions/prompts/m8_semantic_grounding/v2"
 CONTRACT_VERSION = "m8-descriptive-report/1.2.0"
+LEGACY_SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/1"
+SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/2"
 FORBIDDEN = re.compile(
     r"\b(рекоменду(?:ем|ется|ю)|совету(?:ем|ю)|попробуйте|вам следует|"
     r"упражнени[ея]|план развития|диагноз|профпригодност)\b", re.IGNORECASE,
 )
+
+
+def _checked_artifacts(package: Path, manifest: dict, names: tuple[str, ...]) -> tuple[dict, str]:
+    files = {name: (package / name).read_bytes() for name in names}
+    artifacts = [{"name": name, "sha256": hashlib.sha256(raw).hexdigest()} for name, raw in files.items()]
+    if manifest.get("artifacts") != artifacts:
+        raise ValueError("CHECKSUM_MISMATCH")
+    return files, checksum({"manifest": manifest, "artifacts": artifacts})
 
 
 def load_package(package: Path = PACKAGE) -> dict:
@@ -29,20 +40,25 @@ def load_package(package: Path = PACKAGE) -> dict:
     }.get(version)
     if artifact_names is None:
         raise ValueError("M8_DESCRIPTION_PACKAGE_INVALID")
-    artifacts = []
-    for name in artifact_names:
-        raw = (package / name).read_bytes()
-        artifacts.append({"name": name, "sha256": hashlib.sha256(raw).hexdigest()})
-    if manifest.get("artifacts") != artifacts:
-        raise ValueError("CHECKSUM_MISMATCH")
-    validator_prompt = ((package / "validator_prompt.md").read_text(encoding="utf-8")
-                        if version == "1.2.0" else None)
-    validator_schema = (json.loads((package / "validator_schema.json").read_bytes())
-                        if version == "1.2.0" else None)
-    return {"manifest": manifest, "prompt": (package / "prompt.md").read_text(encoding="utf-8"),
+    files, package_checksum = _checked_artifacts(package, manifest, artifact_names)
+    validator_prompt = files["validator_prompt.md"].decode("utf-8") if version == "1.2.0" else None
+    validator_schema = json.loads(files["validator_schema.json"]) if version == "1.2.0" else None
+    return {"manifest": manifest, "prompt": files["prompt.md"].decode("utf-8"),
             "validator_prompt": validator_prompt, "validator_schema": validator_schema,
-            "schema": json.loads((package / "schema.json").read_text(encoding="utf-8")),
-            "package_checksum": checksum({"manifest": manifest, "artifacts": artifacts})}
+            "schema": json.loads(files["schema.json"]), "package_checksum": package_checksum}
+
+
+def load_semantic_package(package: Path = SEMANTIC_PACKAGE) -> dict:
+    manifest = json.loads((package / "manifest.json").read_bytes())
+    keys = ("schema_version", "id", "version", "status", "scope", "owner",
+            "legacy_output_contract", "output_contract")
+    expected = (1, "m8_semantic_grounding", "2.0.0", "draft", "m8_descriptive_report", "PM-06",
+                LEGACY_SEMANTIC_CONTRACT, SEMANTIC_CONTRACT)
+    if tuple(manifest.get(key) for key in keys) != expected:
+        raise ValueError("M8_DESCRIPTION_VALIDATOR_PACKAGE_INVALID")
+    files, package_checksum = _checked_artifacts(package, manifest, ("prompt.md", "schema.json"))
+    return {"manifest": manifest, "prompt": files["prompt.md"].decode("utf-8"),
+            "schema": json.loads(files["schema.json"]), "package_checksum": package_checksum}
 
 
 def _profile_context(snapshot: dict | None) -> list[dict]:
@@ -178,10 +194,22 @@ def _validate(output: dict, allowed: dict) -> dict:
     return {"summary": output["summary"], "claims": validated_claims}
 
 
+def _semantic_json(raw: str) -> dict:
+    def unique_fields(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("M8_DESCRIPTION_SEMANTIC_OUTPUT_INVALID")
+        return value
+
+    return json.loads(raw, object_pairs_hook=unique_fields)
+
+
 def _validate_semantic_decision(decision: dict, output: dict) -> dict:
-    if not isinstance(decision, dict) or set(decision) != {"status", "claim_decisions", "summary_decisions"}:
+    groups = {"claim_decisions", "summary_decisions"}
+    if not isinstance(decision, dict) or set(decision) not in (groups, groups | {"status"}):
         raise ValueError("M8_DESCRIPTION_SEMANTIC_OUTPUT_INVALID")
-    if decision["status"] not in {"accepted", "rejected"}:
+    # Earlier responses carry a redundant aggregate. Its shape is still checked.
+    if "status" in decision and decision["status"] not in ("accepted", "rejected"):
         raise ValueError("M8_DESCRIPTION_SEMANTIC_STATUS_INVALID")
     claims = decision["claim_decisions"]
     summaries = decision["summary_decisions"]
@@ -190,15 +218,22 @@ def _validate_semantic_decision(decision: dict, output: dict) -> dict:
     allowed_decisions = {"supported", "contradicted", "insufficient"}
     required = {"index", "decision", "reason_code"}
     for items, expected_count in ((claims, len(output["claims"])), (summaries, len(output["summary"]))):
-        if len(items) != expected_count or {item.get("index") for item in items if isinstance(item, dict)} != set(range(expected_count)):
+        if len(items) != expected_count:
             raise ValueError("M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID")
+        seen = set()
         for item in items:
-            if set(item) != required or item["decision"] not in allowed_decisions or not str(item["reason_code"]).strip():
+            if not isinstance(item, dict) or set(item) != required:
                 raise ValueError("M8_DESCRIPTION_SEMANTIC_DECISION_INVALID")
+            index = item["index"]
+            if type(index) is not int or not 0 <= index < expected_count or index in seen:
+                raise ValueError("M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID")
+            if (not isinstance(item["decision"], str) or item["decision"] not in allowed_decisions
+                    or not isinstance(item["reason_code"], str) or not item["reason_code"].strip()):
+                raise ValueError("M8_DESCRIPTION_SEMANTIC_DECISION_INVALID")
+            seen.add(index)
     all_supported = all(item["decision"] == "supported" for item in claims + summaries)
-    if (decision["status"] == "accepted") != all_supported:
-        raise ValueError("M8_DESCRIPTION_SEMANTIC_STATUS_MISMATCH")
-    return decision
+    return {"status": "accepted" if all_supported else "rejected",
+            "claim_decisions": claims, "summary_decisions": summaries}
 
 
 def _with_output_schema(prompt: str, schema: dict) -> str:
@@ -222,6 +257,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         return {**metadata, "status": "ready" if summary else "failed",
                 "failure_reason": None if summary else "DESCRIPTION_BASIS_MISSING",
                 "summary": summary[:4], "claims": []}
+    failure_stage = "generation"
+    semantic_trace = None
     try:
         if gateway is None:
             from Api.llm.deepseek_gateway import DeepSeekGateway
@@ -246,25 +283,34 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         output = _validate(json.loads(raw), allowed)
         if package["validator_prompt"] is None:
             return {**metadata, "status": "ready", "failure_reason": None, **output}
+        failure_stage = "semantic_validation"
+        validator = load_semantic_package()
+        if validator["manifest"]["legacy_output_contract"] != package["manifest"].get("semantic_validation_contract"):
+            raise ValueError("M8_DESCRIPTION_VALIDATOR_PACKAGE_INVALID")
         semantic_input = {"contract_version": contract_version, "evidence": model_input, "candidate": output}
-        validator_prompt = _with_output_schema(
-            package["validator_prompt"] + "\nВыведи в JSON сначала claim_decisions, затем summary_decisions. "
-            "Поле status заполни последним по двум готовым массивам. Если каждое решение равно supported, "
-            "верни accepted. Если среди решений есть contradicted или insufficient, верни rejected.",
-            package["validator_schema"],
-        )
         semantic_raw = gateway.chat(
-            [{"role": "system", "content": validator_prompt},
-             {"role": "user", "content": json.dumps(semantic_input, ensure_ascii=False)}],
+            [{"role": "system", "content": _with_output_schema(validator["prompt"], validator["schema"])},
+             {"role": "user", "content": json.dumps(semantic_input, ensure_ascii=False, separators=(",", ":"))}],
             temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],
             max_tokens=package["manifest"]["execution"]["max_tokens"],
             routing_key=f"m8-description-validation:{results['revision_id']}", response_format={"type": "json_object"})
-        semantic = _validate_semantic_decision(json.loads(semantic_raw), output)
+        semantic_trace = {"request_contract": SEMANTIC_CONTRACT, "package_checksum": validator["package_checksum"],
+                          "raw_response": semantic_raw}
+        decision = _semantic_json(semantic_raw)
+        semantic = _validate_semantic_decision(decision, output)
+        semantic_trace["response_contract"] = LEGACY_SEMANTIC_CONTRACT if "status" in decision else SEMANTIC_CONTRACT
         if semantic["status"] != "accepted":
             return {**metadata, "status": "failed", "failure_reason": "DESCRIPTION_SEMANTIC_REJECTED",
-                    "semantic_validation": semantic, "summary": [], "claims": []}
+                    "semantic_validation": semantic, "semantic_validation_trace": semantic_trace, "summary": [], "claims": []}
         return {**metadata, "status": "ready", "failure_reason": None,
-                "semantic_validation": semantic, **output}
-    except (RuntimeError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-        return {**metadata, "status": "failed", "failure_reason": "DESCRIPTION_GENERATION_FAILED",
-                "summary": [], "claims": []}
+                "semantic_validation": semantic, "semantic_validation_trace": semantic_trace, **output}
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError) as exc:
+        code = str(exc)
+        failed = {"status": "failed", "failure_stage": failure_stage,
+                  "failure_reason": ("DESCRIPTION_GENERATION_FAILED" if failure_stage == "generation"
+                                     else "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"),
+                  "failure_code": code if re.fullmatch(r"M8_DESCRIPTION_[A-Z_]+", code) else type(exc).__name__,
+                  "summary": [], "claims": []}
+        if semantic_trace is not None:
+            failed["semantic_validation_trace"] = semantic_trace
+        return {**metadata, **failed}
