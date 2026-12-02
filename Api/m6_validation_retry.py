@@ -201,7 +201,10 @@ def _quote_feedback(issues: list[dict], *, addressed_repair: bool = False) -> st
     if "M6_FRAGMENT_QUOTE_NOT_FOUND" in codes:
         feedback.append("Цитата отсутствует в указанном ходе. Проверь точный turn_id и дословно "
                         "скопируй выбранный участок из этого хода без нормализации и пересказа. Сохрани id фрагмента.")
-    if codes & {"M6_FRAGMENT_AUTHOR", "M6_FRAGMENT_TURN_UNKNOWN"}:
+    if "M6_FRAGMENT_AUTHOR" in codes and addressed_repair:
+        feedback.append("Только реплики оцениваемого участника могут быть фрагментами свидетельства. "
+                        "Реплики других авторов допустимы в context_refs при соблюдении ограничений контекста.")
+    if "M6_FRAGMENT_TURN_UNKNOWN" in codes or ("M6_FRAGMENT_AUTHOR" in codes and not addressed_repair):
         feedback.append("Укажи точный turn_id хода участника из предоставленного ввода и сохрани id фрагмента.")
     if any(issue["code"] == "string_too_short" and issue["path"].endswith(".quote") for issue in issues):
         feedback.append("Для пустой цитаты выбери подтверждающий дословный фрагмент из исходного хода.")
@@ -216,7 +219,8 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                       validate: Callable[[dict], dict], max_attempts: int,
                       response_contract: dict | None = None,
                       evidence_material: dict | None = None, addressed_repair: bool = False,
-                      retry_instruction: str = "", retry_instruction_code: str | None = None) -> tuple[dict, dict]:
+                      retry_instruction: str = "", retry_instruction_code: str | None = None,
+                      retry_feedback: Callable[[list[dict]], str] | None = None) -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
     attempts: list[dict] = []
     provider_attempts: list[dict] = []
@@ -278,11 +282,27 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
             repair_feedback = getattr(exc, "repair_feedback", None)
             if repair_feedback is not None:
                 preservation_hints = (
-                    " Сохрани проверенные основания и сводки. Для прочитанной связи исправь нарушенную запись "
-                    "с сохранением обоснованного основания или укажи адресный пересмотр в repair_notes "
-                    "по исходному ходу. Адреса и нарушения: "
+                    " Сохрани проверенные основания и сводки. После исправления сверь каждую связь "
+                    "из verified_links и readable_links. Для сохраняемой связи оставь прежние "
+                    "fragment_id и signal_id и их исходный ход. В записи evidence того же indicator_id "
+                    "включи signal_id в bs_ids, а fragment_id в fragment_ids. Сохрани ссылку на это "
+                    "Evidence в Bundle данного индикатора. "
+                    "Заполняй repair_notes только для действительно снятой связи с обоснованием по "
+                    "исходному ходу и критерию. Связь с теми же indicator_id, fragment_id и signal_id "
+                    "считается сохранённой и при смене evidence_id или типа Evidence. "
+                    "Для неё записи в repair_notes быть не должно. Если ни одна связь из списков "
+                    "не снята, верни пустой список repair_notes. Адреса и нарушения: "
                     + json.dumps(repair_feedback, ensure_ascii=False, separators=(",", ":")) + "."
                 )
+                if repair_feedback.get("excluded_author_fragment_ids"):
+                    preservation_hints += (
+                        " Удали из fragments записи с excluded_author_fragment_ids и убери зависящие от них "
+                        "сигналы и ссылки на них в evidence. В смешанном Evidence убери только эти основания "
+                        "и сверь ordered_turn_ids. Сохрани связи оставшихся обоснованных фрагментов участника "
+                        "с их indicator_id, в том числе если нужный Evidence указан в readable_links. "
+                        "Если остаётся один локальный BS, проверь оформление Simple. "
+                        "Не возвращай эти цитаты под авторством оцениваемого и не добавляй для них repair_notes."
+                    )
             include_retry_instruction = retry_instruction and (
                 retry_instruction_code is None or any(issue["code"] == retry_instruction_code for issue in issues)
             )
@@ -308,6 +328,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     + context_hints
                     + attribution_hints
                     + ("\n" + retry_instruction if include_retry_instruction else "")
+                    + (retry_feedback(issues) if retry_feedback is not None else "")
                 )},
             ]
             continue

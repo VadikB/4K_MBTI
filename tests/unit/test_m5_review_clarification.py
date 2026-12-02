@@ -17,6 +17,7 @@ from Api.llm.deepseek_gateway import OperationBudget
 from Api.m5_functional_generation_service import build_passport_snapshot, build_persistence_trace, checksum, prepare
 from Api.m5_review_clarification import CLARIFICATION_SUFFIX
 from tests.integration.test_m5_battery_v04_db import V04Gateway
+from tests.unit.test_m5_student_battery_runtime import StudentGateway, student_snapshot
 from tests.unit.test_m5_v7_start_review import pilot_cases
 
 CLARITY = "quality.clarity"
@@ -214,6 +215,115 @@ def test_confirmed_blocker_still_uses_addressed_candidate_repair(fixed_spec02):
     repair = next(body for path, _, body in gateway.calls if ":generation:repair:" in path)
     assert [row["check_id"] for row in repair["blocking_failures"]] == [AUTHORITY]
     assert repair["rejected_candidate_checksum"] == result["candidate_checksum"]
+
+
+STUDENT_LINKS = {
+    4: (
+        "indicator:K3.I11",
+        ["/candidate_as/IndicatorObservability/6/Кондиция"],
+        ["/candidate_as/IndicatorObservability/6/Конкретное условие"],
+    ),
+    5: (
+        "common.confidentiality",
+        [f"/candidate_as/Материалы/{index}/Кому известно до начала" for index in range(3)],
+        [f"/candidate_as/Материалы/{index}/Текст" for index in range(3)],
+    ),
+}
+
+
+class StudentEvidenceGateway(StudentGateway):
+    def __init__(self, number, outcome, *, blocker=False):
+        super().__init__()
+        self.check_id, self.invalid, self.actual = STUDENT_LINKS[number]
+        self.outcome = outcome
+        self.blocker = blocker
+
+    def chat_with_trace(self, messages, **kwargs):
+        route = kwargs["routing_key"]
+        payload = json.loads(messages[-1]["content"])
+        if route.endswith(CLARIFICATION_SUFFIX):
+            self.calls.append((route, deepcopy(messages), payload))
+            row = deepcopy(payload["previous_rows"][0]["original_row"])
+            if self.outcome == "pass":
+                row.update(reason="Повторная сверка по полям с этими адресами.", evidence_paths=self.actual)
+            elif self.outcome == "unrelated":
+                row["evidence_paths"] = ["/candidate_as/Version"]
+            elif self.outcome == "fail":
+                row.update(status="FAIL", reason="Повторная сверка подтвердила содержательный дефект.",
+                           findings=[{"code": "STUDENT_RULE_BROKEN", "severity": "blocking",
+                                      "requirement_ref": self.check_id, "paths": self.actual,
+                                      "reason": "Сверка с паспортом выявила разглашение."}])
+            content = json.dumps({"clarification_id": payload["clarification_id"], "checks": [row]}, ensure_ascii=False)
+            return SimpleNamespace(content=content, sent={"messages": messages}, provider={})
+
+        reply = super().chat_with_trace(messages, **kwargs)
+        if payload.get("review_dispatch", {}).get("reviewer") != "challenger":
+            return reply
+        result = json.loads(reply.content)
+        target = next((row for row in result["checks"] if row["check_id"] == self.check_id), None)
+        if target is None:
+            return reply
+        target["evidence_paths"].extend(self.invalid)
+        if self.blocker:
+            authority = next(row for row in result["checks"] if row["check_id"] == AUTHORITY)
+            authority.update(status="FAIL", reason="Обнаружено нарушение полномочий.", findings=[{
+                "code": "AUTHORITY_BLOCKER", "severity": "blocking", "requirement_ref": AUTHORITY,
+                "reason": "Участнику приписаны полномочия, которых у него нет.", "paths": authority["evidence_paths"],
+            }])
+        reply.content = json.dumps(result, ensure_ascii=False)
+        return reply
+
+
+@pytest.mark.parametrize("number", [4, 5])
+def test_student_challenger_rechecks_links_against_the_same_candidate_and_replays(number):
+    snapshot = student_snapshot(number)
+    gateway = StudentEvidenceGateway(number, "pass")
+    result = prepare(snapshot, gateway)
+    assert result["admitted_for_participant"]
+    assert result["repair"] is None
+    tested = result["tester"]
+    batch, = [row for row in tested["challenger_operation"]["batches"] if row.get("clarification")]
+    first, corrected = (call["review_dispatch"] for call in batch["calls"])
+    assert {key: first[key] for key in ("round", "reviewer", "batch_no", "candidate_sha256")} == {
+        key: corrected[key] for key in ("round", "reviewer", "batch_no", "candidate_sha256")
+    }
+    assert corrected["check_ids"] == batch["clarification"]["accepted_check_ids"] == [gateway.check_id]
+    request, = [body for route, _, body in gateway.calls if route.endswith(CLARIFICATION_SUFFIX)]
+    row, = request["previous_rows"]
+    assert row["evidence_path_correction"]["unresolved_paths"] == gateway.invalid
+    assert all(path in row["related_materials"] for path in gateway.actual)
+    assert all(path not in row["related_materials"] for path in gateway.invalid)
+    assert not any("clarification" in row for row in tested["provider_operation"]["batches"])
+    trace = json.loads(json.dumps(build_persistence_trace(snapshot, result), sort_keys=True))
+    functional_gate(trace, operation_id=snapshot["operation_id"])
+
+
+@pytest.mark.parametrize("outcome", ["repeat", "unrelated", "fail"])
+def test_student_challenger_correction_preserves_strict_admission(outcome):
+    snapshot = student_snapshot(5)
+    gateway = StudentEvidenceGateway(5, outcome)
+    result = prepare(snapshot, gateway)
+    assert not result["admitted_for_participant"]
+    aggregation = result["tester"]["aggregation"]
+    if outcome == "fail":
+        assert aggregation["status"] == "FAIL"
+        blocker, = aggregation["blocking_failures"]
+        assert blocker["check_id"] == gateway.check_id
+    else:
+        assert aggregation["status"] == "INCOMPLETE"
+        assert [error["code"] for error in aggregation["verification_errors"]] == ["REVIEW_EVIDENCE_REQUIRED"]
+        batch, = [row for row in result["tester"]["challenger_operation"]["batches"] if row.get("clarification")]
+        assert len(batch["calls"]) == 2
+        assert batch["clarification"]["accepted_check_ids"] == []
+
+
+def test_student_does_not_retry_links_in_batch_with_confirmed_substantive_failure():
+    gateway = StudentEvidenceGateway(5, "pass", blocker=True)
+    result = prepare(student_snapshot(5), gateway)
+    assert not result["admitted_for_participant"]
+    assert result["tester"]["aggregation"]["status"] == "FAIL"
+    assert not any(route.endswith(CLARIFICATION_SUFFIX) for route, _, _ in gateway.calls)
+    assert [row["check_id"] for row in result["tester"]["aggregation"]["blocking_failures"]] == [AUTHORITY]
 
 
 def test_exhausted_transport_keeps_the_initial_conflict(fixed_spec02):

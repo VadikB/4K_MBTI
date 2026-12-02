@@ -1,6 +1,6 @@
 [project]
 name = "agent-4k"
-version = "2.1.104"
+version = "2.1.105"
 description = "Add your description here"
 requires-python = ">=3.12"
 dependencies = [

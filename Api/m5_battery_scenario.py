@@ -253,8 +253,15 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         return plan
 
     if len(roles) > 1:
-        route = decide("SCENARIO_AUDIENCE", design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION,
-                       shape={"MATCH": {"required": ["fragments"]}})
+        audience = design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION
+        if student:
+            audience += (
+                " Для фрагмента с явной пометой общего чата, например «Всем:», укажи всех собеседников общего чата."
+                " Имя человека, которого просят ответить внутри такой реплики, сохраняет общий круг читателей."
+                " Явная смена аудитории или просьба о личном сообщении ограничивает соответствующий фрагмент."
+                " При сомнении между общей и личной аудиторией верни UNKNOWN."
+            )
+        route = decide("SCENARIO_AUDIENCE", audience, shape={"MATCH": {"required": ["fragments"]}})
         if (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE):
             fragments = _fragment_bounds((route.details or {}).get("fragments"), text, roles)
             names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
@@ -305,6 +312,17 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                      "instruction": "Для реакции выбери затронутых говорящих. Для фактов выбери только затронутые ID."
                                     " Для передачи укажи точную переданную цитату и её фактических получателей."
                                     " Для пересылки укажи адресатов конкретной просьбы и точную разрешённую цитату из уже предъявленного материала."}
+        if student:
+            if kind == "reply":
+                # Effects belong to character generation after the trigger decision.
+                condition["passport_rule"] = {key: value for key, value in event["passport"].items()
+                                              if key != "Что происходит"}
+            condition["instruction"] = (
+                "Проверь «При каком условии» для текущего сообщения оцениваемого с учётом сохранённых фактов."
+                " Реакция на этот ход ещё не создана."
+                " Её отсутствие не мешает подтвердить условие. Если само условие требует более раннего действия,"
+                " проверь его наличие. " + condition["instruction"]
+            )
         if rule_id == receipt_id:
             condition["instruction"] += " Для ссылки укажи её точный адрес без окружающего текста."
         delivery_condition = event.get("delivery_condition")
