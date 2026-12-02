@@ -212,10 +212,34 @@ def _quote_feedback(issues: list[dict], *, addressed_repair: bool = False) -> st
     return " ".join(feedback)
 
 
+def _fragment_author_feedback(candidate: object, material: dict, issues: list[dict]) -> str:
+    turns = {turn["turn_id"]: turn for turn in material["turns"]}
+    indices = _quote_issue_indices([issue for issue in issues if issue["code"] == "M6_FRAGMENT_AUTHOR"])
+    sources = []
+    for index, fragment in candidate_records(candidate, "fragments"):
+        turn_id = fragment.get("turn_id")
+        turn = turns.get(turn_id) if isinstance(turn_id, str) else None
+        if index in indices and turn is not None:
+            sources.append({"path": f"fragments.{index}.turn_id", "fragment_id": fragment.get("id"),
+                            "turn_id": turn["turn_id"], "speaker_type": turn["speaker_type"],
+                            "speaker_id": turn.get("speaker_id")})
+    if not sources:
+        return ""
+    return (
+        " Недопустимые источники Fragment: " + json.dumps(sources, ensure_ascii=False) +
+        ". Эти реплики принадлежат другим авторам. Используй их только как контекст. "
+        "Не переноси прежнюю цитату на ID участника. Замена требует дословной цитаты из хода "
+        "в fragment_source_turn_ids и самостоятельного основания того же наблюдения. "
+        "Иначе для каждой затронутой связи укажи repair_notes с исходным turn_id и reason=irrelevant, "
+        "исключи это основание из связи и сохрани остальные подтверждённые записи."
+    )
+
+
 def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing_key: str,
                       validate: Callable[[dict], dict], max_attempts: int,
                       response_contract: dict | None = None,
                       evidence_material: dict | None = None, addressed_repair: bool = False,
+                      fragment_author_feedback: bool = False,
                       retry_instruction: str = "", retry_instruction_code: str | None = None) -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
     attempts: list[dict] = []
@@ -286,6 +310,8 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
             include_retry_instruction = retry_instruction and (
                 retry_instruction_code is None or any(issue["code"] == retry_instruction_code for issue in issues)
             )
+            author_feedback = (_fragment_author_feedback(candidate, evidence_material, issues)
+                               if fragment_author_feedback and evidence_material is not None else "")
             current_messages = [
                 *messages,
                 {"role": "assistant", "content": raw},
@@ -305,6 +331,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                        if quote_contract or quote_indices else "")
                     + _bundle_feedback(missing_ids)
                     + preservation_hints
+                    + author_feedback
                     + context_hints
                     + attribution_hints
                     + ("\n" + retry_instruction if include_retry_instruction else "")

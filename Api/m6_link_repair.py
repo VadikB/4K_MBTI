@@ -106,7 +106,8 @@ def _relation(address: LinkAddress) -> tuple[str, str, str]:
 
 
 def _valid_reviews(notes: list[dict], previous: dict[LinkAddress, EvidenceLink],
-                   relations: set[tuple[str, str, str]], material: dict) -> dict[LinkAddress, str]:
+                   relations: set[tuple[str, str, str]], material: dict, *,
+                   review_foreign_sources: bool) -> dict[LinkAddress, str]:
     reviews = {}
     issues = LinkIssues()
     turns = {row["turn_id"]: row for row in material["turns"]}
@@ -115,7 +116,12 @@ def _valid_reviews(notes: list[dict], previous: dict[LinkAddress, EvidenceLink],
         original = previous.get(address)
         details = {**address._asdict(), "turn_id": note["turn_id"]}
         path = f"repair_notes.{index}"
-        if fragment_turn(turns, note["turn_id"], path, issues) is None:
+        source = turns.get(note["turn_id"])
+        # A note may name a rejected foreign source as an audit reference only.
+        foreign_review = (review_foreign_sources and original is not None and source is not None
+                          and source["speaker_type"] != "assessee" and note["reason"] == "irrelevant"
+                          and note["turn_id"] == original.fragment.value.get("turn_id"))
+        if not foreign_review and fragment_turn(turns, note["turn_id"], path, issues) is None:
             issues.items[-1].update(details)
         elif original is None:
             issues.add("M6_REPAIR_NOTE_UNKNOWN_LINK", path, **details)
@@ -169,10 +175,11 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
     issues.raise_if_any()
 
 
-def validate_link_repair(value: dict, notes: list[dict], prior: RepairBasis | None, material: dict) -> None:
+def validate_link_repair(value: dict, notes: list[dict], prior: RepairBasis | None, material: dict, *,
+                         review_foreign_sources: bool = False) -> None:
     previous = {link.address: link for link in prior.links} if prior else {}
     relations = {_relation(link.address) for link in _links(value)}
-    reviews = _valid_reviews(notes, previous, relations, material)
+    reviews = _valid_reviews(notes, previous, relations, material, review_foreign_sources=review_foreign_sources)
     if prior is None:
         return
     _validate_sources(value, prior, material, reviews, relations)

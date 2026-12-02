@@ -39,7 +39,7 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
     if situation is None:
         raise RetryRefused("M6_RETRY_SITUATION_MISMATCH")
     request = db.execute("""SELECT r.status,r.lease_token,r.lease_expires_at,
-          h.boundary_sequence,h.receiver_status,
+          h.boundary_sequence,h.receiver_status,r.mechanism_json->>'ref' AS mechanism_ref,
           r.input_json#>>'{material_revision,boundary_sequence}' AS input_boundary,
           r.input_json->>'as_id' AS input_as_id,r.input_json->>'cycle_id' AS input_cycle_id,
           r.input_json#>>'{handoff_ref,id}' AS input_handoff_id,
@@ -47,17 +47,18 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
         FROM m6_processing_requests r JOIN m5_c45_handoffs h ON h.handoff_id=r.handoff_id
           AND h.assessment_situation_db_id=r.as_db_id
         WHERE r.id=%s AND r.as_db_id=%s AND r.handoff_id=%s AND r.mode='interim' AND h.mode='interim'
-          AND r.mechanism_json->>'ref'='m6_evidence/1.0.1' AND NOT r.synthetic_confirmed"""
+          AND r.mechanism_json->>'ref' IN ('m6_evidence/1.0.1','m6_evidence/1.0.4') AND NOT r.synthetic_confirmed"""
         + (" FOR UPDATE OF r" if lock else ""), (target.request_id, situation["id"], target.handoff_id)).fetchone()
     if request is None:
         raise RetryRefused("M6_RETRY_REQUEST_HANDOFF_MISMATCH")
 
     attempt = db.execute("""SELECT a.attempt_no,a.status,a.error_code,
           EXISTS (SELECT 1 FROM m6_processing_attempts source
-                  WHERE source.request_id=a.request_id AND source.attempt_no=%s AND source.status='failed') AS source_failed,
+                  WHERE source.request_id=a.request_id AND source.attempt_no=%s AND source.status='failed'
+                    AND (%s='m6_evidence/1.0.1' OR source.error_code='M6_FRAGMENT_AUTHOR')) AS source_failed,
           (SELECT id FROM m6_analysis_revisions revision WHERE revision.request_id=a.request_id) AS analysis_revision_id
         FROM m6_processing_attempts a WHERE a.request_id=%s ORDER BY a.attempt_no DESC LIMIT 1""",
-        (target.failed_attempt, target.request_id)).fetchone()
+        (target.failed_attempt, request["mechanism_ref"], target.request_id)).fetchone()
     if not attempt or not attempt["source_failed"]:
         raise RetryRefused("M6_RETRY_EXPECTED_FAILED_ATTEMPT_NOT_FOUND")
     summary = {

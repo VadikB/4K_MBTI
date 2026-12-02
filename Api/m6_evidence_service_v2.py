@@ -28,6 +28,10 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
     if addressed_repair:
         verify_mechanism(mechanism, mechanism_hash, handler=REPAIR_HANDLER, output_model=EvidenceCandidateV3)
         provider_input = {**material, "schema_version": 3}
+        if ref == SIMPLE_BASIS_REPAIR_REF:
+            provider_input["fragment_source_turn_ids"] = [
+                turn["turn_id"] for turn in material["turns"] if turn["speaker_type"] == "assessee"
+            ]
         response_contract = {"input": REPAIR_INPUT_CONTRACT, "output": REPAIR_OUTPUT_CONTRACT}
     elif ref == QUOTE_REF:
         verify_mechanism(mechanism, mechanism_hash, handler=QUOTE_HANDLER, output_model=EvidenceCandidate)
@@ -49,6 +53,14 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         {"role": "system", "content": mechanism["prompt"] + "\nJSON Schema:\n" + json.dumps(mechanism["schema"], ensure_ascii=False)},
         {"role": "user", "content": encoded},
     ]
+    if "fragment_source_turn_ids" in provider_input:
+        messages[0]["content"] += (
+            "\nДля Fragment и ordered_turn_ids используй только ходы из fragment_source_turn_ids. "
+            "Цитату копируй из выбранного хода. Остальные реплики и события сохраняют авторов и порядок "
+            "и доступны как context_refs в пределах времени хода. Слова собеседника могут пояснять "
+            "обстановку, но не подтверждают действие оцениваемого. При отсутствии основания оставь "
+            "сводку по индикатору без свидетельств."
+        )
     prior = None
     verified = None
     repair = None
@@ -59,7 +71,8 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         try:
             analysis, reviews = assemble_reviewed_analysis(value, material)
             analysis = validate_current_analysis(analysis, material)
-            validate_link_repair(analysis, reviews, repair, material)
+            validate_link_repair(analysis, reviews, repair, material,
+                                 review_foreign_sources=ref == SIMPLE_BASIS_REPAIR_REF)
             accepted_reviews = reviews
             return analysis
         except ValueError as error:
@@ -98,6 +111,7 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         max_attempts=int(mechanism["validation_attempts"]),
         evidence_material=material,
         addressed_repair=addressed_repair,
+        fragment_author_feedback=ref == SIMPLE_BASIS_REPAIR_REF,
         retry_instruction=mechanism["retry_instruction"] if ref == SIMPLE_BASIS_REPAIR_REF else "",
         retry_instruction_code="M6_SIMPLE_BASIS",
     )

@@ -591,3 +591,33 @@ def test_retry_requires_the_same_indicator_even_with_a_valid_chain():
     repair['evidence'][0]['indicator_id'] = 'K1.I02'
     with pytest.raises(ValueError, match='M6_FRAGMENT_REPAIR_EVIDENCE_MISSING'):
         run_quote_extraction(source, RecordedQuotes(first, repair))
+
+
+def test_source_roles_are_explicit_and_foreign_review_preserves_verified_chain():
+    from Api.m6_package_v2 import SIMPLE_BASIS_REPAIR_REF, load_mechanism
+
+    source = material()
+    source['turns'].append({'turn_id': 'customer', 'speaker_type': 'character', 'speaker_id': 'CUSTOMER',
+                            'sequence_no': 2, 'content': 'Решение за нами. 🙂'})
+    valid = quote_candidate('🙂')
+    valid.update(schema_version=3, repair_notes=[])
+    del valid['evidence'][0]['attribution']
+    wrong = copy.deepcopy(valid)
+    wrong['fragments'].append({'id': 'foreign', 'turn_id': 'customer', 'quote': '🙂'})
+    wrong['signals'].append({**valid['signals'][0], 'id': 'sf', 'fragment_id': 'foreign'})
+    wrong['evidence'].append({**valid['evidence'][0], 'id': 'ef', 'fragment_ids': ['foreign'], 'bs_ids': ['sf'],
+                              'ordered_turn_ids': ['customer']})
+    wrong['bundles'][0]['evidence_ids'].append('ef')
+    reviewed = copy.deepcopy(valid)
+    reviewed['repair_notes'] = [{'turn_id': 'customer', 'fragment_id': 'foreign', 'signal_id': 'sf',
+                                 'evidence_id': 'ef', 'indicator_id': 'K1.I01', 'reason': 'irrelevant',
+                                 'explanation': 'Слова собеседника не подтверждают действие участника.'}]
+    gateway = RecordedQuotes(wrong, reviewed)
+    accepted, trace = run_quote_extraction(source, gateway, load_mechanism(SIMPLE_BASIS_REPAIR_REF))
+    assert json.loads(gateway.calls[0][1]['content'])['fragment_source_turn_ids'] == ['t1']
+    assert json.loads(gateway.calls[0][1]['content'])['turns'] == source['turns']
+    assert '"fragment_id": "foreign"' in gateway.calls[1][-1]['content']
+    assert '"speaker_id": "CUSTOMER"' in gateway.calls[1][-1]['content']
+    assert [row['id'] for row in accepted['evidence']] == ['e1']
+    assert accepted['fragments'][0]['turn_id'] == 't1'
+    assert trace['repair_notes'] == reviewed['repair_notes']
