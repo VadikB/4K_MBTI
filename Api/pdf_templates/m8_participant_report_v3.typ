@@ -57,7 +57,7 @@
     #text(size: 9pt, fill: rgb("#526168"))[Кольца: 1, 2, 3 из 3. Пустая ось — нет числового результата. Пунктирный маркер — частичный результат.]
     #for axis_index in range(radar.axes.len()) [
       #let axis = radar.axes.at(axis_index)
-      #(axis_index + 1). #axis.name — #if axis.current == none [нет балла] else [#axis.current из 3 #if axis.partial [(частичный результат)]] \
+      #(axis_index + 1). #axis.name — #if axis.current == none [нет балла] else [#axis.at("score", default: str(axis.current)) из 3 #if axis.partial [(частичный результат)]] \
     ]
   ] else [
     Числовых результатов пока нет. Отсутствие балла не означает ноль.
@@ -70,6 +70,15 @@
       *Балл:* #skill.score \
       #for reason in skill.reasons [#reason \ ]
     ]
+  ]
+]
+
+#let coverage = data.at("coverage", default: ())
+#if coverage.len() > 0 [
+  == Фактическое покрытие
+  #for section in coverage [
+    === #section.title
+    #for row in section.rows [- #row.label: #row.value]
   ]
 ]
 

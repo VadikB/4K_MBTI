@@ -480,17 +480,20 @@ def _process_recovery(connection, gateway=None, connection_factory=None) -> bool
             calculation = m6_cycle_aggregation_repository.read(
                 connection, saved_results["results"]["c56_ref"]["calculation_id"])
         else:
+            # The orchestration lease must be idle during detached provider work.
+            connection.commit()
             observation.record(observer, 'results', heartbeat=True)
             failure_stage = 'calculation_failed'
             calculation = m6_cycle_aggregation_repository.create_substantive_detached(
                 cycle_id=str(row["cycle_id"]),
                 key=f"processing-recovery:{row['id']}:{ADMISSION_VERSION}",
                 expected_composition_checksum=c46["composition_checksum"], created_by=int(row["created_by"]), gateway=gateway,
-                connection_factory=factory)
+                connection_factory=factory, previous_calculation_id=(
+                    saved_results["results"]["c56_ref"]["calculation_id"] if saved_results else None))
             failure_stage = 'recovery_failed'
             results = m8_results.create_results(connection, cycle_id=str(row["cycle_id"]), calculation_id=calculation["id"],
                 key=f"processing-recovery-results:{row['id']}", target_profile=None, created_by=int(row["created_by"]))
-            connection.commit()
+        connection.commit()
         observation.record(observer, 'report', heartbeat=True)
         failure_stage = 'report_failed'
         report = m8_results.create_report_detached(results_revision_id=results["revision_id"], audience="assessee",
@@ -510,11 +513,14 @@ def _process_recovery(connection, gateway=None, connection_factory=None) -> bool
                    results_revision_id=UUID(results["revision_id"]), report_id=UUID(report["id"]),
                    origin="authorized_recovery", created_by=int(row["created_by"]))
     except Exception as exc:
-        connection.execute("""UPDATE m10_processing_recoveries SET status='failed',finished_at=NOW(),error_code=%s
-            WHERE id=%s""", (type(exc).__name__, row["id"]))
+        calculation_id = UUID(calculation['id']) if failure_stage == 'report_failed' else None
+        results_revision_id = UUID(results['revision_id']) if failure_stage == 'report_failed' else None
+        connection.execute("""UPDATE m10_processing_recoveries SET status='failed',finished_at=NOW(),error_code=%s,
+            calculation_id=%s,results_revision_id=%s WHERE id=%s""",
+            (type(exc).__name__, calculation_id, results_revision_id, row["id"]))
         _set_state(connection, int(row["cycle_db_id"]), status="failed", stage=failure_stage,
-                   error="M10_PROCESSING_RECOVERY_FAILED", origin="authorized_recovery",
-                   created_by=int(row["created_by"]))
+                   error="M10_PROCESSING_RECOVERY_FAILED", calculation_id=calculation_id,
+                   results_revision_id=results_revision_id, origin="authorized_recovery", created_by=int(row["created_by"]))
     finally:
         observation.stop_heartbeat(observer_heartbeat)
     return True
