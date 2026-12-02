@@ -5,12 +5,13 @@ import copy
 import json
 import time
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.pq import TransactionStatus
 from tests.preparation_assertions import assert_queued_operation
 from psycopg.rows import dict_row
 
@@ -1433,6 +1434,27 @@ def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(pr
     from Api import support_reports
     from Api.m8_results import list_owned_cycles
     factory=product_db
+    provider_thread = local()
+
+    @contextmanager
+    def monitored_factory():
+        leases = getattr(provider_thread, 'leases', None)
+        if leases is None:
+            leases = provider_thread.leases = []
+        with factory() as connection:
+            leases.append(connection)
+            try:
+                yield connection
+            finally:
+                leases.remove(connection)
+
+    class TransactionCheckingGateway(RecordedAdmissionGateway):
+        def chat(self, messages, **kwargs):
+            assert provider_thread.leases
+            assert all(connection.info.transaction_status == TransactionStatus.IDLE
+                       for connection in provider_thread.leases)
+            return super().chat(messages, **kwargs)
+
     with factory() as connection:
         started=start_or_resume(connection,user_id=99,key="processing-failure")
         cycle_id=str(started["plan"]["cycle_id"])
@@ -1477,12 +1499,12 @@ def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(pr
             connection,cycle_id=cycle_id,idempotency_key="owned-recovery",created_by=99)
         assert retry["id"] == replay["id"]
         connection.commit()
-    recovery_gateway = RecordedAdmissionGateway()
+    recovery_gateway = TransactionCheckingGateway()
     with monkeypatch.context() as patch:
         def fail_m8(**_kwargs):
             raise ValueError('M8_REPORT_CONTENT_NOT_PUBLISHABLE')
         patch.setattr(m10_orchestration.m8_results, 'create_report_detached', fail_m8)
-        assert m10_orchestration.advance_once(connection_factory=factory,gateway=recovery_gateway)
+        assert m10_orchestration.advance_once(connection_factory=monitored_factory,gateway=recovery_gateway)
     with factory() as connection:
         report_failed = connection.execute("SELECT * FROM m10_pipeline_runs").fetchone()
         assert report_failed['stage'] == 'report_failed'
@@ -1494,8 +1516,8 @@ def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(pr
         m10_orchestration.request_processing_recovery(connection, cycle_id=cycle_id,
             idempotency_key='owned-recovery-report', created_by=99)
         connection.commit()
-    description_gateway = RecordedAdmissionGateway()
-    assert m10_orchestration.advance_once(connection_factory=factory,gateway=description_gateway)
+    description_gateway = TransactionCheckingGateway()
+    assert m10_orchestration.advance_once(connection_factory=monitored_factory,gateway=description_gateway)
     with factory() as connection:
         recovered=connection.execute("SELECT * FROM m10_pipeline_runs").fetchone()
         assert (recovered["status"],recovered["stage"]) == ("ready","recovered_report_ready")
