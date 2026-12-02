@@ -4,7 +4,7 @@ import { mountPreparationProblems } from './support-preparation.js';
 import { checksUrl, mountPlatformChecks } from './platform-checks.js';
 import { invitationMessage, invitationFacts, invitationSummary, invitationCommonMessage, exactInvitationItems, invitationLinkMessage, safeInvitationItem } from './invitation-presentation.js';
 import { renderPreparation, preparationPresentation } from '../../preparation-status.js';
-import { createOperationId, readApiResponse, fetchWithDeadline as fetch, previewAccountPurge,
+import { createOperationId, getSessionGeneration, readApiResponse, fetchWithDeadline as fetch, previewAccountPurge,
   getPendingAccountPurges, confirmAccountPurge, executeAccountPurge, accountPurgeErrorMessage } from '../../api.js';
 import {
   adminOrganizationCodeInput,
@@ -59,6 +59,7 @@ let organizationsRequestGeneration = 0;
 let assignmentViewGeneration = 0;
 let organizationsReadStale = false;
 let organizationsReadStaleReason = '';
+let platformScreenGeneration = 0;
 let platformOrganizationView = 'registry';
 let organizationCreatePending = null;
 let organizationCreateInFlight = false;
@@ -588,6 +589,12 @@ const clearAdminOrganizationsSessionState = () => {
   preparationProblemReadGeneration += 1;
   if (adminOrganizationNameInput) adminOrganizationNameInput.value = '';
   if (adminOrganizationCodeInput) adminOrganizationCodeInput.value = '';
+  adminOrganizationsList?.replaceChildren();
+  registryRows?.replaceChildren();
+  if (registryQuery) registryQuery.value = '';
+  if (registryFilter) registryFilter.value = '';
+  document.getElementById('platform-problems')?.replaceChildren();
+  document.getElementById('platform-checks')?.replaceChildren();
 };
 
 window.addEventListener('agent4k:assessment-context-cleared', clearAdminOrganizationsSessionState);
@@ -3281,7 +3288,23 @@ adminOrganizationsPanel?.addEventListener('click', (event) => {
   (document.getElementById(target) || adminOrganizationsTitle)?.focus();
 });
 
+const setActivePlatformSection = (section, isSuperadmin) => {
+  adminOrganizationsPanel.dataset.superadmin = String(isSuperadmin);
+  adminOrganizationsPanel.querySelectorAll('[data-platform-section]').forEach((link) => {
+    if (isSuperadmin && link.dataset.platformSection === section) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+};
+
+const showAdminOrganizationsPanel = () => {
+  if (adminOrganizationsPanel.classList.contains('hidden')) {
+    hideAllPanels();
+    adminOrganizationsPanel.classList.remove('hidden');
+  }
+};
+
 export const renderAdminOrganizations = () => {
+  if (state.currentScreen.startsWith('admin-platform-')) return;
   restoreManagementSelection();
   const data = state.adminOrganizations;
   if (!adminOrganizationsList) return;
@@ -3343,11 +3366,7 @@ export const renderAdminOrganizations = () => {
     '<strong>' + (data ? 'Показано последнее подтверждённое состояние.' : 'Реестр организаций недоступен.') + '</strong> ' +
     escapeHtml(organizationsReadStaleReason) +
     ' <button type="button" class="text-button" data-action="refresh-admin-organizations">Обновить безопасно</button></div>' : '';
-  adminOrganizationsPanel.dataset.superadmin = String(isSuperadmin);
-  document.querySelectorAll('[data-platform-section]').forEach((link) => {
-    if (isSuperadmin && link.dataset.platformSection === 'organizations') link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  });
+  setActivePlatformSection('organizations', isSuperadmin);
   const problems = document.getElementById('platform-problems');
   problems?.classList.add('hidden');
   problems?.replaceChildren();
@@ -3863,8 +3882,10 @@ export const saveAdminOrganizationsNavigation = () => {
 
 export const openAdminOrganizations = async ({
   preserveView = false, navigation = preserveView ? window.history.state?.managementNavigation : null,
-  openRegistry = false,
+  openRegistry = false, preserveUrl = false,
 } = {}) => {
+  const screenGeneration = ++platformScreenGeneration;
+  const sessionGeneration = getSessionGeneration();
   captureAdminOrganizationsDraft();
   assignmentViewGeneration += 1;
   restoreManagementSelection();
@@ -3872,7 +3893,7 @@ export const openAdminOrganizations = async ({
   restoreManagementNavigation(navigation);
   const params = new URLSearchParams(window.location.search);
   const organizationParam = openRegistry ? null : params.get('org');
-  const platformAccess = state.adminDashboard?.is_superadmin || state.adminOrganizations?.is_superadmin;
+  const platformAccess = Boolean(state.adminDashboard?.is_superadmin ?? state.adminOrganizations?.is_superadmin);
   const requestedOrganization = platformAccess && /^[1-9][0-9]*$/.test(organizationParam || '')
     && Number.isSafeInteger(Number(organizationParam)) ? Number(organizationParam) : null;
   const requestedView = params.get('view');
@@ -3891,16 +3912,14 @@ export const openAdminOrganizations = async ({
   state.isAdmin = Boolean(state.canAdmin || state.isAdmin);
   setCurrentScreen('admin-organizations');
   persistAssessmentContext();
-  if (openRegistry || params.get('screen') !== 'admin-organizations' || (requestedOrganization && previousAdminsLink)) {
+  if (!preserveUrl && (openRegistry || params.get('screen') !== 'admin-organizations' || (requestedOrganization && previousAdminsLink))) {
     syncUrlState('admin-organizations', { organizationId: requestedOrganization, organizationView: platformOrganizationView,
       organizationAnchor: anchor, replace: Boolean(requestedOrganization && previousAdminsLink) });
   }
-  hideAllPanels();
-  const accountMenu = adminOrganizationsPanel?.querySelector('.org-admin-account-menu');
+  const accountMenu = adminOrganizationsPanel.querySelector('.org-admin-account-menu');
   if (accountMenu) accountMenu.open = false;
-  adminOrganizationsPanel.dataset.superadmin = String(Boolean(platformAccess));
-  renderAdminOrganizationAccount(undefined, Boolean(platformAccess));
-  adminOrganizationsPanel?.classList.remove('hidden');
+  setActivePlatformSection('organizations', platformAccess);
+  renderAdminOrganizationAccount(undefined, platformAccess);
   setStatus('');
   registry?.classList.add('hidden');
   adminOrganizationsPanel.querySelector('.admin-organizations-shell')?.classList.remove('hidden');
@@ -3911,16 +3930,22 @@ export const openAdminOrganizations = async ({
     preparationProblemCounts = null;
     document.getElementById('platform-problems')?.classList.add('hidden');
     document.getElementById('platform-checks')?.classList.add('hidden');
+    adminOrganizationsTitle.textContent = platformOrganizationView === 'create' ? 'Создать организацию' : 'Организации';
+    adminOrganizationsSubtitle.textContent = '';
+    adminOrganizationsPanel.querySelector('[data-platform-org-state]')?.replaceChildren();
+    adminOrganizationsPanel.querySelector('.platform-org-breadcrumb')?.classList.add('hidden');
+    adminOrganizationsPanel.querySelector('.admin-organizations-hero [data-platform-org-view="create"]')?.classList.add('hidden');
   }
-  adminOrganizationsList.innerHTML = '<p class="report-empty-state">Загружаем организации...</p>';
-  const isCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
-    state.currentScreen === 'admin-organizations';
+  adminOrganizationsList.innerHTML = '<p class="report-empty-state" role="status">Загружаем организации...</p>';
+  showAdminOrganizationsPanel();
+  const isCurrent = () => screenGeneration === platformScreenGeneration && sessionGeneration === getSessionGeneration() &&
+    state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey && state.currentScreen === 'admin-organizations';
   try {
     const data = await loadAdminOrganizations({ isCurrent });
     if (!data || !isCurrent()) return;
     if (requestedOrganization && data.is_superadmin && !data.items?.some((org) => Number(org.id) === requestedOrganization)) {
       platformOrganizationView = 'registry';
-      syncUrlState('admin-organizations', { replace: true });
+      if (!preserveUrl) syncUrlState('admin-organizations', { replace: true });
       setStatus('Организация не найдена.', 'error');
     }
     if (data.is_superadmin) void loadPreparationProblemCounts(isCurrent);
@@ -3936,36 +3961,31 @@ export const openAdminOrganizations = async ({
 };
 
 export const openPlatformAvailability = (section) => {
-  if (!state.adminDashboard?.is_superadmin || !['problems', 'checks'].includes(section)) {
-    window.history.replaceState({}, '', '/?screen=admin-organizations');
-    return openAdminOrganizations();
-  }
+  const screenGeneration = ++platformScreenGeneration;
+  const sessionGeneration = getSessionGeneration();
+  const screen = 'admin-platform-' + section;
+  const identityEpoch = state.identityEpoch;
+  const actorId = currentIdentityKey();
+  const isCurrent = () => screenGeneration === platformScreenGeneration && sessionGeneration === getSessionGeneration() &&
+    state.identityEpoch === identityEpoch && currentIdentityKey() === actorId &&
+    state.currentScreen === screen && !adminOrganizationsPanel.classList.contains('hidden');
   state.activeArea = 'management';
   state.isAdmin = true;
-  setCurrentScreen('admin-platform-' + section);
+  setCurrentScreen(screen);
   persistAssessmentContext();
-  hideAllPanels();
-  adminOrganizationsPanel.dataset.superadmin = 'true';
-  adminOrganizationsPanel.classList.remove('hidden');
+  setActivePlatformSection(section, true);
+  renderAdminOrganizationAccount(undefined, true);
   adminOrganizationsPanel.querySelector('.admin-organizations-shell')?.classList.add('hidden');
   const checks = document.getElementById('platform-checks');
   const problems = document.getElementById('platform-problems');
   checks.classList.toggle('hidden', section !== 'checks');
   problems.classList.toggle('hidden', section !== 'problems');
-  const identityEpoch = state.identityEpoch;
+  showAdminOrganizationsPanel();
   if (section === 'problems') {
     checks.replaceChildren();
-    mountPreparationProblems(problems, () => state.identityEpoch === identityEpoch &&
-      state.currentScreen === 'admin-platform-problems' && !adminOrganizationsPanel.classList.contains('hidden'));
+    mountPreparationProblems(problems, isCurrent);
   } else {
     problems.replaceChildren();
-    void mountPlatformChecks(checks, { actorId: currentIdentityKey(), isCurrent: () =>
-      state.identityEpoch === identityEpoch && state.currentScreen === 'admin-platform-checks' &&
-      !adminOrganizationsPanel.classList.contains('hidden') });
+    void mountPlatformChecks(checks, { actorId, isCurrent });
   }
-  renderAdminOrganizationAccount(undefined, true);
-  document.querySelectorAll('[data-platform-section]').forEach((link) => {
-    if (link.dataset.platformSection === section) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  });
 };
