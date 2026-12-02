@@ -252,6 +252,28 @@ def test_limitations_restore_only_an_exact_stored_terminal_period():
     assert generate(results, resolved, gateway=Gateway(candidate))["status"] == "failed"
 
 
+def test_inconsistent_validator_status_cannot_publish_supported_items():
+    results, resolved = inputs()
+
+    class InconsistentValidator(Gateway):
+        def chat(self, messages, **kwargs):
+            raw = super().chat(messages, **kwargs)
+            if "candidate" not in json.loads(messages[1]["content"]):
+                return raw
+            decision = json.loads(raw)
+            assert decision["status"] == "accepted"
+            assert all(item["decision"] == "supported"
+                       for item in decision["claim_decisions"] + decision["summary_decisions"])
+            decision["status"] = "rejected"
+            return json.dumps(decision)
+
+    gateway = InconsistentValidator(valid_output())
+    report = generate(results, resolved, gateway=gateway)
+
+    assert len(gateway.calls) == 2
+    assert report["status"] == "failed" and report["claims"] == [] and report["summary"] == []
+
+
 def test_basis_and_quote_must_belong_to_the_claimed_skill():
     results, resolved = inputs()
     other = dict(resolved["projections"][0])

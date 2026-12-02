@@ -247,8 +247,14 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         if package["validator_prompt"] is None:
             return {**metadata, "status": "ready", "failure_reason": None, **output}
         semantic_input = {"contract_version": contract_version, "evidence": model_input, "candidate": output}
+        validator_prompt = _with_output_schema(
+            package["validator_prompt"] + "\nВыведи в JSON сначала claim_decisions, затем summary_decisions. "
+            "Поле status заполни последним по двум готовым массивам. Если каждое решение равно supported, "
+            "верни accepted. Если среди решений есть contradicted или insufficient, верни rejected.",
+            package["validator_schema"],
+        )
         semantic_raw = gateway.chat(
-            [{"role": "system", "content": _with_output_schema(package["validator_prompt"], package["validator_schema"])},
+            [{"role": "system", "content": validator_prompt},
              {"role": "user", "content": json.dumps(semantic_input, ensure_ascii=False)}],
             temperature=0, timeout_seconds=package["manifest"]["execution"]["timeout_seconds"],
             max_tokens=package["manifest"]["execution"]["max_tokens"],
