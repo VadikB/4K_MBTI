@@ -275,6 +275,48 @@ def test_p00_does_not_accept_a_reviewer_proof_for_other_text_or_source(choices, 
         assert row["protocol_errors"][0]["path"] == f"p00_basis.{field}"
 
 
+@pytest.mark.parametrize("variant,expected_error", [
+    ("nested", None),
+    ("same_in_both_places", None),
+    ("conflicting_sources", "P00_BASIS_CONFLICT"),
+    ("foreign_nested_source", "P00_BASIS_REQUIRED"),
+])
+def test_p00_basis_inside_same_review_row(choices, snapshot_inputs, variant, expected_error):
+    snapshot = _snapshot(snapshot_inputs, choices["weakens"][0])
+
+    class EnvelopeGateway(FactsGateway):
+        def review_response(self, routing, payload, checks):
+            response = super().review_response(routing, payload, checks)
+            reviewed = json.loads(response.content)
+            for row in reviewed["checks"]:
+                if row["check_id"] != facts.P00_CHECK:
+                    continue
+                basis = deepcopy(row["p00_basis"])
+                if variant in {"nested", "foreign_nested_source"}:
+                    row.pop("p00_basis")
+                if variant in {"conflicting_sources", "foreign_nested_source"}:
+                    basis["profile_evidence"].append({
+                        "profile_ref": "profile/user_context/constraints_and_interactions",
+                        "profile_quote": LIMITS,
+                    })
+                row["adversarial_review"]["p00_basis"] = basis
+            response.content = json.dumps(reviewed, ensure_ascii=False)
+            return response
+
+    prepared = service.prepare(snapshot, EnvelopeGateway(context=B2B_CONTEXT))
+    assert prepared["admitted_for_participant"] is (expected_error is None)
+    for checks in prepared["tester"]["independent_checks"].values():
+        [row] = [row for row in checks if row["check_id"] == facts.P00_CHECK]
+        if expected_error is None:
+            assert row["status"] == "PASS"
+            assert row["p00_basis"]["profile_evidence"] == [{"profile_ref": WORK_REF, "profile_quote": WORK}]
+        else:
+            assert row["status"] == "TECHNICAL_ERROR"
+            assert row["protocol_errors"][0]["code"] == expected_error
+    if expected_error is None:
+        functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=snapshot["operation_id"])
+
+
 def test_p00_old_profile_proof_cannot_cover_a_deadline_appended_in_the_same_sentence(choices, snapshot_inputs):
     snapshot = _snapshot(snapshot_inputs, choices["weakens"][0])
     changed = B2B_CONTEXT.removesuffix(".") + " и должны завершить сверку за три рабочих дня."
