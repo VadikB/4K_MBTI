@@ -210,9 +210,17 @@ def test_p00_maps_the_frozen_follow_up_and_repairs_a_changed_claim(choices, snap
         dispatch = payload.get("review_dispatch")
         if not dispatch or facts.P00_CHECK not in dispatch["check_ids"]:
             assert "p00_paragraph_sources" not in payload
+            assert "p00_profile_evidence_options" not in payload
             continue
         reviewers.add(dispatch["reviewer"])
         assert payload["candidate_as"] == confirmed["candidate_as"]
+        assert payload["profile"]["user_context"]["constraints_and_interactions"] == LIMITS
+        options = payload["p00_profile_evidence_options"]
+        assert options == [{"profile_ref": ref, "profile_quote": quote}
+                           for ref, quotes in snapshot["spec02_p00"]["profile_sources"].items() for quote in quotes]
+        assert {"profile_ref": WORK_REF, "profile_quote": WORK} in options
+        assert all(pair["profile_ref"] != "profile/user_context/constraints_and_interactions" for pair in options)
+        assert payload["required_output"]["p00_basis"]["profile_evidence_rule"] == RULES["p00_profile_evidence"]
         opening, professional, task, optional = payload["p00_paragraph_sources"]
         assert opening["basis"]["kind"] == "opening"
         assert professional["basis"] == {"kind": "professional_context", "field": "spec02_p00.profile_sources"}
@@ -248,6 +256,12 @@ def test_p00_maps_the_frozen_follow_up_and_repairs_a_changed_claim(choices, snap
     ({"profile_evidence": []}, "profile_evidence"),
     ({"profile_evidence": [{"profile_ref": "profile/user_context/position_or_status", "profile_quote": WORK}]},
      "profile_evidence.0.profile_ref"),
+    ({"profile_evidence": [
+        {"profile_ref": WORK_REF, "profile_quote": WORK},
+        {"profile_ref": "profile/user_context/constraints_and_interactions", "profile_quote": LIMITS},
+    ]}, "profile_evidence.1.profile_ref"),
+    ({"profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": DECISIONS}]},
+     "profile_evidence.0.profile_quote"),
     ({"profile_evidence": [{"profile_ref": WORK_REF, "profile_quote": "В B2B-продажах утверждаю сроки."}]},
      "profile_evidence.0.profile_quote"),
 ])

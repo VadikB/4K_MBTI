@@ -166,8 +166,9 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
             item = by_id[check_id]
             item["requirement"]["spec02_materials"] = material_rules["review"]
             item["source_ref"]["spec02_material_rules"] = snapshot["refs"]["spec02_material_rules"]
-        if "p00_review_sources" in material_rules:
-            by_id[P00_CHECK]["requirement"]["p00_review_sources"] = material_rules["p00_review_sources"]
+        for field in ("p00_review_sources", "p00_profile_evidence"):
+            if field in material_rules:
+                by_id[P00_CHECK]["requirement"][field] = material_rules[field]
         if "i02_basis" in material_rules:
             by_id[I02]["i02_basis_required"] = True
             by_id[I02]["requirement"]["i02_basis"] = material_rules["i02_basis"]

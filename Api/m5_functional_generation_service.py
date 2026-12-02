@@ -22,8 +22,8 @@ from Api import m5_passport_generation as passport_generation
 from Api import m5_review_clarification as review_clarification
 from Api import m5_spec02_facts
 from Api.cycle_execution_manifest import (
-    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V9, M5_SPEC02_FACT_RULES_V11,
-    M5_SPEC02_MATERIAL_RULES,
+    M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V9, M5_SPEC02_FACT_RULES_V12,
+    M5_SPEC02_M02_SLOT_RULE_PATHS, M5_SPEC02_MATERIAL_RULES,
 )
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_addressed_contract import validate_scenario_contract
@@ -786,17 +786,27 @@ def _review_message(payload: dict, batch_checks: list[dict], *, passport: bool) 
             "вне adversarial_review. Не добавляй это поле в другие строки."
         )
         payload = {**payload, "required_output": required_output}
-    if "spec02_p00" in payload and any(row["check_id"] == m5_spec02_facts.P00_CHECK for row in batch_checks):
-        payload["required_output"] = {**payload["required_output"], "p00_basis": {
+    p00_sources = payload.get("spec02_p00")
+    if p00_sources is not None and any(row["check_id"] == m5_spec02_facts.P00_CHECK for row in batch_checks):
+        basis_output = {
             "placement": "Только в строке common.professional_consistency при PASS, рядом с reason.",
             "context_quote": "Весь профессиональный абзац P00 дословно.",
             "profile_evidence": [{
                 "profile_ref": "Ключ источника из spec02_p00.profile_sources.",
                 "profile_quote": "Дословная выдержка этого источника M4.",
             }],
-        }}
+        }
+        options = m5_spec02_facts.review_profile_evidence(p00_sources, batch_checks)
+        if options is not None:
+            payload = {**payload, "p00_profile_evidence_options": options}
+            basis_output["profile_evidence_rule"] = m5_spec02_facts.review_rule(batch_checks, "p00_profile_evidence")
+            basis_output["profile_evidence"] = [{
+                "profile_ref": "Дословный profile_ref выбранной пары из p00_profile_evidence_options.",
+                "profile_quote": "Дословный profile_quote этой же пары.",
+            }]
+        payload["required_output"] = {**payload["required_output"], "p00_basis": basis_output}
     p00_paragraphs = m5_spec02_facts.review_paragraphs(
-        payload.get("candidate_as"), payload.get("spec02_records"), payload.get("spec02_p00"), batch_checks,
+        payload.get("candidate_as"), payload.get("spec02_records"), p00_sources, batch_checks,
     )
     if p00_paragraphs is not None:
         payload = {**payload, "p00_paragraph_sources": p00_paragraphs}
@@ -1006,10 +1016,12 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     path = snapshot["refs"]["spec02_material_rules"]["path"]
     if path != M5_SPEC02_MATERIAL_RULES_V1:
         fields.add("i02_basis")
-    if path in {M5_SPEC02_FACT_RULES_V11, M5_SPEC02_FACT_RULES}:
+    if path in M5_SPEC02_M02_SLOT_RULE_PATHS:
         fields.update(("m02_text_slot", "p00_sentence_ends"))
-    if path == M5_SPEC02_FACT_RULES:
+    if path in {M5_SPEC02_FACT_RULES_V12, M5_SPEC02_FACT_RULES}:
         fields.add("p00_review_sources")
+    if path == M5_SPEC02_FACT_RULES:
+        fields.add("p00_profile_evidence")
     required = set(fields)
     if path in M5_SPEC02_FACT_RULE_PATHS:
         required.add("facts")
@@ -1046,9 +1058,7 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
             candidate, snapshot["profile"], snapshot["participant_grounding"], snapshot["participant_grounding_rules"],
         )
     bound_m02 = False
-    if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") in {
-        M5_SPEC02_FACT_RULES_V11, M5_SPEC02_FACT_RULES,
-    }:
+    if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") in M5_SPEC02_M02_SLOT_RULE_PATHS:
         rules = _spec02_material_rules(snapshot)
         candidate, bound_m02 = m5_spec02_facts.bind_m02(candidate, snapshot["spec02_records"], rules["m02_text_slot"])
     provider_checksum = checksum(proposed)
@@ -1876,8 +1886,10 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
                 if spec02_records:
                     p00 = plan.get("spec02_p00")
                     paragraphs = m5_spec02_facts.review_paragraphs(candidate, spec02_records, p00, batch_definitions)
+                    options = m5_spec02_facts.review_profile_evidence(p00, batch_definitions)
                     if not m5_spec02_facts.sent_with_records(
-                        initial_messages, spec02_records, candidate=candidate, p00=p00, p00_paragraph_sources=paragraphs,
+                        initial_messages, spec02_records, candidate=candidate, p00=p00,
+                        p00_paragraph_sources=paragraphs, p00_profile_evidence_options=options,
                     ):
                         return False
                 raw = json.loads(calls[0 if clarification else -1]["response_content"])

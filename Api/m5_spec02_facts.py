@@ -153,13 +153,22 @@ def _paragraphs(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"\n[^\S\n]*\n", text.strip()) if part.strip()]
 
 
+def review_rule(checks: list[dict], field: str) -> str | None:
+    requirement = next((item.get("requirement") for item in checks if item["check_id"] == P00_CHECK), None)
+    return requirement.get(field) if isinstance(requirement, dict) else None
+
+
+def review_profile_evidence(sources: dict | None, checks: list[dict]) -> list[dict] | None:
+    if sources is None or not review_rule(checks, "p00_profile_evidence"):
+        return None
+    return [{"profile_ref": ref, "profile_quote": quote}
+            for ref, quotes in sources["profile_sources"].items() for quote in quotes]
+
+
 def review_paragraphs(candidate: dict | None, records: list[dict] | None, sources: dict | None,
                       checks: list[dict]) -> list[dict] | None:
     """Locate sources in the candidate; the reviewer still assesses the whole text."""
-    if not (isinstance(candidate, dict) and records and sources and any(
-        item["check_id"] == P00_CHECK and isinstance(item.get("requirement"), dict)
-        and "p00_review_sources" in item["requirement"] for item in checks
-    )):
+    if not (isinstance(candidate, dict) and records and sources and review_rule(checks, "p00_review_sources")):
         return None
 
     allowed = {record["text"]: record for record in records if record["ref"] in sources["record_refs"]}
@@ -223,7 +232,8 @@ def check_p00_basis(basis: object, candidate: dict, records: list[dict], sources
 
 
 def sent_with_records(messages: list[dict], records: list[dict], *, candidate: dict | None = None,
-                      p00: dict | None = None, p00_paragraph_sources: list[dict] | None = None) -> bool:
+                      p00: dict | None = None, p00_paragraph_sources: list[dict] | None = None,
+                      p00_profile_evidence_options: list[dict] | None = None) -> bool:
     for message in messages:
         if message.get("role") != "user":
             continue
@@ -233,6 +243,7 @@ def sent_with_records(messages: list[dict], records: list[dict], *, candidate: d
             continue
         if (isinstance(data, dict) and data.get("spec02_records") == records and data.get("spec02_p00") == p00
                 and data.get("p00_paragraph_sources") == p00_paragraph_sources
+                and data.get("p00_profile_evidence_options") == p00_profile_evidence_options
                 and (candidate is None or data.get("candidate_as") == candidate)):
             return True
     return False
