@@ -19,6 +19,7 @@ from Api.m5_rule_engine import (
     DeepSeekCharacterAdapter,
     DeepSeekSemanticAdapter,
     RuleOutcome,
+    SAVED_DECISION_MISMATCH,
     SemanticDecisionAdapter,
     evaluate_rule,
     execute_frozen_ai_json,
@@ -644,6 +645,8 @@ def _fail_detached_turn(connection_factory, *, row: dict, turn: dict, attempt: d
         if isinstance(error, m5_addressed_scenario.SemanticTurnError):
             _record_addressed_attempts(connection, row=row, turn=turn, attempt=attempt, decisions=error.decisions)
             code = str(error)
+        elif isinstance(error, ValueError) and str(error) == SAVED_DECISION_MISMATCH:
+            code = SAVED_DECISION_MISMATCH
         else:
             code = type(error).__name__
         if not current or current["attempt_token"] != attempt["attempt_token"] or current["status"] != "pending":
@@ -685,6 +688,133 @@ def _applied_turn_receipt(connection, *, row: dict, request_id: str, turn_id: st
     return {**dict(operation["result_json"]), "idempotent": True}
 
 
+def _saved_spec06_network_failure(connection, *, situation: dict, operation: dict, payload: dict) -> dict | None:
+    if payload.get("case_id") != "CASE.SPEC.06" or not m5_battery_scenario.scenario_contract(payload):
+        return None
+    failures = connection.execute("""
+        SELECT attempt_no,boundary_sequence,provider_json,validation_json
+        FROM m5_ai_attempts
+        WHERE assessment_situation_db_id=%s AND action_key=%s AND outcome='technical_failure'
+          AND attempt_no<=%s AND response_json='{}'::jsonb
+          AND validation_json->>'code'='PROVIDER_CALL_FAILED'
+          AND validation_json#>>'{result,code}'='SEMANTIC_ADAPTER_ERROR'
+          AND validation_json->>'turn_id'=%s
+        ORDER BY attempt_no
+    """, (situation["id"], operation["request_id"] + ":E02_LIMIT", operation["attempt_no"],
+          str(operation["turn_id"]))).fetchall()
+    for failure in failures:
+        provider = failure["provider_json"]
+        transport = provider.get("transport_attempts")
+        if (transport and all(item.get("outcome") == "network_error" for item in transport)
+                and not (provider.get("request_id") or provider.get("finish_reason") or provider.get("usage"))):
+            return failure
+    return None
+
+
+_LOCAL_SPEC06_CHECKPOINT_ERRORS = {SAVED_DECISION_MISMATCH, "ValueError"}
+
+
+def _saved_spec06_decisions(connection, *, situation: dict, operation: dict, failure: dict) -> dict:
+    first_failure = (operation["error_code"] == "SEMANTIC_ADAPTER_ERROR"
+                     and operation["attempt_no"] == failure["attempt_no"])
+    # A local checkpoint check can fail before the provider budget is used.
+    local_failure = (operation["error_code"] in _LOCAL_SPEC06_CHECKPOINT_ERRORS
+                     and operation["attempt_no"] == failure["attempt_no"] + 1)
+    if (operation["status"] != "failed" or not (first_failure or local_failure)
+            or failure["validation_json"].get("input_revision") != operation["input_revision"]):
+        return {}
+    request_prefix = operation["request_id"] + ":"
+    records = connection.execute("""
+        SELECT a.attempt_no,a.input_checksum,a.sent_json,a.response_json,a.validation_json
+        FROM m5_ai_attempts a JOIN m5_scenario_states s
+          ON s.assessment_situation_db_id=a.assessment_situation_db_id
+        WHERE a.assessment_situation_db_id=%s AND starts_with(a.action_key,%s) AND a.attempt_no=%s
+          AND a.outcome='accepted' AND a.accepted_result_ref IS NULL
+          AND a.validation_json->>'identity_status'='sent_matches_snapshot'
+          AND a.validation_json->>'turn_attempt_token'=%s
+          AND a.validation_json->>'turn_id'=%s AND a.boundary_sequence=%s AND s.revision=%s
+          AND NOT EXISTS (SELECT 1 FROM m5_dialogue_turns t WHERE t.assessment_situation_db_id=a.assessment_situation_db_id
+                          AND t.speaker_type='assessee' AND t.sequence_no>a.boundary_sequence)
+          AND NOT EXISTS (SELECT 1 FROM m5_rule_decisions d WHERE d.assessment_situation_db_id=a.assessment_situation_db_id
+                          AND starts_with(d.decision_key,%s))
+          AND NOT EXISTS (SELECT 1 FROM m5_ai_attempts later WHERE later.assessment_situation_db_id=a.assessment_situation_db_id
+                          AND starts_with(later.action_key,%s) AND later.attempt_no>a.attempt_no)
+        ORDER BY a.id
+    """, (situation["id"], request_prefix, failure["attempt_no"],
+          failure["validation_json"].get("turn_attempt_token"), str(operation["turn_id"]),
+          failure["boundary_sequence"], operation["input_revision"], request_prefix, request_prefix)).fetchall()
+    expected = [("SCENARIO_CONTROL", "CONTINUE"), ("SCENARIO_AUDIENCE", "MATCH")]
+    if [(record["validation_json"]["rule_id"], record["validation_json"]["result"]["code"])
+            for record in records] != expected:
+        return {}
+    return {record["validation_json"]["rule_id"]: record for record in records}
+
+
+class _ResumeSemanticAdapter:
+    def __init__(self, adapter, *, reader, checkpoints, input_revision):
+        self.adapter = adapter
+        self.reader = reader
+        self.checkpoints = checkpoints
+        self.input_revision = input_revision
+
+    def decide(self, *, rule: dict, text: str, turn_id: str, context: dict):
+        checkpoint = self.checkpoints.get(rule["rule_id"])
+        if checkpoint is None:
+            return self.adapter.decide(rule=rule, text=text, turn_id=turn_id, context=context)
+        if checkpoint["input_checksum"] != checksum({
+            "rule": rule, "turn_id": turn_id, "state_revision": self.input_revision,
+        }):
+            raise ValueError(SAVED_DECISION_MISMATCH)
+        return self.reader.restore_decision(rule=rule, text=text, turn_id=turn_id,
+                                            context=context, checkpoint=checkpoint)
+
+
+def can_retry_saved_battery_turn(connection, *, situation: dict, operation: dict) -> bool:
+    if (operation["status"] != "failed"
+            or operation["error_code"] not in (_LOCAL_SPEC06_CHECKPOINT_ERRORS
+                                               | {"SEMANTIC_ADAPTER_ERROR", "SEMANTIC_OUTPUT_INVALID"})):
+        return False
+    payload = situation.get("execution_payload_json")
+    if payload is None:
+        payload = connection.execute(
+            "SELECT execution_payload_json FROM m5_assessment_situations WHERE id=%s", (situation["id"],),
+        ).fetchone()["execution_payload_json"]
+    failure = _saved_spec06_network_failure(connection, situation=situation, operation=operation, payload=payload)
+    if failure:
+        return bool(_saved_spec06_decisions(connection, situation=situation, operation=operation, failure=failure))
+    return _can_retry_saved_battery_output(connection, situation=situation, operation=operation, payload=payload)
+
+
+def _can_retry_saved_battery_output(connection, *, situation: dict, operation: dict, payload: dict) -> bool:
+    if operation["status"] != "failed":
+        return False
+    truncated_audience = (operation["error_code"] == "SEMANTIC_ADAPTER_ERROR"
+                          and m5_battery_scenario.supports_compact_audience(payload))
+    factless_clarification = (
+        operation["error_code"] == "SEMANTIC_OUTPUT_INVALID" and payload.get("case_id") == "CASE.SPEC.08"
+        and any(event["id"] == "E04_CLARIFY" and event["kind"] == "reply" and not event["fact_ids"]
+                for event in (m5_battery_scenario.scenario_contract(payload) or {}).get("events", []))
+    )
+    if not (truncated_audience or factless_clarification):
+        return False
+    failure = connection.execute("""
+        SELECT a.outcome,a.validation_json->>'rule_id' AS rule_id,
+               a.validation_json#>>'{result,basis}' AS basis,a.provider_json->>'finish_reason' AS finish_reason
+        FROM m5_ai_attempts a JOIN m5_scenario_states s
+          ON s.assessment_situation_db_id=a.assessment_situation_db_id
+        WHERE a.assessment_situation_db_id=%s AND starts_with(a.action_key,%s)
+          AND a.attempt_no=%s AND s.revision=%s
+        ORDER BY a.id DESC LIMIT 1
+    """, (situation["id"], operation["request_id"] + ":", operation["attempt_no"],
+          operation["input_revision"])).fetchone()
+    return bool(failure and (
+        (truncated_audience and failure["rule_id"] == "SCENARIO_AUDIENCE"
+         and failure["outcome"] == "technical_failure" and failure["finish_reason"] == "length")
+        or (factless_clarification and failure["rule_id"] == "E04_CLARIFY"
+            and failure["outcome"] == "rejected" and failure["basis"] == "invalid details.fact_ids")
+    ))
+
+
 def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_id: str, content: str,
                          semantic_adapter: SemanticDecisionAdapter | None = None,
                          character_adapter: CharacterResponseAdapter | None = None,
@@ -695,6 +825,8 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
 
     attempt_token = uuid4()
     operation_ref = f"m5-turn:{assessment_situation_id}:{request_id}:{attempt_token}"
+    compact_audience = False
+    checkpoints = {}
     with connection_factory() as connection:
         row = _as_row(connection, assessment_situation_id, lock=True)
         receipt = _applied_turn_receipt(
@@ -728,6 +860,17 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
                     raise ValueError("M5_STATE_REVISION_CONFLICT")
             if existing_operation["status"] == "pending" and existing_operation["locked_at"] > datetime.now(existing_operation["locked_at"].tzinfo) - timedelta(minutes=2):
                 raise ValueError("M5_TURN_OPERATION_IN_PROGRESS")
+            if payload.get("case_id") == "CASE.SPEC.06":
+                failure = _saved_spec06_network_failure(connection, situation=row, operation=existing_operation, payload=payload)
+                if failure:
+                    checkpoints = _saved_spec06_decisions(connection, situation=row, operation=existing_operation,
+                                                          failure=failure)
+                    if not checkpoints:
+                        raise ValueError("M5_SAVED_TURN_RETRY_UNAVAILABLE")
+                else:
+                    compact_audience = _can_retry_saved_battery_output(
+                        connection, situation=row, operation=existing_operation, payload=payload,
+                    )
             attempt = connection.execute("""
                 UPDATE m5_turn_operations SET status='pending',attempt_token=%s,attempt_no=attempt_no+1,
                     input_revision=%s,locked_at=NOW(),error_code=NULL WHERE id=%s RETURNING *
@@ -763,11 +906,18 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
         if character_adapter is None and not operations.get("character_response"):
             raise SnapshotIntegrityError(SNAPSHOT_DEPENDENCY_UNAVAILABLE, "Frozen character AI configuration is missing.")
         adapter = semantic_adapter or DeepSeekSemanticAdapter(operation=operations["semantic_decision"])
+        if checkpoints:
+            reader = adapter if isinstance(adapter, DeepSeekSemanticAdapter) else DeepSeekSemanticAdapter(
+                operation=operations["semantic_decision"],
+            )
+            adapter = _ResumeSemanticAdapter(adapter, reader=reader, checkpoints=checkpoints,
+                                             input_revision=attempt["input_revision"])
         responder = character_adapter or DeepSeekCharacterAdapter(operation=operations["character_response"])
         addressed_plan = None
         if is_addressed:
             addressed_plan = sealed_runtime.plan_turn(
                 payload, factual_state, text=content, turn_id=turn_id, semantic=adapter, character=responder,
+                **({"compact_audience": True} if compact_audience else {}),
             )
         else:
             decisions, replies = _plan_legacy_provider_turn(payload, factual_state, content, turn_id, adapter, responder)
@@ -1022,7 +1172,8 @@ def _submit_addressed_turn(connection, *, row: dict, saved: dict, state: dict, t
                                    "rule": rule, "turn_id": turn_id, "state_revision": saved["revision"],
                                }, result=decision)
         decisions[event_id] = _record_decision(connection, row=row, saved=saved, key=key, rule=rule,
-                                               decision=decision, ai_attempt_no=ai_attempt_no)
+                                               decision=decision,
+                                               ai_attempt_no=decision.source_attempt_no or ai_attempt_no)
 
     if plan.ending:
         battery = m5_battery_scenario.scenario_contract(payload)

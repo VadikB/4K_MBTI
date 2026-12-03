@@ -163,13 +163,140 @@ def test_unresolved_ia_does_not_silently_shrink_joint_population(material_resolv
     assert result['skill_outcomes'][0]['outcome']=='result_without_score'
 
 
+def test_large_joint_keeps_all_contexts_and_exact_duplicate_text(material_resolver):
+    prepared = admission.prepare(Connection(2), cycle_id='cycle', observations=[observation(1), observation(2)])
+    contexts = prepared['indicators'][0]['contexts']
+    common = 'Один и тот же предъявленный материал. ' * 1350
+    distinct = common + ' Только в этой ситуации было согласовано изменение.'
+    for context in contexts:
+        context['criterion']['function'] = 'Внимание к условиям'
+        context['material']['initial_presentation'] = {'introduction': common, 'extra': common}
+    contexts[1]['material']['initial_presentation']['extra'] = distinct
+
+    gateway = RecordedAdmissionGateway()
+    # The joint body is over budget before transport deduplication.
+    value = {'stage':'joint', 'contexts':contexts}
+    assert len(json.dumps(value, ensure_ascii=False).encode('utf-8')) > prepared['mechanism']['max_input_bytes']
+    decision = admission.evaluate('joint', contexts, prepared['mechanism'], gateway=gateway)
+
+    payload, = gateway.calls
+    shared = payload.pop('shared_text')
+    assert common in shared and distinct not in shared
+
+    def restore(node):
+        if isinstance(node, dict):
+            if set(node) == {'$text'}:
+                return shared[node['$text']]
+            return {key: restore(child) for key, child in node.items()}
+        if isinstance(node, list):
+            return [restore(child) for child in node]
+        return node
+
+    assert restore(payload) == value
+    assert decision['considered_revision_ids'] == ['r1', 'r2']
+    assert decision['conditions']['refs'] == [
+        {'revision_id':'r1', 'kind':'as_snapshot', 'id':'as1'},
+        {'revision_id':'r2', 'kind':'as_snapshot', 'id':'as2'},
+    ]
+
+
+def test_joint_shares_shorter_passages_only_when_needed_and_checks_the_utf8_limit(material_resolver):
+    prepared = admission.prepare(Connection(2), cycle_id='cycle', observations=[observation(1), observation(2)])
+    contexts = prepared['indicators'][0]['contexts']
+    mechanism = prepared['mechanism']
+    repeated = 'ё' * 115
+    for context in contexts:
+        context['criterion']['function'] = 'Совместное решение'
+        context['material']['criteria'] = [context['criterion']]
+        context['material']['initial_presentation'] = {'repeated': repeated}
+    presentation = contexts[1]['material']['initial_presentation']
+    presentation['distinct'] = 'Совместное решение здесь осталось открытым.'
+    presentation['padding'] = ''
+    value = {'stage':'joint', 'contexts':contexts}
+
+    def packed_size(*, minimum_bytes):
+        packed = admission._share_duplicate_text(value, minimum_bytes=minimum_bytes)
+        return len(json.dumps(packed, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+    limit = mechanism['max_input_bytes']
+    presentation['padding'] = 'x' * (limit - packed_size(minimum_bytes=224))
+    assert packed_size(minimum_bytes=256) > limit
+    assert packed_size(minimum_bytes=224) == limit
+    gateway = RecordedAdmissionGateway(joint='NOT_COMPARABLE')
+    decision = admission.evaluate('joint', contexts, mechanism, gateway=gateway)
+
+    payload, = gateway.calls
+    ref = payload['contexts'][0]['material']['initial_presentation']['repeated']
+    assert payload['shared_text'][ref['$text']] == repeated
+    assert payload['contexts'][1]['material']['initial_presentation']['repeated'] == ref
+    assert payload['contexts'][1]['material']['initial_presentation']['distinct'] == presentation['distinct']
+    assert decision['status'] == 'NOT_COMPARABLE'
+    assert decision['considered_revision_ids'] == ['r1', 'r2']
+    assert [entry['id'] for entry in decision['conditions']['refs']] == ['as1', 'as2']
+
+    gateway.calls.clear()
+    presentation['padding'] += 'x'
+    assert packed_size(minimum_bytes=224) == limit + 1
+    with pytest.raises(ValueError, match='M6_ADMISSION_CONTEXT_LIMIT'):
+        admission.evaluate('joint', contexts, mechanism, gateway=gateway)
+    assert not gateway.calls
+
+
+def test_recovery_reuses_only_exact_accepted_stages(material_resolver):
+    prepared = admission.prepare(Connection(2), cycle_id='cycle', observations=[observation(1), observation(2)])
+    _, first, _ = admission.decide_prepared(prepared, gateway=RecordedAdmissionGateway(fail='joint'))
+    gateway = RecordedAdmissionGateway()
+    previous = {'id':'calc-original', 'c56':{'admissions':first}}
+
+    _, repaired, _ = admission.decide_prepared(prepared, gateway=gateway, previous_calculation=previous)
+
+    assert [call['stage'] for call in gateway.calls] == ['joint']
+    assert repaired[0]['individual'] == [
+        {**previous, 'reused_from_calculation_id':'calc-original'} for previous in first[0]['individual']]
+    assert repaired[0]['joint']['status'] == 'COMPARABLE'
+    assert repaired[0]['included_revision_ids'] == ['r1', 'r2']
+    prepared['indicators'][0]['contexts'][1]['material']['initial_presentation'] = {'introduction':'changed'}
+    gateway.calls.clear()
+
+    admission.decide_prepared(prepared, gateway=gateway, previous_calculation=previous)
+
+    assert [(call['stage'], [context['revision_id'] for context in call['contexts']]) for call in gateway.calls] == [
+        ('individual', ['r2']), ('joint', ['r1', 'r2'])]
+
+
+def test_schema_retry_uses_the_same_input_and_keeps_reference_validation(material_resolver):
+    prepared = admission.prepare(Connection(), cycle_id='cycle', observations=[observation(1)])
+    context, = prepared['indicators'][0]['contexts']
+
+    class BadShapeOnce(RecordedAdmissionGateway):
+        def __init__(self, *, foreign=False):
+            super().__init__()
+            self.foreign = foreign
+
+        def chat(self, messages, **kwargs):
+            output = json.loads(super().chat(messages, **kwargs))
+            if len(self.calls) == 1:
+                output['type'] = 'json_object'
+            elif self.foreign:
+                output['conditions']['refs'][0]['id'] = 'foreign'
+            return json.dumps(output)
+
+    gateway = BadShapeOnce()
+    accepted = admission.evaluate('joint', [context], prepared['mechanism'], gateway=gateway)
+    assert len(gateway.calls) == 2 and gateway.calls[0] == gateway.calls[1]
+    assert accepted['ai_trace']['first_schema_failure']['errors'] == [{'path':['type'], 'code':'extra_forbidden'}]
+
+    with pytest.raises(ValueError, match='M6_ADMISSION_REFERENCE_INVALID'):
+        admission.evaluate('joint', [context], prepared['mechanism'], gateway=BadShapeOnce(foreign=True))
+
+
 @pytest.fixture
 def oversized_joint_contexts(material_resolver):
     mechanism = load_mechanism(admission.VERSION)
     contexts = [material_resolver(None, cycle_id='cycle', observations=[observation(n)])[0] for n in range(1, 4)]
-    for context in contexts:
+    for context, letter in zip(contexts, 'абв', strict=True):
         other = next(item for item in context['material']['criteria'] if item['id'] != context['criterion']['id'])
-        other['function'] += 'а' * 50000
+        other['function'] += letter * 50000
     return mechanism, contexts
 
 

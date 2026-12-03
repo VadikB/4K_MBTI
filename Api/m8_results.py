@@ -761,6 +761,39 @@ def read_latest_report(connection, cycle_id: str, audience: str) -> dict:
     return read_report(connection, row["id"])
 
 
+def _pdf_coverage(coverage: dict) -> list[dict]:
+    if not isinstance(coverage, dict):
+        return []
+    groups = {"full_m2": "Навыки, предусмотренные методикой", "cycle_plan": "Задания этой оценки"}
+    labels = {
+        "opportunities": "Фактическая возможность наблюдения",
+        "indicator_assessments": "Обоснованные оценки индикаторов",
+        "admissible_contributions": "Ответы, которые можно учесть в результате",
+        "components_with_score": "Компоненты с баллом",
+        "complete_components": "Полностью оценённые компоненты",
+    }
+    sections = []
+    for scope, title in groups.items():
+        cuts = coverage.get(scope)
+        if not isinstance(cuts, dict):
+            continue
+        rows = []
+        for key, label in labels.items():
+            cut = cuts.get(key)
+            if not isinstance(cut, dict):
+                continue
+            numerator, denominator = cut.get("numerator"), cut.get("denominator")
+            if type(numerator) is not int or type(denominator) is not int:
+                continue
+            value = f"{numerator}/{denominator}"
+            if denominator == 0:
+                value += " · доля не определена"
+            rows.append({"label": label, "value": value})
+        if rows:
+            sections.append({"title": title, "rows": rows})
+    return sections
+
+
 def render_pdf(report: dict) -> bytes:
     from copy import deepcopy
     from Api.typst_pdf_renderer import TypstRenderError
@@ -788,16 +821,17 @@ def render_pdf(report: dict) -> bytes:
     }
     skills = []
     for skill in c67["skills"]:
-        score = skill.get("score")
+        value = (skill.get("score") or {}).get("value")
+        score_text = "—" if value is None else str(value).removesuffix(".0")
         skills.append({
             "name": skill.get("skill_name") or skill["skill_id"],
             "description": skill.get("skill_description") or "",
             "outcome": (skill.get("presentation") or {}).get("label") or participant_labels.get(skill["outcome"], "Неизвестный формат результата"),
             "reasons": [item.get("message") or "Причина ограничения требует уточнения."
                         for item in (skill.get("presentation") or {}).get("reasons") or []],
-            "score": "—" if score is None else f"{score['value']:g}",
+            "score": score_text,
             "partial": skill["outcome"] == "partial_score",
-            "value": None if score is None else score["value"],
+            "value": value,
             "competency_id": skill.get("competency_id") or skill.get("competency_name") or "Группа навыков",
             "competency": skill.get("competency_name") or "Группа навыков",
         })
@@ -805,7 +839,7 @@ def render_pdf(report: dict) -> bytes:
     for competency_id in dict.fromkeys(skill["competency_id"] for skill in skills):
         group = [skill for skill in skills if skill["competency_id"] == competency_id]
         radars.append({"name": group[0]["competency"], "competency_id": competency_id, "axes": [
-            {"name": skill["name"], "current": skill["value"], "partial": skill["partial"]}
+            {"name": skill["name"], "current": skill["value"], "score": skill["score"], "partial": skill["partial"]}
             for skill in group]})
     payload = {
         "title": ("ТЕСТОВЫЙ РЕЗУЛЬТАТ — 4K" if c67.get("test_result")
@@ -816,6 +850,7 @@ def render_pdf(report: dict) -> bytes:
         "correction": deepcopy(report.get("correction")),
         "skills": skills,
         "radars": radars,
+        "coverage": _pdf_coverage(c67.get("coverage") or {}),
         "limitations": c67["limitations"],
         "partial_result": c67.get("partial_result"),
         "processing": c67.get("processing", {"status":"completed","message":"Обработка завершена."}),

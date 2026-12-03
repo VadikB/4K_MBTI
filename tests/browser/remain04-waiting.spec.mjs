@@ -145,6 +145,25 @@ test('REMAIN04 waiting login/direct/reload/check, viewports/text200/focus, then 
   await page.screenshot({ path: info.outputPath('profile-confirmed.png'), fullPage: true });
 });
 
+test('REMAIN04 closing replies keeps focus advanced past the dialog trigger', async ({ page }) => {
+  await fixture(page);
+  await page.goto(base);
+  const appeals = page.getByRole('button', { name: 'Ответы на обращения' });
+  await appeals.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.locator('dialog.participant-dialog');
+  await expect(dialog.getByText('Ответов пока нет.')).toBeVisible();
+  await dialog.evaluate((node) => {
+    // Simulate Tab moving focus after native close and before the queued cleanup handler.
+    node.addEventListener('close', () => {
+      document.getElementById('auth-complete-logout-button').focus();
+    }, { capture: true, once: true });
+  });
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#auth-complete-logout-button')).toBeFocused();
+});
+
 test('REMAIN04 late waiting response after logout cannot restore participant', async ({ page }) => {
   test.setTimeout(90000);
   const run = await fixture(page);

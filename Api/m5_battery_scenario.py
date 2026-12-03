@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import re
 
 from Api.m5_addressed_scenario import SemanticTurnError, Transfer, _character_text, _fragment_bounds, _ids, _unique_start
@@ -17,6 +18,12 @@ _AUDIENCE_FRAGMENT_INSTRUCTION = (
     " Для длинного фрагмента можно указать точные начало в text и конец в end_text."
     " Если адресаты меняются, выдели отдельные непересекающиеся фрагменты."
 )
+_AUDIENCE_RETRY_INSTRUCTION = (
+    " Ответь компактно, чтобы весь JSON поместился в лимит. Basis — одна короткая фраза."
+    " Для длинного фрагмента укажи короткую уникальную дословную цитату его начала в text"
+    " и короткую уникальную цитату самого конца в end_text. Включи обращение, последний символ,"
+    " все адресованные вопросы и условия между границами. При сомнении верни UNKNOWN."
+)
 _AUDIENCE_CLARIFICATION = (
     "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
 )
@@ -27,6 +34,10 @@ _ADDRESS_PUNCTUATION = ",:!"
 
 def scenario_contract(payload: dict) -> dict | None:
     return (payload.get("runtime_rules") or {}).get("battery_scenario")
+
+
+def supports_compact_audience(payload: dict) -> bool:
+    return payload.get("case_id") in {"CASE.SPEC.03", "CASE.SPEC.06"} and bool(scenario_contract(payload))
 
 
 def is_character_response_label(design: dict | None, material_id: str | None, speaker_id: str | None) -> bool:
@@ -85,6 +96,11 @@ def _private_history(state: dict, speaker: str, current_turn: str) -> list[dict]
 
 def _address_name(label: str) -> str:
     return _NUMBERED_ADDRESS.sub(" ", label.strip().casefold())
+
+
+def _audience_response_truncated(route: Decision) -> bool:
+    return (route.outcome == RuleOutcome.ERROR
+            and (route.ai_trace or {}).get("provider", {}).get("finish_reason") == "length")
 
 
 def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str] | None]]:
@@ -203,7 +219,8 @@ def _opening_quote_matches(reply: str, quote: str | None, link: str, question: s
                for marker in _OPENING_LINK_MARKER.finditer(quote))
 
 
-def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, character) -> BatteryTurn:
+def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, character,
+              compact_audience: bool = False) -> BatteryTurn:
     design = scenario_contract(payload)
     plan = BatteryTurn()
     student = design.get("student")
@@ -253,29 +270,77 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         return plan
 
     if len(roles) > 1:
-        audience = design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION
+        names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
+                       if name.strip()} for key, role in design["roles"].items()}
+        addresses = _explicit_addresses(text, names)
+        audience_rule = "SCENARIO_AUDIENCE"
+        audience_condition = design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION
         if student:
-            audience += (
+            audience_condition += (
                 " Для фрагмента с явной пометой общего чата, например «Всем:», укажи всех собеседников общего чата."
                 " Имя человека, которого просят ответить внутри такой реплики, сохраняет общий круг читателей."
                 " Явная смена аудитории или просьба о личном сообщении ограничивает соответствующий фрагмент."
                 " При сомнении между общей и личной аудиторией верни UNKNOWN."
             )
-        route = decide("SCENARIO_AUDIENCE", audience, shape={"MATCH": {"required": ["fragments"]}})
+        audience_shape = {"MATCH": {"required": ["fragments"]}}
+        recovery = compact_audience
+        if not recovery:
+            route = decide(audience_rule, audience_condition, shape=audience_shape, allow_error=True)
+            recovery = supports_compact_audience(payload) and _audience_response_truncated(route)
+        if recovery:
+            audience_rule = "SCENARIO_AUDIENCE_RETRY"
+            retry_condition = audience_condition + _AUDIENCE_RETRY_INSTRUCTION
+            if payload.get("case_id") == "CASE.SPEC.06":
+                boundaries = []
+                for start, end, recipients in addresses:
+                    fragment = text[start:end].rstrip()
+                    if recipients:
+                        quote = {"text": fragment, "recipient_ids": sorted(recipients)}
+                        if len(fragment) > 50:
+                            for size in (8, 12, 16, 24):
+                                head, tail = fragment[:size], fragment[-size:]
+                                if _unique_start(text, head) >= 0 and _unique_start(text, tail) >= 0:
+                                    quote.update(text=head, end_text=tail)
+                                    break
+                        boundaries.append(quote)
+                if boundaries:
+                    retry_condition = (
+                        "Границы явных обращений в исходном сообщении: "
+                        + json.dumps(boundaries, ensure_ascii=False, separators=(",", ":"))
+                        + ". Сверь с сообщением и паспортом. Для MATCH скопируй проверенные границы "
+                        "в details.fragments. Сервер восстановит дословный текст между ними. "
+                        "Используй только короткие text и end_text, без полного текста фрагмента. "
+                        "Basis — одна короткая фраза. Общее вступление выделяй отдельно только при ясной "
+                        "аудитории и также укажи короткие границы. При сомнении верни UNKNOWN."
+                    )
+            route = decide(audience_rule, retry_condition, shape=audience_shape, allow_error=True)
+        elif route.outcome == RuleOutcome.ERROR:
+            raise SemanticTurnError(route.code, plan.decisions)
+
+        clarify = recovery
         if (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE):
             fragments = _fragment_bounds((route.details or {}).get("fragments"), text, roles)
-            names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
-                           if name.strip()} for key, role in design["roles"].items()}
-            addresses = _explicit_addresses(text, names)
             verified = [item for item in fragments if all(
                 recipients is None or item["end"] <= start or end <= item["start"] or set(item["recipient_ids"]) == recipients
                 for start, end, recipients in addresses
             )]
-            plan.fragments, incomplete = _complete_addressed_fragments(verified, text, names, addresses, decide)
-            if incomplete or len(verified) != len(fragments):
-                rule = "SCENARIO_AUDIENCE_COMPLETION" if incomplete else "SCENARIO_AUDIENCE"
-                plan.replies.append(Reply(FACILITATOR, ("assessee",), (rule,),
-                                          CharacterReply("COMPLETED", _AUDIENCE_CLARIFICATION, "scenario_contract"), ()))
+            if recovery:
+                # Recovery has one provider call. An explicit address must cover its complete source span.
+                covers_explicit_addresses = all(any(
+                    item["start"] == start and item["end"] >= start + len(text[start:end].rstrip())
+                    and (recipients is None or set(item["recipient_ids"]) == recipients) for item in verified
+                ) for start, end, recipients in addresses)
+                if verified and len(verified) == len(fragments) and covers_explicit_addresses:
+                    plan.fragments = verified
+                    clarify = False
+            else:
+                plan.fragments, incomplete = _complete_addressed_fragments(verified, text, names, addresses, decide)
+                clarify = incomplete or len(verified) != len(fragments)
+                if incomplete:
+                    audience_rule = "SCENARIO_AUDIENCE_COMPLETION"
+        if clarify:
+            plan.replies.append(Reply(FACILITATOR, ("assessee",), (audience_rule,),
+                                      CharacterReply("COMPLETED", _AUDIENCE_CLARIFICATION, "scenario_contract"), ()))
     else:
         plan.fragments = [{"start": 0, "end": len(text), "recipient_ids": sorted(speakers)}]
     mapping = {speaker: _character_text(text, plan.fragments, speaker) for speaker in sorted(speakers)}
@@ -312,17 +377,6 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                      "instruction": "Для реакции выбери затронутых говорящих. Для фактов выбери только затронутые ID."
                                     " Для передачи укажи точную переданную цитату и её фактических получателей."
                                     " Для пересылки укажи адресатов конкретной просьбы и точную разрешённую цитату из уже предъявленного материала."}
-        if student:
-            if kind == "reply":
-                # Effects belong to character generation after the trigger decision.
-                condition["passport_rule"] = {key: value for key, value in event["passport"].items()
-                                              if key != "Что происходит"}
-            condition["instruction"] = (
-                "Проверь «При каком условии» для текущего сообщения оцениваемого с учётом сохранённых фактов."
-                " Реакция на этот ход ещё не создана."
-                " Её отсутствие не мешает подтвердить условие. Если само условие требует более раннего действия,"
-                " проверь его наличие. " + condition["instruction"]
-            )
         if rule_id == receipt_id:
             condition["instruction"] += " Для ссылки укажи её точный адрес без окружающего текста."
         delivery_condition = event.get("delivery_condition")
@@ -353,7 +407,32 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         elif kind == "forward":
             shape = {"MATCH": {"required": ["recipient_ids", "text"]}}
         else:
-            shape = {"MATCH": {"required": ["speaker_ids"], "optional": ["fact_ids"]}}
+            if event["fact_ids"]:
+                condition["allowed_facts"] = [key for key in event["fact_ids"] if key in facts]
+                condition["instruction"] = (
+                    "Для MATCH выбери адресованных говорящих и непустой список применимых fact_ids "
+                    "из allowed_facts. Если подходящих фактов нет, верни NO_MATCH или UNKNOWN без details."
+                )
+                shape = {"MATCH": {"required": ["speaker_ids", "fact_ids"]}}
+            else:
+                del condition["allowed_facts"]
+                condition["instruction"] = (
+                    "Для MATCH укажи в details только speaker_ids адресованных коллег. "
+                    "Они ответят по доступным им материалам и своим полномочиям. "
+                    "Если рабочий вопрос не относится к этому правилу, верни NO_MATCH или UNKNOWN."
+                )
+                shape = {"MATCH": {"required": ["speaker_ids"]}}
+        if student:
+            if kind == "reply":
+                # Effects belong to character generation after the trigger decision.
+                condition["passport_rule"] = {key: value for key, value in event["passport"].items()
+                                              if key != "Что происходит"}
+            condition["instruction"] = (
+                "Проверь «При каком условии» для текущего сообщения оцениваемого с учётом сохранённых фактов."
+                " Реакция на этот ход ещё не создана."
+                " Её отсутствие не мешает подтвердить условие. Если само условие требует более раннего действия,"
+                " проверь его наличие. " + condition["instruction"]
+            )
         result = decide(rule_id, condition, input_text=decision_text, shape=shape, codes=codes, true=true)
         if result.outcome != RuleOutcome.TRUE:
             continue
@@ -427,9 +506,11 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         else:
             chosen = details.get("speaker_ids")
             fact_ids = details.get("fact_ids", [])
-            if not _ids(chosen, selected) or (fact_ids and not _ids(fact_ids, set(event["fact_ids"]))):
+            if not _ids(chosen, selected.intersection(event["speaker_ids"])):
                 continue
-            if event["fact_ids"] and not fact_ids:
+            if event["fact_ids"] and not _ids(fact_ids, set(condition["allowed_facts"])):
+                continue
+            if not event["fact_ids"] and "fact_ids" in details:
                 continue
             for speaker in chosen:
                 pending_replies.setdefault(speaker, []).append((event, fact_ids))

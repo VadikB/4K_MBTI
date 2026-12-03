@@ -493,3 +493,34 @@ test('P3-A wiring preserves the exact pre-import raw draft while a newer multili
   assert.equal(h.storage.get('agent4k.assessmentDraft:cycle-a:as-a'), newer);
   assert.equal(postCalls(h).length, 1);
 });
+
+test('SPEC.03 checking a failed saved answer only reads and explicit retry uses the original command', async () => {
+  const h = setup();
+  const command = { request_id: 'stored-spec03', turn_id: '09ebc6d4-8a50-4ae1-baa3-281819ebaa55',
+    content: 'Коллега 2, уточните запрос заказчика.' };
+  const turn = addTurn(h.runtime, command);
+  h.runtime.current_situation.response_format = 'dialogue';
+  h.runtime.answer_processing = { status: 'failed', request_id: command.request_id, turn_id: command.turn_id, retry_allowed: true };
+  h.subject.renderProductRuntime(h.runtime);
+  let processing = 'failed';
+  h.setFetch(async (url, options) => {
+    if (url.includes('/answer-status?')) return json({ status: 'accepted', processing_status: processing,
+      cycle_id: 'cycle-a', assessment_situation_id: 'as-a', request_id: command.request_id,
+      turn_id: command.turn_id, clarification_id: null, turn });
+    if (options?.method === 'POST') {
+      assert.deepEqual(JSON.parse(options.body), command);
+      processing = 'applied';
+      h.runtime.answer_processing = null;
+      return json({ turn });
+    }
+    return json(h.runtime);
+  });
+  const action = (label) => h.context.interviewError.children.find((child) => child.textContent === label);
+  assert.equal(h.controls.submit.disabled, true);
+  await action('Проверить состояние').listeners.get('click')();
+  assert.equal(postCalls(h).length, 0);
+  await action('Повторить обработку').listeners.get('click')();
+  assert.equal(postCalls(h).length, 1);
+  assert.equal(action('Повторить обработку'), undefined);
+  assert.equal(h.runtime.trace.turns.length, 1);
+});

@@ -446,7 +446,7 @@ def read_runtime(connection, *, cycle_id: str) -> dict:
     answer_processing = None
     if presented:
         operation = connection.execute(
-            """SELECT o.turn_id::text AS turn_id,o.request_id,o.status
+            """SELECT o.turn_id::text AS turn_id,o.request_id,o.status,o.input_revision,o.attempt_no,o.error_code
                FROM m5_turn_operations o
                WHERE o.assessment_situation_db_id=%s
                  AND o.status IN ('pending','failed','rejected_late')
@@ -457,7 +457,13 @@ def read_runtime(connection, *, cycle_id: str) -> dict:
                  )""",
             (current["id"], current["id"]),
         ).fetchone()
-        answer_processing = dict(operation) if operation else None
+        if operation:
+            answer_processing = {key: operation[key] for key in ('turn_id', 'request_id', 'status')}
+            if (current['status'] == 'active' and status['collection_status'] == 'active'
+                    and status['remaining_seconds'] > 0
+                    and m5_scenario_runtime.can_retry_saved_battery_turn(
+                        connection, situation=current, operation=operation)):
+                answer_processing['retry_allowed'] = True
     clarification = None
     if current:
         row = connection.execute(

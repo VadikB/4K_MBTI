@@ -126,7 +126,20 @@ def p00_sources(rules: dict, profile: dict, grounding: dict) -> dict:
         if quotes:
             work_sources[path] = quotes
     return {"opening": grounding["p00"]["task_opening"], "profile_sources": work_sources,
-            "record_refs": allowed_refs}
+            "record_refs": allowed_refs,
+            **({"sentence_ends": rules["p00_sentence_ends"]} if "p00_sentence_ends" in rules else {})}
+
+
+def bind_m02(candidate: dict, records: list[dict], slot: str) -> tuple[dict, bool]:
+    """Fill the reserved M02 text before checks. A submitted body still faces admission unchanged."""
+    materials = candidate.get("Материалы")
+    if not isinstance(materials, list):
+        return candidate, False
+    for index, row in enumerate(materials):
+        if isinstance(row, dict) and row.get("MaterialID") == "M02" and row.get("Текст") == slot:
+            text = "\n\n".join(record["text"] for record in records if record["material_id"] == "M02")
+            return {**candidate, "Материалы": [*materials[:index], {**row, "Текст": text}, *materials[index + 1:]]}, True
+    return candidate, False
 
 
 def _materials(candidate: dict) -> dict[str, str]:
@@ -136,15 +149,55 @@ def _materials(candidate: dict) -> dict[str, str]:
             and isinstance(row.get("Текст"), str)} if isinstance(rows, list) else {}
 
 
+def _paragraphs(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"\n[^\S\n]*\n", text.strip()) if part.strip()]
+
+
+def review_rule(checks: list[dict], field: str) -> str | None:
+    requirement = next((item.get("requirement") for item in checks if item["check_id"] == P00_CHECK), None)
+    return requirement.get(field) if isinstance(requirement, dict) else None
+
+
+def review_profile_evidence(sources: dict | None, checks: list[dict]) -> list[dict] | None:
+    if sources is None or not review_rule(checks, "p00_profile_evidence"):
+        return None
+    return [{"profile_ref": ref, "profile_quote": quote}
+            for ref, quotes in sources["profile_sources"].items() for quote in quotes]
+
+
+def review_paragraphs(candidate: dict | None, records: list[dict] | None, sources: dict | None,
+                      checks: list[dict]) -> list[dict] | None:
+    """Locate sources in the candidate; the reviewer still assesses the whole text."""
+    if not (isinstance(candidate, dict) and records and sources and review_rule(checks, "p00_review_sources")):
+        return None
+
+    allowed = {record["text"]: record for record in records if record["ref"] in sources["record_refs"]}
+    task = next(record for record in records if record["ref"] == "P00.task")
+    result = []
+    for number, text in enumerate(_paragraphs(_materials(candidate).get("P00", "")), start=1):
+        basis = {"kind": "unbound"}
+        if number == 1 and text == sources["opening"]:
+            basis = {"kind": "opening", "field": "spec02_p00.opening"}
+        elif number == 2:
+            basis = {"kind": "professional_context", "field": "spec02_p00.profile_sources"}
+        elif number == 3 and text == task["text"]:
+            basis = {"kind": "case_record", "record": task}
+        elif number > 3 and (record := allowed.pop(text, None)) is not None:
+            basis = {"kind": "case_record", "record": record}
+        result.append({"paragraph_no": number, "candidate_text": text, "basis": basis})
+    return result
+
+
 def _p00_parts(text: str, records: list[dict], sources: dict) -> tuple[str | None, str | None]:
-    paragraphs = [part.strip() for part in re.split(r"\n[^\S\n]*\n", text.strip()) if part.strip()]
+    paragraphs = _paragraphs(text)
     source_text = {record["ref"]: record["text"] for record in records}
     opening, task = sources["opening"], source_text["P00.task"]
     approved = {source_text[ref] for ref in sources["record_refs"]}
     if len(paragraphs) < 3 or paragraphs[0] != opening or paragraphs[2] != task:
         return None, "\n\n".join(part for part in paragraphs if part not in {opening, task}) or text
     context = paragraphs[1]
-    if context in {opening, task} or context in approved or re.search(r"[.!?;]\s+\S", context):
+    sentence_ends = re.escape(sources.get("sentence_ends", ".!?;"))
+    if context in {opening, task} or context in approved or re.search(rf"[{sentence_ends}]\s+\S", context):
         return None, context
     # Outside the one M4 paragraph, every additional block is a whole case record.
     for paragraph in paragraphs[3:]:
@@ -179,7 +232,8 @@ def check_p00_basis(basis: object, candidate: dict, records: list[dict], sources
 
 
 def sent_with_records(messages: list[dict], records: list[dict], *, candidate: dict | None = None,
-                      p00: dict | None = None) -> bool:
+                      p00: dict | None = None, p00_paragraph_sources: list[dict] | None = None,
+                      p00_profile_evidence_options: list[dict] | None = None) -> bool:
     for message in messages:
         if message.get("role") != "user":
             continue
@@ -188,6 +242,8 @@ def sent_with_records(messages: list[dict], records: list[dict], *, candidate: d
         except (KeyError, ValueError, TypeError):
             continue
         if (isinstance(data, dict) and data.get("spec02_records") == records and data.get("spec02_p00") == p00
+                and data.get("p00_paragraph_sources") == p00_paragraph_sources
+                and data.get("p00_profile_evidence_options") == p00_profile_evidence_options
                 and (candidate is None or data.get("candidate_as") == candidate)):
             return True
     return False

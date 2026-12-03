@@ -267,7 +267,7 @@ const saveProductCommand = (kind, scope, operationId) => {
 };
 const clearProductCommand = (kind, scope) => window.sessionStorage.removeItem(productCommandKey(kind, scope));
 const showProductCommandRecovery = (scope, message, { failed = false, detail = '', lockControls = true,
-  check = true, onCheck = loadProductRuntime, checkLabel = 'Проверить состояние' } = {}) => {
+  check = true, onCheck = loadProductRuntime, checkLabel = 'Проверить состояние', onRetry = null } = {}) => {
   if (!isProductInterviewAnswerCurrent(scope)) return;
   if (lockControls) {
     interviewTextarea.disabled = true;
@@ -283,27 +283,28 @@ const showProductCommandRecovery = (scope, message, { failed = false, detail = '
     const copy = document.createElement('span'); copy.className = 'processing-notice-detail';
     copy.textContent = detail; interviewError.append(copy);
   }
-  if (!check) return;
-  const button = document.createElement('button');
-  button.type = 'button'; button.className = 'text-button';
-  button.textContent = checkLabel;
+  if (!check && !onRetry) return;
   const sourcePhase = productInterviewSourcePhase(confirmedProductInterviewSnapshot);
-  const current = () => isProductInterviewAnswerCurrent(scope) && button.isConnected
-    && sourcePhase === productInterviewSourcePhase(confirmedProductInterviewSnapshot);
-  button.addEventListener('click', async () => {
-    if (!current()) return;
-    button.disabled = true;
-    try {
-      await onCheck();
-      if (current()) button.disabled = false;
-    } catch (_error) {
-      if (current()) {
-        showInterviewRuntimeError(_error);
+  for (const [label, action] of [[checkLabel, check && onCheck], ['Повторить обработку', onRetry]]) {
+    if (!action) continue;
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'text-button';
+    button.textContent = label;
+    const current = () => isProductInterviewAnswerCurrent(scope) && button.isConnected
+      && sourcePhase === productInterviewSourcePhase(confirmedProductInterviewSnapshot);
+    button.addEventListener('click', async () => {
+      if (!current()) return;
+      button.disabled = true;
+      try {
+        await action();
+        if (current()) button.disabled = false;
+      } catch (error) {
+        if (current()) showInterviewRuntimeError(error);
       }
-    }
-  });
-  interviewError.append(' ', button);
-  if (actionFocused) button.focus({ preventScroll: true });
+    });
+    interviewError.append(' ', button);
+    if (actionFocused && !interviewError.contains(document.activeElement)) button.focus({ preventScroll: true });
+  }
 };
 
 const isProductInterviewAnswerCurrent = (operation) => state.currentScreen === 'interview'
@@ -437,6 +438,27 @@ const retryRejectedProductAnswer = async (operation) => {
   await sendProductInterviewAnswer(draftValue.trim(), { scope: operation, draftValue });
 };
 
+const productCanRetrySavedAnswer = (snapshot, receipt) => snapshot?.answer_processing?.retry_allowed === true
+  && snapshot.answer_processing.turn_id === receipt?.turnId
+  && snapshot.answer_processing.request_id === receipt?.requestId;
+
+const retrySavedProductInterviewAnswer = async (scope, receipt) => {
+  const snapshot = confirmedProductInterviewSnapshot;
+  if (!isProductInterviewPresentationCurrent(scope) || !productCanRetrySavedAnswer(snapshot, receipt)
+      || productInterviewRequests.has(productInterviewRequestKey(scope))) return;
+  const saved = (snapshot.trace?.turns || []).find(turn => turn.turn_id === receipt.turnId && turn.speaker_type === 'assessee');
+  if (!saved) return;
+  const pending = readProductInterviewAnswer(scope);
+  if (pending && (pending.requestId !== receipt.requestId || pending.turnId !== receipt.turnId)) return;
+  if (!pending) {
+    saveProductInterviewAnswer({ ...scope, ...receipt, text: saved.content_text, draftValue: '',
+      status: 'saved', accepted: false, sourcePhase: productInterviewSourcePhase(snapshot),
+      expiresAt: snapshot.status?.calendar_deadline || null,
+      endpoint: '/users/assessment/m5/situations/' + encodeURIComponent(scope.situationId) + '/turns' });
+  }
+  await sendProductInterviewAnswer(saved.content_text, { scope, retrySaved: true });
+};
+
 const renderProductInterviewNotice = (snapshot) => {
   const scope = productInterviewAnswerScope();
   const operation = readProductInterviewAnswer();
@@ -493,6 +515,14 @@ const renderProductInterviewNotice = (snapshot) => {
   }
   if (receipt && operation && !receiptInTrace) {
     showProductCommandRecovery(scope, 'Ответ сохранён. Состояние обработки уточняется.', statusOptions);
+    return true;
+  }
+  if (!question && productCanRetrySavedAnswer(snapshot, receipt)) {
+    showProductCommandRecovery(scope, sending ? 'Повторяем обработку сохранённого ответа…'
+      : 'Ответ сохранён. Не удалось завершить обработку.', {
+      ...statusOptions, check: !sending, failed: !sending,
+      onRetry: sending ? null : () => retrySavedProductInterviewAnswer(scope, receipt),
+    });
     return true;
   }
   if ((waiting || failed) && !question) {
@@ -784,7 +814,8 @@ const prepareProductInterviewAnswer = (text, draftValue, scope = productIntervie
 };
 
 export const sendProductInterviewAnswer = async (text, { draftValue = interviewTextarea.value,
-  scope = productInterviewAnswerScope(), draftRevision = interviewTextarea.dataset.draftRevision || null } = {}) => {
+  scope = productInterviewAnswerScope(), draftRevision = interviewTextarea.dataset.draftRevision || null,
+  retrySaved = false } = {}) => {
   const key = productInterviewRequestKey(scope);
   if (productInterviewRequests.has(key)) return { busy: true };
   let operation;
@@ -803,7 +834,7 @@ export const sendProductInterviewAnswer = async (text, { draftValue = interviewT
     renderProductRuntime(confirmedProductInterviewSnapshot, { fresh: false });
   }
   try {
-    return await submitAssessmentMessage(text, operation);
+    return await submitAssessmentMessage(text, operation, { retrySaved });
   } catch (error) {
     if (isProductInterviewPresentationCurrent(operation) && operation.status !== 'prepared') {
       productInterviewReadFailure = productInterviewNoticeKey(operation);
@@ -2593,7 +2624,7 @@ const handleAssessmentResponse = (data) => {
   }
 };
 
-const submitAssessmentMessage = async (text, requestIdentity = null) => {
+const submitAssessmentMessage = async (text, requestIdentity = null, { retrySaved = false } = {}) => {
   if (isCycleAssessment()) {
     if (text === '__timeout__') {
       await loadProductRuntime();
@@ -2639,7 +2670,10 @@ const submitAssessmentMessage = async (text, requestIdentity = null) => {
       return { accepted: true, verified: true };
     }
     if (operation.accepted) return { accepted: true, pending: !saved };
-    if (!confirmedProductInterviewCanSend || operation.sourcePhase !== productInterviewSourcePhase(snapshot)) {
+    const retryAllowed = retrySaved && saved && outcome?.processing_status === 'failed'
+      && productCanRetrySavedAnswer(snapshot, operation);
+    const canPost = retrySaved ? retryAllowed : confirmedProductInterviewCanSend;
+    if (!canPost || operation.sourcePhase !== productInterviewSourcePhase(snapshot)) {
       if (operation.status === 'prepared') productAnswerStorage().removeItem(productInterviewAnswerKey(operation));
       return { accepted: saved, pending: operation.status !== 'prepared', blocked: true };
     }

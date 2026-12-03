@@ -12,7 +12,11 @@ from Api.m5_case_runtime import checksum
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_report/v2"
+SEMANTIC_PACKAGE = ROOT / "assessment_definitions/prompts/m8_semantic_grounding/v2"
+GENERATION_EXECUTION = ROOT / "assessment_definitions/prompts/m8_description_generation_execution/v1/manifest.json"
 CONTRACT_VERSION = "m8-descriptive-report/1.2.0"
+LEGACY_SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/1"
+SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/2"
 logger = logging.getLogger(__name__)
 FAILURE_CODE = re.compile(r"M8_DESCRIPTION_[A-Z0-9_]{1,64}")
 FORBIDDEN = re.compile(
@@ -32,10 +36,13 @@ SUMMARY_INSTRUCTION = (
     "Каждый элемент summary скопируй дословно из text уже включённого утверждения вида, отличного от quote. "
     "Сохрани слова и пунктуацию, не добавляй новых формулировок. Верни не более четырёх элементов summary."
 )
-SEMANTIC_STATUS_INSTRUCTION = (
-    "Укажи status accepted тогда и только тогда, когда каждое решение в обоих массивах равно supported. "
-    "Если хотя бы одно решение равно contradicted или insufficient, укажи status rejected."
-)
+
+def _checked_artifacts(package: Path, manifest: dict, names: tuple[str, ...]) -> tuple[dict, str]:
+    files = {name: (package / name).read_bytes() for name in names}
+    artifacts = [{"name": name, "sha256": hashlib.sha256(raw).hexdigest()} for name, raw in files.items()]
+    if manifest.get("artifacts") != artifacts:
+        raise ValueError("CHECKSUM_MISMATCH")
+    return files, checksum({"manifest": manifest, "artifacts": artifacts})
 
 
 def load_package(package: Path = PACKAGE) -> dict:
@@ -50,20 +57,38 @@ def load_package(package: Path = PACKAGE) -> dict:
     }.get(version)
     if artifact_names is None:
         raise ValueError("M8_DESCRIPTION_PACKAGE_INVALID")
-    artifacts = []
-    for name in artifact_names:
-        raw = (package / name).read_bytes()
-        artifacts.append({"name": name, "sha256": hashlib.sha256(raw).hexdigest()})
-    if manifest.get("artifacts") != artifacts:
-        raise ValueError("CHECKSUM_MISMATCH")
-    validator_prompt, validator_schema = None, None
-    if version == "1.2.0":
-        validator_prompt = (package / "validator_prompt.md").read_text(encoding="utf-8")
-        validator_schema = json.loads((package / "validator_schema.json").read_text(encoding="utf-8"))
-    return {"manifest": manifest, "prompt": (package / "prompt.md").read_text(encoding="utf-8"),
+    files, package_checksum = _checked_artifacts(package, manifest, artifact_names)
+    validator_prompt = files["validator_prompt.md"].decode("utf-8") if version == "1.2.0" else None
+    validator_schema = json.loads(files["validator_schema.json"]) if version == "1.2.0" else None
+    return {"manifest": manifest, "prompt": files["prompt.md"].decode("utf-8"),
             "validator_prompt": validator_prompt, "validator_schema": validator_schema,
-            "schema": json.loads((package / "schema.json").read_text(encoding="utf-8")),
-            "package_checksum": checksum({"manifest": manifest, "artifacts": artifacts})}
+            "schema": json.loads(files["schema.json"]), "package_checksum": package_checksum}
+
+
+def load_semantic_package(package: Path = SEMANTIC_PACKAGE) -> dict:
+    manifest = json.loads((package / "manifest.json").read_bytes())
+    keys = ("schema_version", "id", "version", "status", "scope", "owner",
+            "legacy_output_contract", "output_contract")
+    expected = (1, "m8_semantic_grounding", "2.0.0", "draft", "m8_descriptive_report", "PM-06",
+                LEGACY_SEMANTIC_CONTRACT, SEMANTIC_CONTRACT)
+    if tuple(manifest.get(key) for key in keys) != expected:
+        raise ValueError("M8_DESCRIPTION_VALIDATOR_PACKAGE_INVALID")
+    files, package_checksum = _checked_artifacts(package, manifest, ("prompt.md", "schema.json"))
+    return {"manifest": manifest, "prompt": files["prompt.md"].decode("utf-8"),
+            "schema": json.loads(files["schema.json"]), "package_checksum": package_checksum}
+
+
+def _load_generation_execution(contract_version: str) -> dict:
+    raw = GENERATION_EXECUTION.read_bytes()
+    manifest = json.loads(raw)
+    keys = ("schema_version", "id", "version", "status", "scope", "owner", "description_contract", "stage")
+    expected = (1, "m8_description_generation_execution", "1.0.0", "draft", "m8_descriptive_report", "PM-06",
+                contract_version, "generation")
+    max_tokens = manifest.get("max_tokens")
+    if tuple(manifest.get(key) for key in keys) != expected or type(max_tokens) is not int or max_tokens <= 0:
+        raise ValueError("M8_DESCRIPTION_GENERATION_EXECUTION_INVALID")
+    return {"id": manifest["id"], "version": manifest["version"], "checksum": hashlib.sha256(raw).hexdigest(),
+            "max_tokens": max_tokens}
 
 
 def _profile_context(snapshot: dict | None) -> list[dict]:
@@ -146,6 +171,7 @@ def _validate(output: dict, allowed: dict) -> dict:
     claims = output["claims"]
     if not isinstance(claims, list):
         raise ValueError("M8_DESCRIPTION_CLAIMS_INVALID")
+    validated_claims = []
     for claim in claims:
         required = {"kind", "skill_ids", "basis_refs", "text", "limitations", "context_refs"}
         if not isinstance(claim, dict) or set(claim) != required:
@@ -178,20 +204,42 @@ def _validate(output: dict, allowed: dict) -> dict:
                 raise ValueError("M8_DESCRIPTION_QUOTE_MISMATCH")
         if not isinstance(claim["limitations"], list):
             raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
-        if any(str(item).strip() not in allowed["limitations"] for item in claim["limitations"]):
-            raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+        limitations = []
+        for item in claim["limitations"]:
+            if not isinstance(item, str):
+                raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+            limit = item.strip()
+            if limit not in allowed["limitations"]:
+                # Restore a dropped full stop only when the stored source is exact.
+                limit += "."
+                if limit not in allowed["limitations"]:
+                    raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+            limitations.append(limit)
         if claim["kind"] == "limitation" and text not in allowed["limitations"]:
             raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+        validated_claims.append({**claim, "limitations": limitations})
     grounded_summary = {claim["text"].strip() for claim in claims if claim["kind"] != "quote"}
     if any(text.strip() not in grounded_summary for text in output["summary"]):
         raise ValueError("M8_DESCRIPTION_SUMMARY_INVALID")
-    return output
+    return {"summary": output["summary"], "claims": validated_claims}
+
+
+def _semantic_json(raw: str) -> dict:
+    def unique_fields(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("M8_DESCRIPTION_SEMANTIC_OUTPUT_INVALID")
+        return value
+
+    return json.loads(raw, object_pairs_hook=unique_fields)
 
 
 def _validate_semantic_decision(decision: dict, output: dict) -> dict:
-    if not isinstance(decision, dict) or set(decision) != {"status", "claim_decisions", "summary_decisions"}:
+    groups = {"claim_decisions", "summary_decisions"}
+    if not isinstance(decision, dict) or set(decision) not in (groups, groups | {"status"}):
         raise ValueError("M8_DESCRIPTION_SEMANTIC_OUTPUT_INVALID")
-    if decision["status"] not in {"accepted", "rejected"}:
+    # Earlier responses carry a redundant aggregate. Its shape is still checked.
+    if "status" in decision and decision["status"] not in ("accepted", "rejected"):
         raise ValueError("M8_DESCRIPTION_SEMANTIC_STATUS_INVALID")
     claims = decision["claim_decisions"]
     summaries = decision["summary_decisions"]
@@ -200,19 +248,43 @@ def _validate_semantic_decision(decision: dict, output: dict) -> dict:
     allowed_decisions = {"supported", "contradicted", "insufficient"}
     required = {"index", "decision", "reason_code"}
     for items, expected_count in ((claims, len(output["claims"])), (summaries, len(output["summary"]))):
-        if len(items) != expected_count or {item.get("index") for item in items if isinstance(item, dict)} != set(range(expected_count)):
+        if len(items) != expected_count:
             raise ValueError("M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID")
+        seen = set()
         for item in items:
-            if set(item) != required or item["decision"] not in allowed_decisions or not str(item["reason_code"]).strip():
+            if not isinstance(item, dict) or set(item) != required:
                 raise ValueError("M8_DESCRIPTION_SEMANTIC_DECISION_INVALID")
+            index = item["index"]
+            if type(index) is not int or not 0 <= index < expected_count or index in seen:
+                raise ValueError("M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID")
+            if (not isinstance(item["decision"], str) or item["decision"] not in allowed_decisions
+                    or not isinstance(item["reason_code"], str) or not item["reason_code"].strip()):
+                raise ValueError("M8_DESCRIPTION_SEMANTIC_DECISION_INVALID")
+            seen.add(index)
     all_supported = all(item["decision"] == "supported" for item in claims + summaries)
-    if (decision["status"] == "accepted") != all_supported:
-        raise ValueError("M8_DESCRIPTION_SEMANTIC_STATUS_MISMATCH")
-    return decision
+    return {"status": "accepted" if all_supported else "rejected",
+            "claim_decisions": claims, "summary_decisions": summaries}
 
 
-def _with_response_schema(prompt: str, schema: dict) -> str:
-    return f"{prompt.rstrip()}\n\nJSON Schema ответа\n{json.dumps(schema, ensure_ascii=False, separators=(',', ':'))}"
+def _semantic_output_schema(schema: dict, output: dict) -> dict:
+    properties = {}
+    for group, candidates in (("claim_decisions", output["claims"]), ("summary_decisions", output["summary"])):
+        count = len(candidates)
+        rules = schema["properties"][group]
+        properties[group] = {**rules, "minItems": count, "maxItems": count, "items": False,
+                             "description": "Верни пустой массив."}
+        if count:
+            properties[group].update(
+                items={**rules["items"], "properties": {"index": {"maximum": count - 1}}},
+                description=f"Верни ровно {count} решений. Индексы от 0 до {count - 1} включительно.",
+            )
+    return {**schema, "properties": properties}
+
+
+def _with_output_schema(prompt: str, schema: dict) -> str:
+    return (prompt + "\nВерни только экземпляр JSON по схеме ответа. "
+            "Ключи схемы и настройки формата запроса не входят в ответ.\nJSON Schema:\n"
+            + json.dumps(schema, ensure_ascii=False))
 
 
 def _gateway_output_failure(error: LlmGatewayError) -> str | None:
@@ -225,39 +297,31 @@ def _gateway_output_failure(error: LlmGatewayError) -> str | None:
     return None
 
 
-def _validated_response(gateway, *, prompt, model_input, schema, execution, routing_key, validate,
+def _validated_response(gateway, *, prompt, body, schema, execution, routing_key, validate,
                         corrections: dict[str, str]) -> dict:
-    body = json.dumps(model_input, ensure_ascii=False)
-
     def receive(instruction, route):
-        system = _with_response_schema(instruction, schema) if schema is not None else instruction
+        system = _with_output_schema(instruction, schema) if schema is not None else instruction
         raw = gateway.chat([{"role": "system", "content": system}, {"role": "user", "content": body}],
                            temperature=0, timeout_seconds=execution["timeout_seconds"],
                            max_tokens=execution["max_tokens"], routing_key=route,
                            response_format={"type": "json_object"})
-        return json.loads(raw)
+        return validate(raw)
 
     try:
-        answer = receive(prompt, routing_key)
+        return receive(prompt, routing_key)
     except LlmGatewayError as error:
         code = _gateway_output_failure(error)
         if code is None or schema is None or execution["max_attempts"] < 2:
             raise
         instruction = "Верни компактный, полный JSON-объект по приложенной схеме без лишнего текста."
-    else:
-        try:
-            return validate(answer)
-        except ValueError as error:
-            code = str(error)
-            instruction = corrections.get(code)
-            if instruction is None or execution["max_attempts"] < 2:
-                raise
-            # At this error the local validator already checked every decision row.
-            if code == "M8_DESCRIPTION_SEMANTIC_STATUS_MISMATCH" and answer["status"] != "rejected":
-                raise
+    except ValueError as error:
+        code = str(error)
+        instruction = corrections.get(code)
+        if instruction is None or execution["max_attempts"] < 2:
+            raise
     logger.info("M8 descriptive response technical correction code=%s", code)
     retry_prompt = f"{prompt.rstrip()}\n\nТехническое уточнение формата ответа\n{instruction}"
-    return validate(receive(retry_prompt, routing_key + ":technical-correction"))
+    return receive(retry_prompt, routing_key + ":technical-correction")
 
 
 def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE) -> dict:
@@ -275,6 +339,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         return {**metadata, "status": "ready" if summary else "failed",
                 "failure_reason": None if summary else "DESCRIPTION_BASIS_MISSING",
                 "summary": summary[:4], "claims": []}
+    failure_stage = "generation"
+    semantic_trace = None
     try:
         if gateway is None:
             from Api.llm.deepseek_gateway import DeepSeekGateway
@@ -282,55 +348,58 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         if not getattr(gateway, "enabled", True):
             raise RuntimeError("provider unavailable")
         prompt = package["prompt"]
+        execution = package["manifest"]["execution"]
+        generation_execution = execution
+        corrections = {}
         independent_validation = package["validator_prompt"] is not None
         if independent_validation:
-            prompt = f"{prompt.rstrip()}\n\n{LIMITATIONS_INSTRUCTION}\n\n{SUMMARY_INSTRUCTION}"
-        generation_corrections = {
-            "M8_DESCRIPTION_LIMITATIONS_INVALID": LIMITATIONS_INSTRUCTION,
-            "M8_DESCRIPTION_SUMMARY_INVALID": SUMMARY_INSTRUCTION,
-            "M8_DESCRIPTION_OUTPUT_INVALID": (
-                "Верни ровно один JSON-объект с ключами summary и claims. "
-                "Оба значения являются массивами. Соблюдай приложенную JSON Schema."
-            ),
-        } if independent_validation else {}
-        execution = package["manifest"]["execution"]
+            generation_policy = _load_generation_execution(contract_version)
+            metadata["generation_execution"] = generation_policy
+            generation_execution = {**execution, "max_tokens": generation_policy["max_tokens"]}
+            prompt = (f"{prompt.rstrip()}\n\n{LIMITATIONS_INSTRUCTION}\n\n{SUMMARY_INSTRUCTION} "
+                      "В JSON сначала сформируй claims, затем summary.")
+            corrections = {
+                "M8_DESCRIPTION_LIMITATIONS_INVALID": LIMITATIONS_INSTRUCTION,
+                "M8_DESCRIPTION_SUMMARY_INVALID": SUMMARY_INSTRUCTION,
+                "M8_DESCRIPTION_OUTPUT_INVALID": (
+                    "Верни ровно один JSON-объект с ключами summary и claims. "
+                    "Оба значения являются массивами. Соблюдай приложенную JSON Schema."
+                ),
+            }
         output = _validated_response(
-            gateway, prompt=prompt, model_input=model_input, schema=package["schema"] if independent_validation else None,
-            execution=execution, routing_key=f"m8-description:{results['revision_id']}",
-            validate=lambda answer: _validate(answer, allowed),
-            corrections=generation_corrections,
+            gateway, prompt=prompt, body=json.dumps(model_input, ensure_ascii=False),
+            schema=package["schema"] if independent_validation else None,
+            execution=generation_execution, routing_key=f"m8-description:{results['revision_id']}",
+            validate=lambda raw: _validate(json.loads(raw), allowed), corrections=corrections,
         )
         if not (output["summary"] or output["claims"]):
             logger.warning("M8 descriptive report has no publishable content code=M8_DESCRIPTION_OUTPUT_EMPTY")
         if not independent_validation:
             return {**metadata, "status": "ready", "failure_reason": None, **output}
+        failure_stage = "semantic_validation"
+        validator = load_semantic_package()
+        if validator["manifest"]["legacy_output_contract"] != package["manifest"].get("semantic_validation_contract"):
+            raise ValueError("M8_DESCRIPTION_VALIDATOR_PACKAGE_INVALID")
         semantic_input = {"contract_version": contract_version, "evidence": model_input, "candidate": output}
-        decision_indices = {
-            field: {"count": count, "indices": list(range(count))}
-            for field, count in (("claim_decisions", len(output["claims"])),
-                                 ("summary_decisions", len(output["summary"])))
-        }
-        validator_prompt = (
-            f"{package['validator_prompt'].rstrip()}\n\n"
-            "Допустимые индексы решений для текущего кандидата\n"
-            f"{json.dumps(decision_indices, separators=(',', ':'))}\n"
-            "Верни ровно count решений в каждом массиве, по одному для каждого индекса из indices.\n"
-            f"{SEMANTIC_STATUS_INSTRUCTION}"
-        )
+        semantic_schema = _semantic_output_schema(validator["schema"], output)
+        semantic_trace = {"request_contract": SEMANTIC_CONTRACT, "package_checksum": validator["package_checksum"],
+                          "request_schema_checksum": checksum(semantic_schema)}
+
+        def validate_semantic(raw):
+            semantic_trace["raw_response"] = raw
+            decision = _semantic_json(raw)
+            value = _validate_semantic_decision(decision, output)
+            semantic_trace["response_contract"] = LEGACY_SEMANTIC_CONTRACT if "status" in decision else SEMANTIC_CONTRACT
+            return value
+
         semantic = _validated_response(
-            gateway, prompt=validator_prompt, model_input=semantic_input, schema=package["validator_schema"],
-            execution=execution, routing_key=f"m8-description-validation:{results['revision_id']}",
-            validate=lambda answer: _validate_semantic_decision(answer, output),
-            corrections={
-                "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID": (
-                    "Повтори независимую проверку того же кандидата и верни полную квитанцию. "
-                    "Используй каждый перечисленный индекс ровно один раз и не добавляй другие индексы."
-                ),
-                "M8_DESCRIPTION_SEMANTIC_STATUS_MISMATCH": (
-                    "Повтори независимую проверку того же кандидата и верни полную квитанцию. "
-                    f"{SEMANTIC_STATUS_INSTRUCTION}"
-                ),
-            },
+            gateway, prompt=validator["prompt"], body=json.dumps(semantic_input, ensure_ascii=False, separators=(",", ":")),
+            schema=semantic_schema, execution=execution,
+            routing_key=f"m8-description-validation:{results['revision_id']}", validate=validate_semantic,
+            corrections={"M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID": (
+                "Повтори независимую проверку того же кандидата и верни полную квитанцию. "
+                "Используй каждый допустимый индекс ровно один раз и не добавляй другие индексы."
+            )},
         )
         if semantic["status"] != "accepted":
             rejected_claims = sum(item["decision"] != "supported" for item in semantic["claim_decisions"])
@@ -338,14 +407,19 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             logger.warning("M8 descriptive report semantic status=%s rejected_claims=%d rejected_summaries=%d",
                            semantic["status"], rejected_claims, rejected_summaries)
             return {**metadata, "status": "failed", "failure_reason": "DESCRIPTION_SEMANTIC_REJECTED",
-                    "semantic_validation": semantic, "summary": [], "claims": []}
+                    "semantic_validation": semantic, "semantic_validation_trace": semantic_trace, "summary": [], "claims": []}
         return {**metadata, "status": "ready", "failure_reason": None,
-                "semantic_validation": semantic, **output}
-    except (RuntimeError, ValueError, KeyError, TypeError) as error:
-        value = str(error) if type(error) is ValueError else ""
-        code = value if FAILURE_CODE.fullmatch(value) else type(error).__name__
-        if isinstance(error, LlmGatewayError):
-            code = _gateway_output_failure(error) or code
+                "semantic_validation": semantic, "semantic_validation_trace": semantic_trace, **output}
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError) as exc:
+        code = str(exc) if type(exc) is ValueError else ""
+        code = code if FAILURE_CODE.fullmatch(code) else type(exc).__name__
+        if isinstance(exc, LlmGatewayError):
+            code = _gateway_output_failure(exc) or code
         logger.warning("M8 descriptive report failed code=%s", code)
-        return {**metadata, "status": "failed", "failure_reason": "DESCRIPTION_GENERATION_FAILED",
-                "summary": [], "claims": []}
+        failed = {"status": "failed", "failure_stage": failure_stage,
+                  "failure_reason": ("DESCRIPTION_GENERATION_FAILED" if failure_stage == "generation"
+                                     else "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"),
+                  "failure_code": code, "summary": [], "claims": []}
+        if semantic_trace is not None:
+            failed["semantic_validation_trace"] = semantic_trace
+        return {**metadata, **failed}

@@ -18,6 +18,16 @@ from Api.m6_quote_retry import (
 from Api.m6_validation_retry import call_and_validate, validation_failure
 
 
+LINK_REVIEW_INSTRUCTION = (
+    "Сверь repair_notes с итоговым JSON. Описывай только действительно снятые связи. "
+    "Связь с теми же indicator_id, fragment_id и signal_id сохраняется и при смене evidence_id. "
+    "Для сохранённой связи запись в repair_notes недопустима. Если исправляешь только поля Evidence "
+    "или его форму и сохраняешь все связи, верни repair_notes: []. "
+    "Для снятой связи укажи исходный адрес, turn_id и конкретную причину по ходу и критерию. "
+    "При unclear назови неустановленный признак и сохрани исходные Fragment и BS."
+)
+
+
 def validate_current_analysis(value: dict, material: dict) -> dict:
     return validate_analysis(value, material, enforce_simple_basis=True)
 
@@ -28,6 +38,10 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
     if addressed_repair:
         verify_mechanism(mechanism, mechanism_hash, handler=REPAIR_HANDLER, output_model=EvidenceCandidateV3)
         provider_input = {**material, "schema_version": 3}
+        if ref == SIMPLE_BASIS_REPAIR_REF:
+            provider_input["fragment_source_turn_ids"] = [
+                turn["turn_id"] for turn in material["turns"] if turn["speaker_type"] == "assessee"
+            ]
         response_contract = {"input": REPAIR_INPUT_CONTRACT, "output": REPAIR_OUTPUT_CONTRACT}
     elif ref == QUOTE_REF:
         verify_mechanism(mechanism, mechanism_hash, handler=QUOTE_HANDLER, output_model=EvidenceCandidate)
@@ -49,6 +63,20 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         {"role": "system", "content": mechanism["prompt"] + "\nJSON Schema:\n" + json.dumps(mechanism["schema"], ensure_ascii=False)},
         {"role": "user", "content": encoded},
     ]
+    if "fragment_source_turn_ids" in provider_input:
+        messages[0]["content"] += (
+            "\nДля Fragment и ordered_turn_ids используй только ходы из fragment_source_turn_ids. "
+            "Цитату копируй из выбранного хода. Остальные реплики и события сохраняют авторов и порядок "
+            "и доступны как context_refs в пределах времени хода. Слова собеседника могут пояснять "
+            "обстановку, но не подтверждают действие оцениваемого. При отсутствии основания оставь "
+            "сводку по индикатору без свидетельств."
+            "\nВ Signal граница контекста — sequence_no хода его Fragment. В Evidence граница — "
+            "наибольший sequence_no среди ходов его собственных fragment_ids. Сверяй sequence_no "
+            "для turn/event и available_sequence для material. В context_refs, observation, "
+            "interpretation и composite_basis используй только сведения в пределах этой границы. "
+            "Если участник проверяет понимание вопросом, опиши сам вопрос. Ответ собеседника, "
+            "данный позже, ещё не был доступен в момент этого хода."
+        )
     prior = None
     verified = None
     repair = None
@@ -59,7 +87,8 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         try:
             analysis, reviews = assemble_reviewed_analysis(value, material)
             analysis = validate_current_analysis(analysis, material)
-            validate_link_repair(analysis, reviews, repair, material)
+            validate_link_repair(analysis, reviews, repair, material,
+                                 review_foreign_sources=ref == SIMPLE_BASIS_REPAIR_REF)
             accepted_reviews = reviews
             return analysis
         except ValueError as error:
@@ -98,6 +127,8 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
         max_attempts=int(mechanism["validation_attempts"]),
         evidence_material=material,
         addressed_repair=addressed_repair,
+        fragment_author_feedback=ref == SIMPLE_BASIS_REPAIR_REF,
+        link_review_instruction=LINK_REVIEW_INSTRUCTION if ref == SIMPLE_BASIS_REPAIR_REF else "",
         retry_instruction=mechanism["retry_instruction"] if ref == SIMPLE_BASIS_REPAIR_REF else "",
         retry_instruction_code="M6_SIMPLE_BASIS",
     )

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
+
+from pydantic import ValidationError
 
 from Api.assessment_configuration import definition_checksum
 from Api.m5_rule_engine import _call_with_trace, _gateway_for
@@ -11,6 +13,43 @@ from Api.m6_admission_material import resolve
 from Api.m6_admission_package import load_mechanism, verify_mechanism
 
 VERSION = 'm6_substantive_admission/2.0.0'
+_TEXT_REF = '$text'
+
+
+def _schema_errors(exc):
+    return [{'path': [part if isinstance(part, int) or (part.isascii() and part.isidentifier() and len(part) <= 64)
+                      else '?' for part in item['loc']], 'code': item['type']}
+            for item in exc.errors(include_url=False, include_context=False, include_input=False)]
+
+
+def _long_texts(value, minimum_bytes):
+    if isinstance(value, str) and len(value.encode('utf-8')) >= minimum_bytes:
+        yield value
+    elif isinstance(value, dict):
+        if set(value) == {_TEXT_REF}:
+            raise ValueError('M6_ADMISSION_CONTEXT_LIMIT')
+        for child in value.values():
+            yield from _long_texts(child, minimum_bytes)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _long_texts(child, minimum_bytes)
+
+
+def _share_duplicate_text(value, *, minimum_bytes=256):
+    counts = Counter(_long_texts(value, minimum_bytes))
+    shared = [text for text, count in counts.items() if count > 1]
+    indices = {text: index for index, text in enumerate(shared)}
+
+    def replace(node):
+        if isinstance(node, dict):
+            return {key: replace(child) for key, child in node.items()}
+        if isinstance(node, list):
+            return [replace(child) for child in node]
+        if isinstance(node, str) and node in indices:
+            return {_TEXT_REF: indices[node]}
+        return node
+
+    return {**replace(value), 'shared_text': shared}
 
 
 def _joint_transport_context(context: dict) -> dict:
@@ -28,37 +67,74 @@ def evaluate(stage, contexts, mechanism, *, gateway=None):
     value = {'stage': stage, 'contexts': contexts}
     encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
     limit = mechanism['max_input_bytes']
-    if stage == 'joint' and len(encoded.encode()) > limit:
-        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        if len(encoded.encode()) > limit:
-            value = {**value, 'contexts': [_joint_transport_context(context) for context in contexts]}
-            encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    if len(encoded.encode()) > limit:
+    prompt = mechanism['prompt']
+    if stage == 'joint' and len(encoded.encode('utf-8')) > limit:
+        compact = {'ensure_ascii': False, 'allow_nan': False, 'separators': (',', ':')}
+        encoded = json.dumps(value, **compact)
+        if len(encoded.encode('utf-8')) > limit:
+            scoped = {**value, 'contexts': [_joint_transport_context(context) for context in contexts]}
+            # Keep the entire context whenever the lossless form fits.
+            for minimum_bytes in (256, 224):
+                packed = json.dumps(_share_duplicate_text(value, minimum_bytes=minimum_bytes), **compact)
+                if len(packed.encode('utf-8')) <= limit:
+                    encoded = packed
+                    prompt += ('\nВ этом входе объект {"$text": n} обозначает точный текст shared_text[n] '
+                               '(индексация с нуля). Используй этот текст на месте ссылки. '
+                               'Авторство, порядок и область каждой записи задаёт её исходное место в contexts.')
+                    break
+            else:
+                value = scoped
+                encoded = json.dumps(value, **compact)
+    if len(encoded.encode('utf-8')) > limit:
         raise ValueError('M6_ADMISSION_CONTEXT_LIMIT')
     resolved = _gateway_for(mechanism['operation'], gateway)
     if not resolved.enabled:
         raise ValueError('M6_ADMISSION_GATEWAY_UNAVAILABLE')
     messages = [
-        {'role': 'system', 'content': mechanism['prompt'] + '\nJSON Schema:\n' + json.dumps(mechanism['schema'][stage])},
+        {'role': 'system', 'content': prompt + '\nJSON Schema:\n' + json.dumps(mechanism['schema'][stage])},
         {'role': 'user', 'content': encoded},
     ]
-    raw, trace = _call_with_trace(resolved, messages, operation=mechanism['operation'],
-                                routing_key='m6-admission:' + definition_checksum(value))
+    input_checksum = definition_checksum(value)
+    routing_key = 'm6-admission:' + input_checksum
+    raw, trace = _call_with_trace(resolved, messages, operation=mechanism['operation'], routing_key=routing_key)
     if trace['identity_status'] != 'sent_matches_snapshot':
         raise ValueError('M6_ADMISSION_AI_IDENTITY_MISMATCH')
     schema = Individual if stage == 'individual' else Joint
-    output = validate_refs(schema.model_validate_json(raw).model_dump(), contexts)
+    try:
+        candidate = schema.model_validate_json(raw)
+    except ValidationError as exc:
+        errors = _schema_errors(exc)
+        repair = {'role': 'system', 'content': messages[0]['content'] +
+                  '\nПервая попытка не соответствовала схеме ответа. Повтори проверку тех же данных. '
+                  'Верни только экземпляр JSON по схеме, без ключей схемы и настроек формата запроса. '
+                  'Ошибки формы первой попытки: ' + json.dumps(errors)}
+        raw, retry_trace = _call_with_trace(resolved, [repair, messages[1]], operation=mechanism['operation'],
+                                           routing_key=routing_key)
+        if retry_trace['identity_status'] != 'sent_matches_snapshot':
+            raise ValueError('M6_ADMISSION_AI_IDENTITY_MISMATCH')
+        candidate = schema.model_validate_json(raw)
+        trace = {**retry_trace, 'first_schema_failure': {'errors': errors, 'provider': trace['provider'],
+                                                       'response_checksum': trace['response']['checksum']}}
+    output = validate_refs(candidate.model_dump(), contexts)
     ids = [x['revision_id'] for x in contexts]
     actual = [output['revision_id']] if stage == 'individual' else output['considered_revision_ids']
     if sorted(actual) != sorted(ids):
         raise ValueError('M6_ADMISSION_COMPOSITION_MISMATCH')
-    return {**output, 'ai_trace': trace, 'input_checksum': definition_checksum(value)}
+    return {**output, 'ai_trace': trace, 'input_checksum': input_checksum}
 
 
 def _failure(exc):
     # Do not persist provider messages, material or credentials in exception text.
     code = str(exc)
     return code if (code.startswith('M6_') or code in {'CHECKSUM_MISMATCH', 'SOURCE_UNRESOLVED', 'TARGET_SET_MISMATCH'}) and code.replace('_', '').isalnum() else type(exc).__name__
+
+
+def _stage_failure(exc, stage, contexts):
+    result = {'status': 'PROCESSING_FAILED', 'reason_code': _failure(exc),
+              'input_checksum': definition_checksum({'stage': stage, 'contexts': contexts})}
+    if isinstance(exc, ValidationError):
+        result['validation_errors'] = _schema_errors(exc)
+    return result
 
 
 def prepare(connection, *, cycle_id: str, observations: list[dict],
@@ -109,10 +185,21 @@ def prepare(connection, *, cycle_id: str, observations: list[dict],
     }
 
 
-def decide_prepared(prepared: dict, *, gateway=None) -> tuple[str, list[dict], list[str]]:
+def _evaluate_or_reuse(stage, contexts, mechanism, previous, previous_id, *, gateway):
+    if (previous and (previous.get('ai_trace') or {}).get('identity_status') == 'sent_matches_snapshot'
+            and previous.get('input_checksum') == definition_checksum({'stage': stage, 'contexts': contexts})):
+        return {**previous, 'reused_from_calculation_id': previous_id}
+    return evaluate(stage, contexts, mechanism, gateway=gateway)
+
+
+def decide_prepared(prepared: dict, *, gateway=None, previous_calculation=None) -> tuple[str, list[dict], list[str]]:
     """Evaluate a frozen admission composition without accessing a database."""
     cycle_id = prepared['cycle_id']
     mechanism = prepared['mechanism']
+    mechanism_ref = {'ref': VERSION, 'checksum': definition_checksum(mechanism)}
+    previous_id = previous_calculation['id'] if previous_calculation else None
+    previous_groups = {item['indicator_id']: item for item in previous_calculation['c56']['admissions']
+                       if item.get('mechanism_ref') == mechanism_ref} if previous_calculation else {}
     decisions, limitations = [], []
     for group in prepared['indicators']:
         indicator = group['indicator_id']
@@ -120,6 +207,8 @@ def decide_prepared(prepared: dict, *, gateway=None) -> tuple[str, list[dict], l
         contexts = group['contexts']
         individual = list(group['preliminary'])
         admitted = []
+        previous = previous_groups.get(indicator, {})
+        previous_individual = {item['revision_id']: item for item in previous.get('individual', [])}
         for context in contexts:
             rid = context['revision_id']
             if 'm5_conditional_opportunity' in context:
@@ -127,9 +216,10 @@ def decide_prepared(prepared: dict, *, gateway=None) -> tuple[str, list[dict], l
                                    'reason_code': OPPORTUNITY_NOT_ARISEN})
                 continue
             try:
-                result = evaluate('individual', [context], mechanism, gateway=gateway)
+                result = _evaluate_or_reuse('individual', [context], mechanism, previous_individual.get(rid),
+                                            previous_id, gateway=gateway)
             except Exception as exc:
-                result = {'revision_id': rid, 'status': 'PROCESSING_FAILED', 'reason_code': _failure(exc)}
+                result = {'revision_id': rid, **_stage_failure(exc, 'individual', [context])}
             individual.append(result)
             if result['status'] == 'ADMITTED':
                 admitted.append(context)
@@ -144,9 +234,10 @@ def decide_prepared(prepared: dict, *, gateway=None) -> tuple[str, list[dict], l
                 joint = {'status': 'MATERIAL_INVALID', 'reason_code': 'M6_ADMISSION_M2_MAPPING_UNVERIFIED'}
             else:
                 try:
-                    joint = evaluate('joint', admitted, mechanism, gateway=gateway)
+                    joint = _evaluate_or_reuse('joint', admitted, mechanism, previous.get('joint'),
+                                               previous_id, gateway=gateway)
                 except Exception as exc:
-                    joint = {'status': 'PROCESSING_FAILED', 'reason_code': _failure(exc)}
+                    joint = _stage_failure(exc, 'joint', admitted)
         else:
             joint = {'status': 'NO_INTERPRETABLE_IA'}
         requirement = group['requirement']
@@ -168,8 +259,8 @@ def decide_prepared(prepared: dict, *, gateway=None) -> tuple[str, list[dict], l
                 any(x['status'] == 'PROCESSING_FAILED' for x in individual) else 'completed',
             'sufficiency': {'requirement': requirement, 'distinct_as_count': count, 'met': sufficient},
             'source': mechanism['manifest']['source'],
-            'mechanism_ref': {'ref': VERSION, 'checksum': definition_checksum(mechanism)},
-            'mechanism': {'ref': VERSION, 'checksum': definition_checksum(mechanism), 'snapshot': mechanism},
+            'mechanism_ref': mechanism_ref,
+            'mechanism': {**mechanism_ref, 'snapshot': mechanism},
             'contexts': contexts,
         }
         decisions.append(decision)

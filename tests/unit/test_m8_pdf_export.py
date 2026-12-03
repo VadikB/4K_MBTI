@@ -181,3 +181,25 @@ def test_public_labels_are_the_same_in_api_and_real_pdf(outcome, value, complete
     assert saved == before
     if value == 0:
         assert "0 из 3" in text
+
+
+def test_participant_pdf_projects_saved_coverage_and_exact_score():
+    from Api.m8_results import render_pdf
+
+    score = 2.3333333333333335
+    report = {"c67": {
+        "template_version": "m8-basic-report/1.5.0",
+        "skills": [{"skill_id": "K1.2", "skill_name": "Передача смысла", "outcome": "partial_score",
+                    "completeness": "partial", "score": {"value": score}}],
+        "coverage": {"full_m2": {"admissible_contributions": {"numerator": 30, "denominator": 61}},
+                     "cycle_plan": {"admissible_contributions": {"numerator": 30, "denominator": 39},
+                                    "complete_components": {"numerator": 0, "denominator": 0}}},
+        "limitations": ["Граница вывода из Results."],
+        "descriptive": {"status": "ready", "summary": [], "claims": []},
+    }}
+    text = " ".join("\n".join(page.extract_text() for page in PdfReader(BytesIO(render_pdf(report))).pages).split())
+    for expected in ("Фактическое покрытие", "Навыки, предусмотренные методикой", "Задания этой оценки",
+                     "Ответы, которые можно учесть в результате: 30/61",
+                     "Ответы, которые можно учесть в результате: 30/39", "0/0 · доля не определена",
+                     f"{score} из 3", f"Балл: {score}", "Граница вывода из Results."):
+        assert expected in text

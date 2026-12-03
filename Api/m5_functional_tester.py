@@ -571,11 +571,21 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
         if (status == "PASS" and definition["check_id"] == m5_spec02_facts.P00_CHECK
                 and spec02_p00 is not None and candidate_as is not None):
             proposed_basis = item.get("p00_basis")
-            field = m5_spec02_facts.check_p00_basis(proposed_basis, candidate_as, spec02_records, spec02_p00)
+            conflicting = False
+            if (isinstance(requirement, dict) and "p00_profile_evidence" in requirement
+                    and adversarial is not None and "p00_basis" in adversarial):
+                nested_basis = adversarial["p00_basis"]
+                conflicting = "p00_basis" in item and proposed_basis != nested_basis
+                proposed_basis = item.get("p00_basis", nested_basis)
+            field = "p00_basis" if conflicting else m5_spec02_facts.check_p00_basis(
+                proposed_basis, candidate_as, spec02_records, spec02_p00,
+            )
             if field:
                 status = "TECHNICAL_ERROR"
-                reason = "Свяжи весь профессиональный абзац P00 с дословной выдержкой из указанного источника M4."
-                protocol_errors.append({"error_class": "verification_protocol", "code": "P00_BASIS_REQUIRED",
+                reason = ("В строке проверки представлены два разных основания P00." if conflicting else
+                          "Свяжи весь профессиональный абзац P00 с дословной выдержкой из указанного источника M4.")
+                protocol_errors.append({"error_class": "verification_protocol",
+                                        "code": "P00_BASIS_CONFLICT" if conflicting else "P00_BASIS_REQUIRED",
                                         "reason": reason, "check_id": definition["check_id"], "path": field})
             elif isinstance(proposed_basis, dict):
                 p00_basis = proposed_basis

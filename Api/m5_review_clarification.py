@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from Api.cycle_execution_manifest import ROOT
+from Api import m5_spec02_facts
 from Api.m5_functional_tester import (
     PROTECTED_CATEGORIES,
     STUDENT_BATTERY_REVIEW_SCOPE,
@@ -168,6 +169,9 @@ def clarification_messages(plan: dict, checks: list[dict], *, review_basis: dict
         "required_output": {**required_output, "clarification_id": clarification_id},
         **{key: initial_payload[key] for key in ("spec02_records", "spec02_p00") if key in initial_payload},
     }
+    if m5_spec02_facts.P00_CHECK in check_ids:
+        payload.update({key: initial_payload[key] for key in ("p00_paragraph_sources", "p00_profile_evidence_options")
+                        if key in initial_payload})
     system_messages = [{"role": "system", "content": instruction}]
     if grounding_review and any(row.get("participant_basis_paths") for row in definitions):
         payload.update({key: initial_payload[key] for key in ("profile", "participant_grounding")})

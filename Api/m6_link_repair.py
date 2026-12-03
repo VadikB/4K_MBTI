@@ -60,6 +60,7 @@ def _links(value: object) -> list[EvidenceLink]:
 @dataclass(frozen=True)
 class RepairBasis:
     links: list[EvidenceLink]
+    excluded_author_links: list[EvidenceLink]
     verified: VerifiedReply
     unlinked_citations: dict[str, PriorFragment]
     feedback: dict
@@ -74,8 +75,9 @@ def collect_repair_basis(value: object, material: dict, error: ValueError) -> Re
         row.value["id"] for row in indexed_rows(value, "fragments")
         if isinstance(turn_id := row.value.get("turn_id"), str) and turn_id in nonparticipant_turns
     }
-    links = [link for link in _links(value)
-             if link.address.indicator_id in targets and link.address.fragment_id not in excluded_author_fragments]
+    target_links = [link for link in _links(value) if link.address.indicator_id in targets]
+    links = [link for link in target_links if link.address.fragment_id not in excluded_author_fragments]
+    excluded_author_links = [link for link in target_links if link.address.fragment_id in excluded_author_fragments]
     invalid_rows = frozenset(
         (path[0], path[1]) for issue in error.errors(include_input=False) if len(path := issue["loc"]) >= 2
         and isinstance(path[1], int)
@@ -111,7 +113,7 @@ def collect_repair_basis(value: object, material: dict, error: ValueError) -> Re
     unlinked_citations = {
         key: item for key, item in citations.items() if key not in linked_fragments | excluded_author_fragments
     }
-    return RepairBasis(links, verified, unlinked_citations, feedback)
+    return RepairBasis(links, excluded_author_links, verified, unlinked_citations, feedback)
 
 
 def _relation(address: LinkAddress) -> tuple[str, str, str]:
@@ -119,7 +121,8 @@ def _relation(address: LinkAddress) -> tuple[str, str, str]:
 
 
 def _valid_reviews(notes: list[dict], previous: dict[LinkAddress, EvidenceLink],
-                   relations: set[tuple[str, str, str]], material: dict) -> dict[LinkAddress, str]:
+                   relations: set[tuple[str, str, str]], material: dict, *,
+                   review_foreign_sources: bool) -> dict[LinkAddress, str]:
     reviews = {}
     issues = LinkIssues()
     turns = {row["turn_id"]: row for row in material["turns"]}
@@ -128,7 +131,12 @@ def _valid_reviews(notes: list[dict], previous: dict[LinkAddress, EvidenceLink],
         original = previous.get(address)
         details = {**address._asdict(), "turn_id": note["turn_id"]}
         path = f"repair_notes.{index}"
-        if fragment_turn(turns, note["turn_id"], path, issues) is None:
+        source = turns.get(note["turn_id"])
+        # A note may name a rejected foreign source as an audit reference only.
+        foreign_review = (review_foreign_sources and original is not None and source is not None
+                          and source["speaker_type"] != "assessee" and note["reason"] == "irrelevant"
+                          and note["turn_id"] == original.fragment.value.get("turn_id"))
+        if not foreign_review and fragment_turn(turns, note["turn_id"], path, issues) is None:
             issues.items[-1].update(details)
         elif original is None:
             issues.add("M6_REPAIR_NOTE_UNKNOWN_LINK", path, **details)
@@ -150,6 +158,10 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
     fragments = {row.value["id"]: row for row in indexed_rows(value, "fragments")}
     signals = {row.value["id"]: row for row in indexed_rows(value, "signals")}
     issues = LinkIssues()
+    future_signal_paths = {
+        issue["path"].partition(".context_refs.")[0] for issue in prior.verified.failures
+        if issue["code"] == "M6_CONTEXT_FUTURE" and issue["path"].startswith("signals.")
+    }
     for link in prior.links:
         address, details = link.address, link.details()
         assessment = reviews.get(address)
@@ -172,9 +184,12 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
                     issues.add("M6_FRAGMENT_REPAIR_QUOTE", f"{fpath}.quote", **details)
         if assessment != "irrelevant":
             observation = link.signal.value.get("observation")
+            preserve_observation = assessment == "unclear" or (
+                exact_quote and f"signals.{link.signal.index}" not in future_signal_paths
+            )
             if signal is None or signal.value["fragment_id"] != address.fragment_id:
                 issues.add("M6_FRAGMENT_REPAIR_SIGNAL_MISSING", f"{spath}.fragment_id", **details)
-            elif ((exact_quote or assessment == "unclear") and isinstance(observation, str)
+            elif (preserve_observation and isinstance(observation, str)
                   and observation.strip() and signal.value["observation"] != observation):
                 issues.add("M6_FRAGMENT_REPAIR_OBSERVATION_CHANGED", f"{spath}.observation", **details)
         if assessment is None and _relation(address) not in relations:
@@ -182,10 +197,14 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
     issues.raise_if_any()
 
 
-def validate_link_repair(value: dict, notes: list[dict], prior: RepairBasis | None, material: dict) -> None:
+def validate_link_repair(value: dict, notes: list[dict], prior: RepairBasis | None, material: dict, *,
+                         review_foreign_sources: bool = False) -> None:
     previous = {link.address: link for link in prior.links} if prior else {}
+    if prior and review_foreign_sources:
+        # A note may audit an exclusion without adding the link to the protected evidence.
+        previous.update((link.address, link) for link in prior.excluded_author_links)
     relations = {_relation(link.address) for link in _links(value)}
-    reviews = _valid_reviews(notes, previous, relations, material)
+    reviews = _valid_reviews(notes, previous, relations, material, review_foreign_sources=review_foreign_sources)
     if prior is None:
         return
     _validate_sources(value, prior, material, reviews, relations)

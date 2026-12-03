@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "m8_semantic_grounding",
+  "version": "2.0.0",
+  "status": "draft",
+  "scope": "m8_descriptive_report",
+  "owner": "PM-06",
+  "legacy_output_contract": "M8.SemanticGroundingDecision/1",
+  "output_contract": "M8.SemanticGroundingDecision/2",
+  "artifacts": [
+    {"name": "prompt.md", "sha256": "53a6b3c749d57354cd8e668ebcf309288eb8abc11fd55e5f8bdfa9207a6143ea"},
+    {"name": "schema.json", "sha256": "a0ebbaa3c27e7f29a2731fd9f11a5b6c6c3784f5c2cd3d115cb65a50f500fe56"}
+  ]
+}

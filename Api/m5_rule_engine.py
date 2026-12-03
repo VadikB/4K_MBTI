@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -12,6 +12,9 @@ from Api.config import settings
 from Api.llm.contracts import LlmGatewayError
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.llm.provider_contract import load_provider_contract, operation_parameters
+
+
+SAVED_DECISION_MISMATCH = "M5_SAVED_DECISION_MISMATCH"
 
 
 class RuleOutcome(StrEnum):
@@ -34,6 +37,7 @@ class Decision:
     prompt_ref: dict | None = None
     ai_trace: dict | None = None
     details: dict | None = None
+    source_attempt_no: int | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -43,6 +47,7 @@ class Decision:
             "prompt_ref": self.prompt_ref,
             "ai_trace": self.ai_trace,
             **({"details": self.details} if self.details is not None else {}),
+            **({"source_attempt_no": self.source_attempt_no} if self.source_attempt_no is not None else {}),
         }
 
 
@@ -359,19 +364,14 @@ class DeepSeekSemanticAdapter:
         if not _prompt_ref_matches(self.prompt_ref, self.operation["prompt_ref"]):
             raise RuntimeError("M5_AI_PROMPT_IDENTITY_MISMATCH")
 
-    def decide(self, *, rule: dict, text: str, turn_id: str, context: dict) -> Decision:
-        if not self.gateway.enabled:
-            return Decision(RuleOutcome.UNKNOWN, "SEMANTIC_ADAPTER_UNAVAILABLE", "AI gateway unavailable",
-                            (turn_id,), adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref)
+    def _request(self, rule: dict, text: str, context: dict) -> tuple[list[dict], dict]:
         allowed = rule.get("allowed_codes", ["MATCH", "NO_MATCH", "UNKNOWN"])
         prompt = {
             "condition": rule.get("condition"), "allowed_codes": allowed,
             "message": text, "factual_context": context,
         }
-        ai_trace = None
         system_prompt = self.prompt
         details_by_code = rule.get("details_by_code")
-        response_fields = {"code", "basis", "details"}
         allow_format_marker = details_by_code is not None and self.operation.get("response_format") == "json_object"
         if details_by_code is not None:
             system_prompt = _structured_semantic_prompt(self.prompt)
@@ -385,7 +385,6 @@ class DeepSeekSemanticAdapter:
                                "Если поля для кода не заданы, опусти details или оставь пустой объект.",
             }
             if allow_format_marker:
-                response_fields.add("type")
                 prompt["response_contract"]["optional"] = {
                     "details": "объект по details_by_code",
                     "type": {"const": "json_object"},
@@ -394,10 +393,73 @@ class DeepSeekSemanticAdapter:
                     " На верхнем уровне верни code, basis и details по схеме выбранного code. "
                     "Поле type опусти. Если формат JSON продублирован в type, допустима только строка json_object."
                 )
+        return [{"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}], prompt
+
+    def _read_decision(self, rule: dict, turn_id: str, raw: str, ai_trace: dict | None = None) -> Decision:
+        allowed = rule.get("allowed_codes", ["MATCH", "NO_MATCH", "UNKNOWN"])
+        details_by_code = rule.get("details_by_code")
+        allow_format_marker = details_by_code is not None and self.operation.get("response_format") == "json_object"
+        response_fields = {"code", "basis", "details"}
+        if allow_format_marker:
+            response_fields.add("type")
+        try:
+            value = json.loads(raw, object_pairs_hook=_unique_response_fields if allow_format_marker else None)
+            if not isinstance(value, dict):
+                raise ValueError("response must be an object")
+            code = value.get("code", "UNKNOWN") if details_by_code is None else value.get("code")
+            if not isinstance(code, str) or code not in allowed:
+                raise ValueError("code outside enum")
+            details = None
+            if details_by_code is not None:
+                if (not isinstance(value.get("basis"), str) or value.keys() - response_fields
+                        or ("type" in value and value["type"] != "json_object")):
+                    raise ValueError("response fields do not match the response contract")
+                details = _semantic_details(value, details_by_code.get(code, {}))
+        except ValueError as exc:
+            return Decision(RuleOutcome.ERROR, "SEMANTIC_OUTPUT_INVALID", str(exc),
+                            (turn_id,), adapter="deepseek", model=self.operation["model"],
+                            prompt_ref=self.prompt_ref, ai_trace=ai_trace)
+        outcome = RuleOutcome.TRUE if code in rule.get("true_codes", (rule.get("true_code", "MATCH"),)) else (
+            RuleOutcome.UNKNOWN if code == "UNKNOWN" else RuleOutcome.FALSE)
+        return Decision(outcome, code, str(value.get("basis") or ""), (turn_id,),
+                        adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref,
+                        ai_trace=ai_trace, details=details)
+
+    def restore_decision(self, *, rule: dict, text: str, turn_id: str, context: dict, checkpoint: dict) -> Decision:
+        messages, prompt = self._request(rule, text, context)
+        sent = checkpoint["sent_json"]
+        response = checkpoint["response_json"]
+        content = response.get("content")
+        try:
+            system, user = sent["messages"]
+            original = json.loads(user["content"], object_pairs_hook=_unique_response_fields)
+            same_request = (system == messages[0] and user["role"] == "user"
+                            and json.dumps(original, sort_keys=True) == json.dumps(prompt, sort_keys=True))
+        except (KeyError, TypeError, ValueError):
+            same_request = False
+        if (not same_request or sent.get("provider") != self.operation["provider"]
+                or sent.get("endpoint") != self.operation["endpoint"] or sent.get("model") != self.operation["model"]
+                or sent.get("parameters") != operation_parameters(self.operation) or not isinstance(content, str)
+                or response.get("checksum") != hashlib.sha256(content.encode("utf-8")).hexdigest()):
+            raise ValueError(SAVED_DECISION_MISMATCH)
+        decision = self._read_decision(rule, turn_id, content)
+        if decision.outcome != RuleOutcome.TRUE or checkpoint["validation_json"]["result"] != {
+            "outcome": decision.outcome.value, "code": decision.code, "basis": decision.basis,
+            "handler_version": decision.handler_version,
+        }:
+            raise ValueError(SAVED_DECISION_MISMATCH)
+        return replace(decision, source_attempt_no=checkpoint["attempt_no"])
+
+    def decide(self, *, rule: dict, text: str, turn_id: str, context: dict) -> Decision:
+        if not self.gateway.enabled:
+            return Decision(RuleOutcome.UNKNOWN, "SEMANTIC_ADAPTER_UNAVAILABLE", "AI gateway unavailable",
+                            (turn_id,), adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref)
+        messages, prompt = self._request(rule, text, context)
+        ai_trace = None
         try:
             raw, ai_trace = _call_with_trace(
-                self.gateway, [{"role": "system", "content": system_prompt},
-                               {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}],
+                self.gateway, messages,
                 operation=self.operation, response_contract=prompt.get("response_contract"),
                 routing_key="m5-semantic:" + hashlib.sha256(json.dumps(prompt, sort_keys=True).encode()).hexdigest(),
             )
@@ -405,28 +467,7 @@ class DeepSeekSemanticAdapter:
                 return Decision(RuleOutcome.ERROR, "M5_AI_SENT_CONFIG_MISMATCH", "sent config differs from snapshot",
                                 (turn_id,), adapter="deepseek", model=self.operation["model"],
                                 prompt_ref=self.prompt_ref, ai_trace=ai_trace)
-            try:
-                value = json.loads(raw, object_pairs_hook=_unique_response_fields if allow_format_marker else None)
-                if not isinstance(value, dict):
-                    raise ValueError("response must be an object")
-                code = value.get("code", "UNKNOWN") if details_by_code is None else value.get("code")
-                if not isinstance(code, str) or code not in allowed:
-                    raise ValueError("code outside enum")
-                details = None
-                if details_by_code is not None:
-                    if (not isinstance(value.get("basis"), str) or value.keys() - response_fields
-                            or ("type" in value and value["type"] != "json_object")):
-                        raise ValueError("response fields do not match the response contract")
-                    details = _semantic_details(value, details_by_code.get(code, {}))
-            except ValueError as exc:
-                return Decision(RuleOutcome.ERROR, "SEMANTIC_OUTPUT_INVALID", str(exc),
-                                (turn_id,), adapter="deepseek", model=self.operation["model"],
-                                prompt_ref=self.prompt_ref, ai_trace=ai_trace)
-            outcome = RuleOutcome.TRUE if code in rule.get("true_codes", (rule.get("true_code", "MATCH"),)) else (
-                RuleOutcome.UNKNOWN if code == "UNKNOWN" else RuleOutcome.FALSE)
-            return Decision(outcome, code, str(value.get("basis") or ""), (turn_id,),
-                            adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref,
-                            ai_trace=ai_trace, details=details)
+            return self._read_decision(rule, turn_id, raw, ai_trace)
         except Exception as exc:
             return Decision(RuleOutcome.ERROR, "SEMANTIC_ADAPTER_ERROR", type(exc).__name__,
                             (turn_id,), adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref,
