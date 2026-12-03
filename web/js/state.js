@@ -96,6 +96,7 @@ export const state = {
   adminPromptLabPollId: null,
   preparedAssessmentStartResponse: null,
   identityEpoch: 0,
+  authenticatedSessionGeneration: null,
   reportRequestEpoch: 0,
   profileSummary: null,
   profileAvatarDraft: null,
@@ -435,6 +436,8 @@ export const clearAssessmentStorage = () => {
 export const clearAssessmentContext = () => {
   clearAssessmentStorage();
   state.identityEpoch += 1;
+  state.authenticatedSessionGeneration = null;
+  state.adminOrganizations = null;
   state.reportRequestEpoch += 1;
   state.pendingUser = null;
   state.dashboard = null;

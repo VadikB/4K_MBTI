@@ -26,7 +26,9 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd(), python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
   const evidenceRoot = process.env.P4K_EVIDENCE_DIRECTORY || path.join(root, '.test-stand/path29');
-  const dir = path.join(evidenceRoot, randomUUID());
+  const reservedRun = process.env.P4K_PLATFORM_CHECK_RUN_ID;
+  if (reservedRun && !/^[a-f0-9]{32}$/.test(reservedRun)) throw new Error('ISOLATED_RUN_ID_REQUIRED');
+  const dir = path.join(evidenceRoot, reservedRun || randomUUID());
   fs.mkdirSync(dir, { recursive: true });
   const port = process.env.P4K_PORT || '18859';
   const statePath = path.join(dir, 'state.json'), base = 'http://127.0.0.1:' + port;
@@ -56,7 +58,8 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
     if (result.status !== 0) throw new Error(script + ': ' + result.stderr + result.stdout);
   };
   const cli = (action) => run('scripts/test_stand.py', [action, '--state', statePath, '--port', port,
-    '--gateway', realProvider ? '0' : '1', '--provider', realProvider ? 'real' : 'disabled'],
+    '--gateway', realProvider ? '0' : '1', '--provider', realProvider ? 'real' : 'disabled',
+    ...(action === 'create' && reservedRun ? ['--run-id', reservedRun] : [])],
     action === 'destroy' ? 30000 : 180000);
   const superContext = await pathBrowser.newContext(), adminContext = await pathBrowser.newContext(), participantContext = await pathBrowser.newContext();
   const extraContexts = [];
@@ -80,6 +83,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
     const initialState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     runId = initialState.run_id;
     save('run', { run_id: initialState.run_id, database: initialState.database, port,
+      started_at: new Date().toISOString(),
       provider_mode: initialState.provider_mode,
       provider_transport: controlledProvider ? 'controlled_fixture' : realProvider ? 'deepseek' : 'disabled',
       profile: compositeProfile ? 'assessment-execution-contour/2' : 'assessment-first-case/1.1',
@@ -126,6 +130,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       await superPage.locator('#magic-token-input').fill(state.password);
       await superPage.locator('#verify-magic-link-button').click();
       await expect(superPage.locator('#admin-organizations-panel')).toBeVisible();
+      await superPage.getByRole('link', { name: 'Создать организацию', exact: true }).click();
       await superPage.locator('#admin-organization-name-input').fill('Сквозная организация PATH29');
       await superPage.locator('#admin-organization-code-input').fill('path29_full_' + state.run_id.slice(0, 8));
       const created = superPage.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/users/admin/organizations'));
@@ -134,7 +139,6 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       const organizations = await (await superPage.request.get(base + '/users/admin/organizations')).json();
       const target = organizations.items.find((item) => item.code === 'path29_full_' + state.run_id.slice(0, 8));
       expect(target).toBeTruthy(); state.path29.organization_id = target.id;
-      await superPage.locator('#platform-org-rows [data-org-id="' + target.id + '"]:not([data-org-admins])').click();
       const superCard = superPage.locator(`[data-organization-id="${target.id}"]`);
       await expect(superCard).toBeVisible();
       await superCard.locator('select[name="program_definition_id"]').selectOption(String(state.path29.program_id));
@@ -144,6 +148,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       ], viewportOptions);
       await superCard.locator('form[data-action="connect-assessment-program"]').getByRole('button', { name: 'Подключить' }).click();
       await expect(superCard.locator('form[data-action="connect-assessment-program"]')).toContainText('Подключено:');
+      await superCard.getByRole('link', { name: 'Администраторы', exact: true }).click();
       const addAdmin = superCard.locator('form[data-action="add-admin"]');
       await addAdmin.locator('input[type="email"]').fill(state.path29.admin_email);
       await addAdmin.getByRole('button', { name: 'Добавить' }).click();
@@ -200,6 +205,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
     await form.getByRole('button', { name: 'Подтвердить сведения' }).click();
     await card.locator('.admin-questionnaire-preview').getByRole('button', { name: 'Подтвердить сведения' }).click();
     await expect(card.locator('[data-organization-confirmed]')).toBeVisible();
+    let confirmedQuestionnaireReadiness = 'подтверждена';
     if (!fullPath || controlledProvider) {
       const questionnaireUrl = `${base}/users/admin/organizations/${state.path29.organization_id}/questionnaire`;
       const beforeDraft = await (await admin.request.get(questionnaireUrl)).json();
@@ -216,6 +222,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       const draft = afterDraft.items.find((item) => item.assignment_ref === assignmentRef);
       expect(draft.status).not.toBe('confirmed');
       expect(draft.effective_confirmed.id).toBe(confirmedRevision.id);
+      confirmedQuestionnaireReadiness = `действует подтверждённая редакция #${confirmedRevision.id}; новый черновик ещё не подтверждён`;
       await admin.reload();
       await expect(card).toBeVisible();
       await card.getByRole('button', { name: 'Данные организации', exact: true }).click();
@@ -263,7 +270,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       await admin.unroute(questionnaireUrl);
       await card.getByRole('button', { name: 'Данные организации', exact: true }).click();
       await card.getByRole('button', { name: 'Повторить', exact: true }).filter({ visible: true }).click();
-      await expect(readiness).toHaveText('подтверждена');
+      await expect(readiness).toHaveText(confirmedQuestionnaireReadiness);
     }
     await card.getByRole('button', { name: 'Участники оценки', exact: true }).click();
     const add = card.locator('[data-action="add-member"]');
@@ -433,6 +440,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       ? await (await page.request.get(base + '/__pytest__/path-receipt')).json()
       : null;
     if (fullPath) {
+      expect(preparationReceipt.run_id).toBe(runId);
       save('source-to-runtime-receipt', preparationReceipt);
       terminalPreparationReceiptSaved = isTerminalPreparationReceipt(preparationReceipt);
       await test.info().attach('superadmin-to-preparation-receipt', {
@@ -785,6 +793,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
     }
     if (fullPath) {
       const receipt = await (await page.request.get(base + '/__pytest__/path-receipt')).json();
+      expect(receipt.run_id).toBe(runId);
       const runtimeResponse = await page.request.get(base + '/users/assessment/cycles/' + receipt.cycle.cycle_id + '/runtime');
       expect(runtimeResponse.status()).toBe(200);
       const runtime = await runtimeResponse.json();
@@ -812,7 +821,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
           participant_payload_checksum: checksum(runtime.current_situation.participant_payload),
           dom_introduction_matched: true, screenshot: 'first-case.png',
         } };
-      save('first-case-receipt', finalReceipt);
+      const firstHash = save('first-case-receipt', finalReceipt);
       verifyFirstCase(finalReceipt, preparationReceipt, selectedRelease, { controlledProvider });
       expect(['functional-diagnostic', 'published-pilot']).toContain(state.path29.input_mode);
       expect(receipt.program_definition.id).toBe(state.path29.program_id);
@@ -831,6 +840,9 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
       expect(receipt.functional_generation.present).toBe(true);
       expect(receipt.functional_generation.admitted_for_participant).toBe(true);
       expect(receipt.functional_generation.candidate_checksum).toMatch(/^[a-f0-9]{64}$/);
+      const firstLink = { file: 'first-case-receipt.json', sha256: firstHash };
+      save('run', { ...JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')),
+        first_case_receipt: { ...firstLink, cycle_id: receipt.cycle.cycle_id } });
       await test.info().attach('superadmin-to-first-case-readback', {
         body: JSON.stringify({ browser: browser.version(), organization_id: state.path29.organization_id,
           program_id: state.path29.program_id, participant_state: await snapshot(), assessment_answers: 0,
@@ -916,8 +928,7 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
           } : async () => {},
         });
         contourReceipt.first_case_receipt = {
-          file: 'first-case-receipt.json',
-          sha256: createHash('sha256').update(fs.readFileSync(path.join(dir, 'first-case-receipt.json'))).digest('hex'),
+          ...firstLink,
           assessment_answers: firstCaseReceipt.assessment_answers,
         };
         if (controlledProvider) contourReceipt.provider_transport = 'controlled_fixture';

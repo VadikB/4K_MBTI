@@ -44,17 +44,36 @@ def _ok(response, status=200):
     return response.json()
 
 
+def _present_next(participant, cycle_id, situation_id, user_id):
+    from Api.database import get_connection
+    from Api.product_cycle_preparation_queue import product_cycle_preparation_queue as worker
+    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+
+    with get_connection() as db:
+        _resolve_interim_for_finish(db, get_connection, situation_id, user_id=user_id)
+    cycle_path = f'/users/assessment/m7/cycles/{cycle_id}'
+    finished = _ok(participant.post(cycle_path + '/finish-situation', json={'idempotency_key': 'finish-' + situation_id}))
+    operation_id = 'next:' + situation_id
+    job = worker._claim()
+    assert job['operation_id'] == operation_id
+    worker._process(job)
+    operation = _ok(participant.get(f'/users/assessment/cycles/preparation/{operation_id}'))
+    assert operation['status'] == 'completed', operation
+    ready = _ok(participant.get(f'/users/assessment/cycles/{cycle_id}/runtime'))['next_presentation']
+    presented = _ok(participant.post(cycle_path + '/present-next', json=ready), 201)['runtime']['current_situation']
+    assert presented['assessment_situation_id'] == ready['assessment_situation_id'] and presented['status'] == 'active'
+    return presented['assessment_situation_id'], finished
+
+
 def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, user_id, email):
     from fastapi.testclient import TestClient
     from Api import m5_scenario_runtime as runtime
     from Api.database import get_connection
-    from Api.product_cycle_preparation_queue import product_cycle_preparation_queue as worker
-    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+    from Api.m10_input_resolver import resolve
     from tests.unit.test_m5_student_battery_runtime import ScenarioAdapter
 
     adapter = ScenarioAdapter()
     submit = runtime.submit_turn_detached
-    cycle_path = f'/users/assessment/m7/cycles/{cycle_id}'
     runtime_path = f'/users/assessment/cycles/{cycle_id}/runtime'
 
     def controlled_submit(**kwargs):
@@ -78,21 +97,10 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
     with patch.object(runtime, 'submit_turn_detached', controlled_submit):
         # Traverse the released student route using the same commands as the participant.
         situation_id = first_card
-        for completed_case in ('STUD.01', 'STUD.02'):
+        for _ in range(2):
             adapter.answers = {'SCENARIO_CONTROL': ('FINAL', None)}
             send(participant, situation_id, 'Передаю окончательный вывод и указываю пределы проверки.')
-            with get_connection() as db:
-                _resolve_interim_for_finish(db, get_connection, situation_id, user_id=user_id)
-            _ok(participant.post(cycle_path + '/finish-situation', json={'idempotency_key': 'finish-' + completed_case}))
-            operation_id = 'next:' + situation_id
-            job = worker._claim()
-            assert job['operation_id'] == operation_id
-            worker._process(job)
-            operation = _ok(participant.get(f'/users/assessment/cycles/preparation/{operation_id}'))
-            assert operation['status'] == 'completed', operation
-            ready = _ok(participant.get(runtime_path))['next_presentation']
-            _ok(participant.post(cycle_path + '/present-next', json=ready), 201)
-            situation_id = ready['assessment_situation_id']
+            situation_id, _ = _present_next(participant, cycle_id, situation_id, user_id)
         with get_connection() as db:
             case = db.execute('''SELECT v.case_id, v.case_version FROM m5_case_versions v
                 JOIN m5_assessment_situations s ON s.case_version_id=v.id WHERE s.assessment_situation_id=%s''',
@@ -141,12 +149,198 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
                     if fact['MaterialID'] == 'M06'] == [document['text']]
             assert [turn['content_text'] for turn in adapter.histories['DASHA']
                     if turn['speaker_id'] == 'ARTEM'] == [document['text']]
+            assert '16 уникальных ответов' in document['text'] and '8 из 16, то есть 50%' in document['text']
+            final = ('Даша, итог: в исправленной сводке 16 уникальных ответов, трудности у 8 из 16 (50%). '
+                     'Обнови слайд или оставь отметку о незавершённости.')
+            address(final, 'DASHA', {'SCENARIO_CONTROL': ('FINAL', None), 'R08': ('MATCH', {'speaker_ids': ['DASHA']})})
+            command, response = send(returning, situation_id, final)
+            accepted_turn = response['turn']
+            assert accepted_turn['turn_id'] == command['turn_id'] and accepted_turn['content_text'] == final
+            assert any(event['event_type'] == 'scenario_completed' for event in response['events'])
 
     with get_connection() as db:
         trace = runtime.trace(db, situation_id)
+        handoff = runtime.build_c45(db, situation_id, mode='interim')
+        _, material = resolve(db, str(handoff['handoff_id']))
     assert [str(event['event_id']) for event in deliveries(trace)] == [private['event_id'], shared['event_id']]
     assert trace['state']['state_json']['student_material_audiences']['M06'] == ['DASHA', 'assessee']
-    print('STUD.03: M06 private to student, shared unchanged with Dasha, persisted after login, no duplicate', flush=True)
+    assert [item['material_id'] for item in material['materials']] == ['M01', 'M02', 'M07', 'M03', 'M04', 'M06']
+    assert [(event['event_type'], event['payload']['recipient_ids']) for event in material['events']
+            if event['material_id'] == 'M06'] == [
+                ('mandatory_update', ['assessee']), ('information_transferred', ['assessee', 'DASHA']),
+            ]
+
+    next_id, finished = _present_next(participant, cycle_id, situation_id, user_id)
+    assert finished['assessment_situation_id'] == situation_id and finished['status'] == 'between_situations'
+    final_handoff_id = finished['handoff_id']
+    with get_connection() as db:
+        handoff = db.execute('SELECT mode,receiver_status,boundary_sequence FROM m5_c45_handoffs WHERE handoff_id=%s',
+                             (final_handoff_id,)).fetchone()
+        _, final_material = resolve(db, final_handoff_id)
+    assert (handoff['mode'], handoff['receiver_status']) == ('final', 'accepted')
+    assert (final_material['cycle_id'], final_material['as_id']) == (cycle_id, situation_id)
+    saved_turn, = [turn for turn in final_material['turns'] if turn['turn_id'] == command['turn_id']]
+    assert (saved_turn['speaker_type'], saved_turn['content']) == ('assessee', final)
+    assert shared['sequence_no'] < saved_turn['sequence_no'] <= handoff['boundary_sequence']
+    assert deliveries(final_material) == deliveries(material)
+    print(f'STUD.03: M06 preserved in accepted final C45 {final_handoff_id}, opened next AS {next_id}', flush=True)
+    return next_id
+
+
+def _check_stud04_report(participant, *, cycle_id, situation_id, user_id, trial):
+    from Api import m5_scenario_runtime as runtime
+    from Api import m6_assessment_repository, m6_cycle_aggregation_repository, m8_results, m10_orchestration
+    from Api.database import get_connection
+    from Api.m5_rule_engine import CharacterReply
+    from tests.integration.test_m10_product_path_db import (
+        AssessmentGateway, EvidenceGateway, RecordedAdmissionGateway, _resolve_interim_for_finish,
+        run_assessment, run_evidence,
+    )
+    from tests.unit.test_m5_student_battery_runtime import ScenarioAdapter
+
+    check, rework = 'K3.I10', 'K3.I11'
+    indicators = {check, rework}
+    absent = {rework} if trial else indicators
+
+    class TrialAdapter(ScenarioAdapter):
+        def respond(self, **kwargs):
+            speaker = kwargs['character']['character_id']
+            reply = ('Я отправила Косте тему и удобное время. Смогла использовать твой порядок.'
+                     if speaker == 'NIKA' else 'Итог получил.')
+            return CharacterReply('COMPLETED', reply, 'controlled')
+
+    adapter = TrialAdapter()
+    submit = runtime.submit_turn_detached
+
+    def controlled_submit(**kwargs):
+        return submit(**{**kwargs, 'semantic_adapter': adapter, 'character_adapter': adapter})
+
+    def send(text, *, final, recipient=None):
+        adapter.answers = {'SCENARIO_CONTROL': ('FINAL' if final else 'CONTINUE', None)}
+        if recipient:
+            adapter.answers['SCENARIO_AUDIENCE'] = ('MATCH', {'fragments': [{'text': text, 'recipient_ids': [recipient]}]})
+        if final and recipient == 'KOSTYA':
+            adapter.answers['R08'] = ('MATCH', {'speaker_ids': ['KOSTYA']})
+        if not final:
+            adapter.answers.update({
+                'R03': ('MATCH', {'speaker_ids': ['NIKA']}),
+                'R04': ('MATCH', {'speaker_ids': ['NIKA']}),
+                f'STUDENT_OPPORTUNITY:{check}:NIKA': ('MATCH', None),
+            })
+        turn = {'request_id': str(uuid4()), 'turn_id': str(uuid4()), 'content': text}
+        response = _ok(participant.post(f'/users/assessment/m5/situations/{situation_id}/turns', json=turn))
+        return turn, response
+
+    with patch.object(runtime, 'submit_turn_detached', controlled_submit):
+        if not trial:
+            for _ in range(3):
+                send('Передаю окончательный вывод и указываю пределы проверки.', final=True)
+                situation_id, _ = _present_next(participant, cycle_id, situation_id, user_id)
+        with get_connection() as db:
+            case = db.execute('''SELECT v.case_id, v.case_version FROM m5_case_versions v
+                JOIN m5_assessment_situations s ON s.case_version_id=v.id WHERE s.assessment_situation_id=%s''',
+                (situation_id,)).fetchone()
+        assert case == {'case_id': 'CASE.STUD.04', 'case_version': 'v0.2-pilot.1'}
+        if trial:
+            _, response = send('Ника, попробуй отправить Косте в личку тему просьбы и удобное время.',
+                               final=False, recipient='NIKA')
+            reaction, = [event for event in response['events'] if event['event_type'] == 'character_response'
+                         and event['payload_json']['speaker_id'] == 'NIKA']
+            assert reaction['payload_json']['recipient_ids'] == ['assessee']
+            assert reaction['payload_json']['scenario_event_ids'] == ['R03', 'R04']
+        final, _ = send('Костя, окончательно: собираем темы просьб и удобное время в личке. Помощь добровольная.',
+                        final=True, recipient='KOSTYA')
+
+    with get_connection() as db:
+        _resolve_interim_for_finish(db, get_connection, situation_id, user_id=user_id)
+    completed = _ok(participant.post(f'/users/assessment/m7/cycles/{cycle_id}/completion', json={
+        'action': 'complete', 'reason': 'controlled_partial_completion', 'idempotency_key': 'stud04-cutoff',
+    }))
+    handoff_id, = completed['final_handoff_ids']
+    with get_connection() as db:
+        handoff = db.execute('SELECT envelope_json FROM m5_c45_handoffs WHERE handoff_id=%s',
+                             (handoff_id,)).fetchone()['envelope_json']
+    opportunities = {row['indicator_id']: row for row in handoff['conditional_opportunities']
+                     if row['indicator_id'] in indicators}
+    assert {key: value['status'] for key, value in opportunities.items()} == {
+        key: 'NOT_ARISEN' if key in absent else 'DELIVERED' for key in indicators
+    }
+    if trial:
+        assert 'R04' in opportunities[rework]['occurred_event_refs']
+
+    class AssessmentWithUnsupportedL0(AssessmentGateway):
+        def chat(self, messages, **kwargs):
+            material = json.loads(messages[1]['content'])['material']
+            value = json.loads(super().chat(messages, **kwargs))
+            for target in value['targets']:
+                if target['indicator_id'] in indicators:
+                    turn = next(turn for turn in material['turns'] if turn['turn_id'] == final['turn_id'])
+                    assert turn['speaker_type'] == 'assessee' and turn['content'] == final['content']
+                    target['refs'] = [{'kind': 'turn', 'id': final['turn_id'], 'meaning': 'Сохранённый итог участника.'}]
+                else:
+                    target.update(outcome='INSUFFICIENT_EVIDENCE', descriptor_basis=None, uncertainty={
+                        'missing_or_conflicting_feature': 'Другой индикатор вне управляемой проверки.',
+                        'impact': 'Основание уровня не установлено.', 'clarification_needed': 'Отдельная проверка.',
+                        'resolution_information': [], 'requires_new_independent_action': True,
+                    })
+            return json.dumps(value, ensure_ascii=False)
+
+    admission = RecordedAdmissionGateway()
+    for _ in range(25):
+        m10_orchestration.advance_once(connection_factory=get_connection, gateway=admission)
+        with get_connection() as db:
+            pipeline = db.execute('''SELECT p.stage FROM m10_pipeline_runs p JOIN m5_cycles c ON c.id=p.cycle_db_id
+                WHERE c.cycle_id=%s''', (cycle_id,)).fetchone()
+            evidence = db.execute("SELECT id FROM m6_processing_requests WHERE status='queued'").fetchall()
+            assessments = db.execute("SELECT id FROM m6_assessment_requests WHERE status='queued'").fetchall()
+        if pipeline and pipeline['stage'] == 'report_ready':
+            break
+        for row in evidence:
+            run_evidence(row['id'], connection_factory=get_connection, gateway=EvidenceGateway())
+        for row in assessments:
+            run_assessment(row['id'], connection_factory=get_connection, gateway=AssessmentWithUnsupportedL0())
+    else:
+        pytest.fail(f'STUD.04 report is unavailable: {pipeline}')
+
+    report = _ok(participant.get(f'/users/assessment/m8/cycles/{cycle_id}/reports/latest'))
+    with get_connection() as db:
+        accepted = db.execute('''SELECT a.id FROM m6_assessment_revisions a
+            JOIN m6_c54_revisions c ON c.assessment_revision_id=a.id WHERE c.handoff_id=%s''', (handoff_id,)).fetchone()
+        final_assessment = m6_assessment_repository.read_result(db, accepted['id'])
+        saved_report = m8_results.read_report(db, report['id'])
+        results = m8_results.read_results_revision(db, saved_report['c67']['results_revision_id'])['results']
+        calculation = m6_cycle_aggregation_repository.read(db, results['c56_ref']['calculation_id'])['c56']
+    targets = [row for row in final_assessment['output']['targets'] if row['indicator_id'] in indicators]
+    assert {(row['indicator_id'], row['status'], row['outcome'], row['opportunity'], row['refs'][0]['id'])
+            for row in targets} == {(indicator, 'ASSESSED', 'L0', 'PRESENT', final['turn_id']) for indicator in indicators}
+    ia_ids = {row['indicator_id']: str(row['revision_id']) for row in final_assessment['indicator_assessments']}
+    assert indicators <= ia_ids.keys()
+
+    decisions = {row['indicator_id']: row for row in calculation['admission_decisions'] if row['indicator_id'] in indicators}
+    for indicator in absent:
+        decision = decisions[indicator]
+        individual, = decision['individual']
+        assert (individual['revision_id'], individual['status'], individual['reason_code']) == (
+            ia_ids[indicator], 'NOT_ADMITTED', 'M6_ADMISSION_OPPORTUNITY_NOT_ARISEN',
+        ), (indicator, individual)
+        assert not decision['interpretation_admissible'] and not decision['numeric_admissible']
+    sent_indicators = {context['target']['indicator_id'] for call in admission.calls for context in call['contexts']}
+    assert sent_indicators == indicators - absent
+
+    contributions = {row['indicator_id']: row for row in calculation['indicator_contributions']}
+    assert indicators.intersection(contributions) == indicators - absent
+    if trial:
+        assert contributions[check]['included_revision_ids'] == [ia_ids[check]]
+        assert contributions[check]['score']['value'] == 0
+    assert saved_report['owner_user_id'] == user_id and saved_report['audience'] == 'assessee'
+    assert saved_report['c67']['coverage'] == calculation['coverage']
+    for scope in ('full_m2', 'cycle_plan'):
+        cuts = saved_report['c67']['coverage'][scope]
+        for cut in ('opportunities', 'indicator_assessments', 'admissible_contributions'):
+            assert indicators.intersection(cuts[cut]['included_ids']) == indicators - absent
+        for indicator in absent:
+            assert cuts['opportunities']['missing_reasons'][indicator] == 'M6_ADMISSION_OPPORTUNITY_NOT_ARISEN'
+    print(f'STUD.04 trial={trial}: retained {sorted(indicators - absent)}, report={report["id"]}', flush=True)
 
 
 def _internal():
@@ -340,9 +534,12 @@ def _internal():
                 receipt = _ok(participant.get(f'/users/assessment/cycles/{cycle_id}/runtime'))
                 assert receipt['current_situation']['participant_payload'] == card['participant_payload']
                 print(f'{kind}: cycle={cycle_id}, first_card={card["assessment_situation_id"]}', flush=True)
+                situation_id = card['assessment_situation_id']
                 if kind == 'college':
-                    _check_stud03_addressed_delivery(app, participant, cycle_id=cycle_id,
-                                                     first_card=card['assessment_situation_id'], user_id=user_id, email=email)
+                    situation_id = _check_stud03_addressed_delivery(app, participant, cycle_id=cycle_id,
+                                                                    first_card=situation_id, user_id=user_id, email=email)
+                _check_stud04_report(participant, cycle_id=cycle_id, situation_id=situation_id,
+                                     user_id=user_id, trial=kind == 'college')
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--internal']:

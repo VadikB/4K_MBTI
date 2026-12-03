@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response as FastAPIResponse
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from Api import invitation_outcomes
 from Api import assessment_assignment_operations
@@ -54,6 +54,7 @@ from Api import participant_profile
 from Api import acquaintance
 from Api import appeals
 from Api import assessment_assignment_sources, assessment_programs
+from Api import platform_checks
 from Api.public_origin import build_public_link
 from Api import questionnaire_sources
 from Api import m8_results
@@ -3922,6 +3923,100 @@ def get_admin_assessment_programs(request: Request) -> dict:
         _require_superadmin(connection, user)
         return {'items': [assessment_programs.public_program(item)
                           for item in assessment_programs.list_published(connection)]}
+
+
+def _authorize_platform_checks(request: Request, response: FastAPIResponse, *, published=False) -> list:
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    with get_connection() as connection:
+        _require_superadmin(connection, user)
+        programs = assessment_programs.list_published(connection) if published else []
+    response.headers["Cache-Control"] = "no-store"
+    return programs
+
+
+@contextmanager
+def _platform_check_journal():
+    try:
+        yield platform_checks.CheckJournal.configured()
+    except platform_checks.CheckError as error:
+        raise HTTPException(error.status, detail=str(error)) from None
+
+
+@router.get("/admin/platform-checks/programs")
+def get_platform_check_programs(request: Request, response: FastAPIResponse) -> dict:
+    programs = _authorize_platform_checks(request, response, published=True)
+    try:
+        journal = platform_checks.CheckJournal.configured()
+    except platform_checks.CheckError:
+        journal = None
+    return {"items": platform_checks.program_choices(journal, programs)}
+
+
+@router.get("/admin/platform-checks")
+def get_platform_checks(request: Request, response: FastAPIResponse, profile: platform_checks.Profile | None = None,
+                        release_id: int | None = Query(None, gt=0),
+                        before: platform_checks.RunId | None = None) -> dict:
+    programs = _authorize_platform_checks(request, response, published=profile == "first" or release_id is not None)
+    selected = None
+    if release_id is not None:
+        selected = next((program for program in programs if program["id"] == release_id), None)
+        if selected is None or profile != "assessment":
+            raise HTTPException(404, detail="CHECK_PROGRAM_NOT_PUBLISHED")
+    with _platform_check_journal() as journal:
+        runs = journal.list()
+        matched = [run for run in runs if (profile is None or profile == run.profile)
+                   and (selected is None or run.release is not None and run.release.matches(selected))]
+        if before is not None:
+            index = next((i for i, run in enumerate(matched) if run.run_id == before), None)
+            if index is None:
+                raise HTTPException(404, detail="CHECK_CURSOR_NOT_FOUND")
+            matched = matched[index + 1:]
+        first = next((run for run in runs if selected and run.profile == "first" and run.status == "succeeded"
+                      and platform_checks.complete_stages(run) and run.release and run.release.matches(selected)
+                      and journal.source_verified(run.release)), None)
+        availability = journal.availability(profile, programs) if profile and selected is None else None
+        rows = [journal.public(run, False) for run in matched[:25]]
+        return {"items": rows, "next_before": rows[-1]["run_id"] if len(matched) > len(rows) else None,
+                "availability": availability, "first_milestone": journal.public(first, False) if first else None}
+
+
+@router.get("/admin/platform-checks/runs/{run_id}")
+def get_platform_check_run(run_id: platform_checks.RunId, request: Request, response: FastAPIResponse) -> dict:
+    _authorize_platform_checks(request, response)
+    with _platform_check_journal() as journal:
+        worker_available = journal.executor() is not None and platform_checks.commands_enabled()
+        return journal.public(journal.get(run_id), worker_available)
+
+
+@router.get("/admin/platform-checks/operations/{operation_id}")
+def get_platform_check_operation(operation_id: platform_checks.OperationId, request: Request, response: FastAPIResponse) -> dict:
+    _authorize_platform_checks(request, response)
+    with _platform_check_journal() as journal:
+        run = journal.operation(operation_id)
+        if run is None:
+            raise HTTPException(404, detail="CHECK_OPERATION_NOT_FOUND")
+        return {"run_id": run.run_id, "profile": run.profile}
+
+
+class PlatformCheckStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile: platform_checks.Profile
+    operation_id: platform_checks.OperationId
+
+
+@router.post("/admin/platform-checks/runs", status_code=202)
+def start_platform_check(payload: PlatformCheckStart, request: Request, response: FastAPIResponse) -> dict:
+    programs = _authorize_platform_checks(request, response, published=payload.profile == "first")
+    with _platform_check_journal() as journal:
+        run = journal.start(payload.profile, payload.operation_id, programs)
+        return {"run_id": run.run_id, "profile": run.profile}
+
+
+@router.post("/admin/platform-checks/runs/{run_id}/stop")
+def stop_platform_check(run_id: platform_checks.RunId, request: Request, response: FastAPIResponse) -> dict:
+    _authorize_platform_checks(request, response)
+    with _platform_check_journal() as journal:
+        return journal.public(journal.stop(run_id), False)
 
 
 @router.get('/admin/organizations/{organization_id}/assessment-program')

@@ -105,7 +105,7 @@ export const restoreServerSession = async () => {
   restoreAssessmentArea = restoreAssessmentArea && !data.admin_dashboard?.is_superadmin &&
     Number(state.pendingUser?.id) === Number(data.user.id);
   if (state.pendingUser?.id !== data.user.id) { clearAssessmentContext(); clearProfileDisplay(); }
-  advanceSessionGeneration({ broadcast: false });
+  state.authenticatedSessionGeneration = advanceSessionGeneration({ broadcast: false });
   state.pendingUser = data.user;
   state.dashboard = data.dashboard || null;
   state.isAdmin = isAdminUserPayload(data.user, Boolean(data.is_admin));
@@ -140,7 +140,7 @@ export const restoreLocalUserSession = async () => {
     });
     const data = await readApiResponse(response, 'Не удалось восстановить локальную пользовательскую сессию.');
     if (state.pendingUser?.id !== data.user.id) { clearAssessmentContext(); clearProfileDisplay(); }
-    advanceSessionGeneration({ broadcast: false });
+    state.authenticatedSessionGeneration = advanceSessionGeneration({ broadcast: false });
     state.pendingUser = data.user;
     state.dashboard = data.dashboard;
     state.isAdmin = isAdminUserPayload(data.user, Boolean(data.is_admin));
@@ -180,7 +180,11 @@ export const loadUserJourneyState = async ({ allowAdmin = false } = {}) => {
   return readApiResponse(response, 'Не удалось определить следующий шаг пользователя.');
 };
 
+let logoutInProgress = false;
+export const isLogoutInProgress = () => logoutInProgress;
+
 export const logoutAndReturnToStart = async (trigger = null) => {
+  if (logoutInProgress) return;
   const ownerId = String(state.pendingUser?.id || '');
   const draftState = { ownerId, unsynced: false };
   window.dispatchEvent(new CustomEvent('agent4k:before-logout', { detail: draftState }));
@@ -212,6 +216,7 @@ export const logoutAndReturnToStart = async (trigger = null) => {
       if (key.startsWith('agent4k.assessmentPending:') && key.endsWith(':' + ownerId)) window.sessionStorage.removeItem(key);
     }
   } catch { /* local storage may be disabled */ }
+  logoutInProgress = true;
   advanceSessionGeneration();
   const restoreButton = applyLogoutButtonPendingState(trigger);
   const startedAt = Date.now();
@@ -235,6 +240,7 @@ export const logoutAndReturnToStart = async (trigger = null) => {
     restoreButton();
     throw _error;
   } finally {
+    logoutInProgress = false;
     resetLogoutButtonsState();
   }
 };

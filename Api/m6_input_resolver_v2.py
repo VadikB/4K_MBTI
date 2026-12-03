@@ -59,7 +59,7 @@ def _unresolved(field: str) -> ValueError:
     return ValueError(f'SOURCE_UNRESOLVED:{field}')
 
 
-def _battery_delivery(design: dict, event: dict, turns: dict, path: str) -> dict:
+def _battery_delivery(design: dict, event: dict, turns: dict, decisions: dict, path: str) -> dict:
     material_id = event['material_id']
     content = design['concrete_materials'].get(material_id)
     if content is None:
@@ -72,7 +72,20 @@ def _battery_delivery(design: dict, event: dict, turns: dict, path: str) -> dict
     trigger = turns.get(cause.get('turn_id'))
     if not trigger or trigger['speaker_type'] != 'assessee' or trigger['sequence_no'] >= event['sequence_no']:
         raise _unresolved(f'{path}.cause.turn_id')
-    if rule['audience'] != 'assessee' or payload.get('recipient_ids') != ['assessee']:
+    recipients = payload.get('recipient_ids')
+    if design.get('student') and rule.get('addressed_delivery'):
+        recorded = decisions.get(cause.get('decision_id')) or {}
+        decision = recorded.get('decision') or {}
+        allowed = {'assessee', *design['roles']} - {rule['speaker_ids'][0]}
+        if (rule['audience'] != 'addressed' or not isinstance(recipients, list)
+                or 'assessee' not in recipients
+                or any(not isinstance(recipient, str) or recipient not in allowed for recipient in recipients)
+                or len(recipients) != len(set(recipients))
+                or recorded.get('rule_id') != rule['id'] or recorded.get('outcome') != 'TRUE'
+                or decision.get('code') != 'MATCH' or decision.get('turn_ids') != [trigger['turn_id']]
+                or (decision.get('details') or {}).get('recipient_ids') != recipients):
+            raise _unresolved(f'{path}.payload.recipient_ids')
+    elif rule['audience'] != 'assessee' or recipients != ['assessee']:
         raise _unresolved(f'{path}.payload.recipient_ids')
     if payload.get('speaker_id') != rule['speaker_ids'][0]:
         raise _unresolved(f'{path}.payload.speaker_id')
@@ -110,6 +123,7 @@ def _battery_reply(event: dict, turns: dict, design: dict, runtime_state: dict, 
 def _presented_materials(envelope: dict, execution: dict, battery: dict) -> list[dict]:
     documents = {item['material_id']: item for item in execution['materials']}
     turns = {turn['turn_id']: turn for turn in envelope['dialogue']['turns']}
+    decisions = {decision['decision_id']: decision for decision in envelope.get('rule_decisions', [])}
     events = {event['event_id']: (index, event) for index, event in enumerate(envelope['dialogue']['events'])}
     reply_labels = set()
     for event_id, (index, event) in events.items():
@@ -147,7 +161,7 @@ def _presented_materials(envelope: dict, execution: dict, battery: dict) -> list
                 event_type in DOCUMENT_EVENTS and payload.get('recipient') != 'assessee'):
             raise _unresolved(f'{path}.payload.recipient')
         if event_type == 'mandatory_update':
-            content = _battery_delivery(battery, event, turns, path)
+            content = _battery_delivery(battery, event, turns, decisions, path)
         else:
             if material_id not in documents:
                 raise _unresolved(f'{ref}.material_id')

@@ -766,7 +766,7 @@ const applyAuthResponse = async (data) => {
   const agent = data.agent || null;
   renderOrganizationInvitation(data.organization || null);
 
-  advanceSessionGeneration();
+  state.authenticatedSessionGeneration = advanceSessionGeneration();
 
   state.sessionId = agent?.session_id || null;
   state.pendingUser = data.user || null;
@@ -1476,7 +1476,6 @@ const openOrganizationsFromNavigation = (event) => {
   withScreen(loadAdminOrganizations, (module) => module.openAdminOrganizations({ openRegistry: true }));
 };
 adminSummaryOrganizationsButton?.addEventListener('click', openOrganizationsFromNavigation);
-document.getElementById('admin-open-organizations-button')?.addEventListener('click', openOrganizationsFromNavigation);
 
 if (adminOpenRegressionTestsButton) {
   adminOpenRegressionTestsButton.addEventListener('click', () => {

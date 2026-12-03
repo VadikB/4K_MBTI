@@ -2,6 +2,8 @@
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
+OPPORTUNITY_NOT_ARISEN = 'M6_ADMISSION_OPPORTUNITY_NOT_ARISEN'
+
 
 class Record(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)

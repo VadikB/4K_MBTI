@@ -60,6 +60,7 @@ def _links(value: object) -> list[EvidenceLink]:
 @dataclass(frozen=True)
 class RepairBasis:
     links: list[EvidenceLink]
+    excluded_author_links: list[EvidenceLink]
     verified: VerifiedReply
     unlinked_citations: dict[str, PriorFragment]
     feedback: dict
@@ -68,7 +69,15 @@ class RepairBasis:
 def collect_repair_basis(value: object, material: dict, error: ValueError) -> RepairBasis:
     citations = rejected_basis(value, material, error)
     targets = {target["indicator_id"] for target in material["indicator_targets"]}
-    links = [link for link in _links(value) if link.address.indicator_id in targets]
+    nonparticipant_turns = {turn["turn_id"] for turn in material["turns"] if turn["speaker_type"] != "assessee"}
+    # Only unambiguous fragment IDs with known foreign authorship cannot be prior evidence.
+    excluded_author_fragments = {
+        row.value["id"] for row in indexed_rows(value, "fragments")
+        if isinstance(turn_id := row.value.get("turn_id"), str) and turn_id in nonparticipant_turns
+    }
+    target_links = [link for link in _links(value) if link.address.indicator_id in targets]
+    links = [link for link in target_links if link.address.fragment_id not in excluded_author_fragments]
+    excluded_author_links = [link for link in target_links if link.address.fragment_id in excluded_author_fragments]
     invalid_rows = frozenset(
         (path[0], path[1]) for issue in error.errors(include_input=False) if len(path := issue["loc"]) >= 2
         and isinstance(path[1], int)
@@ -94,11 +103,17 @@ def collect_repair_basis(value: object, material: dict, error: ValueError) -> Re
             or [{"code": "M6_LINK_NOT_VERIFIED", "path": f"evidence.{link.evidence.index}"}],
         })
     linked_fragments = {link.address.fragment_id for link in links}
-    return RepairBasis(links, verified, {key: item for key, item in citations.items() if key not in linked_fragments}, {
+    feedback = {
         "verified_links": [link.details() for link in links if link.address in verified_addresses],
         "verified_bundles": [row.value["indicator_id"] for row in verified.bundles],
         "readable_links": readable,
-    })
+    }
+    if excluded_author_fragments:
+        feedback["excluded_author_fragment_ids"] = sorted(excluded_author_fragments)
+    unlinked_citations = {
+        key: item for key, item in citations.items() if key not in linked_fragments | excluded_author_fragments
+    }
+    return RepairBasis(links, excluded_author_links, verified, unlinked_citations, feedback)
 
 
 def _relation(address: LinkAddress) -> tuple[str, str, str]:
@@ -185,6 +200,9 @@ def _validate_sources(value: dict, prior: RepairBasis, material: dict, reviews: 
 def validate_link_repair(value: dict, notes: list[dict], prior: RepairBasis | None, material: dict, *,
                          review_foreign_sources: bool = False) -> None:
     previous = {link.address: link for link in prior.links} if prior else {}
+    if prior and review_foreign_sources:
+        # A note may audit an exclusion without adding the link to the protected evidence.
+        previous.update((link.address, link) for link in prior.excluded_author_links)
     relations = {_relation(link.address) for link in _links(value)}
     reviews = _valid_reviews(notes, previous, relations, material, review_foreign_sources=review_foreign_sources)
     if prior is None:

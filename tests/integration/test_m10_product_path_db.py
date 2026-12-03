@@ -1430,6 +1430,37 @@ def test_s10_a_owner_path_reaches_versioned_report_without_admin_finalization(pr
         assert connection.execute("SELECT count(*) AS n FROM m8_results").fetchone()["n"]==1
 
 
+def _advance_recovery_with_idle_caller(factory, monkeypatch):
+    caller = None
+    transaction_states = {}
+
+    @contextmanager
+    def observing_factory():
+        nonlocal caller
+        with factory() as connection:
+            if caller is None:
+                caller = connection
+            yield connection
+
+    def require_idle(name, function):
+        def detached(**kwargs):
+            status = caller.info.transaction_status
+            transaction_states[name] = status
+            assert status == TransactionStatus.IDLE
+            return function(**kwargs)
+        return detached
+
+    with monkeypatch.context() as guards:
+        for module, name in (
+            (m10_orchestration.m6_cycle_aggregation_repository, "create_substantive_detached"),
+            (m10_orchestration.m8_results, "create_report_detached"),
+        ):
+            guards.setattr(module, name, require_idle(name, getattr(module, name)))
+        advanced = m10_orchestration.advance_once(connection_factory=observing_factory, gateway=RecordedAdmissionGateway())
+    assert transaction_states and set(transaction_states.values()) == {TransactionStatus.IDLE}, transaction_states
+    return advanced
+
+
 def test_admission_processing_failure_is_limited_and_recovery_is_new_revision(product_db, monkeypatch):
     from Api import support_reports
     from Api.m8_results import list_owned_cycles
@@ -1648,7 +1679,7 @@ def test_report_failure_recovers_saved_results_without_recalculation(product_db,
         raise AssertionError("valid C-56 must not be recalculated")
     monkeypatch.setattr(m10_orchestration.m6_cycle_aggregation_repository,
         "create_substantive_detached", forbidden_recalculation)
-    assert m10_orchestration.advance_once(connection_factory=factory, gateway=RecordedAdmissionGateway())
+    assert _advance_recovery_with_idle_caller(factory, monkeypatch)
     with factory() as connection:
         assert connection.execute("SELECT id,payload_checksum FROM m8_result_revisions").fetchone() == results_before
         assert connection.execute("SELECT id,c56_hash FROM m6_cycle_calculations").fetchone() == calculation_before

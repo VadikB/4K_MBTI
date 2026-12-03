@@ -262,3 +262,65 @@ def test_final_mechanism_rejects_persistent_invalid_bases(ref_kind, ref_id, targ
         assert attempt["status"] == "rejected"
         assert attempt["validation_errors"][0]["indicator_id"] == target["indicator_id"]
     assert code in gateway.requests[1][-1]["content"]
+
+
+@pytest.mark.parametrize(("fixture", "outcome"), [
+    ("independent", "L0"),
+    ("independent", "INSUFFICIENT_EVIDENCE"),
+    ("no_opportunity", None),
+])
+def test_final_retry_requests_a_real_l0_boundary_or_a_supported_reassessment(fixture, outcome):
+    value = assessment_input(fixture)
+    rejected = final_output(value)
+    target = rejected["targets"][0]
+    target.update(outcome="L0", descriptor_basis="specific L0 descriptor", uncertainty=None)
+    expected = copy.deepcopy(rejected)
+    revised = expected["targets"][0]
+    if outcome == "L0":
+        turn = next(fragment["turn_id"] for fragment in value["evidence_analysis"]["fragments"]
+                    if fragment["id"] == "f2")
+        revised["refs"].append({"kind": "turn", "id": turn, "meaning": "observed nonperformance"})
+    elif outcome == "INSUFFICIENT_EVIDENCE":
+        revised.update(outcome=outcome, descriptor_basis=None, uncertainty=uncertainty())
+    else:
+        revised.update(status="NO_ASSESSMENT", opportunity="ABSENT", outcome=None,
+                       descriptor_basis=None, uncertainty=uncertainty())
+    gateway = FinalReplies(rejected, expected)
+    mechanism = load_versioned_mechanism(FINAL_REF)
+    result, trace = evaluate_versioned(value, mechanism, definition_checksum(mechanism), gateway=gateway)
+
+    assert result == expected
+    assert result["targets"][1:] == rejected["targets"][1:]
+    assert [item["status"] for item in trace["validation_attempts"]] == ["rejected", "accepted"]
+    assert trace["validation_attempts"][0]["validation_errors"] == [{
+        "code": "M6_L0_BOUNDARY_REQUIRED", "path": "targets.0.refs", "indicator_id": target["indicator_id"],
+    }]
+    feedback = gateway.requests[1][-1]["content"]
+    assert gateway.requests[1][:2] == gateway.requests[0]
+    assert "id равен turn_id" in feedback and "id равен event_id" in feedback
+    assert "INSUFFICIENT_EVIDENCE" in feedback and "NO_ASSESSMENT" in feedback
+    if fixture == "independent":
+        assert next(fragment["turn_id"] for fragment in value["evidence_analysis"]["fragments"]
+                    if fragment["id"] == "f2") in feedback
+        assert next(fragment["turn_id"] for fragment in value["evidence_analysis"]["fragments"]
+                    if fragment["id"] == "f1") not in feedback
+
+
+@pytest.mark.parametrize("invented_ref", [False, True])
+def test_final_retry_still_rejects_l0_without_an_existing_turn_or_event(invented_ref):
+    value = assessment_input()
+    rejected = final_output(value)
+    rejected["targets"][0].update(outcome="L0", uncertainty=None)
+    retry = copy.deepcopy(rejected)
+    if invented_ref:
+        retry["targets"][0]["refs"].append({"kind": "turn", "id": "invented", "meaning": "no such turn"})
+    gateway = FinalReplies(rejected, retry)
+    mechanism = load_versioned_mechanism(FINAL_REF)
+    code = "M6_ASSESSMENT_REFERENCE" if invented_ref else "M6_L0_BOUNDARY_REQUIRED"
+
+    with pytest.raises(ValueError, match=code) as failure:
+        evaluate_versioned(value, mechanism, definition_checksum(mechanism), gateway=gateway)
+
+    assert [item["error_code"] for item in failure.value.ai_trace["validation_attempts"]] == [
+        "M6_L0_BOUNDARY_REQUIRED", code,
+    ]

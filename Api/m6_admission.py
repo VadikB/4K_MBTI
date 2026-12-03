@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from Api.assessment_configuration import definition_checksum
 from Api.m5_rule_engine import _call_with_trace, _gateway_for
-from Api.m6_admission_contracts import Individual, Joint, validate_refs
+from Api.m6_admission_contracts import Individual, Joint, OPPORTUNITY_NOT_ARISEN, validate_refs
 from Api.m6_admission_material import resolve
 from Api.m6_admission_package import load_mechanism, verify_mechanism
 
@@ -52,6 +52,16 @@ def _share_duplicate_text(value, *, minimum_bytes=256):
     return {**replace(value), 'shared_text': shared}
 
 
+def _joint_transport_context(context: dict) -> dict:
+    material = context['material']
+    indicator = context['target']['indicator_id']
+    criteria = [item for item in material['criteria'] if item['id'] == indicator]
+    if criteria != [context['criterion']]:
+        raise ValueError('M6_ADMISSION_M2_UNVERIFIED')
+    # The full context remains the saved admission basis and reference scope.
+    return {**context, 'material': {**material, 'criteria': criteria}}
+
+
 def evaluate(stage, contexts, mechanism, *, gateway=None):
     verify_mechanism(mechanism, definition_checksum(mechanism))
     value = {'stage': stage, 'contexts': contexts}
@@ -59,16 +69,22 @@ def evaluate(stage, contexts, mechanism, *, gateway=None):
     limit = mechanism['max_input_bytes']
     prompt = mechanism['prompt']
     if stage == 'joint' and len(encoded.encode('utf-8')) > limit:
-        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        compact = {'ensure_ascii': False, 'allow_nan': False, 'separators': (',', ':')}
+        encoded = json.dumps(value, **compact)
         if len(encoded.encode('utf-8')) > limit:
-            encoded = json.dumps(_share_duplicate_text(value), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-            if len(encoded.encode('utf-8')) > limit:
-                # The same lossless transport can also share shorter passages without folding identifiers.
-                encoded = json.dumps(_share_duplicate_text(value, minimum_bytes=224), ensure_ascii=False,
-                                     allow_nan=False, separators=(',', ':'))
-            prompt += ('\nВ этом входе объект {"$text": n} обозначает точный текст shared_text[n] '
-                       '(индексация с нуля). Используй этот текст на месте ссылки. '
-                       'Авторство, порядок и область каждой записи задаёт её исходное место в contexts.')
+            scoped = {**value, 'contexts': [_joint_transport_context(context) for context in contexts]}
+            # Keep the entire context whenever the lossless form fits.
+            for minimum_bytes in (256, 224):
+                packed = json.dumps(_share_duplicate_text(value, minimum_bytes=minimum_bytes), **compact)
+                if len(packed.encode('utf-8')) <= limit:
+                    encoded = packed
+                    prompt += ('\nВ этом входе объект {"$text": n} обозначает точный текст shared_text[n] '
+                               '(индексация с нуля). Используй этот текст на месте ссылки. '
+                               'Авторство, порядок и область каждой записи задаёт её исходное место в contexts.')
+                    break
+            else:
+                value = scoped
+                encoded = json.dumps(value, **compact)
     if len(encoded.encode('utf-8')) > limit:
         raise ValueError('M6_ADMISSION_CONTEXT_LIMIT')
     resolved = _gateway_for(mechanism['operation'], gateway)
@@ -195,6 +211,10 @@ def decide_prepared(prepared: dict, *, gateway=None, previous_calculation=None) 
         previous_individual = {item['revision_id']: item for item in previous.get('individual', [])}
         for context in contexts:
             rid = context['revision_id']
+            if 'm5_conditional_opportunity' in context:
+                individual.append({'revision_id': rid, 'status': 'NOT_ADMITTED',
+                                   'reason_code': OPPORTUNITY_NOT_ARISEN})
+                continue
             try:
                 result = _evaluate_or_reuse('individual', [context], mechanism, previous_individual.get(rid),
                                             previous_id, gateway=gateway)

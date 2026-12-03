@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from Api.llm import deepseek_gateway
+from Api.llm.contracts import LlmGatewayError
 from Api.m8_descriptive_report import build_input, generate, load_package, load_semantic_package
 from test_m8_recommendations import fixture
 
@@ -119,6 +120,61 @@ def test_package_and_grounded_description_are_versioned_and_pii_free():
     assert all(schema['additionalProperties'] is False for schema in sent_schemas)
 
 
+def test_v2_uses_versioned_prompts_and_same_validated_candidate():
+    results, resolved = inputs()
+    output = valid_output()
+    gateway = Gateway(output)
+    package = load_package()
+    validator = load_semantic_package()
+    report = generate(results, resolved, gateway=gateway)
+
+    assert report["status"] == "ready"
+    generation, validation = [messages for messages, _ in gateway.calls]
+    for messages, prompt in ((generation, package["prompt"]), (validation, validator["prompt"])):
+        assert [message["role"] for message in messages] == ["system", "user"]
+        assert messages[0]["content"].startswith(prompt.rstrip() + "\n")
+    assert json.loads(generation[1]["content"]) == report["input"]
+    assert json.loads(validation[1]["content"]) == {
+        "contract_version": report["contract_version"], "evidence": report["input"], "candidate": output,
+    }
+
+@pytest.mark.parametrize("extra_index", [False, True])
+def test_v2_semantic_request_lists_exact_indices_and_rejects_extra_index(extra_index):
+    class IndexedGateway(Gateway):
+        def chat(self, messages, **kwargs):
+            raw = super().chat(messages, **kwargs)
+            if not extra_index or "candidate" not in json.loads(messages[1]["content"]):
+                return raw
+            semantic = json.loads(raw)
+            semantic["claim_decisions"].append({"index": 29, "decision": "supported",
+                                                "reason_code": "SUPPORTED_FIXTURE"})
+            return json.dumps(semantic)
+
+    results, resolved = inputs()
+    output = valid_output()
+    output["claims"] = [output["claims"][0]] * 29
+    output["summary"] = output["summary"] * 4
+    gateway = IndexedGateway(output)
+    report = generate(results, resolved, gateway=gateway)
+
+    assert len(gateway.calls) == (3 if extra_index else 2)
+    validator, _ = gateway.calls[1]
+    schema = json.loads(validator[0]["content"].rsplit("\nJSON Schema:\n", 1)[1])
+    for group, count in (("claim_decisions", 29), ("summary_decisions", 4)):
+        rules = schema["properties"][group]
+        assert rules["minItems"] == rules["maxItems"] == count
+        assert rules["items"]["properties"]["index"]["maximum"] == count - 1
+    if extra_index:
+        assert report["status"] == "failed"
+        assert report["failure_reason"] == "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"
+        assert report["summary"] == report["claims"] == []
+        assert gateway.calls[-1][1]["routing_key"] == "m8-description-validation:r1:technical-correction"
+    else:
+        assert report["status"] == "ready"
+        assert report["summary"] == output["summary"]
+        assert report["claims"] == output["claims"]
+
+
 def test_v1_package_keeps_frozen_single_pass_behavior():
     results, resolved = inputs()
     gateway = Gateway(valid_output())
@@ -129,6 +185,7 @@ def test_v1_package_keeps_frozen_single_pass_behavior():
     assert report["status"] == "ready"
     assert report["contract_version"] == "m8-descriptive-report/1.1.0"
     assert len(gateway.calls) == 1
+    assert gateway.calls[0][0][0]["content"] == (package / "prompt.md").read_text(encoding="utf-8")
     assert gateway.calls[0][1]["max_tokens"] == load_package(package)["manifest"]["execution"]["max_tokens"]
 
 
@@ -146,7 +203,7 @@ def test_stock_gateway_rejects_truncation_or_validates_every_complete_item(monke
     def local_reply(request, *, timeout):
         assert request.full_url == "https://api.deepseek.com/chat/completions"
         outgoing.append(json.loads(request.data))
-        raw, reason = (output, finish_reason) if len(outgoing) == 1 else (semantic_reply, "stop")
+        raw, reason = (output, finish_reason) if finish_reason == "length" or len(outgoing) == 1 else (semantic_reply, "stop")
         return BytesIO(json.dumps({
             "choices": [{"message": {"content": json.dumps(raw, ensure_ascii=False)}, "finish_reason": reason}],
             "usage": {"completion_tokens": 12000 if reason == "length" else 200},
@@ -159,9 +216,9 @@ def test_stock_gateway_rejects_truncation_or_validates_every_complete_item(monke
 
     if finish_reason == "length":
         assert report["status"] == "failed"
-        assert report["failure_stage"] == "generation" and report["failure_code"] == "LlmGatewayError"
+        assert report["failure_stage"] == "generation" and report["failure_code"] == "M8_DESCRIPTION_PROVIDER_LENGTH"
         assert report["claims"] == report["summary"] == []
-        assert [request["max_tokens"] for request in outgoing] == [12000]
+        assert [request["max_tokens"] for request in outgoing] == [12000, 12000]
         return
 
     assert report["status"] == "ready"
@@ -189,6 +246,161 @@ def test_extra_semantic_index_still_fails_with_exact_count_in_request():
     summary = request["properties"]["summary_decisions"]
     assert summary["maxItems"] == summary["minItems"] == 0 and summary["items"] is False
     assert len(json.loads(report["semantic_validation_trace"]["raw_response"])["claim_decisions"]) == 3
+
+
+
+@pytest.mark.parametrize("generator_failure", ["limitations", "summary", "output"])
+def test_technical_attempts_reuse_frozen_input_and_same_validated_candidate(generator_failure):
+    class TechnicalErrorsGateway(Gateway):
+        def chat(self, messages, **kwargs):
+            answer = json.loads(super().chat(messages, **kwargs))
+            if kwargs["routing_key"] == "m8-description:r1":
+                if generator_failure == "limitations":
+                    answer["claims"][0]["limitations"] = ["Собственная переформулировка ограничения."]
+                elif generator_failure == "summary":
+                    answer["summary"] = ["Новый вывод, которого нет в утверждениях."]
+                else:
+                    answer["observations"] = answer.pop("claims")
+            elif kwargs["routing_key"] == "m8-description-validation:r1":
+                answer["claim_decisions"].append({"index": len(answer["claim_decisions"]), "decision": "supported",
+                                                  "reason_code": "SUPPORTED_FIXTURE"})
+            return json.dumps(answer, ensure_ascii=False)
+
+    results, resolved = inputs()
+    output = valid_output()
+    gateway = TechnicalErrorsGateway(output)
+    report = generate(results, resolved, gateway=gateway)
+
+    assert report["status"] == "ready"
+    assert report["claims"] == output["claims"]
+    assert [options["routing_key"] for _, options in gateway.calls] == [
+        "m8-description:r1", "m8-description:r1:technical-correction",
+        "m8-description-validation:r1", "m8-description-validation:r1:technical-correction",
+    ]
+    generation, generation_retry, validation, validation_retry = [messages for messages, _ in gateway.calls]
+    assert generation[1] == generation_retry[1]
+    assert validation[1] == validation_retry[1]
+    assert json.loads(validation[1]["content"])["candidate"] == output
+    assert "Каждый элемент summary скопируй дословно из text" in generation[0]["content"]
+    assert "Техническое уточнение формата ответа" in generation_retry[0]["content"]
+    assert "Техническое уточнение формата ответа" in validation_retry[0]["content"]
+    assert "Собственная переформулировка ограничения." not in str(gateway.calls)
+    assert "Новый вывод, которого нет в утверждениях." not in str(gateway.calls)
+
+
+@pytest.mark.parametrize("version, attempts, expected_calls", [("1.1.0", 2, 1), ("1.2.0", 1, 1), ("1.2.0", 2, 2)])
+def test_technical_generation_failure_is_bounded_by_package(version, attempts, expected_calls, monkeypatch):
+    results, resolved = inputs()
+    if version == "1.1.0":
+        package_path = Path(__file__).resolve().parents[2] / "assessment_definitions/prompts/m8_descriptive_report/v1"
+        package = load_package(package_path)
+    else:
+        package = load_package()
+    package["manifest"]["execution"]["max_attempts"] = attempts
+    monkeypatch.setattr("Api.m8_descriptive_report.load_package", lambda _: package)
+    output = valid_output()
+    output["claims"][0]["limitations"] = ["Собственная переформулировка ограничения."]
+    gateway = Gateway(output)
+
+    report = generate(results, resolved, gateway=gateway)
+
+    assert len(gateway.calls) == expected_calls
+    assert report["status"] == "failed"
+    assert report["summary"] == report["claims"] == []
+
+
+def test_failure_telemetry_uses_validation_code_and_omits_provider_text(caplog):
+    results, resolved = inputs()
+    invalid = valid_output()
+    invalid["summary"] = ["Необоснованная формулировка из ответа."]
+    report = generate(results, resolved, gateway=Gateway(invalid))
+    assert report["status"] == "failed"
+    assert "M8 descriptive report failed code=M8_DESCRIPTION_SUMMARY_INVALID" in caplog.messages
+    assert "Необоснованная формулировка из ответа." not in caplog.text
+
+    class ProviderErrorGateway(Gateway):
+        def chat(self, messages, **kwargs):
+            raise ValueError("Произвольный текст исключения провайдера.")
+
+    caplog.clear()
+    report = generate(results, resolved, gateway=ProviderErrorGateway(valid_output()))
+    assert report["status"] == "failed"
+    assert "M8 descriptive report failed code=ValueError" in caplog.messages
+    assert "Произвольный текст исключения провайдера." not in caplog.text
+
+
+@pytest.mark.parametrize("provider, retry_code", [
+    ({"finish_reason": "length", "transport_attempts": [{"outcome": "truncated"}]}, "M8_DESCRIPTION_PROVIDER_LENGTH"),
+    ({"transport_attempts": [{"outcome": "timeout"}, {"outcome": "empty_response"}]},
+     "M8_DESCRIPTION_PROVIDER_EMPTY_RESPONSE"),
+    ({"transport_attempts": [{"outcome": "empty_response"}, {"outcome": "timeout"}]}, None),
+    ({"transport_attempts": [{"outcome": "truncated"}]}, None),
+])
+def test_only_typed_provider_output_failure_retries_with_same_input(provider, retry_code, caplog):
+    class ProviderShapeGateway(Gateway):
+        def chat(self, messages, **kwargs):
+            if kwargs["routing_key"] == "m8-description:r1":
+                self.calls.append((messages, kwargs))
+                raise LlmGatewayError("Не передавать сообщение провайдера.", sent={"messages": messages},
+                                      provider=provider)
+            return super().chat(messages, **kwargs)
+
+    caplog.set_level("INFO", logger="Api.m8_descriptive_report")
+    results, resolved = inputs()
+    output = valid_output()
+    gateway = ProviderShapeGateway(output)
+    report = generate(results, resolved, gateway=gateway)
+
+    assert "Не передавать сообщение провайдера." not in caplog.text
+    if retry_code is None:
+        assert report["status"] == "failed"
+        assert len(gateway.calls) == 1
+        assert "M8 descriptive report failed code=LlmGatewayError" in caplog.messages
+    else:
+        assert report["status"] == "ready"
+        assert [options["routing_key"] for _, options in gateway.calls] == [
+            "m8-description:r1", "m8-description:r1:technical-correction", "m8-description-validation:r1",
+        ]
+        first, second, _ = [messages for messages, _ in gateway.calls]
+        assert first[1] == second[1]
+        assert "от одного до четырёх проверяемых утверждений" in first[0]["content"]
+        assert "confirmed_features" in first[0]["content"]
+        assert f"M8 descriptive response technical correction code={retry_code}" in caplog.messages
+
+
+@pytest.mark.parametrize("first_is_transport", [False, True])
+def test_transport_and_format_errors_share_one_correction(first_is_transport, caplog):
+    class MixedErrorGateway(Gateway):
+        def chat(self, messages, **kwargs):
+            raw = super().chat(messages, **kwargs)
+            initial = not kwargs["routing_key"].endswith(":technical-correction")
+            if initial == first_is_transport:
+                raise LlmGatewayError("Длина ответа достигла предела.", sent={},
+                                      provider={"finish_reason": "length"})
+            invalid = json.loads(raw)
+            invalid["summary"] = ["Выдуманная формулировка."]
+            return json.dumps(invalid)
+
+    results, resolved = inputs()
+    gateway = MixedErrorGateway(valid_output())
+    report = generate(results, resolved, gateway=gateway)
+
+    assert report["status"] == "failed"
+    assert [options["routing_key"] for _, options in gateway.calls] == [
+        "m8-description:r1", "m8-description:r1:technical-correction",
+    ]
+    terminal = "M8_DESCRIPTION_SUMMARY_INVALID" if first_is_transport else "M8_DESCRIPTION_PROVIDER_LENGTH"
+    assert f"M8 descriptive report failed code={terminal}" in caplog.messages
+    assert "Выдуманная формулировка." not in caplog.text
+    assert "Длина ответа достигла предела." not in caplog.text
+
+
+def test_contentless_response_logs_machine_reason(caplog):
+    results, resolved = inputs()
+    report = generate(results, resolved, gateway=Gateway({"summary": [], "claims": []}))
+
+    assert report["summary"] == report["claims"] == []
+    assert "M8 descriptive report has no publishable content code=M8_DESCRIPTION_OUTPUT_EMPTY" in caplog.messages
 
 
 class RejectingSemanticGateway(Gateway):
@@ -223,17 +435,22 @@ class RejectingSemanticGateway(Gateway):
     "WRONG_CONTEXT",
     "INSUFFICIENT_EVIDENCE",
 ])
-def test_semantically_invalid_description_is_rejected_and_not_exposed_as_ready(reason_code):
+def test_semantically_invalid_description_is_rejected_and_not_exposed_as_ready(reason_code, caplog):
     results, resolved = inputs()
     opposite = valid_output()
     opposite["summary"] = ["Участник не обозначил цель коммуникации."]
     opposite["claims"][0]["text"] = "Участник не обозначил цель коммуникации."
-    report = generate(results, resolved, gateway=RejectingSemanticGateway(opposite, reason_code))
+    gateway = RejectingSemanticGateway(opposite, reason_code)
+    report = generate(results, resolved, gateway=gateway)
 
     assert report["status"] == "failed"
     assert report["failure_reason"] == "DESCRIPTION_SEMANTIC_REJECTED"
     assert report["summary"] == [] and report["claims"] == []
     assert report["semantic_validation"]["claim_decisions"][0]["reason_code"] == reason_code
+    assert [options["routing_key"] for _, options in gateway.calls] == [
+        "m8-description:r1", "m8-description-validation:r1",
+    ]
+    assert "M8 descriptive report semantic status=rejected rejected_claims=1 rejected_summaries=1" in caplog.messages
 
 
 def test_input_uses_only_selected_frozen_context():
@@ -308,7 +525,7 @@ def test_response_format_echo_and_excess_summary_still_fail_validation():
         gateway = Gateway(candidate)
         report = generate(results, resolved, gateway=gateway)
         assert report['status'] == 'failed' and report['claims'] == []
-        assert len(gateway.calls) == 1
+        assert len(gateway.calls) == 2
 
 
 def test_limitations_restore_only_an_exact_stored_terminal_period():
@@ -330,19 +547,24 @@ def test_limitations_restore_only_an_exact_stored_terminal_period():
     assert generate(results, resolved, gateway=Gateway(candidate))["status"] == "failed"
 
 
+@pytest.mark.parametrize("claim_count", [2, 77])
 @pytest.mark.parametrize(("decision","stated","expected"), [
     ("supported","rejected","accepted"),
     ("insufficient","accepted","rejected"),
     ("contradicted","accepted","rejected"),
 ])
-def test_legacy_aggregate_does_not_override_item_decisions(decision, stated, expected):
+def test_legacy_aggregate_does_not_override_item_decisions(decision, stated, expected, claim_count):
     results, resolved = inputs()
 
     def legacy(reply):
         reply["claim_decisions"][0]["decision"] = decision
         return json.dumps({"status": stated, **reply})
 
-    gateway = Gateway(valid_output(), semantic_response=legacy)
+    output = valid_output()
+    if claim_count > len(output["claims"]):
+        output["claims"] = [output["claims"][0]] * claim_count
+        output["summary"] *= 4
+    gateway = Gateway(output, semantic_response=legacy)
     report = generate(results, resolved, gateway=gateway)
 
     assert len(gateway.calls) == 2
@@ -391,7 +613,8 @@ def test_incomplete_or_malformed_validator_reply_is_technical_failure(malformed,
     gateway = Gateway(valid_output(), semantic_response=invalid)
     report = generate(results, resolved, gateway=gateway)
 
-    assert len(gateway.calls) == 2
+    coverage_retry = failure_code == "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID"
+    assert len(gateway.calls) == (3 if coverage_retry else 2)
     assert report["status"] == "failed" and report["claims"] == report["summary"] == []
     assert report["failure_stage"] == "semantic_validation"
     assert report["failure_reason"] == "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"

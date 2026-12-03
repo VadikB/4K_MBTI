@@ -14,7 +14,7 @@ def test_functional_completion_cannot_erase_missing_budget(tmp_path, monkeypatch
                   'bounded_path': True})
     write('cleanup', {'run_id': 'synthetic-run', 'database': 'product4k_pytest_fixture',
                       'owner_verified': True, 'database_absent': True, 'state_absent': True})
-    write('first-case-receipt', {'synthetic': True})
+    write('first-case-receipt', {'cycle': {'cycle_id': 'synthetic-cycle'}, 'assessment_answers': 0})
     write('source-to-runtime-receipt', {'synthetic': True})
     (directory / 'first-case.png').write_bytes(b'synthetic-image')
     digest = hashlib.sha256((directory / 'first-case-receipt.json').read_bytes()).hexdigest()

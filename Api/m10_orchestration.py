@@ -480,7 +480,7 @@ def _process_recovery(connection, gateway=None, connection_factory=None) -> bool
             calculation = m6_cycle_aggregation_repository.read(
                 connection, saved_results["results"]["c56_ref"]["calculation_id"])
         else:
-            # The orchestration lease must be idle during detached provider work.
+            # The outer Results read starts a transaction even when no revision exists.
             connection.commit()
             observation.record(observer, 'results', heartbeat=True)
             failure_stage = 'calculation_failed'
@@ -493,6 +493,7 @@ def _process_recovery(connection, gateway=None, connection_factory=None) -> bool
             failure_stage = 'recovery_failed'
             results = m8_results.create_results(connection, cycle_id=str(row["cycle_id"]), calculation_id=calculation["id"],
                 key=f"processing-recovery-results:{row['id']}", target_profile=None, created_by=int(row["created_by"]))
+        # Persist new Results or finish the saved-calculation read before provider I/O.
         connection.commit()
         observation.record(observer, 'report', heartbeat=True)
         failure_stage = 'report_failed'
