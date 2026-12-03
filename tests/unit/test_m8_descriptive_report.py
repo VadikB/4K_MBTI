@@ -101,9 +101,17 @@ def test_package_and_grounded_description_are_versioned_and_pii_free():
     sent_schemas = [json.loads(messages[0]['content'].rsplit('\nJSON Schema:\n', 1)[1])
                     for messages, _ in gateway.calls]
     package = load_package()
-    assert sent_schemas == [package['schema'], load_semantic_package()['schema']]
+    assert sent_schemas[0] == package['schema']
     assert sent_schemas[0]['properties']['summary']['maxItems'] == 4
+    validator = load_semantic_package()['schema']
     assert sent_schemas[1]['required'] == ['claim_decisions', 'summary_decisions']
+    assert sent_schemas[1]['$defs'] == validator['$defs']
+    for group, count in (('claim_decisions', 2), ('summary_decisions', 1)):
+        rules = sent_schemas[1]['properties'][group]
+        assert rules['minItems'] == rules['maxItems'] == count
+        assert rules['items']['properties']['index']['maximum'] == count - 1
+        assert 'maxItems' not in validator['properties'][group]
+    assert report['semantic_validation_trace']['request_schema_checksum']
     assert 'status' not in sent_schemas[1]['properties']
     assert report['semantic_validation_trace']['request_contract'] == 'M8.SemanticGroundingDecision/2'
     assert report['semantic_validation_trace']['response_contract'] == 'M8.SemanticGroundingDecision/2'
@@ -161,6 +169,26 @@ def test_stock_gateway_rejects_truncation_or_validates_every_complete_item(monke
     assert report["semantic_validation"] == {"status": "accepted", **semantic_reply}
     assert [request["max_tokens"] for request in outgoing] == [12000, 8000]
     assert json.loads(outgoing[1]["messages"][1]["content"])["candidate"] == output
+
+
+def test_extra_semantic_index_still_fails_with_exact_count_in_request():
+    results, resolved = inputs()
+    output = valid_output()
+    output["summary"] = []
+
+    def with_extra(decision):
+        decision["claim_decisions"].append({"index": 2, "decision": "supported", "reason_code": "EXTRA"})
+        return json.dumps(decision)
+
+    gateway = Gateway(output, semantic_response=with_extra)
+    report = generate(results, resolved, gateway=gateway)
+
+    assert report["failure_stage"] == "semantic_validation"
+    assert report["failure_code"] == "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID"
+    request = json.loads(gateway.calls[1][0][0]["content"].rsplit("\nJSON Schema:\n", 1)[1])
+    summary = request["properties"]["summary_decisions"]
+    assert summary["maxItems"] == summary["minItems"] == 0 and summary["items"] is False
+    assert len(json.loads(report["semantic_validation_trace"]["raw_response"])["claim_decisions"]) == 3
 
 
 class RejectingSemanticGateway(Gateway):

@@ -250,6 +250,21 @@ def _validate_semantic_decision(decision: dict, output: dict) -> dict:
             "claim_decisions": claims, "summary_decisions": summaries}
 
 
+def _semantic_output_schema(schema: dict, output: dict) -> dict:
+    properties = {}
+    for group, candidates in (("claim_decisions", output["claims"]), ("summary_decisions", output["summary"])):
+        count = len(candidates)
+        rules = schema["properties"][group]
+        properties[group] = {**rules, "minItems": count, "maxItems": count, "items": False,
+                             "description": "Верни пустой массив."}
+        if count:
+            properties[group].update(
+                items={**rules["items"], "properties": {"index": {"maximum": count - 1}}},
+                description=f"Верни ровно {count} решений. Индексы от 0 до {count - 1} включительно.",
+            )
+    return {**schema, "properties": properties}
+
+
 def _with_output_schema(prompt: str, schema: dict) -> str:
     return (prompt + "\nВерни только экземпляр JSON по схеме ответа. "
             "Ключи схемы и настройки формата запроса не входят в ответ.\nJSON Schema:\n"
@@ -307,14 +322,15 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         if validator["manifest"]["legacy_output_contract"] != package["manifest"].get("semantic_validation_contract"):
             raise ValueError("M8_DESCRIPTION_VALIDATOR_PACKAGE_INVALID")
         semantic_input = {"contract_version": contract_version, "evidence": model_input, "candidate": output}
+        semantic_schema = _semantic_output_schema(validator["schema"], output)
         semantic_raw = gateway.chat(
-            [{"role": "system", "content": _with_output_schema(validator["prompt"], validator["schema"])},
+            [{"role": "system", "content": _with_output_schema(validator["prompt"], semantic_schema)},
              {"role": "user", "content": json.dumps(semantic_input, ensure_ascii=False, separators=(",", ":"))}],
             temperature=0, timeout_seconds=execution["timeout_seconds"],
             max_tokens=execution["max_tokens"],
             routing_key=f"m8-description-validation:{results['revision_id']}", response_format={"type": "json_object"})
         semantic_trace = {"request_contract": SEMANTIC_CONTRACT, "package_checksum": validator["package_checksum"],
-                          "raw_response": semantic_raw}
+                          "request_schema_checksum": checksum(semantic_schema), "raw_response": semantic_raw}
         decision = _semantic_json(semantic_raw)
         semantic = _validate_semantic_decision(decision, output)
         semantic_trace["response_contract"] = LEGACY_SEMANTIC_CONTRACT if "status" in decision else SEMANTIC_CONTRACT
