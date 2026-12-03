@@ -43,7 +43,7 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
     if situation is None:
         raise RetryRefused("M6_RETRY_SITUATION_MISMATCH")
     request = db.execute("""SELECT r.status,r.mode,r.lease_token,r.lease_expires_at,
-          h.mode AS handoff_mode,h.boundary_sequence,h.receiver_status,r.mechanism_json->>'ref' AS mechanism_ref,
+          h.mode AS handoff_mode,h.boundary_sequence,h.receiver_status,
           r.input_json#>>'{material_revision,boundary_sequence}' AS input_boundary,
           r.input_json->>'as_id' AS input_as_id,r.input_json->>'cycle_id' AS input_cycle_id,
           r.input_json#>>'{handoff_ref,id}' AS input_handoff_id,
@@ -62,13 +62,10 @@ def _inspect(db, target: RetryTarget, *, lock: bool) -> dict:
     attempt = db.execute("""SELECT a.attempt_no,a.status,a.error_code,
           EXISTS (SELECT 1 FROM m6_processing_attempts source
                   WHERE source.request_id=a.request_id AND source.attempt_no=%s AND source.status='failed'
-                    AND CASE WHEN %s='final_as' THEN source.error_code='M6_CONTEXT_FUTURE'
-                        ELSE %s='m6_evidence/1.0.1'
-                            OR source.error_code IN ('M6_FRAGMENT_AUTHOR','M6_REPAIR_NOTE_LINK_STILL_PRESENT')
-                        END) AS source_failed,
+                    AND (%s='interim' OR source.error_code='M6_CONTEXT_FUTURE')) AS source_failed,
           (SELECT id FROM m6_analysis_revisions revision WHERE revision.request_id=a.request_id) AS analysis_revision_id
         FROM m6_processing_attempts a WHERE a.request_id=%s ORDER BY a.attempt_no DESC LIMIT 1""",
-        (target.failed_attempt, request["mode"], request["mechanism_ref"], target.request_id)).fetchone()
+        (target.failed_attempt, request["mode"], target.request_id)).fetchone()
     if not attempt or not attempt["source_failed"]:
         raise RetryRefused("M6_RETRY_EXPECTED_FAILED_ATTEMPT_NOT_FOUND")
     summary = {
