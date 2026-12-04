@@ -19,6 +19,8 @@ RECOMMEND = "Рекомендовал менеджеру сборку из CRM, 
 AUTHORITY = "Вправе изучать спецификации, предлагать проверку и условия и рекомендовать вариант."
 OWNER = "Цену утверждает коммерческий директор, срок и внешнее обязательство подтверждает менеджер сделки."
 NEGATIVE = "Решения между шаблоном и сборкой принимает другой сотрудник. Я лично варианты не сопоставляю."
+PROGRAM = {"code": "specialist_pilot", "version": "2.2"}
+CATALOG = {"id": "specialist-pilot", "version": "1.4.6", "package_version": "0.10-pilot.1"}
 
 
 def sources(*, decision=COMPARE, limits=AUTHORITY):
@@ -42,11 +44,7 @@ def case_design(case_id=CASE_ID):
 
 @pytest.fixture
 def policy():
-    ref = m5_specialist_policy.binding_ref(
-        {"code": "specialist_pilot", "version": "2.2"},
-        {"id": "specialist-pilot", "version": "1.4.6", "package_version": "0.10-pilot.1"},
-    )
-    return m5_specialist_policy.load(ref)
+    return m5_specialist_policy.load(m5_specialist_policy.binding_ref(PROGRAM, CATALOG))
 
 
 def candidates(*, comparison=COMPARE, comparison_path="user_context/decision_situations/0", contradiction=False,
@@ -119,10 +117,11 @@ def test_equivalent_comparison_in_second_answer_and_repeated_list_item_have_exac
     assert actual["user_context/decision_situations/0"]["text"] == COMPARE
     assert "user_context/regular_tasks/1" not in actual
     assert all(path.startswith("user_context/") for path in actual)
-    assert set(verification) == {"evidence", "cases"}
+    assert set(verification) == {"evidence", "cases", "source_context"}
     assert verification["evidence"][CASE_ID]["work"]["personal_comparison"] == [
         proof("user_context/decision_situations/0", COMPARE),
     ]
+    assert verification["source_context"]["user_context/decision_situations"] == [COMPARE, RECOMMEND]
     assert "user_context/regular_tasks/2" in selection["allowed_evidence_paths"]["object"]
     assert verified_receipt(profile, case_design(), fit, policy=policy) == fit
     stale = deepcopy(profile)
@@ -141,6 +140,80 @@ def test_authentic_unrelated_excerpt_does_not_prove_personal_comparison(policy):
     assert fit["evidence"]["decision"]["status"] == fit["evidence"]["authority"]["status"] == "supported"
     assert len(gateway.calls) == 2
     assert WORK not in fit["issues"][0]["label"]
+
+
+def test_same_excerpt_is_verified_with_the_original_positive_or_negative_answer(policy):
+    excerpt = "я сопоставляю два предложения по цене"
+    positive = f"При оценке спецификаций {excerpt}."
+    negative = f"Неверно было бы сказать, что {excerpt}. В действительности сравнивает клиент."
+    evidence = candidates(comparison=excerpt)
+    evidence["work"]["comparison_inputs"] = [proof("user_context/decision_situations/0", "по цене")]
+
+    class ContextGateway(Gateway):
+        def chat(self, messages, *, routing_key, **kwargs):
+            if routing_key.startswith("m5-specialist-profile-verification:"):
+                context = json.loads(messages[-1]["content"])["source_context"]
+                self.personal_comparison = context["user_context/decision_situations"][0] == positive
+            return super().chat(messages, routing_key=routing_key, **kwargs)
+
+    affirmative, denial = ContextGateway(evidence), ContextGateway(evidence)
+    fit_yes = run(sources(decision=positive), affirmative, policy)
+    fit_no = run(sources(decision=negative), denial, policy)
+    assert (fit_yes["status"], fit_yes["evidence"]["work"]["status"]) == ("applicable", "supported")
+    assert (fit_no["status"], fit_no["evidence"]["work"]["status"]) == ("clarification_required", "unspecified")
+    assert len(denial.calls) == 2
+    verification_yes, verification_no = affirmative.calls[1][1], denial.calls[1][1]
+    assert verification_yes["evidence"] == verification_no["evidence"]
+    assert verification_yes["source_context"]["user_context/decision_situations"] == [positive, RECOMMEND]
+    assert verification_no["source_context"]["user_context/decision_situations"] == [negative, RECOMMEND]
+    assert verified_receipt(sources(decision=negative), case_design(), fit_no, policy=policy) == fit_no
+
+    archive = m5_specialist_policy.load(m5_specialist_policy.binding_ref(PROGRAM, CATALOG, version="1.0"))
+    archived_yes, archived_no = Gateway(evidence), Gateway(evidence)
+    run(sources(decision=positive), archived_yes, archive)
+    archived_fit = run(sources(decision=negative), archived_no, archive)
+    assert archived_yes.calls[1][1] == archived_no.calls[1][1]
+    assert verified_receipt(sources(decision=negative), case_design(), archived_fit, policy=archive) == archived_fit
+
+
+def test_work_task_context_binds_the_object_but_cannot_supply_authority(policy):
+    profile = sources()
+    object_name = "заявки на монтаж подъёмных платформ"
+    context_path = "organization_context/activity_description"
+    profile["organization_context"].update(activity_description=f"Подразделение принимает {object_name}.",
+                                           general_rules="Внутренний регламент")
+    profile["role_profile"] = {"card": {"work_objects": ["Карточки заявок"],
+                                        "independent_authority": ["Подписывает договор"]}}
+
+    class ContextualObjectGateway(Gateway):
+        def chat(self, messages, *, routing_key, **kwargs):
+            response = super().chat(messages, routing_key=routing_key, **kwargs)
+            if routing_key.startswith("m5-work-task:"):
+                selection = json.loads(response)
+                selection["task"]["object"] = object_name
+                selection["task"]["evidence"]["object"] = {"path": context_path, "quote": object_name}
+                return json.dumps(selection)
+            return response
+
+    gateway = ContextualObjectGateway(candidates())
+    fit = run(profile, gateway, policy)
+    assert fit["work_task_review"]["task"]["object"] == object_name
+    selection = gateway.calls[-1][1]
+    assert selection["work_object_context"] == {
+        context_path: profile["organization_context"]["activity_description"],
+        "role_profile/card/work_objects/0": "Карточки заявок",
+    }
+    assert context_path in selection["allowed_evidence_paths"]["object"]
+    assert all(path.startswith("user_context/") for path in selection["allowed_evidence_paths"]["authority"])
+    assert verified_receipt(profile, case_design(), fit, policy=policy) == fit
+    invalid = deepcopy(fit)
+    invalid["work_task_review"]["task"]["evidence"]["authority"] = {"path": context_path, "quote": object_name}
+    with pytest.raises(ValueError, match="WORK_TASK_EVIDENCE_INVALID"):
+        verified_receipt(profile, case_design(), invalid, policy=policy)
+    changed = deepcopy(profile)
+    changed["organization_context"]["activity_description"] += " Порядок уточняет диспетчер."
+    with pytest.raises(ValueError, match="REVIEW_SOURCE_MISMATCH"):
+        verified_receipt(changed, case_design(), fit, policy=policy)
 
 
 def test_explicit_rejection_and_wrong_citation_have_distinct_outcomes(policy):
@@ -200,6 +273,7 @@ def test_provider_unavailability_keeps_technical_failure_type(policy):
 
 
 def test_policy_is_scoped_to_new_binding_and_detects_ref_tampering(policy):
+    assert policy["ref"]["version"] == "1.1"
     assert m5_specialist_policy.binding_ref({"code": "specialist_pilot", "version": "2.1"}, {}) is None
     with pytest.raises(ValueError, match="POLICY_INVALID"):
         m5_specialist_policy.load({**policy["ref"], "checksum": "different"})

@@ -8,35 +8,40 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCY = "m5_specialist_preparation_policy"
-PACKAGE = "assessment_definitions/planning/specialist_preparation/1.0"
-RULES_PATH = f"{PACKAGE}/rules.json"
 POLICY_ID = "specialist-preparation"
-POLICY_VERSION = "1.0"
+POLICY_VERSION = "1.1"
+RULES_PATHS = {version: f"assessment_definitions/planning/specialist_preparation/{version}/rules.json"
+               for version in ("1.0", "1.1")}
 ERROR = "M5_SPECIALIST_PREPARATION_POLICY_INVALID"
 
 
-def _read(root: Path) -> dict:
-    data = (root / RULES_PATH).read_bytes()
+def _read(root: Path, version: str) -> dict:
+    if not isinstance(version, str) or version not in RULES_PATHS:
+        raise ValueError(ERROR)
+    path = RULES_PATHS[version]
+    data = (root / path).read_bytes()
     rules = json.loads(data)
     if (rules.get("schema_version"), rules.get("id"), rules.get("version"), rules.get("status")) != (
-        1, POLICY_ID, POLICY_VERSION, "draft",
+        1, POLICY_ID, version, "draft",
     ):
         raise ValueError(ERROR)
     if rules.get("route") != {
         "unsatisfied_coverage": "continue_if_nonempty",
         "no_available_cases": "stop",
         "participant_clarification": False,
+        **({"selection": "ranked_contribution"} if version == "1.1" else {}),
     }:
         raise ValueError(ERROR)
-    rules["ref"] = {"id": POLICY_ID, "version": POLICY_VERSION,
-                    "path": RULES_PATH, "checksum": sha256(data).hexdigest()}
+    rules["ref"] = {"id": POLICY_ID, "version": version,
+                    "path": path, "checksum": sha256(data).hexdigest()}
     return rules
 
 
-def binding_ref(program_ref: dict, catalog_ref: dict, *, root: Path = ROOT) -> dict | None:
+def binding_ref(program_ref: dict, catalog_ref: dict, *, root: Path = ROOT,
+                version: str = POLICY_VERSION) -> dict | None:
     if program_ref.get("code") != "specialist_pilot" or program_ref.get("version") != "2.2":
         return None
-    rules = _read(root)
+    rules = _read(root, version)
     for pinned, row in ((rules["binding"]["program"], program_ref), (rules["binding"]["catalog"], catalog_ref)):
         if any(row.get(key) != value for key, value in pinned.items()):
             raise ValueError(ERROR)
@@ -44,7 +49,9 @@ def binding_ref(program_ref: dict, catalog_ref: dict, *, root: Path = ROOT) -> d
 
 
 def load(ref: dict, *, root: Path = ROOT) -> dict:
-    rules = _read(root)
+    if not isinstance(ref, dict):
+        raise ValueError(ERROR)
+    rules = _read(root, ref.get("version"))
     if ref != rules["ref"]:
         raise ValueError(ERROR)
     return rules

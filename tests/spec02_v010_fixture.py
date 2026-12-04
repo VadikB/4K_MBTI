@@ -79,7 +79,8 @@ def task_selection(name):
 class WorkTaskGateway(PilotGateway):
     """Script model responses so the actual preparation and replay gates can be exercised."""
 
-    def __init__(self, name, *, mutation=None, selection=None, repaired=True, review_quote=None, supplements=None):
+    def __init__(self, name, *, mutation=None, selection=None, repaired=True, review_quote=None, supplements=None,
+                 repaired_supplements=None):
         super().__init__()
         self.name = name
         self.mutation = mutation
@@ -87,6 +88,7 @@ class WorkTaskGateway(PilotGateway):
         self.profile_calls = []
         self.review_quote = review_quote
         self.supplements = supplements or []
+        self.repaired_supplements = self.supplements if repaired_supplements is None else repaired_supplements
         documents = PACKETS[name]
         initial = dict(documents)
         if mutation:
@@ -103,6 +105,8 @@ class WorkTaskGateway(PilotGateway):
             return json.dumps(self.selection, ensure_ascii=False)
         if routing.startswith("m5-specialist-profile-evidence:"):
             work = (self.selection.get("task") or task_selection(self.name)["task"])["evidence"]["object"]["path"]
+            if work.startswith(("organization_context/", "role_profile/")):
+                work = "user_context/regular_tasks"
             paths = {"work": work, "decision": "user_context/decision_situations",
                      "authority": "user_context/constraints_and_interactions"}
             profile = {row["path"]: row for row in request["profile"]}
@@ -146,14 +150,15 @@ class WorkTaskGateway(PilotGateway):
         response = super().chat_with_trace(messages, **kwargs)
         routing = kwargs["routing_key"]
         if ":generation:" in routing:
-            documents = self.repaired_documents if ":repair:" in routing else self.initial_documents
+            repair = ":repair:" in routing
+            documents = self.repaired_documents if repair else self.initial_documents
             candidate = json.loads(response.content)
             candidate["AssessmentSituationID"] = str(uuid5(NAMESPACE_URL, f"spec02-v010:{self.name}"))
             for material in candidate["Материалы"]:
                 material["Текст"] = documents[material["MaterialID"]]
             request = json.loads(messages[-1]["content"])
             response.content = json.dumps(
-                {"candidate_as": candidate, "supplements": self.supplements}
+                {"candidate_as": candidate, "supplements": self.repaired_supplements if repair else self.supplements}
                 if "situation_supplement_contract" in request else candidate, ensure_ascii=False,
             )
         return response

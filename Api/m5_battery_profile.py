@@ -21,6 +21,8 @@ WORK_TASK_EVIDENCE = {
     "object": frozenset((*SOURCES["function"], *SOURCES["subject"])),
     "authority": frozenset((*SOURCES["authority"], *SOURCES["limits"])),
 }
+WORK_OBJECT_CONTEXT_PATHS = tuple(path for path in SOURCES["subject"]
+                                  if path.startswith(("role_profile/", "organization_context/")))
 
 
 def validate_student_profile(profile: dict) -> None:
@@ -102,6 +104,11 @@ def _work_task_sources(profile: dict) -> dict:
     return evidence
 
 
+def _work_object_context(sources: dict) -> dict:
+    return {path: quote for path, quote in sources.items()
+            if any(path == key or path.startswith(key + "/") for key in WORK_OBJECT_CONTEXT_PATHS)}
+
+
 def _bind_work_task(receipt: dict, policy: dict, profile: dict, selection: object, *,
                     specialist_policy: dict | None = None) -> dict:
     """Keep factual profile quotes separate from the proposed wording of the scenario."""
@@ -128,9 +135,13 @@ def _bind_work_task(receipt: dict, policy: dict, profile: dict, selection: objec
             or not all(isinstance(task[key], str) and task[key].strip() for key in WORK_TASK_FIELDS)
             or not isinstance(task["evidence"], dict) or task["evidence"].keys() != WORK_TASK_EVIDENCE.keys()):
         raise ValueError("M5_BATTERY_WORK_TASK_REVIEW_INVALID")
+    object_context = {}
     if specialist_policy:
         basis = m5_specialist_profile.work_task_basis(receipt)
         sources = _confirmed_task_sources(profile)
+        if specialist_policy["profile_fit"].get("work_task_object_context"):
+            object_context = _work_object_context(_work_task_sources(profile))
+            sources.update(object_context)
     else:
         sources = _work_task_sources(profile)
     for field, proof in task["evidence"].items():
@@ -143,7 +154,7 @@ def _bind_work_task(receipt: dict, policy: dict, profile: dict, selection: objec
         allowed = (any(part["path"] == path and quote in part["quote"] for part in basis[field])
                    if specialist_policy else
                    any(path == key or path.startswith(key + "/") for key in WORK_TASK_EVIDENCE[field]))
-        if not allowed:
+        if not allowed and not (field == "object" and path in object_context):
             raise ValueError("M5_BATTERY_WORK_TASK_EVIDENCE_INVALID")
     return {**receipt, **stage, "work_task_review": selection, "work_task_sources_checksum": checksum(sources)}
 
@@ -163,9 +174,15 @@ def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, o
     instruction = policy["instruction"]
     if specialist_policy:
         basis = m5_specialist_profile.work_task_basis(receipt)
+        if specialist_policy["profile_fit"].get("work_task_object_context"):
+            user["work_object_context"] = _work_object_context(user["profile"])
         user.update(profile=_confirmed_task_sources(profile), profile_fit_basis=basis,
                     allowed_evidence_paths={key: sorted({part["path"] for part in proofs})
                                             for key, proofs in basis.items()})
+        if "work_object_context" in user:
+            user["allowed_evidence_paths"]["object"] = sorted(
+                set(user["allowed_evidence_paths"]["object"]) | user["work_object_context"].keys(),
+            )
         instruction += "\n\n" + specialist_policy["profile_fit"]["work_task_addendum"]
     raw = gateway.chat([
         {"role": "system", "content": instruction},

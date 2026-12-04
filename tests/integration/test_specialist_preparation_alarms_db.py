@@ -132,3 +132,17 @@ def test_alarms_keep_reference_and_count_through_preparation_and_start(release_d
         assert first_failure.json()["stage_label"] == "18/work_task · Выбор рабочей задачи"
         assert first_failure.json()["assignment_id"] == assignment
         assert "PRIVATE-ANSWER" not in first_failure.text
+
+        with release_db() as connection:
+            preparation_alarms.record_deficit(connection, gaps=[], outcome="completed", **common, **deficit)
+            preparation_alarms.record_deficit(connection, gaps=[gap], **common, **deficit)
+            stored = connection.execute("""
+                SELECT status, scope_json FROM preparation_observations
+                WHERE source = 'alarm' AND scope_json->>'decision_id' = %s
+            """, (str(decision),)).fetchone()
+            assert stored["status"] == "resolved"
+            assert stored["scope_json"]["gaps"][0]["supplement"] == accepted["supplement"]
+            assert stored["scope_json"]["situation_id"] == situation
+        monkeypatch.setattr(support_preparation, "_PAGE_SIZE", 50)
+        assert client.get(f"{SUPPORT}/{deficit_ref}").status_code == 404
+        assert deficit_ref not in {item["reference"] for item in client.get(SUPPORT).json()["items"]}

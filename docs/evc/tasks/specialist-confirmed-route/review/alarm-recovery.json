@@ -1,0 +1,648 @@
+{
+  "scope": "LOCAL_CONTROLLED",
+  "assignment_id": 1,
+  "cycle_id": "087338c2-162a-49f0-bf24-d5bdc80ee90c",
+  "injected_sql_error": "DivisionByZero",
+  "route": {
+    "alarm": {
+      "kind": "route",
+      "status": "alarm",
+      "state": "alarm",
+      "reference": "P4K-6DEB4D6C6CDE0EF7826F326C",
+      "preparation_reference": "P4K-58BA4F6D0C1885653C8F3F88",
+      "organization_id": 1,
+      "assignment_id": 1,
+      "cycle_id": "087338c2-162a-49f0-bf24-d5bdc80ee90c",
+      "outcome": "started",
+      "outcome_label": "Оценка началась",
+      "operation_status": "completed",
+      "stage_label": "Проверяем материалы ситуации",
+      "last_confirmed_at": "2026-12-04T17:24:22.689320+03:00",
+      "coverage": {
+        "target_gaps": [
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K1.I06"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K1.I09"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I03"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I05"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02",
+              "CASE.SPEC.09"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I12"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I13"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I14"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02",
+              "CASE.SPEC.09"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I16"
+          },
+          {
+            "case_ids": [
+              "CASE.SPEC.02"
+            ],
+            "reason_code": "no_selected_case_for_target",
+            "indicator_id": "K4.I17"
+          }
+        ],
+        "battery_cases": [
+          {
+            "case_id": "CASE.SPEC.01",
+            "target_ids": [
+              "K1.I01",
+              "K1.I13",
+              "K1.I14",
+              "K4.I06"
+            ],
+            "case_version": "v0.8-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.02",
+            "target_ids": [
+              "K4.I03",
+              "K4.I05",
+              "K4.I12",
+              "K4.I13",
+              "K4.I14",
+              "K4.I16",
+              "K4.I17",
+              "K1.I06",
+              "K1.I09"
+            ],
+            "case_version": "v0.10-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.03",
+            "target_ids": [
+              "K2.I01",
+              "K2.I06",
+              "K2.I07",
+              "K2.I08",
+              "K2.I10",
+              "K2.I13",
+              "K2.I14",
+              "K1.I15",
+              "K1.I17"
+            ],
+            "case_version": "v0.6-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.04",
+            "target_ids": [
+              "K3.I03",
+              "K3.I06",
+              "K3.I09",
+              "K3.I10",
+              "K3.I11",
+              "K1.I16",
+              "K4.I18"
+            ],
+            "case_version": "v0.8-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.05",
+            "target_ids": [
+              "K3.I01",
+              "K3.I03",
+              "K3.I06",
+              "K3.I07",
+              "K4.I07",
+              "K4.I08"
+            ],
+            "case_version": "v0.7-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.06",
+            "target_ids": [
+              "K2.I02",
+              "K2.I06",
+              "K2.I14",
+              "K3.I09",
+              "K4.I15"
+            ],
+            "case_version": "v0.6-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.07",
+            "target_ids": [
+              "K4.I02",
+              "K4.I06",
+              "K4.I07",
+              "K4.I10",
+              "K3.I02",
+              "K3.I06"
+            ],
+            "case_version": "v0.7-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.08",
+            "target_ids": [
+              "K2.I07",
+              "K2.I08",
+              "K2.I14",
+              "K1.I11"
+            ],
+            "case_version": "v0.7-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.09",
+            "target_ids": [
+              "K1.I01",
+              "K1.I16",
+              "K1.I17",
+              "K4.I12",
+              "K4.I16"
+            ],
+            "case_version": "v0.7-pilot.1"
+          }
+        ],
+        "excluded_cases": [
+          {
+            "stage": "18/profile_fit",
+            "status": "clarification_required",
+            "case_id": "CASE.SPEC.02",
+            "message": "Не указан конкретный объект работы",
+            "reasons": [
+              "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+            ],
+            "criteria": [
+              {
+                "label": "Не указан конкретный объект работы",
+                "status": "unspecified",
+                "component": "object",
+                "criterion": "work"
+              },
+              {
+                "label": "Не подтверждено, что участник сам сопоставляет варианты",
+                "status": "unspecified",
+                "component": "personal_comparison",
+                "criterion": "work"
+              },
+              {
+                "label": "Не указаны сведения, по которым участник сопоставляет варианты",
+                "status": "unspecified",
+                "component": "comparison_inputs",
+                "criterion": "work"
+              },
+              {
+                "label": "Не подтверждена собственная обоснованная рекомендация",
+                "status": "unspecified",
+                "component": "recommendation",
+                "criterion": "decision"
+              },
+              {
+                "label": "Не подтверждено право изучать сведения и рекомендовать следующий шаг",
+                "status": "unspecified",
+                "component": "recommendation_authority",
+                "criterion": "authority"
+              },
+              {
+                "label": "Не установлен владелец внешнего обязательства",
+                "status": "unspecified",
+                "component": "decision_owner",
+                "criterion": "authority"
+              }
+            ],
+            "reason_code": "case_profile_data_insufficient",
+            "case_version": "v0.10-pilot.1",
+            "affected_target_ids": [
+              "K1.I06",
+              "K1.I09",
+              "K4.I03",
+              "K4.I05",
+              "K4.I12",
+              "K4.I13",
+              "K4.I14",
+              "K4.I16",
+              "K4.I17"
+            ]
+          },
+          {
+            "stage": "18/profile_fit",
+            "status": "clarification_required",
+            "case_id": "CASE.SPEC.09",
+            "message": "Не указан рабочий образец для оценки будущего коллеги",
+            "reasons": [
+              "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+            ],
+            "criteria": [
+              {
+                "label": "Не указан рабочий образец для оценки будущего коллеги",
+                "status": "unspecified",
+                "component": "object",
+                "criterion": "work"
+              },
+              {
+                "label": "Не подтверждён собственный вклад в оценку будущего коллеги",
+                "status": "unspecified",
+                "component": "selection_contribution",
+                "criterion": "work"
+              },
+              {
+                "label": "Не подтверждено право рекомендовать руководителю будущего коллегу",
+                "status": "unspecified",
+                "component": "recommendation_authority",
+                "criterion": "authority"
+              },
+              {
+                "label": "Не установлен владелец кадрового решения",
+                "status": "unspecified",
+                "component": "decision_owner",
+                "criterion": "authority"
+              }
+            ],
+            "reason_code": "case_profile_data_insufficient",
+            "case_version": "v0.7-pilot.1",
+            "affected_target_ids": [
+              "K4.I12",
+              "K4.I16"
+            ]
+          }
+        ],
+        "selected_cases": [
+          {
+            "case_id": "CASE.SPEC.03",
+            "target_ids": [
+              "K1.I15",
+              "K1.I17",
+              "K2.I01",
+              "K2.I06",
+              "K2.I07",
+              "K2.I08",
+              "K2.I10",
+              "K2.I13",
+              "K2.I14"
+            ],
+            "case_version": "v0.6-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.04",
+            "target_ids": [
+              "K1.I16",
+              "K3.I03",
+              "K3.I06",
+              "K3.I09",
+              "K3.I10",
+              "K3.I11",
+              "K4.I18"
+            ],
+            "case_version": "v0.8-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.07",
+            "target_ids": [
+              "K3.I02",
+              "K3.I06",
+              "K4.I02",
+              "K4.I06",
+              "K4.I07",
+              "K4.I10"
+            ],
+            "case_version": "v0.7-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.05",
+            "target_ids": [
+              "K3.I01",
+              "K3.I03",
+              "K3.I06",
+              "K3.I07",
+              "K4.I07",
+              "K4.I08"
+            ],
+            "case_version": "v0.7-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.01",
+            "target_ids": [
+              "K1.I01",
+              "K1.I13",
+              "K1.I14",
+              "K4.I06"
+            ],
+            "case_version": "v0.8-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.06",
+            "target_ids": [
+              "K2.I02",
+              "K2.I06",
+              "K2.I14",
+              "K3.I09",
+              "K4.I15"
+            ],
+            "case_version": "v0.6-pilot.1"
+          },
+          {
+            "case_id": "CASE.SPEC.08",
+            "target_ids": [
+              "K1.I11",
+              "K2.I07",
+              "K2.I08",
+              "K2.I14"
+            ],
+            "case_version": "v0.7-pilot.1"
+          }
+        ],
+        "battery_case_ids": [
+          "CASE.SPEC.01",
+          "CASE.SPEC.02",
+          "CASE.SPEC.03",
+          "CASE.SPEC.04",
+          "CASE.SPEC.05",
+          "CASE.SPEC.06",
+          "CASE.SPEC.07",
+          "CASE.SPEC.08",
+          "CASE.SPEC.09"
+        ],
+        "selected_case_ids": [
+          "CASE.SPEC.03",
+          "CASE.SPEC.04",
+          "CASE.SPEC.07",
+          "CASE.SPEC.05",
+          "CASE.SPEC.01",
+          "CASE.SPEC.06",
+          "CASE.SPEC.08"
+        ],
+        "case_discrepancies": [],
+        "missing_target_ids": [
+          "K1.I06",
+          "K1.I09",
+          "K4.I03",
+          "K4.I05",
+          "K4.I12",
+          "K4.I13",
+          "K4.I14",
+          "K4.I16",
+          "K4.I17"
+        ],
+        "required_target_ids": [
+          "K1.I01",
+          "K1.I06",
+          "K1.I09",
+          "K1.I11",
+          "K1.I13",
+          "K1.I14",
+          "K1.I15",
+          "K1.I16",
+          "K1.I17",
+          "K2.I01",
+          "K2.I02",
+          "K2.I06",
+          "K2.I07",
+          "K2.I08",
+          "K2.I10",
+          "K2.I13",
+          "K2.I14",
+          "K3.I01",
+          "K3.I02",
+          "K3.I03",
+          "K3.I06",
+          "K3.I07",
+          "K3.I09",
+          "K3.I10",
+          "K3.I11",
+          "K4.I02",
+          "K4.I03",
+          "K4.I05",
+          "K4.I06",
+          "K4.I07",
+          "K4.I08",
+          "K4.I10",
+          "K4.I12",
+          "K4.I13",
+          "K4.I14",
+          "K4.I15",
+          "K4.I16",
+          "K4.I17",
+          "K4.I18"
+        ],
+        "minimum_target_count": 39,
+        "required_target_count": 39,
+        "available_target_count": 30,
+        "required_target_ids_met": false,
+        "minimum_target_count_met": false,
+        "missing_required_target_ids": [
+          "K1.I06",
+          "K1.I09",
+          "K4.I03",
+          "K4.I05",
+          "K4.I12",
+          "K4.I13",
+          "K4.I14",
+          "K4.I16",
+          "K4.I17"
+        ],
+        "available_required_target_count": 30
+      },
+      "versions": {
+        "rules": {
+          "id": "specialist-preparation",
+          "path": "assessment_definitions/planning/specialist_preparation/1.1/rules.json",
+          "version": "1.1",
+          "checksum": "25b24e28c15a6159a2843e7771fe01545fc6971d891d6b6b869c807cdb755fc3"
+        },
+        "battery": {
+          "version": "0.10-pilot.1",
+          "checksum": "b3599a32095bdd6a8d35a405931c74c6916b59816ad9972ce8a34ebbc401e879"
+        },
+        "catalog": {
+          "id": "specialist-pilot",
+          "version": "1.4.6",
+          "checksum": "ef13ba076d03f1c95f829b41bdfe713468d96cfebf9ca1a41e58e70d98bab885"
+        },
+        "program": {
+          "id": 4,
+          "code": "specialist_pilot",
+          "version": "2.2",
+          "checksum": "cfd60d0c0c8809cd1928dcd29066480cb6fe4f52360136ccb0613565fc019799"
+        }
+      },
+      "questionnaire_revision_id": "1",
+      "environment": {
+        "mode": "local",
+        "origin": "http://127.0.0.1:8010",
+        "version": "2.1.110"
+      },
+      "handoff_text": "Расхождение маршрута оценки\nКонтур: local · http://127.0.0.1:8010\nВерсия продукта при чтении: 2.1.110\nОрганизация: #1 · http://127.0.0.1:8010/?screen=admin-organizations&org=1\nНазначение: #1\nCycle: 087338c2-162a-49f0-bf24-d5bdc80ee90c\nНомер проблемы: P4K-6DEB4D6C6CDE0EF7826F326C\nНомер подготовки: P4K-58BA4F6D0C1885653C8F3F88\nИсход: Оценка началась"
+    },
+    "preparation": {
+      "reference": "P4K-58BA4F6D0C1885653C8F3F88",
+      "preparation_kind": "assessment",
+      "organization_id": 1,
+      "assignment_id": 1,
+      "previous_position": null,
+      "state": "result_confirmed",
+      "operation_status": "completed",
+      "source": "product_cycle_preparation_operations",
+      "stage_source": "preparation_observations",
+      "stage": "checking",
+      "stage_label": "Проверяем материалы ситуации",
+      "started_at": "2026-12-04T17:24:12.256149+03:00",
+      "stage_at": "2026-12-04T17:24:15.502093+03:00",
+      "last_confirmed_at": "2026-12-04T17:24:15.927996+03:00",
+      "read_at": "2026-12-04T14:24:23.466852+00:00",
+      "failure_class": null,
+      "result_confirmed_at": "2026-12-04T17:24:15.927996+03:00",
+      "result_source": "m7_route_assignments",
+      "environment": {
+        "mode": "local",
+        "origin": "http://127.0.0.1:8010",
+        "version": "2.1.110"
+      },
+      "handoff_text": "Подготовка первой ситуации\nКонтур: local · http://127.0.0.1:8010\nВерсия продукта при чтении: 2.1.110\nОрганизация: #1 · http://127.0.0.1:8010/?screen=admin-organizations&org=1\nПоколение назначения: #1\nНомер подготовки: P4K-58BA4F6D0C1885653C8F3F88\nПоследний этап: Проверяем материалы ситуации\nВремя подтверждённого факта: 2026-12-04T17:24:15.927996+03:00"
+    },
+    "count_after_repeat": 3
+  },
+  "accepted_attachment": {
+    "alarm": {
+      "kind": "deficit",
+      "status": "alarm",
+      "state": "alarm",
+      "reference": "P4K-F19FFAB43A36FA83E6F2A785",
+      "preparation_reference": "P4K-BE1C5DEB6201DAF5BA14D06C",
+      "organization_id": 1,
+      "assignment_id": 1,
+      "cycle_id": "087338c2-162a-49f0-bf24-d5bdc80ee90c",
+      "outcome": "completed",
+      "outcome_label": "Подготовка завершена",
+      "operation_status": "completed",
+      "stage_label": "Проверяем материалы ситуации",
+      "last_confirmed_at": "2026-12-04T17:24:36.027823+03:00",
+      "case_id": "CASE.SPEC.04",
+      "case_version": "v0.8-pilot.1",
+      "summary": "Период учёта расходов",
+      "position": 2,
+      "situation_id": "bee9ba50-cdcf-4477-b2eb-e4aba8ca1f54",
+      "gaps": [
+        {
+          "key": "educational_horizon",
+          "basis": {
+            "rule": {
+              "id": "specialist-preparation",
+              "path": "assessment_definitions/planning/specialist_preparation/1.1/rules.json",
+              "version": "1.1",
+              "checksum": "25b24e28c15a6159a2843e7771fe01545fc6971d891d6b6b869c807cdb755fc3"
+            },
+            "model": "deepseek-flash",
+            "stage": "functional_materials",
+            "outcome": "applied"
+          },
+          "label": "Период учёта расходов",
+          "source": {
+            "ref": "M01",
+            "kind": "training_condition"
+          },
+          "applied": true,
+          "supplement": "В учебном примере учтите расходы за полтора года.",
+          "material_id": "M01"
+        }
+      ],
+      "selection": {},
+      "decision_id": "20bf62b4-7104-445c-9429-52664e8488a3",
+      "route_alarm_reference": "P4K-6DEB4D6C6CDE0EF7826F326C",
+      "versions": {
+        "rules": {
+          "id": "specialist-preparation",
+          "path": "assessment_definitions/planning/specialist_preparation/1.1/rules.json",
+          "version": "1.1",
+          "checksum": "25b24e28c15a6159a2843e7771fe01545fc6971d891d6b6b869c807cdb755fc3"
+        },
+        "battery": {
+          "version": "0.10-pilot.1",
+          "checksum": "b3599a32095bdd6a8d35a405931c74c6916b59816ad9972ce8a34ebbc401e879"
+        },
+        "catalog": {
+          "id": "specialist-pilot",
+          "version": "1.4.6",
+          "checksum": "ef13ba076d03f1c95f829b41bdfe713468d96cfebf9ca1a41e58e70d98bab885"
+        },
+        "program": {
+          "id": 4,
+          "code": "specialist_pilot",
+          "version": "2.2",
+          "checksum": "cfd60d0c0c8809cd1928dcd29066480cb6fe4f52360136ccb0613565fc019799"
+        }
+      },
+      "questionnaire_revision_id": "1",
+      "environment": {
+        "mode": "local",
+        "origin": "http://127.0.0.1:8010",
+        "version": "2.1.110"
+      },
+      "handoff_text": "Дефицит данных ситуации\nКонтур: local · http://127.0.0.1:8010\nВерсия продукта при чтении: 2.1.110\nОрганизация: #1 · http://127.0.0.1:8010/?screen=admin-organizations&org=1\nНазначение: #1\nCycle: 087338c2-162a-49f0-bf24-d5bdc80ee90c\nНомер проблемы: P4K-F19FFAB43A36FA83E6F2A785\nНомер подготовки: P4K-BE1C5DEB6201DAF5BA14D06C\nИсход: Подготовка завершена"
+    },
+    "preparation": {
+      "reference": "P4K-BE1C5DEB6201DAF5BA14D06C",
+      "preparation_kind": "next",
+      "organization_id": 1,
+      "assignment_id": 1,
+      "previous_position": 1,
+      "state": "result_confirmed",
+      "operation_status": "completed",
+      "source": "product_cycle_preparation_operations",
+      "stage_source": "preparation_observations",
+      "stage": "checking",
+      "stage_label": "Проверяем материалы ситуации",
+      "started_at": "2026-12-04T17:24:31.111825+03:00",
+      "stage_at": "2026-12-04T17:24:32.574176+03:00",
+      "last_confirmed_at": "2026-12-04T17:24:32.953346+03:00",
+      "read_at": "2026-12-04T14:24:36.567100+00:00",
+      "failure_class": null,
+      "result_confirmed_at": "2026-12-04T17:24:32.953346+03:00",
+      "result_source": "m7_route_assignments",
+      "environment": {
+        "mode": "local",
+        "origin": "http://127.0.0.1:8010",
+        "version": "2.1.110"
+      },
+      "handoff_text": "Подготовка следующей ситуации\nКонтур: local · http://127.0.0.1:8010\nВерсия продукта при чтении: 2.1.110\nОрганизация: #1 · http://127.0.0.1:8010/?screen=admin-organizations&org=1\nПоколение назначения: #1\nНомер подготовки: P4K-BE1C5DEB6201DAF5BA14D06C\nПоследний этап: Проверяем материалы ситуации\nВремя подтверждённого факта: 2026-12-04T17:24:32.953346+03:00"
+    },
+    "count_after_repeat": 4
+  },
+  "opened_situations": [
+    "7ab8c7df-f794-4fb4-b6fb-7f894a5ee25a",
+    "bee9ba50-cdcf-4477-b2eb-e4aba8ca1f54"
+  ]
+}

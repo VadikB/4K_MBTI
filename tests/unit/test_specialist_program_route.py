@@ -16,7 +16,8 @@ pytestmark = pytest.mark.unit
 SPEC02, SPEC09 = "CASE.SPEC.02", "CASE.SPEC.09"
 BANK = ROOT / "assessment_definitions/cases/competencies_4k/functional-personalization/0.10/case-package.json"
 POLICY = {"ref": {"id": "test-specialist-preparation"},
-          "route": {"unsatisfied_coverage": "continue_if_nonempty"}}
+          "route": {"unsatisfied_coverage": "continue_if_nonempty", "selection": "ranked_contribution"}}
+FULL_ROUTE = [f"CASE.SPEC.{suffix}" for suffix in ("02", "03", "04", "07", "05", "01", "06", "08")]
 
 
 def current_design(*, planned_subset=False):
@@ -96,18 +97,43 @@ def test_assignment_route_can_start_with_seven_cases_and_explains_each_missing_g
         plan_gate(plan, cycle)
 
 
-def test_exclusion_that_preserves_39_still_alarms_but_program_omission_does_not():
-    actual, *_ = project({SPEC09})
-    coverage = actual["route_coverage"]
-    assert coverage["available_required_target_count"] == 39
-    assert coverage["required_target_ids_met"] and coverage["minimum_target_count_met"] and coverage["alarm_required"]
-    assert coverage["excluded_cases"][0]["reason_code"] == "case_profile_data_insufficient"
-
+def test_program_subset_remains_explicit():
     explicit, *_ = project(set(), planned_subset=True)
     coverage = explicit["route_coverage"]
     assert coverage["available_required_target_count"] == 39
+    assert coverage["selected_case_ids"] == FULL_ROUTE
     assert coverage["excluded_cases"][0]["reason_code"] == "not_selected_by_program"
     assert coverage["alarm_required"] is False
+
+
+@pytest.mark.parametrize(("excluded", "expected_ids", "count", "alarm", "reason"), [
+    (set(), set(FULL_ROUTE), 39, False, "targets_already_covered"),
+    ({SPEC09}, set(FULL_ROUTE), 39, True, "case_profile_data_insufficient"),
+    ({SPEC02}, set(FULL_ROUTE) - {SPEC02} | {SPEC09}, 32, True, "case_profile_data_insufficient"),
+    ({SPEC02, SPEC09}, set(FULL_ROUTE) - {SPEC02}, 30, True, "case_profile_data_insufficient"),
+])
+def test_ranked_route_under_unmodified_program_requirements(excluded, expected_ids, count, alarm, reason):
+    result, source, _ = project(excluded)
+    assert "case_selection" not in source["review"]["payload"]["route_requirements"]
+    coverage = result["route_coverage"]
+    assert set(coverage["selected_case_ids"]) == expected_ids
+    assert coverage["available_required_target_count"] == count
+    assert coverage["alarm_required"] is alarm
+    if count == 39:
+        assert coverage["selected_case_ids"] == FULL_ROUTE
+        assert coverage["required_target_ids_met"] and coverage["minimum_target_count_met"]
+    expected_omissions = excluded or {SPEC09}
+    assert {row["case_id"]: row["reason_code"] for row in coverage["excluded_cases"]} == dict.fromkeys(
+        expected_omissions, reason,
+    )
+
+
+def test_archived_policy_replays_previously_appended_eligible_case():
+    archived = {"route": {"unsatisfied_coverage": "continue_if_nonempty"}}
+    result, *_ = project(set(), policy=archived)
+    coverage = result["route_coverage"]
+    assert coverage["selected_case_ids"] == [*FULL_ROUTE, SPEC09]
+    assert coverage["excluded_cases"] == []
 
 
 def test_required_ids_are_checked_even_when_minimum_count_is_met():
@@ -154,16 +180,24 @@ def test_report_and_pdf_distinguish_accepted_eligible_route_and_observed_results
     c46 = {"payload_json": {"collection": {"reason": "user_completed_scenario"},
                             "plan": {"untraversed_route": projected["route"], "route_coverage": route_coverage}}}
     full_cut = {"numerator": 10, "denominator": 61, "ratio": 10 / 61}
+    planned_indicator, other_planned = [row["indicator_id"] for row in projected["planned_targets"][:2]]
     c56 = {"full_target_set": args["targets"], "planned_target_set": projected["planned_targets"],
-           "coverage": {"full_m2": {"indicator_assessments": full_cut}, "cycle_plan": {
+           "coverage": {"full_m2": {"indicator_assessments": full_cut, "admissible_contributions": {
+               "missing_reasons": {indicator: "NO_JUSTIFIED_FINAL_IA", planned_indicator: "NO_INTERPRETABLE_IA",
+                                   other_planned: "NO_JUSTIFIED_FINAL_IA"},
+           }}, "cycle_plan": {
                "indicator_assessments": {"numerator": 10, "denominator": 30, "ratio": 10 / 30}}},
            "cycle_context": {"assessment_situations": [
                {"status": "closed", "handoff_id": str(i)} for i in range(len(projected["route"]))]}}
     template = load_package()["template"]
     skill = {"skill_id": "S1", "skill_name": "Синтетический навык", "outcome": "no_result",
-             "components": [{"required_indicator_ids": [indicator]}]}
+             "components": [{"required_indicator_ids": [indicator, planned_indicator, other_planned]}]}
     skill["presentation"] = m8_results._skill_presentation(skill, c56, c46, {}, template)
     assert skill["presentation"]["program_route_gaps"][0]["indicator_id"] == indicator
+    reason_copy = template["skill_result"]["source_reasons"]["NO_JUSTIFIED_FINAL_IA"]
+    assert skill["presentation"]["reasons"][-1] == {"code": "NO_INTERPRETABLE_IA", "message": reason_copy}
+    assert not any(reason["code"] == "NO_JUSTIFIED_FINAL_IA" for reason in skill["presentation"]["reasons"])
+    assert skill["presentation"]["source_reason_codes"] == ["NO_INTERPRETABLE_IA", "NO_JUSTIFIED_FINAL_IA"]
     context = m8_results._coverage_context(c46, c56)
     report = {"c67": {"template_version": "m8-basic-report/1.5.0", "coverage_context": context,
                       "coverage": c56["coverage"], "skills": [skill], "descriptive": {}, "limitations": [],
@@ -183,3 +217,5 @@ def test_report_and_pdf_distinguish_accepted_eligible_route_and_observed_results
     m8_results.render_pdf(report)
     assert [row["rows"][0]["value"] for row in captured[0]["coverage"]] == ["30/39", "10/61", "10/30"]
     assert any(indicator in reason for reason in captured[0]["skills"][0]["reasons"])
+    assert reason_copy in captured[0]["skills"][0]["reasons"]
+    assert template["skill_result"]["unknown_reason"] not in captured[0]["skills"][0]["reasons"]

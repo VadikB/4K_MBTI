@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 import pytest
@@ -35,6 +36,8 @@ RECOMMENDATIONS = (
     "Сдаю рекомендацию коллеге как итог.",
 )
 SUPPLEMENT_TEXT = "Для учебного сравнения затрат используйте горизонт 12 месяцев."
+CONTEXTUAL_SALES_OBJECT = "заявки на монтаж подъёмных платформ"
+CONTEXTUAL_SALES_ACTIVITY = f"Подразделение принимает {CONTEXTUAL_SALES_OBJECT}."
 
 
 @pytest.fixture
@@ -57,12 +60,18 @@ def candidate_program(release_db, tmp_path):
     return organization, admin
 
 
-def create_assignment(administrator, organization, participant):
+def create_assignment(administrator, organization, participant, *, activity_description=None):
     admin_path = f"/users/admin/organizations/{organization}"
+    form_path = ROOT / "assessment_definitions/questionnaires/corporate/0.1/example.synthetic.csv"
+    csv_text = form_path.read_text(encoding="utf-8")
+    if activity_description:
+        column = "C01,activity_description,"
+        csv_text = "\n".join(column + activity_description if row.startswith(column) else row
+                             for row in csv_text.splitlines())
     form = payload(administrator.post(admin_path + "/questionnaire/preview", json={
         "assignment_ref": "specialist-pilot", "source_author": "Синтетическая организация",
         "idempotency_key": "spec02-v010-form", "channel": "csv",
-        "csv_text": (ROOT / "assessment_definitions/questionnaires/corporate/0.1/example.synthetic.csv").read_text(encoding="utf-8"),
+        "csv_text": csv_text,
     }), 201)
     payload(administrator.post(admin_path + f"/questionnaire/{form['id']}/confirm", json={"recipients": ["participant"]}))
     result = payload(administrator.post(admin_path + "/assessment-assignments", json={
@@ -148,11 +157,19 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
     organization, admin = candidate_program
     profile = PROFILES[name]["user_context"]
     selection = task_selection(name)
+    limits = profile["constraints_and_interactions"]
     if isinstance(profile["regular_tasks"], list):
         tasks = " ".join(profile["regular_tasks"])
         selection["task"]["evidence"]["object"]["path"] = "user_context/regular_tasks"
     else:
-        tasks = profile["regular_tasks"]
+        tasks = "Сравниваю два способа подготовки коммерческих расчётов по заявкам из CRM с учётом цены и срока."
+        limits = limits.replace("спецификации", "заявки")
+        selection["task"].update(object=CONTEXTUAL_SALES_OBJECT, object_source="Карточки заявок в CRM",
+                                 authority=selection["task"]["authority"].replace("спецификации", "заявки"))
+        selection["task"]["evidence"] = {
+            "object": {"path": "organization_context/activity_description", "quote": CONTEXTUAL_SALES_OBJECT},
+            "authority": {"path": "user_context/constraints_and_interactions", "quote": limits},
+        }
     supplements = [{"key": "cost_horizon", "label": "Горизонт расчёта затрат",
                     "material_id": "M01", "quote": SUPPLEMENT_TEXT, "source": {"kind": "training_condition"}}]
     gateway = WorkTaskGateway(name, selection=selection, supplements=supplements if name == "hr" else None)
@@ -160,6 +177,12 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
     if name == "hr":
         gateway.initial_documents["M01"] += " " + SUPPLEMENT_TEXT
         expected_documents["M01"] = gateway.initial_documents["M01"]
+    else:
+        for material, document in expected_documents.items():
+            document = (document.replace("спецификациям покупателей", "заявкам на монтаж подъёмных платформ")
+                        .replace("спецификациям", "заявкам на монтаж подъёмных платформ")
+                        .replace("спецификаций", "заявок на монтаж подъёмных платформ"))
+            expected_documents[material] = gateway.initial_documents[material] = document
     with release_db() as connection:
         participant = connection.execute("INSERT INTO users(email,full_name) VALUES(%s,%s) RETURNING id",
                                          (f"spec02-v010-{name}@example.test", profile["position_or_status"])).fetchone()["id"]
@@ -175,9 +198,10 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
     with TestClient(app) as administrator, TestClient(app) as client:
         administrator.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(admin))
         client.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(participant))
-        assignment = create_assignment(administrator, organization, participant)
+        assignment = create_assignment(administrator, organization, participant,
+                                       activity_description=CONTEXTUAL_SALES_ACTIVITY if name == "sales" else None)
         acquaintance = confirm_profile(client, participant, {
-            "answer_1": tasks, "answer_2": profile["decision_situations"], "answer_3": profile["constraints_and_interactions"],
+            "answer_1": tasks, "answer_2": profile["decision_situations"], "answer_3": limits,
         })
         cycle, runtime = prepare_and_open(client, acquaintance)
         current = runtime["current_situation"]
@@ -185,7 +209,7 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
         card = current["participant_payload"]
         [opening, *material_ids] = PACKETS[name]
         assert current["response_format"] == "written"
-        assert card["number_initial_materials"] and card["introduction"] == PACKETS[name][opening]
+        assert card["number_initial_materials"] and card["introduction"] == expected_documents[opening]
         assert [item["material_id"] for item in card["initial_materials"]] == material_ids
         assert all(item["title"] and item["text"] == expected_documents[item["material_id"]] for item in card["initial_materials"])
         reopened = payload(client.get(f"/users/assessment/cycles/{cycle}/runtime"))
@@ -206,9 +230,20 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
         assert selected["catalog_ref_json"]["version"] == "1.4.6"
         assert selected["catalog_ref_json"]["package_version"] == "0.10-pilot.1"
         frozen = saved["execution_payload_json"]
-        review = frozen["ai_operations"]["functional_personalization"]["tester"]
+        generation = frozen["ai_operations"]["functional_personalization"]
+        review = generation["tester"]
         assert review["aggregation"]["status"] == "PASS"
         assert set(review["independent_checks"]) == {"tester", "challenger"}
+        if name == "sales":
+            selector, = [call for call in gateway.profile_calls if "work_object_context" in call]
+            assert all("подъёмных платформ" not in answer for answer in selector["profile"].values())
+            assert selector["work_object_context"]["organization_context/activity_description"] == CONTEXTUAL_SALES_ACTIVITY
+            assert "organization_context/activity_description" not in selector["allowed_evidence_paths"]["authority"]
+            frozen_task = generation["source_snapshot"]["work_task"]
+            assert frozen_task["object"] == CONTEXTUAL_SALES_OBJECT
+            assert frozen_task["evidence"]["object"] == selection["task"]["evidence"]["object"]
+            material = next(item["text"] for item in card["initial_materials"] if item["material_id"] == "M01")
+            assert "заявкам на монтаж подъёмных платформ" in material
         support = "/users/admin/support/preparation"
         assert client.get(support).status_code == administrator.get(support).status_code == 403
         monkeypatch.setattr(routes, "has_superadmin_access", lambda _connection, user: user.id == admin)
@@ -229,4 +264,85 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
                 "catalog": selected["catalog_ref_json"], "execution_manifest_sha256": selected["execution_manifest_checksum"],
                 "profile_task": selection["task"], "start": runtime, "reopen": reopened, "submission": finish,
                 "problems": problems, "problem_details": details,
+                **({"work_object_context": selector["work_object_context"]} if name == "sales" else {}),
             }, ensure_ascii=False, default=str, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.integration
+def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, candidate_program, monkeypatch):
+    organization, admin = candidate_program
+    with release_db() as connection:
+        participant = connection.execute(
+            "INSERT INTO users(email,full_name) VALUES('spec02-repair@example.test','Синтетический участник') RETURNING id",
+        ).fetchone()["id"]
+        connection.execute("""INSERT INTO organization_memberships(organization_id,user_id,role,admission_source)
+            VALUES(%s,%s,'member','admin_add')""", (organization, participant))
+    for module in (routes, preparation, sessions, auth_service):
+        monkeypatch.setattr(module, "get_connection", release_db)
+    auth_service.auth_service.ensure_schema()
+    sessions.web_session_service.ensure_schema()
+
+    profile = PROFILES["hr"]["user_context"]
+    tasks = " ".join(profile["regular_tasks"])
+    selection = task_selection("hr")
+    selection["task"]["evidence"]["object"].update(path="user_context/regular_tasks", quote=tasks)
+    first = {"key": "cost_horizon", "label": "Горизонт расчёта затрат", "material_id": "M01",
+             "quote": "горизонт 6 месяцев", "source": {"kind": "training_condition"}}
+    confirmed = {**first, "quote": "горизонт 12 месяцев",
+                 "source": {"kind": "participant_answer", "path": "/user_context/decision_situations",
+                            "quote": "горизонт 12 месяцев"}}
+    gateway = WorkTaskGateway("hr", mutation="object", selection=selection, supplements=[first],
+                              repaired_supplements=[confirmed])
+    gateway.initial_documents["M01"] += " Для учебного сравнения затрат задан горизонт 6 месяцев."
+    gateway.repaired_documents = {**gateway.repaired_documents,
+                                  "M01": PACKETS["hr"]["M01"] + " Для расчёта затрат принят горизонт 12 месяцев."}
+    monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app) as administrator, TestClient(app) as client:
+        administrator.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(admin))
+        client.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(participant))
+        assignment = create_assignment(administrator, organization, participant)
+        acquaintance = confirm_profile(client, participant, {
+            "answer_1": tasks, "answer_2": profile["decision_situations"] + " Для расчёта беру горизонт 12 месяцев.",
+            "answer_3": profile["constraints_and_interactions"],
+        })
+        monkeypatch.setattr(routes, "has_superadmin_access", lambda _connection, user: user.id == admin)
+        support = "/users/admin/support/preparation"
+        pending = {}
+        pending_lock = Lock()
+        review = gateway.review_response
+
+        def capture_pending(routing, request, checks):
+            with pending_lock:
+                if not pending:
+                    listing = payload(administrator.get(support, params={"organization_id": organization}))
+                    notice = next(item for item in listing["items"] if item.get("case_id") == "CASE.SPEC.02")
+                    pending.update(count=len(listing["items"]), reference=notice["reference"], outcome=notice["outcome"])
+            return review(routing, request, checks)
+
+        monkeypatch.setattr(gateway, "review_response", capture_pending)
+        cycle, runtime = prepare_and_open(client, acquaintance)
+        situation = runtime["current_situation"]
+        accepted = next(item for item in situation["participant_payload"]["initial_materials"] if item["material_id"] == "M01")
+        listing = payload(administrator.get(support, params={"organization_id": organization}))
+        assert pending["outcome"] == "pending"
+        assert len(listing["items"]) == pending["count"] - 1
+        assert pending["reference"] not in {item["reference"] for item in listing["items"]}
+        assert administrator.get(support + "/" + pending["reference"]).status_code == 404
+        assert confirmed["quote"] in accepted["text"] and first["quote"] not in accepted["text"]
+        with release_db() as connection:
+            row = connection.execute("""SELECT execution_payload_json #> '{ai_operations,functional_personalization}' AS trace
+                FROM m5_assessment_situations WHERE assessment_situation_id=%s""",
+                (situation["assessment_situation_id"],)).fetchone()
+        assert row["trace"]["repair"]["outcome"] == "PASS"
+        assert row["trace"]["situation_supplements"] == [confirmed]
+        if directory := os.getenv("M5_SPEC02_V010_EVIDENCE"):
+            file = Path(directory) / "repair-resolved.json"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(json.dumps({
+                "scope": "LOCAL_CONTROLLED", "assignment_id": assignment, "cycle_id": cycle,
+                "assessment_situation_id": situation["assessment_situation_id"], "pending": pending,
+                "final_alarm_count": len(listing["items"]), "confirmed_source": confirmed["source"],
+                "accepted_m01": accepted["text"], "repair": row["trace"]["repair"]["outcome"],
+            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

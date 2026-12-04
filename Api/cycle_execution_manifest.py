@@ -282,9 +282,11 @@ def build_manifest(
         from Api import m5_specialist_policy
 
         if (program_ref is None or catalog_ref is None
-                or specialist_policy_ref != m5_specialist_policy.binding_ref(program_ref, catalog_ref, root=root)):
+                or specialist_policy_ref != m5_specialist_policy.binding_ref(
+                    program_ref, catalog_ref, root=root, version=specialist_policy_ref.get("version"),
+                )):
             raise ValueError(m5_specialist_policy.ERROR)
-        dependencies = {**dependencies, m5_specialist_policy.DEPENDENCY: m5_specialist_policy.RULES_PATH}
+        dependencies = {**dependencies, m5_specialist_policy.DEPENDENCY: specialist_policy_ref["path"]}
     snapshot = deepcopy(_dependency_snapshot(root, tuple(sorted(dependencies.items()))))
     manifest = {
         "schema_version": SCHEMA_VERSION,
@@ -335,9 +337,10 @@ def resolve_specialist_preparation_policy(cycle: Mapping[str, Any]) -> dict | No
     if ref is None and m5_specialist_policy.DEPENDENCY not in manifest.get("dependencies", {}):
         return None
     path = resolve_cycle_dependency(cycle, m5_specialist_policy.DEPENDENCY)
-    if path != ROOT / m5_specialist_policy.RULES_PATH:
+    policy = m5_specialist_policy.load(ref)
+    if path != ROOT / policy["ref"]["path"]:
         raise ValueError(m5_specialist_policy.ERROR)
-    return m5_specialist_policy.load(ref)
+    return policy
 
 
 def validate_manifest(manifest: Mapping[str, Any], expected_checksum: str) -> None:

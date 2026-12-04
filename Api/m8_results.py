@@ -141,6 +141,7 @@ def _skill_presentation(skill: dict, c56: dict, c46: dict, processing: dict, tem
     components = skill.get("components") or []
     required = {str(value) for component in components for value in component.get("required_indicator_ids") or []}
     included = {str(value) for component in components for value in component.get("included_indicator_ids") or []}
+    missing = required - included
     planned = {str(value["indicator_id"]) for value in c56.get("planned_target_set") or []}
     outcome = skill.get("outcome")
     codes = []
@@ -156,15 +157,23 @@ def _skill_presentation(skill: dict, c56: dict, c46: dict, processing: dict, tem
     if required & affected:
         codes.append("technical_failure")
     source_reasons = (c56.get("coverage") or {}).get("full_m2", {}).get("admissible_contributions", {}).get("missing_reasons") or {}
-    source_codes = sorted({str(source_reasons[value]) for value in required - included if value in source_reasons})
+    source_codes = sorted({str(source_reasons[value]) for value in missing if value in source_reasons})
     plan = c46["payload_json"].get("plan") or {}
     coverage = plan.get("route_coverage") or {}
     route_gaps = [gap for gap in coverage.get("target_gaps", []) if gap["indicator_id"] in required - planned]
+    unrouted = {gap["indicator_id"] for gap in route_gaps}
     route_reasons = []
     if route_gaps:
-        missing_ids = ", ".join(sorted(gap["indicator_id"] for gap in route_gaps))
+        missing_ids = ", ".join(sorted(unrouted))
         route_reasons.append({"code": "program_route_gap", "message":
                               f"Для индикаторов {missing_ids} при подготовке оценки не удалось подобрать ситуации."})
+    rendered_source_codes = {str(source_reasons[value]) for value in missing - unrouted if value in source_reasons}
+    # M6's admission code describes the same missing usable final assessment
+    # as the older coverage code. Keep the original code in the projection.
+    source_copy = {**copy["source_reasons"],
+                   "NO_INTERPRETABLE_IA": copy["source_reasons"]["NO_JUSTIFIED_FINAL_IA"]}
+    if "NO_INTERPRETABLE_IA" in rendered_source_codes:
+        rendered_source_codes.discard("NO_JUSTIFIED_FINAL_IA")
     route = list(plan.get("untraversed_route") or [])
     positions = {int(value["position_no"]): value for value in (c46["payload_json"].get("route") or {}).get("positions") or []
                  if value.get("position_no") is not None}
@@ -183,12 +192,12 @@ def _skill_presentation(skill: dict, c56: dict, c46: dict, processing: dict, tem
         "outcome": outcome,
         "label": copy["outcomes"].get(outcome, copy["unknown_outcome"]),
         "reasons": ([{"code": code, "message": copy["reasons"].get(code, copy["unknown_reason"])} for code in codes]
-                    + route_reasons + [{"code": code, "message": copy["source_reasons"].get(code, copy["unknown_reason"])}
-                       for code in source_codes]),
+                    + route_reasons + [{"code": code, "message": source_copy.get(code, copy["unknown_reason"])}
+                       for code in sorted(rendered_source_codes)]),
         "source_reason_codes": source_codes,
         "required_indicator_ids": sorted(required),
         "included_indicator_ids": sorted(included),
-        "missing_indicator_ids": sorted(required - included),
+        "missing_indicator_ids": sorted(missing),
         "planned_indicator_ids": sorted(required & planned),
         "remaining_plan_relevant": bool(required & remaining_targets) if targets_known else None,
         **({"program_route_gaps": route_gaps} if route_gaps else {}),

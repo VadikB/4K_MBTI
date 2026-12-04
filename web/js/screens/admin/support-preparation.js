@@ -64,6 +64,7 @@ const reasonLabels = {
   case_profile_data_insufficient: 'Недостаточно подтверждённых сведений',
   case_not_admitted: 'Ситуация не допущена',
   not_selected_by_program: 'Не выбран по правилу программы',
+  targets_already_covered: 'Цели уже покрыты выбранными ситуациями',
   case_target_plan_mismatch: 'План целей отличается от требований к ситуации',
   no_selected_case_for_target: 'Цель отсутствует в принятых ситуациях',
 };

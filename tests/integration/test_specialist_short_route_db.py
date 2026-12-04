@@ -16,6 +16,7 @@ from Api import web_session_service as sessions
 from Api.llm import deepseek_gateway
 from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
 from Api.m6_assessment_worker import run_request as run_assessment
+from Api.m6_cycle_aggregation_repository import read_latest_for_cycle
 from Api.m6_worker_v2 import run_request as run_evidence
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from tests.integration.test_m5_battery_scenario_db import TurnGateway, matched
@@ -286,6 +287,20 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
                 JOIN m6_processing_requests request ON request.id=revision.request_id
                 WHERE request.mode='final_as' AND revision.output_json->'fragments'->0->>'quote'=%s""",
                 (OBSERVED_QUOTE,)).fetchone()
+            c56 = read_latest_for_cycle(connection, cycle)["c56"]
+            stored_ia = connection.execute("""SELECT assessment.indicator_id
+                FROM m6_indicator_assessments assessment
+                JOIN m5_assessment_situations situation ON situation.id=assessment.as_db_id
+                JOIN m5_cycles cycle ON cycle.id=situation.cycle_db_id
+                WHERE cycle.cycle_id=%s AND assessment.indicator_id=ANY(%s)""",
+                (cycle, coverage["missing_required_target_ids"])).fetchall()
+        missing_ids = set(coverage["missing_required_target_ids"])
+        full = c56["coverage"]["full_m2"]
+        assert not stored_ia
+        assert missing_ids.isdisjoint(row["indicator_id"] for row in c56["observations"])
+        assert missing_ids.isdisjoint(row["indicator_id"] for row in c56["indicator_contributions"])
+        assert all(missing_ids <= set(full[field]["missing_ids"])
+                   for field in ("opportunities", "indicator_assessments", "admissible_contributions"))
         fragment, = analyzed["output_json"]["fragments"]
         assert fragment["quote"] == OBSERVED_QUOTE
         final_pdf = client.get(report_url + "/pdf")
@@ -293,6 +308,13 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
         pdf_text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(final_pdf.content)).pages)
         assert "30/39" in pdf_text and f"{observed['numerator']}/30" in pdf_text
         assert all(indicator in pdf_text for indicator in coverage["missing_required_target_ids"])
+        missing_ia_copy = "По части запланированных признаков нет обоснованной итоговой оценки."
+        assert any(reason["code"] == "NO_INTERPRETABLE_IA" and reason["message"] == missing_ia_copy
+                   for skill in skills for reason in skill["presentation"]["reasons"])
+        assert all("Причину ограничения пока не удалось уточнить" not in reason["message"]
+                   for skill in skills for reason in skill["presentation"]["reasons"])
+        assert missing_ia_copy in " ".join(pdf_text.split())
+        assert "Причину ограничения пока не удалось уточнить" not in " ".join(pdf_text.split())
         repeated = payload(superadmin.get(support, params={"organization_id": organization}))
         assert [item["reference"] for item in repeated["items"] if item["kind"] == "route"] == [alarm["reference"]]
         if directory := os.getenv("SPECIALIST_SHORT_ROUTE_EVIDENCE"):
@@ -303,7 +325,11 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
                 "initial_runtime": initial, "route_coverage": coverage, "route_alarm": detail, "problems": listing,
                 "program_plan": program_plan, "observed": report["coverage"],
                 "completion": report["partial_result"], "affected_skills": skills,
-                "evidence_fragment": fragment,
+                "evidence_fragment": fragment, "m6_omitted_indicators": [
+                    {"indicator_id": indicator, "observation_opportunity": False,
+                     "indicator_assessment": False, "numeric_contribution": False}
+                    for indicator in sorted(missing_ids)
+                ],
             }, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
             (output / "report-http.json").write_text(json.dumps(report_response, ensure_ascii=False, indent=2)
                                                     + "\n", encoding="utf-8")

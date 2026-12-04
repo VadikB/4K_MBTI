@@ -61,7 +61,8 @@ _SELECT = f"""
         JOIN m5_assessment_situations situation ON situation.id = attached.assessment_situation_db_id
             AND situation.cycle_db_id = c.id
         WHERE next_access.cycle_db_id = c.id
-          AND next_access.key = 'product-next:' ||
+          AND next_access.key = (CASE WHEN op.request_json->>'kind' = 'next'
+                                     THEN 'product-next:' ELSE 'product-prepared:' END) ||
               COALESCE(op.request_json->>'preparation_key', op.request_json->>'idempotency_key')
           AND situation.snapshot_json #> '{{admission,admitted}}' = 'true'::jsonb
           AND attached.created_at >= (op.created_at AT TIME ZONE current_setting('TimeZone'))
@@ -123,6 +124,7 @@ def _project(row):
 
 
 def list_failures(connection, *, before=None, organization_id=None):
+    preparation_alarms.reconcile(connection)
     failed = connection.execute(
         _SELECT + f"""
             AND op.status = 'failed' AND ready.created_at IS NULL
@@ -145,6 +147,7 @@ def list_failures(connection, *, before=None, organization_id=None):
 
 
 def read(connection, reference):
+    preparation_alarms.reconcile(connection)
     alarm = preparation_alarms.read(connection, reference)
     if alarm:
         return preparation_alarms.project(alarm, detail=True)

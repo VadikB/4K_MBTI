@@ -1,0 +1,33 @@
+{
+  "scope": "UI_REPLAY_OF_LOCAL_HTTP",
+  "cases": [
+    {
+      "screenshot": "alarm-link-first.png",
+      "cycle_id": "087338c2-162a-49f0-bf24-d5bdc80ee90c",
+      "alarm_reference": "P4K-6DEB4D6C6CDE0EF7826F326C",
+      "preparation_reference": "P4K-58BA4F6D0C1885653C8F3F88",
+      "preparation_kind": "assessment",
+      "state": "result_confirmed",
+      "operation_status": "completed",
+      "reads": [
+        "/users/admin/support/preparation",
+        "/users/admin/support/preparation/P4K-6DEB4D6C6CDE0EF7826F326C",
+        "/users/admin/support/preparation/P4K-58BA4F6D0C1885653C8F3F88"
+      ]
+    },
+    {
+      "screenshot": "alarm-link-next.png",
+      "cycle_id": "087338c2-162a-49f0-bf24-d5bdc80ee90c",
+      "alarm_reference": "P4K-F19FFAB43A36FA83E6F2A785",
+      "preparation_reference": "P4K-BE1C5DEB6201DAF5BA14D06C",
+      "preparation_kind": "next",
+      "state": "result_confirmed",
+      "operation_status": "completed",
+      "reads": [
+        "/users/admin/support/preparation",
+        "/users/admin/support/preparation/P4K-F19FFAB43A36FA83E6F2A785",
+        "/users/admin/support/preparation/P4K-BE1C5DEB6201DAF5BA14D06C"
+      ]
+    }
+  ]
+}

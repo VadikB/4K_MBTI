@@ -119,6 +119,27 @@ def test_specialist_v07_freezes_its_sources_and_keeps_v06_facts_separate():
     assert manifest.M5_SPEC02_MATERIAL_RULES_DEPENDENCY not in new[0]["dependencies"]
 
 
+def test_specialist_cycle_resolves_its_pinned_preparation_policy_edition():
+    from Api import cycle_execution_manifest as manifest, m5_specialist_policy as policy
+
+    program = {"code": "specialist_pilot", "version": "2.2"}
+    catalog = {"id": "specialist-pilot", "version": "1.4.6", "package_version": "0.10-pilot.1"}
+    archived = policy.binding_ref(program, catalog, version="1.0")
+    current = policy.binding_ref(program, catalog)
+    assert archived["checksum"] == "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
+    assert current["version"] == "1.1"
+
+    for pinned in (archived, current):
+        value, checksum = build_manifest(
+            profile_ref={"id": "synthetic"}, selected_role_ref={"code": "specialist_expert"},
+            target_set_checksum="synthetic", parameter_sources={}, catalog_ref=catalog,
+            program_ref=program, specialist_policy_ref=pinned, dependencies={},
+        )
+        cycle = {"execution_manifest_json": value, "execution_manifest_checksum": checksum}
+        assert manifest.resolve_specialist_preparation_policy(cycle)["ref"] == pinned
+        assert resolve_dependency(value, checksum, policy.DEPENDENCY) == manifest.ROOT / pinned["path"]
+
+
 @pytest.mark.parametrize(("directory", "version"), [("v1", "1.0.0"), ("v2", "2.0.0")])
 def test_functional_protocol_prompt_package_is_complete(directory, version):
     package = Path(__file__).resolve().parents[2] / f"assessment_definitions/prompts/m5_functional_protocol/{directory}"

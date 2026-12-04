@@ -4375,6 +4375,13 @@ def ensure_core_schema() -> None:
             "ADD COLUMN IF NOT EXISTS attempt_token UUID"
         )
         connection.execute(
+            "ALTER TABLE product_cycle_preparation_operations ADD COLUMN IF NOT EXISTS specialist_alarm_events_json JSONB"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_product_cycle_preparation_pending_alarms "
+            "ON product_cycle_preparation_operations(id) WHERE specialist_alarm_events_json IS NOT NULL"
+        )
+        connection.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS uq_product_cycle_preparation_active_user
             ON product_cycle_preparation_operations(user_id)

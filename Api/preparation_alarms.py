@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 from Api import preparation_observation as observation
+
+
+logger = logging.getLogger(__name__)
 
 
 OUTCOMES = {
@@ -58,7 +62,7 @@ _SELECT = f"""
     LEFT JOIN m7_route_positions pos ON pos.id = history.position_id AND pos.cycle_db_id = c.id
     LEFT JOIN preparation_observations route_alarm ON route_alarm.source = 'alarm'
         AND route_alarm.operation_id = alarm.scope_json->>'route_alarm_key' AND route_alarm.attempt_token = 'alarm'
-    WHERE alarm.source = 'alarm' AND alarm.attempt_token = 'alarm'
+    WHERE alarm.source = 'alarm' AND alarm.attempt_token = 'alarm' AND alarm.status = 'alarm'
 """
 
 
@@ -130,7 +134,8 @@ def _record(connection, *, key, kind, cycle_id, operation_id, questionnaire_revi
         SET scope_json = EXCLUDED.scope_json || jsonb_build_object('origin_operation_id',
                           preparation_observations.scope_json->'origin_operation_id'),
             stage_started_at = clock_timestamp()
-        WHERE (EXCLUDED.scope_json->>'outcome' <> 'pending'
+        WHERE preparation_observations.status = 'alarm'
+          AND (EXCLUDED.scope_json->>'outcome' <> 'pending'
                OR preparation_observations.scope_json->>'outcome' IN ('pending', 'failed'))
           AND preparation_observations.scope_json IS DISTINCT FROM
                (EXCLUDED.scope_json || jsonb_build_object('origin_operation_id',
@@ -152,10 +157,12 @@ def record_route(connection, *, cycle_id, operation_id, questionnaire_revision_i
 def record_deficit(connection, *, cycle_id, operation_id, questionnaire_revision_id, case_id,
                    case_version, gaps, decision_id=None, position=None, situation_id=None,
                    selection=None, versions=None, outcome="pending"):
-    if not gaps:
-        return None
     key = _key(cycle_id, questionnaire_revision_id, "deficit", case_id, case_version,
                str(decision_id) if decision_id else None)
+    if not gaps:
+        if outcome == "completed" and decision_id:
+            _resolve_deficit(connection, key=key, operation_id=operation_id, situation_id=situation_id)
+        return None
     payload = {
         "case_id": case_id, "case_version": case_version, "position": position,
         "decision_id": str(decision_id) if decision_id else None,
@@ -167,6 +174,66 @@ def record_deficit(connection, *, cycle_id, operation_id, questionnaire_revision
     }
     return _record(connection, key=key, kind="deficit", cycle_id=cycle_id, operation_id=operation_id,
                    questionnaire_revision_id=questionnaire_revision_id, outcome=outcome, payload=payload)
+
+
+def _resolve_deficit(connection, *, key, operation_id, situation_id):
+    # The hidden marker prevents an older preparation attempt from reactivating a resolved gap.
+    resolution = {"outcome": "resolved", "operation_id": str(operation_id)}
+    if situation_id:
+        resolution["situation_id"] = str(situation_id)
+    connection.execute("""
+        INSERT INTO preparation_observations (source, operation_id, attempt_token, kind, stage, scope_json, status)
+        VALUES ('alarm', %s, 'alarm', 'deficit', 'alarm', %s::jsonb, 'resolved')
+        ON CONFLICT (source, operation_id, attempt_token) DO UPDATE
+        SET status = 'resolved', stage_started_at = clock_timestamp(),
+            scope_json = preparation_observations.scope_json || EXCLUDED.scope_json
+        WHERE preparation_observations.status = 'alarm'
+    """, (key, json.dumps(resolution)))
+
+
+def schedule(connection, *, operation_id, events):
+    """Keep alarm effects with the committed preparation, ahead of the optional support write."""
+    if events:
+        connection.execute("""
+            UPDATE product_cycle_preparation_operations
+            SET specialist_alarm_events_json = COALESCE(specialist_alarm_events_json, '[]'::jsonb) || %s::jsonb
+            WHERE operation_id = %s
+        """, (json.dumps(events, ensure_ascii=False), str(operation_id)))
+
+
+def reconcile(connection, *, operation_id=None):
+    """Retry committed effects in their recorded order. A failed batch stays available for retry."""
+    # Support reads also work on historical schemas and explicitly read-only connections.
+    row = connection.execute("""
+        SELECT current_setting('transaction_read_only') = 'off' AND EXISTS (
+            SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+              AND table_name = 'product_cycle_preparation_operations' AND column_name = 'specialist_alarm_events_json'
+        ) AS writable
+    """).fetchone()
+    if not row or not row["writable"]:
+        return
+    operations = connection.execute("""
+        SELECT id, operation_id, specialist_alarm_events_json
+        FROM product_cycle_preparation_operations
+        WHERE specialist_alarm_events_json IS NOT NULL AND (%s::text IS NULL OR operation_id = %s)
+        ORDER BY id LIMIT 50
+    """, (operation_id, operation_id)).fetchall()
+    handlers = {"route": record_route, "deficit": record_deficit}
+    for operation in operations:
+        events = operation["specialist_alarm_events_json"]
+        try:
+            with connection.transaction():
+                for event in events:
+                    handlers[event["kind"]](connection, **event["facts"])
+                # Keep any events appended concurrently without locking preparation during delivery.
+                connection.execute("""
+                    UPDATE product_cycle_preparation_operations
+                    SET specialist_alarm_events_json = NULL
+                    WHERE id = %s AND specialist_alarm_events_json = %s::jsonb
+                """, (operation["id"], json.dumps(events, ensure_ascii=False)))
+        except Exception as exc:
+            logger.warning("Preparation alarm delivery deferred operation_id=%s error=%s",
+                           operation["operation_id"], type(exc).__name__)
 
 
 def list_rows(connection, *, before, organization_id, limit):

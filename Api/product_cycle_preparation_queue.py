@@ -589,8 +589,9 @@ class ProductCyclePreparationQueue:
                     (type(exc).__name__,str(job['operation_id']),str(job['attempt_token'])))
 
     @staticmethod
-    def _record_specialist_route(connection, *, job: dict, result: dict, specialist: dict, first: bool) -> dict:
+    def _schedule_specialist_route(connection, *, job: dict, result: dict, specialist: dict, first: bool) -> dict:
         from Api import preparation_alarms
+        from Api.pilot_plan_admission import NON_ALARM_ROUTE_OMISSIONS
 
         saved = result["plan"]
         plan = saved["plan"]
@@ -607,12 +608,13 @@ class ProductCyclePreparationQueue:
                  "versions": versions}
         if not first:
             return scope
+        events = []
         if coverage["alarm_required"]:
-            preparation_alarms.record_route(connection, **scope, coverage=coverage,
-                outcome="no_route" if plan["status"] == "NO_ROUTE" else "pending")
+            events.append({"kind": "route", "facts": {**scope, "coverage": coverage,
+                "outcome": "no_route" if plan["status"] == "NO_ROUTE" else "pending"}})
         catalog = {row["case_id"]: row for row in plan["catalog"]}
         for exclusion in coverage["excluded_cases"]:
-            if exclusion["reason_code"] == "not_selected_by_program":
+            if exclusion["reason_code"] in NON_ALARM_ROUTE_OMISSIONS:
                 continue
             case_id = exclusion["case_id"]
             fit = catalog[case_id].get("profile_fit") or {}
@@ -628,8 +630,10 @@ class ProductCyclePreparationQueue:
                          "model": fit.get("provider_ref"), "outcome": item["status"],
                      }} for item in issues]
             selection = {"status": exclusion["status"], "reason_code": exclusion["reason_code"], "stage": fit["stage"]}
-            preparation_alarms.record_deficit(connection, **scope, case_id=case_id,
-                case_version=exclusion["case_version"], gaps=gaps, selection=selection, outcome="excluded")
+            events.append({"kind": "deficit", "facts": {**scope, "case_id": case_id,
+                "case_version": exclusion["case_version"], "gaps": gaps, "selection": selection,
+                "outcome": "excluded"}})
+        preparation_alarms.schedule(connection, operation_id=scope["operation_id"], events=events)
         return scope
 
     def _process_current_attempt(self, job: dict) -> None:
@@ -758,7 +762,7 @@ class ProductCyclePreparationQueue:
                 decision = result["decision"]
                 alarm_scope = None
                 if specialist:
-                    alarm_scope = self._record_specialist_route(
+                    alarm_scope = self._schedule_specialist_route(
                         connection, job=job, result=result, specialist=specialist, first=not next_cycle_id,
                     )
                     failure_result = {"stage": "plan", "plan": {"cycle_id": alarm_scope["cycle_id"]}}
@@ -858,21 +862,21 @@ class ProductCyclePreparationQueue:
                     # Test/injected transports may intentionally expose no constructor options;
                     # their sent identity remains captured in the immutable operation trace.
                     generation_gateway = DeepSeekGateway()
-                def record_supplements(connection, rows, *, accepted=False, situation_id=None):
+                def schedule_supplements(connection, rows, *, accepted=False, situation_id=None):
                     gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
-                    if not gaps:
+                    if not gaps and not accepted:
                         return
-                    preparation_alarms.record_deficit(
-                        connection, **alarm_scope, case_id=decision["selected_case_id"],
-                        case_version=decision["selected_case_version"], decision_id=str(decision["id"]),
-                        position=decision.get("position_no"), situation_id=situation_id, gaps=gaps,
-                        outcome="completed" if accepted else "pending",
-                    )
+                    facts = {**alarm_scope, "case_id": decision["selected_case_id"],
+                             "case_version": decision["selected_case_version"], "decision_id": str(decision["id"]),
+                             "position": decision.get("position_no"), "situation_id": situation_id, "gaps": gaps,
+                             "outcome": "completed" if accepted else "pending"}
+                    preparation_alarms.schedule(connection, operation_id=alarm_scope["operation_id"],
+                        events=[{"kind": "deficit", "facts": facts}])
 
                 def observe_supplements(rows):
                     with get_connection() as connection:
                         self._assert_current_attempt(connection, job, lock=True)
-                        record_supplements(connection, rows)
+                        schedule_supplements(connection, rows)
 
                 generated = m5_functional_generation_service.prepare(
                     snapshot, generation_gateway,
@@ -911,8 +915,8 @@ class ProductCyclePreparationQueue:
                     result["decision"] = attached
                     result["plan"] = m7_cycle_planner.read_plan(connection, str(result["plan"]["cycle_id"]))
                     if specialist:
-                        record_supplements(connection, generated["situation_supplements"], accepted=True,
-                                           situation_id=str(attached["assessment_situation_id"]))
+                        schedule_supplements(connection, generated["situation_supplements"], accepted=True,
+                                             situation_id=str(attached["assessment_situation_id"]))
             with get_connection() as connection:
                 self._assert_current_attempt(connection, job, lock=True)
                 self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
@@ -931,6 +935,14 @@ class ProductCyclePreparationQueue:
                     WHERE source='cycle' AND operation_id=%s AND attempt_token=%s""",
                     (round((perf_counter() - saving_started) * 1000, 3),
                      str(job['operation_id']), str(job['attempt_token'])))
+            if specialist:
+                # The participant result is already committed. A failed support write is retried on support read.
+                try:
+                    with get_connection() as connection:
+                        preparation_alarms.reconcile(connection, operation_id=str(job["operation_id"]))
+                except Exception as exc:
+                    logger.warning("Preparation alarm delivery deferred operation_id=%s error=%s",
+                                   job["operation_id"], type(exc).__name__)
         except Exception as exc:
             if failure_result is not None:
                 if stage := getattr(exc, "m5_preparation_stage", None):

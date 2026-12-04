@@ -65,6 +65,12 @@ def _check_candidates(rules: dict, sources: dict, candidates: object) -> None:
                     raise ValueError(EVIDENCE_ERROR)
 
 
+def _verification_context(answers: dict, candidates: dict) -> dict:
+    fields = {proof["field"] for groups in candidates.values()
+              for fragments in groups.values() for proof in fragments}
+    return {f"user_context/{field}": answers[field] for field in sorted(fields)}
+
+
 def _empty_verdicts(rules: dict) -> dict:
     return {
         "same_example": False,
@@ -163,9 +169,11 @@ def review(subjects: dict, answers: dict, gateway, *, policy: dict, provider_ref
         verdicts = {}
         for key, case in candidates.items():
             if any(parts for groups in case.values() for parts in groups.values()):
+                verification = {"evidence": {key: case}, "cases": {key: specs[key]}}
+                if policy_fit.get("verification_source_context"):
+                    verification["source_context"] = _verification_context(answers, case)
                 verdicts[key] = _ask(
-                    gateway, policy_fit["verify_instruction"],
-                    {"evidence": {key: case}, "cases": {key: specs[key]}},
+                    gateway, policy_fit["verify_instruction"], verification,
                     routing_key=f"m5-specialist-profile-verification:{operation_id}:{key}",
                 )[key]
             else:

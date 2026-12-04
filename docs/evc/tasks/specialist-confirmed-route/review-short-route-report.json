@@ -1,0 +1,128 @@
+{
+  "scope": "LOCAL_CONTROLLED",
+  "assignment_id": 1,
+  "cycle_id": "f7e4b8b8-a6fd-427c-b636-182a91f2fc30",
+  "report_id": "d3fb6749-2274-4f6d-a242-5c48f26b93d2",
+  "program_plan": {
+    "numerator": 30,
+    "denominator": 39,
+    "ratio": 0.7692307692307693,
+    "minimum_target_count": 39,
+    "minimum_target_count_met": false,
+    "required_target_count": 39,
+    "available_required_target_count": 30,
+    "required_target_ids_met": false,
+    "missing_required_target_ids": [
+      "K1.I06",
+      "K1.I09",
+      "K4.I03",
+      "K4.I05",
+      "K4.I12",
+      "K4.I13",
+      "K4.I14",
+      "K4.I16",
+      "K4.I17"
+    ]
+  },
+  "completed_situations": 7,
+  "observation_and_admission": {
+    "full_m2": {
+      "opportunities": {
+        "numerator": 17,
+        "denominator": 61
+      },
+      "indicator_assessments": {
+        "numerator": 1,
+        "denominator": 61
+      },
+      "admissible_contributions": {
+        "numerator": 1,
+        "denominator": 61
+      }
+    },
+    "cycle_plan": {
+      "opportunities": {
+        "numerator": 17,
+        "denominator": 30
+      },
+      "indicator_assessments": {
+        "numerator": 1,
+        "denominator": 30
+      },
+      "admissible_contributions": {
+        "numerator": 1,
+        "denominator": 30
+      }
+    }
+  },
+  "omitted_indicators_m6": [
+    {
+      "indicator_id": "K1.I06",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K1.I09",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I03",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I05",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I12",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I13",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I14",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I16",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    },
+    {
+      "indicator_id": "K4.I17",
+      "observation_opportunity": false,
+      "indicator_assessment": false,
+      "numeric_contribution": false
+    }
+  ],
+  "skill_http": {
+    "id": "K1.2",
+    "outcome": "no_result",
+    "reasons": {
+      "plan_scope": "Программа охватывала только часть состава этого навыка.",
+      "no_justified_result": "По этому навыку не получено достаточно обоснованных наблюдений для вывода.",
+      "program_route_gap": "Для индикаторов K1.I06, K1.I09 при подготовке оценки не удалось подобрать ситуации.",
+      "NO_INTERPRETABLE_IA": "По части запланированных признаков нет обоснованной итоговой оценки."
+    }
+  },
+  "pdf_excerpt": [
+    "Для индикаторов K1.I06, K1.I09 при подготовке оценки не удалось подобрать ситуации.",
+    "По части запланированных признаков нет обоснованной итоговой оценки."
+  ]
+}

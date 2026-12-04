@@ -44,8 +44,27 @@ def _source_value(profile: dict, path: str):
     return value
 
 
+def _confirmed_source(profile: dict, fields: list[str], fact: str) -> dict | None:
+    # A standalone value can occur in an answer about an unrelated part of the work.
+    if sum(any(character.isalpha() for character in word) for word in fact.split()) < 2:
+        return None
+    phrase = re.compile(r"(?<!\w)" + re.escape(fact) + r"(?!\w)")
+    answers = profile.get("user_context") or {}
+    for field in fields:
+        value = answers.get(field)
+        path = f"/user_context/{field}"
+        fragments = ((f"{path}/{index}", text) for index, text in enumerate(value)) if isinstance(value, list) else (
+            (path, value),
+        )
+        for fragment_path, text in fragments:
+            if isinstance(text, str) and phrase.search(text):
+                return {"kind": "participant_answer", "path": fragment_path, "quote": fact}
+    return None
+
+
 def bind_sources(snapshot: dict, candidate: dict, rows: list) -> list:
-    rules = rules_for(snapshot)
+    policy = m5_specialist_policy.load(snapshot["refs"][m5_specialist_policy.DEPENDENCY])
+    rules = policy["supplements"]
     materials = {row["MaterialID"]: row["Текст"] for row in candidate.get("Материалы", [])
                  if isinstance(row, dict) and "MaterialID" in row and "Текст" in row}
     result = {}
@@ -78,6 +97,11 @@ def bind_sources(snapshot: dict, candidate: dict, rows: list) -> list:
                 raise ValueError(ERROR)
         elif set(source) != {"kind"}:
             raise ValueError(ERROR)
+        if kind != "participant_answer" and rules.get("prefer_confirmed_participant_answer"):
+            confirmed = _confirmed_source(snapshot["profile"], policy["profile_fit"]["fields"],
+                                          source["quote"] if kind == "organization_context" else quote)
+            if confirmed:
+                row = {**row, "source": confirmed}
         result[key] = row
     return list(result.values())
 

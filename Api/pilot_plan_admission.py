@@ -245,7 +245,10 @@ def project_eligible_route(catalog: list[dict], targets: list[dict], requirement
             "admissible": bool(route) and len(covered) >= requirements["minimum_target_count"] and not required_missing}
 
 
-def _project_specialist_route(catalog: list[dict], targets: list[dict], design: dict) -> dict:
+NON_ALARM_ROUTE_OMISSIONS = {"not_selected_by_program", "targets_already_covered"}
+
+
+def _project_specialist_route(catalog: list[dict], targets: list[dict], design: dict, *, ranked_only: bool) -> dict:
     from Api.m7_cycle_planner import ranked_route
 
     requirements = design["route_requirements"]
@@ -258,13 +261,13 @@ def _project_specialist_route(catalog: list[dict], targets: list[dict], design: 
     candidates = [{**row, "contribution_target_ids": sorted(set(row["contribution_target_ids"]) & target_ids)}
                   for row in catalog if row["case_id"] in chosen_cases]
     route, missing = ranked_route(candidates, targets)
-    ranked_ids = {row["case_id"] for row in route}
-    # The assigned battery can require a case even when its goals overlap with
-    # earlier positions. Keep the case and its own observation opportunities.
-    route.extend({**row, "purpose_target_ids": row["contribution_target_ids"],
-                  "duration_source": "M5 CaseVersion planned range",
-                  "conditional": True, "reserve_for": []}
-                 for row in candidates if row["eligible"] and row["case_id"] not in ranked_ids)
+    if not ranked_only:
+        # Reproduce the projection saved with version 1.0 of the policy.
+        ranked_ids = {row["case_id"] for row in route}
+        route.extend({**row, "purpose_target_ids": row["contribution_target_ids"],
+                      "duration_source": "M5 CaseVersion planned range",
+                      "conditional": True, "reserve_for": []}
+                     for row in candidates if row["eligible"] and row["case_id"] not in ranked_ids)
     covered = target_ids - missing
     required = set(requirements["required_target_ids"])
     required_missing = required - covered
@@ -285,6 +288,11 @@ def _project_specialist_route(catalog: list[dict], targets: list[dict], design: 
         if case_id not in chosen_cases:
             excluded.append({**common, "reason_code": "not_selected_by_program",
                              "reasons": [], "affected_target_ids": sorted(expected & missing)})
+            continue
+        if ranked_only and row["eligible"]:
+            reason = "targets_already_covered" if expected <= covered else "case_target_plan_mismatch"
+            excluded.append({**common, "reason_code": reason, "reasons": [],
+                             "affected_target_ids": sorted(expected & missing)})
             continue
         fit = row.get("profile_fit") or {}
         status = fit.get("status")
@@ -319,7 +327,7 @@ def _project_specialist_route(catalog: list[dict], targets: list[dict], design: 
         "excluded_cases": excluded, "case_discrepancies": discrepancies,
         "target_gaps": target_gaps,
         "alarm_required": (not minimum_met or bool(required_missing or discrepancies)
-                           or any(row["reason_code"] != "not_selected_by_program" for row in excluded)),
+                           or any(row["reason_code"] not in NON_ALARM_ROUTE_OMISSIONS for row in excluded)),
     }
     return {"route": route, "covered": covered, "coverage": coverage}
 
@@ -360,7 +368,10 @@ def project_plan(snapshot: dict, *, targets: list[dict], catalog: list[dict],
             _require("route_requirements" in design
                      and specialist_policy["route"]["unsatisfied_coverage"] == "continue_if_nonempty",
                      "SPECIALIST_ROUTE_POLICY_INVALID")
-            projection = _project_specialist_route(catalog, planned_targets, design)
+            projection = _project_specialist_route(
+                catalog, planned_targets, design,
+                ranked_only=specialist_policy["route"].get("selection") == "ranked_contribution",
+            )
             coverage = projection["coverage"]
             route = projection["route"]
             planned_targets = [row for row in planned_targets if row["indicator_id"] in projection["covered"]]
