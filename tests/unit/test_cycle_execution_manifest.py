@@ -91,6 +91,34 @@ def test_manifest_checksum_rejects_runtime_ref_mutation(tmp_path: Path):
         validate_manifest(manifest, manifest_checksum)
 
 
+def test_specialist_v07_freezes_its_sources_and_keeps_v06_facts_separate():
+    from Api import cycle_execution_manifest as manifest
+    from Api.m5_passport_generation import read_as_package
+
+    def build(*, bank, catalog, program, scenario, reviewer):
+        _, _, refs = read_as_package(manifest.ROOT / reviewer)
+        return build_manifest(
+            profile_ref={"id": "synthetic"}, selected_role_ref={"code": "specialist_expert"},
+            target_set_checksum="synthetic", parameter_sources={},
+            catalog_ref={"id": "specialist-pilot", "version": catalog, "package_version": bank,
+                         "battery_pilot": True, "review_package": refs["protocol_package"],
+                         "scenario_ref": manifest.battery_scenario_ref(scenario)},
+            program_ref={"code": "specialist_pilot", "version": program}, dependencies={},
+        )
+
+    old = build(bank="0.9-pilot.1", catalog="1.4.5", program="2.1", scenario=manifest.BATTERY_V06_SCENARIO_PACKAGE,
+                reviewer=manifest.M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"])
+    new = build(bank="0.10-pilot.1", catalog="1.4.6", program="2.2", scenario=manifest.BATTERY_V07_SCENARIO_PACKAGE,
+                reviewer=manifest.BATTERY_V07_REVIEW_PACKAGE)
+    assert resolve_dependency(*old, "m5_functional_package") == manifest.ROOT / manifest.BATTERY_V06_CASE_PACKAGE
+    assert resolve_dependency(*old, manifest.M5_SPEC02_MATERIAL_RULES_DEPENDENCY) == manifest.ROOT / manifest.M5_SPEC02_FACT_RULES
+    assert resolve_dependency(*new, "m5_functional_package") == manifest.ROOT / manifest.BATTERY_V07_CASE_PACKAGE
+    assert resolve_dependency(*new, "m5_functional_runtime") == manifest.ROOT / manifest.BATTERY_V07_RULE_PACKAGE
+    assert resolve_dependency(*new, "m5_functional_as") == manifest.ROOT / manifest.BATTERY_V07_REVIEW_PACKAGE
+    assert resolve_dependency(*new, "m5_battery_scenario") == manifest.ROOT / manifest.BATTERY_V07_SCENARIO_PACKAGE
+    assert manifest.M5_SPEC02_MATERIAL_RULES_DEPENDENCY not in new[0]["dependencies"]
+
+
 @pytest.mark.parametrize(("directory", "version"), [("v1", "1.0.0"), ("v2", "2.0.0")])
 def test_functional_protocol_prompt_package_is_complete(directory, version):
     package = Path(__file__).resolve().parents[2] / f"assessment_definitions/prompts/m5_functional_protocol/{directory}"

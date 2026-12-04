@@ -1,0 +1,154 @@
+{
+  "artifacts": [
+    {
+      "name": "case-package.json",
+      "sha256": "50d983a7edd0cccfde07e2ce533a1a802761d6691e6cc866a75e84a9b49aa38c"
+    },
+    {
+      "name": "case.schema.json",
+      "sha256": "1d40767cc8cd2119057bcb6cdd576b8330f2df7f742e3ec5beeb4a08f3619fb4"
+    },
+    {
+      "name": "execution-rules.json",
+      "sha256": "722efb02df8ed0fba5d31da87387f46f6280a717d5c4f4c0c682640fcf8017e5"
+    },
+    {
+      "name": "passport-index.json",
+      "sha256": "c48c3cd0691acf77877098be0d21254b3543fd5c2ae925f7c629fbb5afcd1ec2"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_01_v0.8_WORKING.xlsx",
+      "sha256": "878ae69d9914fbed9041fae068787488768c4d6e942835a73f7837faa5b8a222"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_02_v0.10_WORKING.xlsx",
+      "sha256": "1fef90a8c0b87996521ae3b69c7ed3196a02256ca94317c7c3ae509954a462c9"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_03_v0.6_WORKING.xlsx",
+      "sha256": "cb26549d0b7eaf9af2fdd58f3b53ba4b27b90802a8bec7696ae2b8493f98d8a6"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_04_v0.8_WORKING.xlsx",
+      "sha256": "b4ed84eb64c2e08256953b64f5bff652d86ac271ec2e9fd79402b11fbb64738a"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_05_v0.7_WORKING.xlsx",
+      "sha256": "79a5ba38d436af154139e4dc6196b1c94f411394a858aa7dfc09e3bc8b59dec8"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_06_v0.6_WORKING.xlsx",
+      "sha256": "75586fdab544d573cf30f7a8e65350711796a61b8e3534134ca25fbcb769e518"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_07_v0.7_WORKING.xlsx",
+      "sha256": "dba2911f91dfb9c95073a19dbe608df7652515f609d3c7d010f17203f531f2e4"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_08_v0.7_WORKING.xlsx",
+      "sha256": "5a97264798b1278ea4f730077eb20c8a37ea53681c0ee76031391a80a6557a1f"
+    },
+    {
+      "name": "sources/Excel/Case_SPEC_09_v0.7_WORKING.xlsx",
+      "sha256": "59de95e703c8e166070d8be3f7f7301f79661c79a38f38a37b2707dc6937f902"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_01_v0.8_WORKING.json",
+      "sha256": "9891c0a73410d5ab58a7db98fd986bde8894fd17c003e7a52218730daba17e00"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_02_v0.10_WORKING.json",
+      "sha256": "908c9c8ece5561491120b5c0b82086ac06c16e1090343f1478db770d41b7cdc9"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_03_v0.6_WORKING.json",
+      "sha256": "41e67147bbd5179c5afaaf9bf1e186e12ed4999d811711af7fb1713c2fe447fa"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_04_v0.8_WORKING.json",
+      "sha256": "872db1c032956c9941f2860757aa2028c26e6349db0ca7bf066c5ec7b2c785a0"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_05_v0.7_WORKING.json",
+      "sha256": "046ae1aa51b33e2624621d6e0e7018bd2f52a3fa40034acdc70e3cbd1e63ba5d"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_06_v0.6_WORKING.json",
+      "sha256": "aa6689c57678701b9978166bb25679253839308343046720debdae9c967b6997"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_07_v0.7_WORKING.json",
+      "sha256": "c01e4eda002d1072f53d22b0ebe9ebf3eef0aa992f70ab73155736c8e67507fb"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_08_v0.7_WORKING.json",
+      "sha256": "a718af72ca4a59ef2afcc07953162b7bf7a6f79945800d6cef0a691ed992dce6"
+    },
+    {
+      "name": "sources/JSON/Case_SPEC_09_v0.7_WORKING.json",
+      "sha256": "cf0f9a0f0df016c967125d3126409086d82994b76139a204673b28360c5a2863"
+    },
+    {
+      "name": "sources/README.md",
+      "sha256": "29311c17effcd36eb0795c027eb96e5f25b2b789130d92fdcefd8d4ee659ed34"
+    },
+    {
+      "name": "sources/manifest.json",
+      "sha256": "30ab68882ebd39af25f68eb38e5bd562ef875786fb1bb216e4cf71199ae2c58d"
+    },
+    {
+      "name": "verification-report.json",
+      "sha256": "a5ef3a9a2bd451bf9732389280e1be40a12ebef2392f204b5d43835fbf6eabbc"
+    }
+  ],
+  "as_contract_ref": {
+    "checksum": "1d5e008ecf3171c033dd2f954a51a9a9d12c65931a9277731fd85c29f645b02d",
+    "id": "m5-functional-as",
+    "version": "2.0.0"
+  },
+  "battery_source": {
+    "file": "sources/manifest.json",
+    "provenance": {
+      "baseline_commit": "e4486397e44f27f58c42c933fab525e6394c00ba",
+      "baseline_program": "specialist_pilot@2.1",
+      "battery_archive": "M5_Battery_v07.zip",
+      "battery_archive_sha256": "7a146ba5ef09ecce6f9047a13b2f6fd8ab649079ce6aab57c25b538df0eb8535",
+      "battery_manifest_sha256": "30ab68882ebd39af25f68eb38e5bd562ef875786fb1bb216e4cf71199ae2c58d",
+      "battery_readme_sha256": "29311c17effcd36eb0795c027eb96e5f25b2b789130d92fdcefd8d4ee659ed34",
+      "current": false,
+      "passport_template": {
+        "current": false,
+        "library_file_id": "libfile_fde3_f-1a61093c228c81919c856b2eeaa0af01_d45b765f9f6c8191a5c71b065febd7de",
+        "library_version": "2",
+        "status": "WORKING",
+        "version": "v1.2"
+      },
+      "source_date": "2026-12-03",
+      "source_status": "WORKING"
+    },
+    "sha256": "30ab68882ebd39af25f68eb38e5bd562ef875786fb1bb216e4cf71199ae2c58d"
+  },
+  "compiler": {
+    "id": "m5-functional-json-compiler",
+    "source_schema_profile": "functional-passport-v1.2",
+    "version": "0.9.0"
+  },
+  "dependencies": {
+    "m2": "ac2914422dbce427616d489821db98572b702a8e491879b6758d9387eebc511c",
+    "m3": "a3dbd62940b3c79baa123c5c2b4fff960b20c71e558304ba41007c2a205571d7"
+  },
+  "diagnostic_only": true,
+  "id": "m5-functional-personalization-cases",
+  "prompt_package": {
+    "checksum": "692c7704fe0cc028778c21d555dd262e8c31030bb0227f2f1016490cff54b273",
+    "id": "m5-functional-passport",
+    "path": "assessment_definitions/prompts/m5_functional_passport/v3",
+    "version": "3.0.0"
+  },
+  "runtime_enabled": false,
+  "runtime_rule_version": "1.13.0",
+  "schema_version": 5,
+  "source_status": "WORKING",
+  "status": "draft",
+  "version": "0.10"
+}

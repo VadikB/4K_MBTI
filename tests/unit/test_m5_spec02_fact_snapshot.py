@@ -405,6 +405,33 @@ def test_p00_follow_up_promise_requires_the_case_record_even_inside_profile_sent
     functional_gate(service.build_persistence_trace(snapshot, prepared), operation_id=bound["preparation_key"])
 
 
+def test_test22_reproduction_separates_p00_follow_up_from_i02(snapshot_inputs):
+    snapshot = _snapshot(snapshot_inputs, _choice("test22-follow-up-reproduction"))
+    follow_up = next(record for record in snapshot["spec02_records"] if record["ref"] == "M05.limit")
+    assert "специалист по качеству сможет представить 01.07.2025 к 12:00" in follow_up["text"]
+    excerpt = "Следующую проверку можно получить 01.07.2025 к 12:00."
+    gateway = FactsGateway(context=B2B_CONTEXT, p00_addition=excerpt, repaired_p00_addition=follow_up["text"])
+
+    prepared = service.prepare(snapshot, gateway)
+
+    repair = prepared["repair"]
+    assert repair["outcome"] == "PASS"
+    [request] = [payload for route, _, payload in gateway.calls if ":generation:repair:" in route]
+    [failure] = request["deterministic_failures"]
+    assert (failure["code"], failure["path"], failure["actual"]) == (
+        facts.P00_UNSOURCED, "candidate_as/Материалы/P00/Текст", excerpt,
+    )
+    assert request["blocking_failures"] == []
+    assert follow_up in request["spec02_records"]
+    assert follow_up["text"] in service._material_text(prepared["candidate_as"], "P00")
+    for material_id in facts.MATERIAL_IDS[1:]:
+        assert service._material_text(prepared["candidate_as"], material_id) == service._material_text(
+            repair["original_candidate_as"], material_id,
+        )
+    assert all(row["status"] == "PASS" and row["i02_basis"] == facts.PROOF_REFS
+               for review_round in (repair["original_tester"], prepared["tester"]) for row in _i02(review_round))
+
+
 @pytest.mark.parametrize("scheme", ["weakens", "strengthens"])
 def test_presentation_and_independent_reviews_use_one_prepared_fact_snapshot(choices, snapshot_inputs, scheme):
     bound = choices[scheme][0]

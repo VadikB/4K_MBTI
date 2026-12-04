@@ -329,7 +329,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
         yield SimpleNamespace(
             client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
             first=first, started_at=started_at, participant_id=participant, start_request=request, gateway=gateway,
-            publisher=publisher, legacy_cycle=legacy_cycle, program_version=program_version,
+            publisher=publisher, organization_id=org, legacy_cycle=legacy_cycle, program_version=program_version,
         )
 
 
@@ -599,32 +599,45 @@ def test_first_and_next_on_published_program_replay_targeted_clarification(
 
 
 def publish_v06_fixture(publisher, tmp_path):
-    from Api.cycle_execution_manifest import BATTERY_V06_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES
+    from scripts.plan_specialist_program_release import BATTERY_V06_PACKAGE
+
+    return publish_battery_fixture(publisher, tmp_path, BATTERY_V06_PACKAGE)
+
+
+def publish_v07_fixture(publisher, tmp_path):
+    from scripts.plan_specialist_program_release import BATTERY_V07_PACKAGE
+
+    return publish_battery_fixture(publisher, tmp_path, BATTERY_V07_PACKAGE)
+
+
+def publish_battery_fixture(publisher, tmp_path, package_dir):
+    from Api.cycle_execution_manifest import M5_BATTERY_PILOT_REVIEW_PACKAGES
     from Api.m5_battery_contract import load_scenario
     from Api.m5_case_runtime import checksum
     from Api.m5_passport_generation import read_as_package
     from scripts.plan_specialist_program_release import (
-        ADMISSION_EVIDENCE, BATTERY_V06_PACKAGE, BATTERY_V06_RUNTIME, build_trace, publish_admitted_catalog,
+        ADMISSION_EVIDENCE, PILOT_BANKS, PILOT_REVIEW_BY_BANK, build_trace, publish_admitted_catalog,
     )
 
-    bank = json.loads((BATTERY_V06_PACKAGE / "case-package.json").read_bytes())
-    source = build_trace(BATTERY_V06_PACKAGE, BATTERY_V06_RUNTIME)
-    _, prepared_contract, review = read_as_package(ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"])
-    proof = tmp_path / "synthetic-v06-publication.json"
+    runtime_dir, _, catalog_version, scenario = PILOT_BANKS[package_dir]
+    bank = json.loads((package_dir / "case-package.json").read_bytes())
+    source = build_trace(package_dir, runtime_dir)
+    _, prepared_contract, review = read_as_package(ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES[PILOT_REVIEW_BY_BANK[package_dir]])
+    proof = tmp_path / f"synthetic-{bank['version']}-publication.json"
     proof.write_text(json.dumps({
         "human_review_ref": "SYNTHETIC isolated publication contract fixture",
         "as_contract_ref": bank["as_contract_ref"],
         "prepared_as_contract_ref": prepared_contract,
         "review_package": review["protocol_package"],
-        "scenario_ref": load_scenario(bank["cases"][0], ROOT / BATTERY_V06_SCENARIO_PACKAGE)["ref"],
+        "scenario_ref": load_scenario(bank["cases"][0], ROOT / scenario)["ref"],
         "runtime_rule_ref": {key: source["runtime"][key] for key in ("id", "version", "manifest_checksum")},
         "scopes": dict.fromkeys(ADMISSION_EVIDENCE, "PASS"),
         "cases": {case["case_id"]: checksum(case) for case in bank["cases"]},
     }))
     return publish_admitted_catalog(
         source, published_by=publisher, decision_basis="SYNTHETIC isolated publication contract fixture",
-        catalog_id="specialist-pilot", catalog_version="1.4.5", idempotency_key="fixture-v06",
-        organization_id=None, package_dir=BATTERY_V06_PACKAGE, runtime_dir=BATTERY_V06_RUNTIME, evidence_path=proof,
+        catalog_id="specialist-pilot", catalog_version=catalog_version, idempotency_key=f"fixture-{catalog_version}",
+        organization_id=None, package_dir=package_dir, runtime_dir=runtime_dir, evidence_path=proof,
     )
 
 
@@ -660,6 +673,65 @@ def test_v06_release_binds_an_admitted_catalog_without_switching_existing_cycle(
             "minimum_target_count": 39, "required_target_ids": design["proposed_target_ids"],
         }
         assert len(design["cases"]) == 9 and design["catalog_ref"]["catalog_version"] == "1.4.5"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", ["2.1"], indirect=True)
+def test_v07_release_preserves_the_v09_cycle_and_eight_case_versions(release_db, opened_specialist_pilot, tmp_path):
+    from scripts.release_specialist_pilot import publish_v07_program
+
+    pilot = opened_specialist_pilot
+    case_id = "CASE.SPEC.02"
+    with release_db() as connection:
+        old_cycle = read_cycle(connection, pilot.cycle_id)
+        old_catalog = assessment_programs.current_connection(connection, organization_id=pilot.organization_id)
+
+    admitted = publish_v07_fixture(pilot.publisher, tmp_path)
+    repeated = publish_v07_fixture(pilot.publisher, tmp_path)
+    assert repeated["catalog"]["catalog_db_id"] == admitted["catalog"]["catalog_db_id"]
+    with release_db() as connection:
+        release_args = {"publisher": pilot.publisher, "principal": "fixture-deployer"}
+        published = publish_v07_program(connection, **release_args)
+        assert published["catalog_db_id"] == admitted["catalog"]["catalog_db_id"]
+        assert (published["program_version"], published["catalog_version"]) == ("2.2", "1.4.6")
+        assert publish_v07_program(connection, **release_args) == {**published, "result": "existing"}
+
+        def cases(catalog_id):
+            rows = connection.execute("""SELECT cv.case_id,cv.case_version,cv.status,cv.base_role,
+                cv.content_json,cv.content_checksum FROM m5_catalog_case_versions member
+                JOIN m5_case_versions cv ON cv.id=member.case_version_id
+                WHERE member.catalog_db_id=%s""", (catalog_id,)).fetchall()
+            return {row["case_id"]: row for row in rows}
+
+        previous = cases(old_catalog["catalog_version_id"])
+        new = cases(published["catalog_db_id"])
+        assert len(new) == 9
+        assert new[case_id]["case_version"] == "v0.10-pilot.1"
+        assert previous[case_id]["case_version"] == "v0.9-pilot.1"
+        assert new[case_id]["content_json"]["passport_source"]["sha256"] == (
+            "908c9c8ece5561491120b5c0b82086ac06c16e1090343f1478db770d41b7cdc9"
+        )
+        assert new[case_id]["content_checksum"] == "49b8bac3951ff9de462b9f97cf82c86ccfdcdfc93781f2c9cf83fa97865745ba"
+        assert previous[case_id]["content_checksum"] == "0c24dee903c15472d87e3844ddf54dbcadb079b4881f307ad9339618ae17eef0"
+        assert {k: v for k, v in new.items() if k != case_id} == {k: v for k, v in previous.items() if k != case_id}
+
+        current = assessment_programs.current_connection(connection, organization_id=pilot.organization_id)
+        assert current["program_version"] == "2.1"
+        connection_ref = assessment_programs.connect(
+            connection, organization_id=pilot.organization_id, program_definition_id=published["program_id"],
+            actor_user_id=pilot.publisher, operation_id="v07-fixture-new-program",
+        )
+        assert connection_ref["program_version"] == "2.2"
+        assert_running_cycle_unchanged(old_cycle, read_cycle(connection, pilot.cycle_id))
+        frozen = connection.execute("""SELECT cv.case_id,cv.case_version,cv.content_checksum
+            FROM m5_assessment_situations situation JOIN m5_case_versions cv ON cv.id=situation.case_version_id
+            WHERE situation.cycle_db_id=%s AND situation.assessment_situation_id=%s""",
+            (pilot.cycle_db_id, pilot.first["assessment_situation_id"])).fetchone()
+        assert frozen == {key: previous[case_id][key] for key in ("case_id", "case_version", "content_checksum")}
+
+    returned = pilot.client.get(f"/users/assessment/cycles/{pilot.cycle_id}/runtime")
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["current_situation"] == pilot.first
 
 
 def _role_repair_gateway():

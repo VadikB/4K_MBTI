@@ -167,7 +167,8 @@ def clarification_messages(plan: dict, checks: list[dict], *, review_basis: dict
         "previous_rows": previous_rows,
         "applicability_plan": {"required_checks": definitions},
         "required_output": {**required_output, "clarification_id": clarification_id},
-        **{key: initial_payload[key] for key in ("spec02_records", "spec02_p00") if key in initial_payload},
+        **{key: initial_payload[key] for key in ("spec02_records", "spec02_p00", "work_task")
+           if key in initial_payload},
     }
     if m5_spec02_facts.P00_CHECK in check_ids:
         payload.update({key: initial_payload[key] for key in ("p00_paragraph_sources", "p00_profile_evidence_options")

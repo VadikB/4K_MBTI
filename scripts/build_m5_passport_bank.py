@@ -16,7 +16,8 @@ if __package__ in (None, ""):
 from Api.assessment_case_contracts import CaseVersionV4
 from Api.cycle_execution_manifest import (
     BATTERY_CASE_PACKAGE, BATTERY_RULE_PACKAGE, BATTERY_V04_CASE_PACKAGE, BATTERY_V04_RULE_PACKAGE,
-    BATTERY_V06_CASE_PACKAGE, BATTERY_V06_RULE_PACKAGE, STUDENT_BATTERY_CASE_PACKAGE, STUDENT_BATTERY_RUNTIME_PACKAGE,
+    BATTERY_V06_CASE_PACKAGE, BATTERY_V06_RULE_PACKAGE, BATTERY_V07_CASE_PACKAGE, BATTERY_V07_RULE_PACKAGE,
+    STUDENT_BATTERY_CASE_PACKAGE, STUDENT_BATTERY_RUNTIME_PACKAGE,
 )
 from Api.m5_case_runtime import checksum
 from Api.m5_package import digest, json_bytes, verify_package_directory
@@ -35,6 +36,9 @@ BATTERY_V04_PROVENANCE = ROOT / "docs/evc/tasks/m5-battery-v04/sources.json"
 BATTERY_V06_PACKAGE = ROOT / BATTERY_V06_CASE_PACKAGE
 BATTERY_V06_RUNTIME = ROOT / BATTERY_V06_RULE_PACKAGE
 BATTERY_V06_PROVENANCE = ROOT / "docs/evc/tasks/m5-battery-v06/sources.json"
+BATTERY_V07_PACKAGE = ROOT / BATTERY_V07_CASE_PACKAGE
+BATTERY_V07_RUNTIME = ROOT / BATTERY_V07_RULE_PACKAGE
+BATTERY_V07_PROVENANCE = ROOT / "docs/evc/tasks/m5-spec02-v010/sources.json"
 STUDENT_BATTERY = "student-v0.2"
 STUDENT_PACKAGE = ROOT / STUDENT_BATTERY_CASE_PACKAGE
 STUDENT_RUNTIME = ROOT / STUDENT_BATTERY_RUNTIME_PACKAGE
@@ -43,6 +47,7 @@ BATTERY_RELEASES = {
     "v0.3": (BATTERY_PACKAGE, BATTERY_RUNTIME, BATTERY_PROVENANCE),
     "v0.4": (BATTERY_V04_PACKAGE, BATTERY_V04_RUNTIME, BATTERY_V04_PROVENANCE),
     "v0.6": (BATTERY_V06_PACKAGE, BATTERY_V06_RUNTIME, BATTERY_V06_PROVENANCE),
+    "v0.7": (BATTERY_V07_PACKAGE, BATTERY_V07_RUNTIME, BATTERY_V07_PROVENANCE),
     STUDENT_BATTERY: (STUDENT_PACKAGE, STUDENT_RUNTIME, STUDENT_PROVENANCE),
 }
 
@@ -64,7 +69,8 @@ def build_bank(source_root: Path, destination: Path = BANK_PACKAGE,
                runtime_destination: Path = RUNTIME_PACKAGE, *, battery: bool = False,
                battery_version: str = "v0.3") -> dict:
     student = battery and battery_version == STUDENT_BATTERY
-    full_sources = battery and (student or battery_version == "v0.6")
+    v07 = battery and battery_version == "v0.7"
+    full_sources = battery and (student or battery_version in {"v0.6", "v0.7"})
     if battery:
         bank, runtime_dir, provenance_path = BATTERY_RELEASES[battery_version]
         provenance = json.loads(provenance_path.read_bytes())
@@ -179,6 +185,9 @@ def build_bank(source_root: Path, destination: Path = BANK_PACKAGE,
                 verify_workbook(workbook, original, lambda path: missing(case_id, version, path))
                 if expected["format"] == "Аналитико-рефлексивный":
                     expected["format"] = "Письменный"
+            if v07 and case_id == "CASE.SPEC.02":
+                workbook = files[f"sources/{entry['file_refs']['xlsx']['path']}"]
+                verify_workbook(workbook, original, lambda path: missing(case_id, version, path))
             for key, value in expected.items():
                 if case[key] != value:
                     raise missing(case_id, version, f"manifest→passport/{key}")
@@ -225,6 +234,8 @@ def build_bank(source_root: Path, destination: Path = BANK_PACKAGE,
         if counts != (totals["assigned_indicators"], totals["distinct_indicators"], totals["distinct_skills"]):
             raise ValueError("M5_BATTERY_TARGET_TOTALS_MISMATCH")
         verification.update(distinct_indicators=counts[1], distinct_skills=counts[2])
+        if v07:
+            verification["workbook_pairs_verified"] = 1
         if student:
             times = (sum(c["planned_min_minutes"] for c in cases), sum(c["planned_max_minutes"] for c in cases))
             if times != (totals["time_min"], totals["time_max"]):
@@ -256,6 +267,8 @@ def build_bank(source_root: Path, destination: Path = BANK_PACKAGE,
     if student:
         manifest["compiler"] = {**manifest["compiler"], "version": "0.8.0",
                                 "source_schema_profile": "functional-passport-v1.2-student"}
+    if v07:
+        manifest["compiler"]["version"] = "0.9.0"
     runtime_files = {"event-bindings.json": json_bytes(bindings)}
     runtime_files["manifest.json"] = json_bytes({
         **runtime, "source": {"case_package_id": manifest["id"], "case_package_version": package["version"],
@@ -306,7 +319,7 @@ def _battery_entries(raw: bytes, battery_version: str, provenance: dict) -> list
     prefix, case_count = ("STUD", 5) if student else ("SPEC", 9)
     if [case["case_id"] for case in cases] != [f"CASE.{prefix}.{n:02}" for n in range(1, case_count + 1)]:
         raise ValueError("M5_PASSPORT_BANK_CASE_SET_INVALID")
-    if student or battery_version == "v0.6":
+    if student or battery_version in {"v0.6", "v0.7"}:
         if (manifest["basis"]["passport_template"] != provenance["passport_template"]
                 or manifest["date"] != provenance["source_date"]):
             raise ValueError("M5_BATTERY_TEMPLATE_IDENTITY_MISMATCH")

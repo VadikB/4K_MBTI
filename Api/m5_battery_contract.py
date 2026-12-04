@@ -213,12 +213,24 @@ def load_scenario(case: dict, directory: Path, *, pilot: bool = False) -> dict:
                     or not all(isinstance(row[key], str) and row[key].strip()
                                for key in ("requirement", "question", "incompatibility")) for row in fit_criteria.values())):
             raise missing(case_id, version, "18→profile fit")
+    work_task = overlay.get("work_task")
+    if "work_task" in overlay:
+        if (not fit_criteria or not isinstance(work_task, dict)
+                or work_task.keys() != {"source", "instruction", "question", "incompatibility"}
+                or not all(isinstance(value, str) and value.strip() for value in work_task.values())
+                or work_task["source"] not in applicability):
+            raise missing(case_id, version, "18→work task selection")
+        field_ref = case["passport_sources"]["18"]
+        source_key = work_task["source"].replace("~", "~0").replace("/", "~1")
+        work_task = {**work_task, "passport_ref": {**field_ref, "pointer": f"{field_ref['pointer']}/{source_key}"},
+                     "requirement": applicability[work_task["source"]]}
     return {
         "ref": {"id": package["id"], "version": package["version"], "checksum": checksum},
         "start_ids": start["Последовательность предъявления"],
         "material_ids": [row["ID"] for row in materials] if student else sorted(material_ids - fact_ids),
         "fact_ids": sorted(fact_ids), "finish": finish, "opening": opening,
         "applicability": applicability,
+        **({"work_task": work_task} if work_task else {}),
         **({"review_content": review_content} if review_content is not None else {}),
         **({"profile_fit": {"case_id": case_id, "criteria": fit_criteria,
                             "instruction": package["profile_fit_instruction"]}} if fit_criteria else {}),
@@ -615,12 +627,13 @@ def compile_candidate(snapshot: dict, candidate: dict, checksum: str) -> tuple[d
                       validity_risk=adapted["Дефект потери"],
                       adapted_source=_ref(filename, checksum, "IndicatorObservability", index),
                       **{field: adapted[field] for field in ("material_refs", "event_refs", "character_refs", "authority_refs")})
+    verified_spec02_package = "spec02_records" in snapshot or "work_task" in snapshot
     case["participant_presentation"] = _participant_presentation(
         case["case_id"], case["passport"], {**candidate, "Стартовые MaterialIDs": visible_docs,
                                              "Заголовок участнику": candidate["Название"]},
         {"path": Path(filename), "sha256": checksum}, case["materials"],
-        introduction=materials["P00"][1]["Текст"] if "spec02_records" in snapshot else design.get("introduction"),
-        verbatim_material_ids=(tuple(visible_docs) if "spec02_records" in snapshot else
+        introduction=materials["P00"][1]["Текст"] if verified_spec02_package else design.get("introduction"),
+        verbatim_material_ids=(tuple(visible_docs) if verified_spec02_package else
                                ("M06",) if "spec02_material_rules" in snapshot.get("refs", {}) else ()),
     )
     if design.get("number_initial_materials"):

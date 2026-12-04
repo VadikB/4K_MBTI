@@ -211,7 +211,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
 
     contract, contract_ref, refs = passport_generation.read_as_package(as_package)
     if review_response_package is not None:
-        if refs["protocol_package"]["version"] not in {"7.0.0", "8.0.0"}:
+        if refs["protocol_package"]["version"] not in {"7.0.0", "8.0.0", "9.0.0"}:
             raise ValueError("M5_REVIEW_RESPONSE_CONTRACT_PROTOCOL_MISMATCH")
         refs["review_response"] = review_clarification.load_response_contract(review_response_package)
     case_contract_ref = contract.pop("case_as_contract_ref", contract_ref)
@@ -239,21 +239,24 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
             raise ValueError("M5_SPEC02_MATERIAL_RULES_PROTOCOL_MISMATCH")
         refs["spec02_material_rules"] = material_rules_ref
     design = (runtime_rule_ref or {}).get("scenario_contract")
-    battery_design = None
+    battery_design = (m5_battery_contract.load_scenario(projected, battery_scenario_package, pilot=battery_pilot)
+                      if battery else None)
     profile_view = allowed_profile(profile, include_confirmed_work=participant_grounding_package is not None)
     profile_ref = {"sha256": profile_checksum or checksum(profile), "sources": profile_sources or {}}
     grounding = {}
     if participant_grounding_package is not None:
-        if not battery or refs["protocol_package"]["version"] != "7.0.0":
+        if not battery or refs["protocol_package"]["version"] not in {"7.0.0", "9.0.0"}:
             raise ValueError("M5_PARTICIPANT_GROUNDING_PROTOCOL_MISMATCH")
         rules, refs["participant_grounding"] = participant_grounding.load_package(participant_grounding_package)
         grounding = {
-            "participant_grounding": participant_grounding.build(profile_view, case["CaseID"], rules),
+            "participant_grounding": participant_grounding.build(
+                profile_view, case["CaseID"], rules, work_task_bound="work_task" in (battery_design or {}),
+            ),
             "participant_grounding_rules": rules,
         }
     fit = None
-    if battery:
-        battery_design = m5_battery_contract.load_scenario(projected, battery_scenario_package, pilot=battery_pilot)
+    work_task = None
+    if battery_design is not None:
         fit = m5_battery_contract.validate_profile(
             profile, battery_design, battery_profile_fit,
             has_work_evidence=bool(grounding) and participant_grounding.has_work_evidence(profile_view),
@@ -262,6 +265,9 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
             if fit["status"] != "applicable":
                 raise ValueError(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:18/{fit['criterion']}: {fit['message']}")
             refs["battery_profile_fit_checksum"] = runtime_checksum(fit)
+            if "work_task" in battery_design:
+                work_task = {"passport_ref": battery_design["work_task"]["passport_ref"],
+                             **fit["work_task_review"]["task"]}
         contract = m5_battery_contract.candidate_contract(contract)
         refs["battery_scenario"] = battery_design["ref"]
         package_ref = {**(package_ref or {}), "compiler": {"source_schema_profile": "functional-passport-v1.2"}}
@@ -303,6 +309,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
         **({"scenario_contract": design} if design is not None else {}),
         **({"battery_scenario": battery_design} if battery_design is not None else {}),
         **({"battery_pilot": True} if battery_pilot else {}),
+        **({"work_task": work_task, "work_task_profile_fit": fit} if work_task is not None else {}),
         **({"event_material_delivery": delivery} if delivery is not None else {}),
     }
     material_rules = _spec02_material_rules(snapshot)
@@ -1133,7 +1140,8 @@ def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
     raw, response, parse_failures = _strict_json_call(
         gateway, messages, operation_id=operation_id, max_tokens=32768, temperature=0.2,
         retry_instruction=_frozen_file(snapshot, "protocol_json_retry").read_text(encoding="utf-8"),
-        calls=calls, initial_fingerprint=fingerprint, record_response="participant_grounding" in snapshot,
+        calls=calls, initial_fingerprint=fingerprint,
+        record_response="participant_grounding" in snapshot or "work_task" in snapshot,
     )
     return {**_assemble_candidate(snapshot, raw),
             "provider_operation": {**_trace(response, operation_id=operation_id, kind="generation", input_checksum=input_checksum),
@@ -1253,6 +1261,11 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
             requirement_ref="exact check_id", expected="known requirement, if available",
             actual="observed value, if available",
         )
+        if "work_task" in snapshot:
+            required_check_output["findings"][0]["actual"] = (
+                "For work task findings, object {phrase: verbatim located material fragment} "
+                "or {missing: true} with a path to the text of the document that needs it."
+            )
     if instruction is not None:
         payload_base["required_output"] = review_clarification.response_forms(payload_base["required_output"])
     deterministic = generation["deterministic_validation"]
@@ -1772,7 +1785,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
             refs["package"]["version"],
             scenario_ref if scenario_ref["version"] in BATTERY_V04_SCENARIO_REFS
             or refs["package"]["version"].removesuffix(m5_battery_contract.PILOT_CASE_SUFFIX)
-            in {"0.9", STUDENT_BATTERY_BANK_VERSION} else None,
+            in {"0.9", "0.10", STUDENT_BATTERY_BANK_VERSION} else None,
         )
         m2_path = passport_generation.M2
         pilot = projected["version"].endswith(m5_battery_contract.PILOT_CASE_SUFFIX)
@@ -1809,26 +1822,48 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     if scenario["ref"] != refs["battery_scenario"] or m2_ref != refs["m2"]:
         raise ValueError("PILOT_PLAN_REVIEW_SOURCE_MISMATCH")
     response_contract = review_clarification.load_response_contract(response_path) if response_path else None
-    if refs.get("review_response") != response_contract or (response_contract and package["version"] not in {"7.0.0", "8.0.0"}):
+    if refs.get("review_response") != response_contract or (
+        response_contract and package["version"] not in {"7.0.0", "8.0.0", "9.0.0"}
+    ):
         raise ValueError("PILOT_PLAN_REVIEW_RESPONSE_CONTRACT_MISMATCH")
     grounded_profile = source.get("grounded_profile")
     basis = source.get("participant_grounding")
     if grounding_path is not None:
         rules, grounding_ref = participant_grounding.load_package(grounding_path)
         if (refs.get("participant_grounding") != grounding_ref or not isinstance(grounded_profile, dict)
-                or not isinstance(basis, dict) or package["version"] != "7.0.0"
+                or not isinstance(basis, dict) or package["version"] not in {"7.0.0", "9.0.0"}
                 or (cycle is not None and refs["profile"]["sha256"] != cycle["profile_ref_json"]["checksum"])
-                or participant_grounding.build(grounded_profile, projected["case_id"], rules) != basis):
+                or participant_grounding.build(
+                    grounded_profile, projected["case_id"], rules, work_task_bound="work_task" in scenario,
+                ) != basis):
             raise ValueError("PILOT_PLAN_PARTICIPANT_GROUNDING_MISMATCH")
     elif any(value is not None for value in (refs.get("participant_grounding"), grounded_profile, basis)):
         raise ValueError("PILOT_PLAN_PARTICIPANT_GROUNDING_MISMATCH")
     if refs.get("spec02_material_rules") != _spec02_material_rules_ref(material_rules_path, projected["case_id"]):
         raise ValueError("PILOT_PLAN_SPEC02_MATERIAL_RULES_MISMATCH")
     material_rules = _spec02_material_rules(source)
+    if "work_task" in scenario:
+        from Api.m5_battery_profile import verified_receipt
+
+        work_profile = grounded_profile if grounded_profile is not None else source.get("work_task_profile")
+        fit = source.get("work_task_profile_fit")
+        if not isinstance(work_profile, dict) or not isinstance(fit, dict):
+            raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
+        verified = verified_receipt(work_profile, scenario, fit)
+        work_task = source.get("work_task")
+        if (verified["status"] != "applicable" or refs.get("battery_profile_fit_checksum") != runtime_checksum(verified)
+                or work_task != {"passport_ref": scenario["work_task"]["passport_ref"],
+                                 **verified["work_task_review"]["task"]}
+                or (cycle is not None and refs["profile"]["sha256"] != cycle["profile_ref_json"]["checksum"])):
+            raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
+    elif any(key in source for key in ("work_task", "work_task_profile", "work_task_profile_fit")):
+        raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
     plan = m5_battery_review.build_plan(
         {**source, "battery_scenario": scenario, "battery_pilot": pilot},
         protocol, as_path / "case-content-contract.json", m2, material_rules=material_rules,
     )
+    if "work_task" in scenario:
+        plan["work_task_payload"] = {"work_task": work_task}
     if material_rules and "facts" in material_rules:
         plan["spec02_records"] = m5_spec02_facts.validated_records(
             material_rules, source.get(m5_spec02_facts.SNAPSHOT_KEY),
@@ -1875,6 +1910,9 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
             try:
                 instruction = plan.get("review_instruction")
                 initial_messages = batch["sent"]["messages"]
+                if work_task_payload := plan.get("work_task_payload"):
+                    if not participant_grounding.sent_with_basis(initial_messages, work_task_payload):
+                        return False
                 grounding_review = plan.get("participant_grounding_review")
                 if grounding_review is not None and (
                     {"role": "system", "content": grounding_review} not in initial_messages
@@ -1932,8 +1970,10 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) 
     candidate = prepared.get("candidate_as")
     if not isinstance(candidate, dict) or checksum(candidate) != prepared.get("candidate_checksum"):
         raise ValueError("M5_FUNCTIONAL_CANDIDATE_SNAPSHOT_MISMATCH")
-    if "spec02_records" in snapshot and not m5_spec02_facts.presentation_matches(
+    verified_spec02_package = "spec02_records" in snapshot or "work_task" in snapshot
+    if verified_spec02_package and not m5_spec02_facts.presentation_matches(
         candidate, (prepared.get("compiled_case") or {}).get("participant_presentation", {}),
+        numbered="work_task" in snapshot,
     ):
         raise ValueError("M5_SPEC02_PARTICIPANT_MATERIAL_MISMATCH")
     tester = prepared.get("tester") or {}
@@ -1967,6 +2007,10 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) 
                if m5_spec02_facts.SNAPSHOT_KEY in snapshot else {}),
             **({"participant_grounding": snapshot["participant_grounding"], "grounded_profile": snapshot["profile"]}
                if "participant_grounding" in snapshot else {}),
+            **({"work_task": snapshot["work_task"], "work_task_profile_fit": snapshot["work_task_profile_fit"]}
+               if "work_task" in snapshot else {}),
+            **({"work_task_profile": snapshot["profile"]}
+               if "work_task" in snapshot and "participant_grounding" not in snapshot else {}),
         },
         "accepted_as": candidate,
         "candidate_checksum": prepared["candidate_checksum"],

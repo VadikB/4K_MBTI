@@ -249,11 +249,15 @@ def sent_with_records(messages: list[dict], records: list[dict], *, candidate: d
     return False
 
 
-def presentation_matches(candidate: dict, presentation: dict) -> bool:
-    docs = {row["MaterialID"]: row["Текст"] for row in candidate["Материалы"]}
-    shown = [(row["material_id"], row["text"]) for row in presentation.get("initial_materials", [])]
-    return (presentation.get("introduction") == docs["P00"]
-            and shown == [(material, docs[material]) for material in MATERIAL_IDS[1:]])
+def presentation_matches(candidate: dict, presentation: dict, *, numbered: bool = False) -> bool:
+    docs = {row["MaterialID"]: row for row in candidate["Материалы"]}
+    shown = presentation.get("initial_materials", [])
+    if (presentation.get("introduction") != docs["P00"]["Текст"]
+            or [(row["material_id"], row["text"]) for row in shown]
+            != [(material, docs[material]["Текст"]) for material in MATERIAL_IDS[1:]]):
+        return False
+    return not numbered or (presentation.get("number_initial_materials") is True
+                            and all(row.get("title") == docs[row["material_id"]]["Название"].strip() for row in shown))
 
 
 def material_findings(candidate: dict, records: list[dict], *, p00: dict | None = None) -> list[dict]:

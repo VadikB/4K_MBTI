@@ -22,11 +22,11 @@ from Api.m5_runtime_rules import load_runtime_rule_package
 from Api.m5_passport_generation import ADDRESSED_RUNTIME, BANK_PACKAGE
 from scripts.build_m5_passport_bank import (
     BATTERY_PACKAGE, BATTERY_RUNTIME, BATTERY_V04_PACKAGE, BATTERY_V04_RUNTIME, BATTERY_V06_PACKAGE,
-    BATTERY_V06_RUNTIME,
+    BATTERY_V06_RUNTIME, BATTERY_V07_PACKAGE, BATTERY_V07_RUNTIME,
 )
 from Api.cycle_execution_manifest import (
-    BATTERY_V04_SCENARIO_CURRENT, BATTERY_V06_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGE,
-    M5_BATTERY_PILOT_REVIEW_PACKAGES,
+    BATTERY_V04_SCENARIO_CURRENT, BATTERY_V06_SCENARIO_PACKAGE, BATTERY_V07_SCENARIO_PACKAGE,
+    M5_BATTERY_PILOT_REVIEW_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES,
     battery_pilot_review_path, battery_scenario_path, battery_scenario_ref,
 )
 from Api.m5_battery_contract import PILOT_CASE_SUFFIX
@@ -40,6 +40,10 @@ PILOT_BANKS = {
     BATTERY_PACKAGE: (BATTERY_RUNTIME, "1.5.1", "1.3", None),
     BATTERY_V04_PACKAGE: (BATTERY_V04_RUNTIME, "1.7.1", "1.4.4", BATTERY_V04_SCENARIO_CURRENT),
     BATTERY_V06_PACKAGE: (BATTERY_V06_RUNTIME, "1.9.1", "1.4.5", BATTERY_V06_SCENARIO_PACKAGE),
+    BATTERY_V07_PACKAGE: (BATTERY_V07_RUNTIME, "1.13.1", "1.4.6", BATTERY_V07_SCENARIO_PACKAGE),
+}
+PILOT_REVIEW_BY_BANK = {
+    BATTERY_V04_PACKAGE: "7.0.0", BATTERY_V06_PACKAGE: "7.0.0", BATTERY_V07_PACKAGE: "9.0.0",
 }
 EXPECTED_CASE_IDS = [f"CASE.SPEC.{value:02d}" for value in range(1, 10)]
 ADMISSION_EVIDENCE = {
@@ -323,7 +327,11 @@ def build_passport_admission(package_dir: Path, runtime_dir: Path, *, usage_scop
             except ValueError as exc:
                 raise ValueError("M5_BATTERY_PILOT_REVIEW_EVIDENCE_MISMATCH") from exc
             scenario_path = PILOT_BANKS[package_dir][3]
-            if bool(scenario_path) != (review_path == M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]):
+            expected_review = PILOT_REVIEW_BY_BANK.get(package_dir)
+            if (expected_review and review_path != M5_BATTERY_PILOT_REVIEW_PACKAGES[expected_review]
+                    or not expected_review and review_path in {
+                        M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"], M5_BATTERY_PILOT_REVIEW_PACKAGES["9.0.0"],
+                    }):
                 raise ValueError("M5_BATTERY_PILOT_REVIEW_EVIDENCE_MISMATCH")
             _, as_contract, review_refs = read_as_package(ROOT / review_path)
             # A pre-existing v5 publication used an implicit pin in its manifest.
@@ -442,6 +450,8 @@ def main() -> int:
                          help="Select WORKING battery v0.6 for QA.")
     sources.add_argument("--pilot-battery-v0.6", dest="pilot_battery_v06", action="store_true",
                          help="Select battery v0.6 for admission with case-specific human decisions.")
+    sources.add_argument("--pilot-battery-v0.7", dest="pilot_battery_v07", action="store_true",
+                         help="Select battery v0.7 for admission with case-specific human decisions.")
     sources.add_argument("--pilot-battery", action="store_true", help="Select the reviewed ordinary pilot release.")
     sources.add_argument("--pilot-battery-v0.4", dest="pilot_battery_v04", action="store_true",
                          help="Select battery v0.4 for admission with case-specific human decisions.")
@@ -487,10 +497,11 @@ def main() -> int:
     package_dir, runtime_dir = ((PACKAGE_DIR, RUNTIME_DIR) if args.historical_0_5
                                 else (BANK_PACKAGE, BANK_RUNTIME_DIR if args.passport_01 else ADDRESSED_RUNTIME))
     default_version = "1.0" if args.historical_0_5 else ("1.1" if args.passport_01 else "1.2")
-    if args.pilot_battery or args.pilot_battery_v04 or args.pilot_battery_v06:
+    if args.pilot_battery or args.pilot_battery_v04 or args.pilot_battery_v06 or args.pilot_battery_v07:
         if args.usage_scope != "assessment" or (args.apply_import and not args.publish_admitted_catalog):
             parser.error("The pilot release requires explicit assessment catalog publication.")
-        package_dir = (BATTERY_V06_PACKAGE if args.pilot_battery_v06 else
+        package_dir = (BATTERY_V07_PACKAGE if args.pilot_battery_v07 else
+                       BATTERY_V06_PACKAGE if args.pilot_battery_v06 else
                        BATTERY_V04_PACKAGE if args.pilot_battery_v04 else BATTERY_PACKAGE)
         runtime_dir, _, default_version, _ = PILOT_BANKS[package_dir]
     if not args.historical_0_5 and args.usage_scope == "qa":
