@@ -319,9 +319,9 @@ def attach_functional_generated_as(connection, *, decision_id: str, prepared_res
     ).fetchone()
     if cycle["status"] in {"collection_closed", "calculation_pending", "calculated", "failed"}:
         raise ValueError("M7_COLLECTION_CLOSED")
-    from Api.m5_battery_profile import PILOT_PACKAGE_VERSION
+    from Api.m5_battery_profile import PILOT_PACKAGE_VERSIONS
 
-    if (cycle.get("catalog_ref_json") or {}).get("package_version") == PILOT_PACKAGE_VERSION:
+    if (cycle.get("catalog_ref_json") or {}).get("package_version") in PILOT_PACKAGE_VERSIONS:
         receipt_checksum = (generation_trace.get("source_snapshot") or {}).get("refs", {}).get("battery_profile_fit_checksum")
         current_plan = repo.read_plan(connection, str(cycle["cycle_id"]))
         selected = next(row for row in current_plan["content_json"]["route"]

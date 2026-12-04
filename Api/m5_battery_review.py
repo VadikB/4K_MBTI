@@ -37,9 +37,10 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
         contract = review_content["contract"]
         contract_checksum = review_content["checksum"]
         expected_scope = "battery_v0.6"
-        expected_versions = {"1.10.0": {"2.1.0"}, "1.10.1": {"2.1.1"},
-                             "1.10.2": {"2.1.2"}, "1.10.3": {"2.1.3"}, "1.10.4": {"2.1.4"}}.get(design["ref"]["version"], ())
-        if protocol.get("version") != "3.3.0":
+        scenario_version = design["ref"]["version"]
+        expected_versions = {"1.10.0": {"2.1.0"}, "1.10.1": {"2.1.1"}, "1.10.2": {"2.1.2"},
+                             "1.10.3": {"2.1.3"}, "1.10.4": {"2.1.4"}, "1.11.1": {"2.1.5"}}.get(scenario_version, ())
+        if protocol.get("version") != ("3.5.0" if scenario_version == "1.11.1" else "3.3.0"):
             raise ValueError("M5_BATTERY_REVIEW_PROTOCOL_MISMATCH")
     else:
         raw = contract_path.read_bytes()
@@ -157,9 +158,17 @@ def build_plan(snapshot: dict, protocol: dict, contract_path: Path, m2: dict, *,
         item["requirement"] = {"passport_or_protocol": item["requirement"], "case_content": extra["requirement"]}
         item["source_ref"]["case_content"] = contract_ref
         item["source_ref"]["supplemental_locations"] = [reference(label) for label in extra["source_fields"]]
-        item["finding_evidence_sections"] = list(dict.fromkeys(
-            [*item["finding_evidence_sections"], *extra["finding_evidence_sections"]]
-        ))
+        if "work_task" in design and check_id == I02:
+            item["finding_evidence_sections"] = extra["finding_evidence_sections"]
+        else:
+            item["finding_evidence_sections"] = list(dict.fromkeys(
+                [*item["finding_evidence_sections"], *extra["finding_evidence_sections"]]
+            ))
+
+    if "work_task" in design:
+        for check_id in CHECK_IDS:
+            by_id[check_id]["work_task_finding"] = True
+            by_id[check_id]["source_ref"]["work_task"] = design["work_task"]["passport_ref"]
 
     if material_rules:
         for check_id in (P00_CHECK, I02):

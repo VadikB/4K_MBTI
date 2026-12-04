@@ -11,8 +11,7 @@ from Api.assessment_authoring_service import assessment_authoring_service
 from Api.assessment_configuration import definition_checksum
 from Api.assessment_methodology_publication import load_verified_m2_package
 from Api.cycle_execution_manifest import (
-    BATTERY_V04_SCENARIO_CURRENT, BATTERY_V06_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES,
-    battery_scenario_ref,
+    BATTERY_V04_SCENARIO_CURRENT, M5_BATTERY_PILOT_REVIEW_PACKAGES, battery_scenario_ref,
 )
 from Api.m5_case_runtime import canonical_bytes, checksum
 from Api.m5_catalog_integrity import catalog_readback, publish_catalog, require_release_publisher
@@ -24,8 +23,8 @@ from Api.m7_cycle_planner import _catalog
 from Api.m7_planning_package import PACKAGE as M7_PACKAGE, load_rules, methodology_targets
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT, _require, project_plan, validate_program
 from scripts.plan_specialist_program_release import (
-    BATTERY_V04_PACKAGE, BATTERY_V04_RUNTIME, BATTERY_V06_PACKAGE, BATTERY_V06_RUNTIME,
-    ROOT, build_release_artifacts, build_trace,
+    BATTERY_V04_PACKAGE, BATTERY_V04_RUNTIME, BATTERY_V06_PACKAGE, BATTERY_V07_PACKAGE,
+    PILOT_BANKS, PILOT_REVIEW_BY_BANK, ROOT, build_release_artifacts, build_trace,
 )
 
 
@@ -271,32 +270,50 @@ def release(connection, *, directory: Path, publisher: int, principal: str) -> d
 
 def publish_v06_program(connection, *, publisher: int, principal: str) -> dict:
     """Bind the already admitted 1.4.5 catalog to a separate program version."""
+    return _publish_battery_program(
+        connection, publisher=publisher, principal=principal, package_dir=BATTERY_V06_PACKAGE,
+        battery_version="0.6", baseline_version="2.0", version="2.1",
+    )
+
+
+def publish_v07_program(connection, *, publisher: int, principal: str) -> dict:
+    """Bind the already admitted 1.4.6 catalog to a separate program version."""
+    return _publish_battery_program(
+        connection, publisher=publisher, principal=principal, package_dir=BATTERY_V07_PACKAGE,
+        battery_version="0.7", baseline_version="2.1", version="2.2",
+    )
+
+
+def _publish_battery_program(connection, *, publisher: int, principal: str, package_dir: Path,
+                             battery_version: str, baseline_version: str, version: str) -> dict:
     require_release_publisher(connection, publisher)
-    connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("specialist_pilot@2.1",))
+    connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"specialist_pilot@{version}",))
     baseline = connection.execute("""SELECT p.*, c.methodology_version_id, c.scenario_version_id
         FROM assessment_program_definitions p JOIN assessment_configurations c ON c.id=p.assessment_configuration_id
-        WHERE p.code='specialist_pilot' AND p.version='2.0' AND p.status='published' AND c.status='published'""").fetchone()
+        WHERE p.code='specialist_pilot' AND p.version=%s AND p.status='published' AND c.status='published'""",
+        (baseline_version,)).fetchone()
     _require(baseline is not None, "RELEASE_BASELINE_MISSING")
     previous = pilot_plan_binding.validate_published_program(connection, baseline)
     design = previous["review"]["payload"]
     _require(len(design["role_refs"]) == 1 and len(design["proposed_target_ids"]) == 39,
              "RELEASE_BASELINE_MISMATCH")
 
+    runtime_dir, _, catalog_version, scenario_path = PILOT_BANKS[package_dir]
     catalog_row = connection.execute("""SELECT id FROM m5_catalogs
-        WHERE catalog_id='specialist-pilot' AND catalog_version='1.4.5'""").fetchone()
+        WHERE catalog_id='specialist-pilot' AND catalog_version=%s""", (catalog_version,)).fetchone()
     _require(catalog_row is not None, "RELEASE_ADMITTED_CATALOG_REQUIRED")
     catalog = catalog_readback(connection, catalog_row["id"])
     catalog_manifest = catalog["manifest"]
-    package = json.loads((BATTERY_V06_PACKAGE / "case-package.json").read_bytes())
+    package = json.loads((package_dir / "case-package.json").read_bytes())
     runtime = load_runtime_rule_package(
-        BATTERY_V06_RUNTIME, package["cases"], expected_case_package_version=package["version"],
+        runtime_dir, package["cases"], expected_case_package_version=package["version"],
     )
     for case in package["cases"]:
         case["status"] = "FROZEN"
     bank_manifest, rules = build_release_artifacts(
-        package, runtime, usage_scope="assessment", package_dir=BATTERY_V06_PACKAGE,
+        package, runtime, usage_scope="assessment", package_dir=package_dir,
     )
-    _, _, review_refs = read_as_package(ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"])
+    _, _, review_refs = read_as_package(ROOT / M5_BATTERY_PILOT_REVIEW_PACKAGES[PILOT_REVIEW_BY_BANK[package_dir]])
     _require(catalog["status"] == "published" and catalog_manifest["usage_scope"] == "assessment"
              and catalog_manifest["organization_id"] is None
              and catalog_manifest.get("battery_pilot") is True
@@ -308,7 +325,7 @@ def publish_v06_program(connection, *, publisher: int, principal: str) -> dict:
                  "artifact_id": runtime["manifest"]["id"], "artifact_version": runtime["manifest"]["version"],
                  "manifest_checksum": runtime["manifest_checksum"], "rules_checksum": checksum(rules),
              }
-             and catalog_manifest["scenario_ref"] == battery_scenario_ref(BATTERY_V06_SCENARIO_PACKAGE)
+             and catalog_manifest["scenario_ref"] == battery_scenario_ref(scenario_path)
              and catalog_manifest["review_package"] == review_refs["protocol_package"],
              "RELEASE_CATALOG_MISMATCH")
     planned = design["proposed_target_ids"]
@@ -323,7 +340,7 @@ def publish_v06_program(connection, *, publisher: int, principal: str) -> dict:
     } for case in package["cases"] for target in case["indicator_targets"]]
     _require({row["indicator_id"] for row in observations} == set(planned), "TARGET_SET_MISMATCH")
     proposal = {
-        "proposal_id": "specialist-pilot-m5-v0.6", "proposal_version": "2.1",
+        "proposal_id": f"specialist-pilot-m5-v{battery_version}", "proposal_version": version,
         "source_refs": {"m2_checksum": design["m2_checksum"]},
         "authority_scope": {"base_role": ROLE}, "cases": cases,
         "planned_target_ids": planned, "planned_target_count": len(planned),
@@ -337,14 +354,13 @@ def publish_v06_program(connection, *, publisher: int, principal: str) -> dict:
             "calendar_seconds": design["timing_basis"]["calendar_window_seconds"],
         },
     }
-    version = "2.1"
     release_ref = {
         "archive_sha256": bank_manifest["battery_source"]["provenance"]["battery_archive_sha256"],
         "proposal_content_sha": checksum(proposal),
     }
     configuration = release_configuration(
-        connection, code="specialist_pilot_v2_1", baseline=baseline, catalog_id=catalog["id"], publisher=publisher,
-        reason="M5 v0.6 · назначаемая версия программы",
+        connection, code="specialist_pilot_v" + version.replace(".", "_"), baseline=baseline,
+        catalog_id=catalog["id"], publisher=publisher, reason=f"M5 v{battery_version} · назначаемая версия программы",
     )
     existing = connection.execute("""SELECT * FROM assessment_program_definitions
         WHERE code='specialist_pilot' AND version=%s""", (version,)).fetchone()
@@ -355,7 +371,7 @@ def publish_v06_program(connection, *, publisher: int, principal: str) -> dict:
         actor = {key: recorded[key] for key in actor}
     manifest = {
         "program": {**{key: baseline[key] for key in ("code", "name", "assignment_ref", "mode")}, "version": version},
-        "manifest_sha256": digest((BATTERY_V06_PACKAGE / "manifest.json").read_bytes()),
+        "manifest_sha256": digest((package_dir / "manifest.json").read_bytes()),
     }
     program, role_ids = build_plan(connection, manifest=manifest, proposal=proposal, configuration=configuration,
                                    catalog=catalog, baseline=baseline, role=design["role_refs"][0],
@@ -378,15 +394,20 @@ def main() -> int:
     parser.add_argument("--publisher-user-id", type=int, required=True)
     parser.add_argument("--release-dir", type=Path, default=RELEASE_DIR)
     parser.add_argument("--database", default="agent4k_test")
-    parser.add_argument("--bind-v0.6", dest="bind_v0_6", action="store_true",
-                        help="Publish program 2.1 from the already admitted specialist-pilot@1.4.5 catalog.")
+    bind = parser.add_mutually_exclusive_group()
+    bind.add_argument("--bind-v0.6", dest="bind_v0_6", action="store_true",
+                      help="Publish program 2.1 from the already admitted specialist-pilot@1.4.5 catalog.")
+    bind.add_argument("--bind-v0.7", dest="bind_v0_7", action="store_true",
+                      help="Publish program 2.2 from the already admitted specialist-pilot@1.4.6 catalog.")
     args = parser.parse_args()
     principal = pwd.getpwuid(os.geteuid()).pw_name
     with get_connection() as connection:
         current = connection.execute("SELECT current_database() AS name").fetchone()["name"]
         if current != args.database or "test" not in current.lower():
             raise SystemExit("Expected the explicitly named TEST database.")
-        if args.bind_v0_6:
+        if args.bind_v0_7:
+            result = publish_v07_program(connection, publisher=args.publisher_user_id, principal=principal)
+        elif args.bind_v0_6:
             result = publish_v06_program(connection, publisher=args.publisher_user_id, principal=principal)
         else:
             result = release(connection, directory=args.release_dir, publisher=args.publisher_user_id, principal=principal)

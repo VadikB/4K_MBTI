@@ -1,0 +1,63 @@
+{
+  "scope": "Bundled UI in Chromium with the exact two controlled local PostgreSQL HTTP responses replayed",
+  "cycle_id": "920c9e9f-914f-473c-b933-c5e3d34249ec",
+  "assessment_situation_id": "2afbec26-1790-4eab-a199-04e6c4149aed",
+  "documents": {
+    "start": [
+      {
+        "material_id": "M01",
+        "title": "Рабочая запись M01"
+      },
+      {
+        "material_id": "M02",
+        "title": "Рабочая запись M02"
+      },
+      {
+        "material_id": "M03",
+        "title": "Рабочая запись M03"
+      },
+      {
+        "material_id": "M04",
+        "title": "Рабочая запись M04"
+      },
+      {
+        "material_id": "M05",
+        "title": "Рабочая запись M05"
+      },
+      {
+        "material_id": "M06",
+        "title": "Рабочая запись M06"
+      }
+    ],
+    "reopen": [
+      {
+        "material_id": "M01",
+        "title": "Рабочая запись M01"
+      },
+      {
+        "material_id": "M02",
+        "title": "Рабочая запись M02"
+      },
+      {
+        "material_id": "M03",
+        "title": "Рабочая запись M03"
+      },
+      {
+        "material_id": "M04",
+        "title": "Рабочая запись M04"
+      },
+      {
+        "material_id": "M05",
+        "title": "Рабочая запись M05"
+      },
+      {
+        "material_id": "M06",
+        "title": "Рабочая запись M06"
+      }
+    ]
+  },
+  "runtimeReads": {
+    "start": 1,
+    "reopen": 1
+  }
+}

@@ -1,4 +1,4 @@
-"""Compare the cell values of the pinned STUD workbooks with passport JSON."""
+"""Compare the cell values of pinned passport workbooks with their JSON."""
 from __future__ import annotations
 
 from io import BytesIO
@@ -38,7 +38,7 @@ def _sheets(data: bytes) -> dict[str, list[list]]:
                 cells = {}
                 for cell in row:
                     if cell.findtext(MAIN_NS + "f") is not None:
-                        raise ValueError("The STUD workbooks must contain static values")
+                        raise ValueError("The passport workbooks must contain static values")
                     column = cell.attrib["r"].rstrip("0123456789")
                     value = cell.findtext(MAIN_NS + "v")
                     kind = cell.get("t")
@@ -65,6 +65,17 @@ def _table(rows: list[dict]) -> list[list]:
     return [headers, *[[_display(row[key]) for key in headers] for row in rows]]
 
 
+def _details(value, path: tuple[str, ...] = ()):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield from _details(child, (*path, key))
+    elif isinstance(value, list) and value and not all(isinstance(item, str) for item in value):
+        for index, child in enumerate(value, 1):
+            yield from _details(child, (*path, f"[{index}]"))
+    else:
+        yield " / ".join(path) or None, _display(value)
+
+
 def verify_workbook(data: bytes, original: dict, invalid) -> None:
     sheets = _sheets(data)
     if tuple(sheets) != SHEET_NAMES:
@@ -75,18 +86,13 @@ def verify_workbook(data: bytes, original: dict, invalid) -> None:
     expected_main = [["№", "Поле паспорта", "Деталь", "Содержание"]]
     for key, value in passport.items():
         number, label = key.split(" ", 1)
-        if number == "14":
-            first = len(expected_main)
-            for index, group in enumerate(value, 1):
-                for part, content in group.items():
-                    expected_main.append([None, None, f"[{index}] / {part}", _display(content)])
-            expected_main[first][:2] = [14, label]
-        else:
-            note = {
-                "17": "17.1, 17.3, 17.4 — лист «Сценарий». 17.2 — лист «Материалы».",
-                "22": "Точный перечень, версии M2 и проектные условия — лист «Индикаторы M2».",
-            }.get(number, value)
-            expected_main.append([int(number), label, None, _display(note)])
+        value = {
+            "17": "17.1, 17.3, 17.4 — лист «Сценарий». 17.2 — лист «Материалы».",
+            "22": "Точный перечень, версии M2 и проектные условия — лист «Индикаторы M2».",
+        }.get(number, value)
+        first = len(expected_main)
+        expected_main.extend([None, None, key, content] for key, content in _details(value))
+        expected_main[first][:2] = [int(number), label]
     if main[:len(expected_main)] != expected_main:
         raise invalid("Excel/Паспорт/поля 1–22")
     admission = next(index for index, row in enumerate(main) if row[1] == "Допуск")

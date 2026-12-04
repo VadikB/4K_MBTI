@@ -353,20 +353,22 @@ def publish_catalog(
         plan["publisher_release"] = publisher_release
     if plan.get("battery_pilot"):
         from Api.cycle_execution_manifest import (
-            BATTERY_V04_SCENARIO_PACKAGE, BATTERY_V06_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES,
+            BATTERY_V04_SCENARIO_PACKAGE, BATTERY_V06_SCENARIO_PACKAGE,
+            BATTERY_V07_REVIEW_PACKAGE, BATTERY_V07_SCENARIO_PACKAGE, M5_BATTERY_PILOT_REVIEW_PACKAGES,
             STUDENT_BATTERY_REVIEW_PACKAGE, STUDENT_BATTERY_SCENARIO_PACKAGE,
             battery_pilot_review_path, battery_scenario_path,
         )
 
         scenario = battery_scenario_path(plan["package_version"])
         student = scenario == STUDENT_BATTERY_SCENARIO_PACKAGE
+        v07 = scenario == BATTERY_V07_SCENARIO_PACKAGE
         requires_v7_review = scenario in {BATTERY_V04_SCENARIO_PACKAGE, BATTERY_V06_SCENARIO_PACKAGE}
         path = battery_pilot_review_path(review_package) if review_package is not None else None
-        if student != (path == STUDENT_BATTERY_REVIEW_PACKAGE) or requires_v7_review != (
-            path == M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"]
-        ):
+        if (student != (path == STUDENT_BATTERY_REVIEW_PACKAGE)
+                or requires_v7_review != (path == M5_BATTERY_PILOT_REVIEW_PACKAGES["7.0.0"])
+                or v07 != (path == BATTERY_V07_REVIEW_PACKAGE)):
             raise ValueError("M5_BATTERY_PILOT_REVIEW_PACKAGE_INVALID")
-        if (student or scenario == BATTERY_V06_SCENARIO_PACKAGE) and scenario_ref is None:
+        if (student or v07 or scenario == BATTERY_V06_SCENARIO_PACKAGE) and scenario_ref is None:
             raise ValueError("M5_BATTERY_SCENARIO_REF_INVALID")
         if student:
             from Api.cycle_execution_manifest import ROOT

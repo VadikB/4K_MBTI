@@ -53,6 +53,7 @@ def read_as_package(directory: Path = AS_PACKAGE) -> tuple[dict, dict, dict]:
         "6.0.0": (V2_FILES, "2.1.0"),
         "7.0.0": (V2_FILES, "2.1.0"),
         "8.0.0": (V2_FILES, "2.1.0"),
+        "9.0.0": (V2_FILES, "2.1.0"),
     }.get(manifest.get("version"))
     if layout is None or (manifest.get("schema_version"), manifest.get("id"), manifest.get("status")) != (
         1, "m5-functional-passport", "draft"
@@ -149,14 +150,17 @@ def addressed_candidate_contract(base: dict, design: dict) -> dict:
 
 def provider_basis(snapshot: dict) -> dict:
     case_content = snapshot.get("case_content_contract")
+    battery = snapshot.get("battery_scenario")
     return {"case": snapshot["case"], "profile": snapshot["profile"],
             "normative_indicator_targets": snapshot["case_version"]["indicator_targets"],
             **({"participant_grounding": snapshot["participant_grounding"]} if "participant_grounding" in snapshot else {}),
+            **({"work_task": snapshot["work_task"]} if "work_task" in snapshot else {}),
             **{key: snapshot[key] for key in ("spec02_records", "spec02_p00") if key in snapshot},
             **({"project_role": {key: snapshot["project_role"][key] for key in ("code", "interactions")}}
                if "project_role" in snapshot else {}),
             **({"scenario_contract": snapshot["scenario_contract"]} if "scenario_contract" in snapshot else {}),
-            **({"scenario_contract": snapshot["battery_scenario"]} if "battery_scenario" in snapshot else {}),
+            **({"scenario_contract": {key: value for key, value in battery.items() if key != "work_task"}}
+               if battery is not None else {}),
             **({"case_content_contract": case_content,
                 "m2_indicator_descriptors": snapshot["m2_indicator_descriptors"]} if case_content else {}),
             **({"event_material_delivery": snapshot["event_material_delivery"]}

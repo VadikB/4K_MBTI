@@ -1,0 +1,18 @@
+{
+  "battery_archive": "M5_Battery_v07.zip",
+  "battery_archive_sha256": "7a146ba5ef09ecce6f9047a13b2f6fd8ab649079ce6aab57c25b538df0eb8535",
+  "battery_manifest_sha256": "30ab68882ebd39af25f68eb38e5bd562ef875786fb1bb216e4cf71199ae2c58d",
+  "battery_readme_sha256": "29311c17effcd36eb0795c027eb96e5f25b2b789130d92fdcefd8d4ee659ed34",
+  "source_date": "2026-12-03",
+  "passport_template": {
+    "version": "v1.2",
+    "status": "WORKING",
+    "current": false,
+    "library_file_id": "libfile_fde3_f-1a61093c228c81919c856b2eeaa0af01_d45b765f9f6c8191a5c71b065febd7de",
+    "library_version": "2"
+  },
+  "source_status": "WORKING",
+  "current": false,
+  "baseline_commit": "e4486397e44f27f58c42c933fab525e6394c00ba",
+  "baseline_program": "specialist_pilot@2.1"
+}

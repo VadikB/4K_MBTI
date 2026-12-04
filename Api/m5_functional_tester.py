@@ -27,8 +27,11 @@ SERVER_BOUND_PROTOCOL = "3.1.0"
 EXPLICIT_REVIEW_BATCH_PROTOCOL = "3.2.0"
 BATTERY_V04_REVIEW_PROTOCOL = "3.3.0"
 STUDENT_BATTERY_REVIEW_PROTOCOL = "3.4.0"
+SPECIALIST_BATTERY_REVIEW_PROTOCOL = "3.5.0"
 STUDENT_BATTERY_REVIEW_SCOPE = "student_battery_v0.2"
-FULL_BATTERY_REVIEW_PROTOCOLS = {BATTERY_V04_REVIEW_PROTOCOL, STUDENT_BATTERY_REVIEW_PROTOCOL}
+FULL_BATTERY_REVIEW_PROTOCOLS = {
+    BATTERY_V04_REVIEW_PROTOCOL, STUDENT_BATTERY_REVIEW_PROTOCOL, SPECIALIST_BATTERY_REVIEW_PROTOCOL,
+}
 EXPLICIT_REVIEW_BATCH_PROTOCOLS = {EXPLICIT_REVIEW_BATCH_PROTOCOL, *FULL_BATTERY_REVIEW_PROTOCOLS}
 BATTERY_REVIEW_SCOPES = {"battery_v0.3_qa", "battery_v0.4_qa", STUDENT_BATTERY_REVIEW_SCOPE}
 SERVER_BOUND_REVIEW_PACKAGES = {
@@ -36,6 +39,7 @@ SERVER_BOUND_REVIEW_PACKAGES = {
     EXPLICIT_REVIEW_BATCH_PROTOCOL: "6.0.0",
     BATTERY_V04_REVIEW_PROTOCOL: "7.0.0",
     STUDENT_BATTERY_REVIEW_PROTOCOL: "8.0.0",
+    SPECIALIST_BATTERY_REVIEW_PROTOCOL: "9.0.0",
 }
 CANDIDATE_COLLECTION_IDS = {
     "Материалы": "MaterialID", "События": "EventID", "Активные персонажи": "CharacterID",
@@ -66,6 +70,7 @@ def load_protocol(path: Path = PROTOCOL_PATH) -> dict[str, Any]:
         raise ValueError("M5_FUNCTIONAL_TESTER_CASE_CONTENT_CHECKS_REQUIRED")
     scope = {
         BATTERY_V04_REVIEW_PROTOCOL: "battery_v0.4_qa",
+        SPECIALIST_BATTERY_REVIEW_PROTOCOL: "battery_v0.4_qa",
         STUDENT_BATTERY_REVIEW_PROTOCOL: STUDENT_BATTERY_REVIEW_SCOPE,
     }.get(value["version"], "battery_v0.3_qa")
     if expected_schema == 3 and (value.get("scope") != scope or not value.get("common_checks")):
@@ -281,7 +286,8 @@ def finding_errors(item: dict[str, Any], *, candidate_as: dict | None = None,
                    missing_paths: Collection[tuple[str, ...]] = (),
                    evidence_sections: Collection[str] = (), mixed_paths: bool = False,
                    fact_id_field: str = "FactID",
-                   participant_basis_paths: Collection[str] = ()) -> list[dict[str, Any]]:
+                   participant_basis_paths: Collection[str] = (),
+                   work_task_finding: bool = False) -> list[dict[str, Any]]:
     """Validate evidence before it can be interpreted as a candidate defect."""
     findings = item.get("findings", [])
     errors = []
@@ -321,6 +327,7 @@ def finding_errors(item: dict[str, Any], *, candidate_as: dict | None = None,
         if not isinstance(finding.get("severity"), str) or finding["severity"] not in {"blocking", "non_blocking"}:
             error("UNKNOWN_FINDING_SEVERITY", f"{path}/severity")
         grounding = bool(participant_basis_paths) and finding.get("code") == PARTICIPANT_GROUNDING_FINDING
+        actual = finding.get("actual")
         if grounding:
             actual, expected = finding.get("actual"), finding.get("expected")
             phrase = actual.get("phrase") if isinstance(actual, dict) and actual.get("subject") == "participant" else None
@@ -352,6 +359,18 @@ def finding_errors(item: dict[str, Any], *, candidate_as: dict | None = None,
                 for address in locations if address not in missing_paths
             ):
                 error("PARTICIPANT_FINDING_QUOTE_MISMATCH", f"{path}/actual/phrase")
+            if work_task_finding and not grounding:
+                material_texts = [candidate_path_value(candidate_as, address) for address in locations
+                                  if len(address) == 3 and address[0] == "Материалы"
+                                  and address[-1] == "Текст" and address not in missing_paths]
+                fragment = actual.get("phrase") if isinstance(actual, dict) else None
+                absent = isinstance(actual, dict) and actual.get("missing") is True
+                if not material_texts or (not absent and (
+                    not isinstance(fragment, str) or not fragment.strip() or not any(
+                        isinstance(body, str) and fragment in body for body in material_texts
+                    )
+                )):
+                    error("WORK_TASK_FINDING_EVIDENCE_REQUIRED", f"{path}/actual")
             if (evidence_sections and len(locations) == len(paths)
                     and not _supports_finding(locations, sections, missing_containers)):
                 error("FINDING_EVIDENCE_UNRELATED", f"{path}/paths", actual=paths, expected=list(evidence_sections))
@@ -404,7 +423,8 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
             sections = requirement.get("finding_evidence_sections", ())
         protocol_errors = finding_errors(
             item, candidate_as=candidate_as if localized else None, missing_paths=missing_paths,
-            evidence_sections=sections, participant_basis_paths=definition.get("participant_basis_paths", ()), **address_options,
+            evidence_sections=sections, participant_basis_paths=definition.get("participant_basis_paths", ()),
+            work_task_finding=definition.get("work_task_finding", False), **address_options,
         )
         if battery_review and status == "PASS":
             paths = item.get("evidence_paths")

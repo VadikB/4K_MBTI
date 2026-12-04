@@ -73,7 +73,7 @@ def has_work_evidence(profile: dict) -> bool:
                ("user_context/regular_tasks", "user_context/decision_situations"))
 
 
-def build(profile: dict, case_id: str, rules: dict) -> dict:
+def build(profile: dict, case_id: str, rules: dict, *, work_task_bound: bool = False) -> dict:
     policy = rules["case_overrides"].get(case_id, {})
     required = policy.get("requires_work_evidence", False)
     if required and not has_work_evidence(profile):
@@ -86,7 +86,7 @@ def build(profile: dict, case_id: str, rules: dict) -> dict:
         "requires_work_evidence": required,
         "p00": {"task_first": task_first, "position_available": bool(position and not task_first),
                 "position_marker": rules["position_marker"],
-                **({"task_opening": policy["task_opening"]} if task_first else {})},
+                **({"task_opening": policy["task_opening"]} if task_first and not work_task_bound else {})},
     }
 
 

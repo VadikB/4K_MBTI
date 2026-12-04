@@ -119,6 +119,10 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
             original = repair.get("original_generation_operation") if repair else generation
             _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [], grounding)
                          for item in (original, generation)), "PARTICIPANT_GROUNDING_MISMATCH")
+        if work_task_payload := plan.get("work_task_payload"):
+            original = repair.get("original_generation_operation") if repair else generation
+            _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [], work_task_payload)
+                         for item in (original, generation)), "WORK_TASK_MISMATCH")
         _require(tester.get("review_source") == {
             "source_ref": plan["case_ref"], "protocol": plan["protocol"], "review_package": package,
             **({"response_contract": refs["review_response"]} if "review_response" in refs else {}),
