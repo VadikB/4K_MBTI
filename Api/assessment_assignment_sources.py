@@ -268,12 +268,16 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     )
     if latest and specialist and latest["assessment_configuration_id"] != configuration_id:
         raise ValueError("M5_SPECIALIST_PREPARATION_ASSIGNMENT_CONFIGURATION_CHANGED")
+    values = (assignment_id, questionnaire_revision_id, configuration_id, role_version_id, actor_user_id, operation_id)
+    if specialist is None:
+        return dict(connection.execute("""INSERT INTO organization_assessment_source_bindings
+            (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
+             assigned_by_user_id,operation_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""", values).fetchone())
     return dict(connection.execute("""INSERT INTO organization_assessment_source_bindings
         (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
          assigned_by_user_id,operation_id,specialist_preparation_binding_json)
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING *""",
-        (assignment_id, questionnaire_revision_id, configuration_id, role_version_id, actor_user_id, operation_id,
-         json.dumps(specialist) if specialist else None)).fetchone())
+        (*values, json.dumps(specialist))).fetchone())
 
 
 def _new_specialist_preparation_binding(connection, program: dict | None, configuration_id: int) -> dict | None:
