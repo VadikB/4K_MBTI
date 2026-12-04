@@ -1,0 +1,26 @@
+[
+  {
+    "file": "deficit-alarm.png",
+    "scope": "UI_REPLAY_OF_LOCAL_HTTP",
+    "case": "CASE.SPEC.02",
+    "assignment_id": 1,
+    "organization_id": 1,
+    "cycle_id": "88c925b1-a398-4f5c-83ed-f5964d98cdab",
+    "reference": "P4K-50F1A73D7FDA88AA5A552B58",
+    "preparation_reference": "P4K-58BA4F6D0C1885653C8F3F88",
+    "status": "alarm",
+    "outcome": "completed"
+  },
+  {
+    "file": "route-alarm.png",
+    "scope": "UI_REPLAY_OF_LOCAL_HTTP",
+    "case": null,
+    "assignment_id": 1,
+    "organization_id": 1,
+    "cycle_id": "13aae595-1025-42c2-84d7-ad9553aa9463",
+    "reference": "P4K-434964194F137137DDAEA26D",
+    "preparation_reference": "P4K-58BA4F6D0C1885653C8F3F88",
+    "status": "alarm",
+    "outcome": "started"
+  }
+]

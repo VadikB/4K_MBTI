@@ -1,0 +1,673 @@
+{
+  "scope": "Синтетическое назначение, изолированная PostgreSQL, управляемые ответы моделей",
+  "assignment_id": 1,
+  "cycle_id": "13aae595-1025-42c2-84d7-ad9553aa9463",
+  "first_situation_id": "c3055050-f391-4cad-8ca9-47e4cca456e4",
+  "report_id": "3dc95317-6160-445e-b025-4a55f29373fc",
+  "preparation_reference": "P4K-58BA4F6D0C1885653C8F3F88",
+  "route_alarm": {
+    "reference": "P4K-434964194F137137DDAEA26D",
+    "status": "alarm",
+    "outcome": "started",
+    "versions": {
+      "rules": {
+        "id": "specialist-preparation",
+        "path": "assessment_definitions/planning/specialist_preparation/1.0/rules.json",
+        "version": "1.0",
+        "checksum": "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
+      },
+      "battery": {
+        "version": "0.10-pilot.1",
+        "checksum": "b3599a32095bdd6a8d35a405931c74c6916b59816ad9972ce8a34ebbc401e879"
+      },
+      "catalog": {
+        "id": "specialist-pilot",
+        "version": "1.4.6",
+        "checksum": "ef13ba076d03f1c95f829b41bdfe713468d96cfebf9ca1a41e58e70d98bab885"
+      },
+      "program": {
+        "id": 4,
+        "code": "specialist_pilot",
+        "version": "2.2",
+        "checksum": "cfd60d0c0c8809cd1928dcd29066480cb6fe4f52360136ccb0613565fc019799"
+      }
+    }
+  },
+  "program_target_ids": [
+    "K1.I01",
+    "K1.I06",
+    "K1.I09",
+    "K1.I11",
+    "K1.I13",
+    "K1.I14",
+    "K1.I15",
+    "K1.I16",
+    "K1.I17",
+    "K2.I01",
+    "K2.I02",
+    "K2.I06",
+    "K2.I07",
+    "K2.I08",
+    "K2.I10",
+    "K2.I13",
+    "K2.I14",
+    "K3.I01",
+    "K3.I02",
+    "K3.I03",
+    "K3.I06",
+    "K3.I07",
+    "K3.I09",
+    "K3.I10",
+    "K3.I11",
+    "K4.I02",
+    "K4.I03",
+    "K4.I05",
+    "K4.I06",
+    "K4.I07",
+    "K4.I08",
+    "K4.I10",
+    "K4.I12",
+    "K4.I13",
+    "K4.I14",
+    "K4.I15",
+    "K4.I16",
+    "K4.I17",
+    "K4.I18"
+  ],
+  "minimum_target_count": 39,
+  "minimum_target_count_met": false,
+  "required_target_count": 39,
+  "required_target_ids_met": false,
+  "missing_required_target_ids": [
+    "K1.I06",
+    "K1.I09",
+    "K4.I03",
+    "K4.I05",
+    "K4.I12",
+    "K4.I13",
+    "K4.I14",
+    "K4.I16",
+    "K4.I17"
+  ],
+  "target_gaps": [
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K1.I06"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K1.I09"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I03"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I05"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        },
+        {
+          "case_id": "CASE.SPEC.09",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.7-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02",
+        "CASE.SPEC.09"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I12"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I13"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I14"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        },
+        {
+          "case_id": "CASE.SPEC.09",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.7-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02",
+        "CASE.SPEC.09"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I16"
+    },
+    {
+      "causes": [
+        {
+          "case_id": "CASE.SPEC.02",
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1"
+        }
+      ],
+      "case_ids": [
+        "CASE.SPEC.02"
+      ],
+      "reason_code": "no_selected_case_for_target",
+      "indicator_id": "K4.I17"
+    }
+  ],
+  "battery_cases": [
+    {
+      "case_id": "CASE.SPEC.01",
+      "target_ids": [
+        "K1.I01",
+        "K1.I13",
+        "K1.I14",
+        "K4.I06"
+      ],
+      "case_version": "v0.8-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.02",
+      "target_ids": [
+        "K4.I03",
+        "K4.I05",
+        "K4.I12",
+        "K4.I13",
+        "K4.I14",
+        "K4.I16",
+        "K4.I17",
+        "K1.I06",
+        "K1.I09"
+      ],
+      "case_version": "v0.10-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.03",
+      "target_ids": [
+        "K2.I01",
+        "K2.I06",
+        "K2.I07",
+        "K2.I08",
+        "K2.I10",
+        "K2.I13",
+        "K2.I14",
+        "K1.I15",
+        "K1.I17"
+      ],
+      "case_version": "v0.6-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.04",
+      "target_ids": [
+        "K3.I03",
+        "K3.I06",
+        "K3.I09",
+        "K3.I10",
+        "K3.I11",
+        "K1.I16",
+        "K4.I18"
+      ],
+      "case_version": "v0.8-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.05",
+      "target_ids": [
+        "K3.I01",
+        "K3.I03",
+        "K3.I06",
+        "K3.I07",
+        "K4.I07",
+        "K4.I08"
+      ],
+      "case_version": "v0.7-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.06",
+      "target_ids": [
+        "K2.I02",
+        "K2.I06",
+        "K2.I14",
+        "K3.I09",
+        "K4.I15"
+      ],
+      "case_version": "v0.6-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.07",
+      "target_ids": [
+        "K4.I02",
+        "K4.I06",
+        "K4.I07",
+        "K4.I10",
+        "K3.I02",
+        "K3.I06"
+      ],
+      "case_version": "v0.7-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.08",
+      "target_ids": [
+        "K2.I07",
+        "K2.I08",
+        "K2.I14",
+        "K1.I11"
+      ],
+      "case_version": "v0.7-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.09",
+      "target_ids": [
+        "K1.I01",
+        "K1.I16",
+        "K1.I17",
+        "K4.I12",
+        "K4.I16"
+      ],
+      "case_version": "v0.7-pilot.1"
+    }
+  ],
+  "selected_cases": [
+    {
+      "case_id": "CASE.SPEC.03",
+      "target_ids": [
+        "K1.I15",
+        "K1.I17",
+        "K2.I01",
+        "K2.I06",
+        "K2.I07",
+        "K2.I08",
+        "K2.I10",
+        "K2.I13",
+        "K2.I14"
+      ],
+      "case_version": "v0.6-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.04",
+      "target_ids": [
+        "K1.I16",
+        "K3.I03",
+        "K3.I06",
+        "K3.I09",
+        "K3.I10",
+        "K3.I11",
+        "K4.I18"
+      ],
+      "case_version": "v0.8-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.07",
+      "target_ids": [
+        "K3.I02",
+        "K3.I06",
+        "K4.I02",
+        "K4.I06",
+        "K4.I07",
+        "K4.I10"
+      ],
+      "case_version": "v0.7-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.05",
+      "target_ids": [
+        "K3.I01",
+        "K3.I03",
+        "K3.I06",
+        "K3.I07",
+        "K4.I07",
+        "K4.I08"
+      ],
+      "case_version": "v0.7-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.01",
+      "target_ids": [
+        "K1.I01",
+        "K1.I13",
+        "K1.I14",
+        "K4.I06"
+      ],
+      "case_version": "v0.8-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.06",
+      "target_ids": [
+        "K2.I02",
+        "K2.I06",
+        "K2.I14",
+        "K3.I09",
+        "K4.I15"
+      ],
+      "case_version": "v0.6-pilot.1"
+    },
+    {
+      "case_id": "CASE.SPEC.08",
+      "target_ids": [
+        "K1.I11",
+        "K2.I07",
+        "K2.I08",
+        "K2.I14"
+      ],
+      "case_version": "v0.7-pilot.1"
+    }
+  ],
+  "excluded_cases": [
+    {
+      "stage": "18/profile_fit",
+      "status": "clarification_required",
+      "case_id": "CASE.SPEC.02",
+      "message": "Не указан конкретный объект работы",
+      "reasons": [
+        "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+      ],
+      "criteria": [
+        {
+          "label": "Не указан конкретный объект работы",
+          "status": "unspecified",
+          "component": "object",
+          "criterion": "work"
+        },
+        {
+          "label": "Не подтверждено, что участник сам сопоставляет варианты",
+          "status": "unspecified",
+          "component": "personal_comparison",
+          "criterion": "work"
+        },
+        {
+          "label": "Не указаны сведения, по которым участник сопоставляет варианты",
+          "status": "unspecified",
+          "component": "comparison_inputs",
+          "criterion": "work"
+        },
+        {
+          "label": "Не подтверждена собственная обоснованная рекомендация",
+          "status": "unspecified",
+          "component": "recommendation",
+          "criterion": "decision"
+        },
+        {
+          "label": "Не подтверждено право изучать сведения и рекомендовать следующий шаг",
+          "status": "unspecified",
+          "component": "recommendation_authority",
+          "criterion": "authority"
+        },
+        {
+          "label": "Не установлен владелец внешнего обязательства",
+          "status": "unspecified",
+          "component": "decision_owner",
+          "criterion": "authority"
+        }
+      ],
+      "reason_code": "case_profile_data_insufficient",
+      "case_version": "v0.10-pilot.1",
+      "affected_target_ids": [
+        "K1.I06",
+        "K1.I09",
+        "K4.I03",
+        "K4.I05",
+        "K4.I12",
+        "K4.I13",
+        "K4.I14",
+        "K4.I16",
+        "K4.I17"
+      ]
+    },
+    {
+      "stage": "18/profile_fit",
+      "status": "clarification_required",
+      "case_id": "CASE.SPEC.09",
+      "message": "Не указан рабочий образец для оценки будущего коллеги",
+      "reasons": [
+        "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+      ],
+      "criteria": [
+        {
+          "label": "Не указан рабочий образец для оценки будущего коллеги",
+          "status": "unspecified",
+          "component": "object",
+          "criterion": "work"
+        },
+        {
+          "label": "Не подтверждён собственный вклад в оценку будущего коллеги",
+          "status": "unspecified",
+          "component": "selection_contribution",
+          "criterion": "work"
+        },
+        {
+          "label": "Не подтверждено право рекомендовать руководителю будущего коллегу",
+          "status": "unspecified",
+          "component": "recommendation_authority",
+          "criterion": "authority"
+        },
+        {
+          "label": "Не установлен владелец кадрового решения",
+          "status": "unspecified",
+          "component": "decision_owner",
+          "criterion": "authority"
+        }
+      ],
+      "reason_code": "case_profile_data_insufficient",
+      "case_version": "v0.7-pilot.1",
+      "affected_target_ids": [
+        "K4.I12",
+        "K4.I16"
+      ]
+    }
+  ],
+  "completion": {
+    "completed": 7,
+    "planned": 7,
+    "presented": 7,
+    "interrupted": 0,
+    "not_presented": 0
+  },
+  "completion_reason": "user_completed_scenario",
+  "coverage": {
+    "program_plan": {
+      "numerator": 30,
+      "denominator": 39
+    },
+    "accepted_plan": {
+      "opportunities": {
+        "numerator": 17,
+        "denominator": 30,
+        "ratio": 0.5666666666666667
+      },
+      "complete_components": {
+        "numerator": 0,
+        "denominator": 24,
+        "ratio": 0.0
+      },
+      "components_with_score": {
+        "numerator": 1,
+        "denominator": 24,
+        "ratio": 0.041666666666666664
+      },
+      "indicator_assessments": {
+        "numerator": 1,
+        "denominator": 30,
+        "ratio": 0.03333333333333333
+      },
+      "admissible_contributions": {
+        "numerator": 1,
+        "denominator": 30,
+        "ratio": 0.03333333333333333
+      }
+    },
+    "full_m2": {
+      "opportunities": {
+        "numerator": 17,
+        "denominator": 61,
+        "ratio": 0.2786885245901639
+      },
+      "complete_components": {
+        "numerator": 0,
+        "denominator": 35,
+        "ratio": 0.0
+      },
+      "components_with_score": {
+        "numerator": 1,
+        "denominator": 35,
+        "ratio": 0.02857142857142857
+      },
+      "indicator_assessments": {
+        "numerator": 1,
+        "denominator": 61,
+        "ratio": 0.01639344262295082
+      },
+      "admissible_contributions": {
+        "numerator": 1,
+        "denominator": 61,
+        "ratio": 0.01639344262295082
+      }
+    }
+  },
+  "report_fragment": {
+    "skill_id": "K1.2",
+    "skill_name": "Передача смысла",
+    "skill_description": "Сформировать, закодировать и передать сообщение таким образом, чтобы конкретный адресат в заданном контексте мог восстановить существенный для коммуникативной задачи смысл с приемлемым риском искажения.",
+    "competency_id": "K1",
+    "competency_name": "Коммуникация",
+    "outcome": "no_result",
+    "score": null,
+    "comparison": {
+      "status": "NO_TARGET_REQUIREMENT"
+    },
+    "limitations": [],
+    "presentation": {
+      "outcome": "no_result",
+      "label": "По навыку пока нет обоснованного результата",
+      "remaining_plan_relevant": false,
+      "reasons": [
+        {
+          "code": "plan_scope",
+          "message": "Программа охватывала только часть состава этого навыка."
+        },
+        {
+          "code": "no_justified_result",
+          "message": "По этому навыку не получено достаточно обоснованных наблюдений для вывода."
+        },
+        {
+          "code": "program_route_gap",
+          "message": "Для индикаторов K1.I06, K1.I09 при подготовке оценки не удалось подобрать ситуации."
+        },
+        {
+          "code": "NO_INTERPRETABLE_IA",
+          "message": "Причину ограничения пока не удалось уточнить; результат требует проверки."
+        },
+        {
+          "code": "NO_JUSTIFIED_FINAL_IA",
+          "message": "По части запланированных признаков нет обоснованной итоговой оценки."
+        }
+      ]
+    }
+  },
+  "pdf": {
+    "sha256": "c569249bf86847066d0ceb8aeea7b08cc5135a6056c9850ac6904df4b53b6e93",
+    "matched_scope_counts": [
+      "30/39",
+      "1/61",
+      "1/30"
+    ],
+    "route_gap_indicators_found": [
+      "K1.I06",
+      "K1.I09",
+      "K4.I03",
+      "K4.I05",
+      "K4.I12",
+      "K4.I13",
+      "K4.I14",
+      "K4.I16",
+      "K4.I17"
+    ]
+  },
+  "browser": {
+    "scope": "Пользовательский отчёт Chromium на точном HTTP-ответе изолированного прогона PostgreSQL",
+    "cycle_id": "13aae595-1025-42c2-84d7-ad9553aa9463",
+    "report_id": "3dc95317-6160-445e-b025-4a55f29373fc",
+    "skill_id": "K1.2",
+    "reason": "Для индикаторов K1.I06, K1.I09 при подготовке оценки не удалось подобрать ситуации.",
+    "coverage": "Как получен результат\n\nИндикаторы в принятом маршруте от цели программы: 30/39.\n\nВозможность каталога в выбранном составе: 39/61. Задания этой оценки: 30/61.\n\nЭти значения не являются баллом и не гарантируют, что навык удалось наблюдать или что наблюдение по ответу можно было учесть в результате.\n\nНавыки, предусмотренные методикой\n\nФактическая возможность наблюдения: 17/61 · 27.9%\n\nПолностью оценённые компоненты: 0/35 · 0.0%\n\nКомпоненты с баллом: 1/35 · 2.9%\n\nОбоснованные оценки индикаторов: 1/61 · 1.6%\n\nОтветы, которые можно учесть в результате: 1/61 · 1.6%\n\nЗадания этой оценки\n\nФактическая возможность наблюдения: 17/30 · 56.7%\n\nПолностью оценённые компоненты: 0/24 · 0.0%\n\nКомпоненты с баллом: 1/24 · 4.2%\n\nОбоснованные оценки индикаторов: 1/30 · 3.3%\n\nОтветы, которые можно учесть в результате: 1/30 · 3.3%\n\nПроверка расчёта: ещё не подтверждена."
+  },
+  "evidence_fragment": {
+    "id": "test-fragment",
+    "end": 146,
+    "quote": "Пробная запись подтверждает, что запись удалось создать на тестовом участке. Статистика использования и мнение владельца требуют отдельной сверки.",
+    "start": 0,
+    "turn_id": "8bdf1d90-21c8-4075-9477-153f19bb66dc"
+  }
+}

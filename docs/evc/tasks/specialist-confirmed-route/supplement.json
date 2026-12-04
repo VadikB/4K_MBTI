@@ -1,0 +1,95 @@
+{
+  "scope": "synthetic local PostgreSQL HTTP",
+  "assignment_id": 1,
+  "cycle_id": "88c925b1-a398-4f5c-83ed-f5964d98cdab",
+  "execution_manifest_sha256": "0415a8e1af0caacc5d2b8eb904c8573e1814cdea1dac1393afb838301d2d76ec",
+  "assessment_situation_id": "07f3cc4d-2e68-4f61-8a65-db63cde6ea0a",
+  "material": {
+    "text": "Руководитель подбора, 6 апреля 09:00, действующий запрос. Нужен список поступивших с 6 по 10 апреля анкет отклика, чтобы распределить полные заявки между рекрутерами. Плановый объём — 100 анкет за эти пять дней. Для передачи нужно проверить все 100, указать в списке результат каждой проверки и ссылку на основание не менее чем для 95 анкет. Ответ о статусе сегодня до 15:00. Список для команды подбора нужен 10 апреля в 17:00. Для учебного сравнения затрат используйте горизонт 12 месяцев.",
+    "title": "Рабочая запись M01",
+    "source": {
+      "file": "sources/generated-87752d3ae0267db4f4e91bfe09790fb173ad3fdefcb621c58e3d9948cf13eb3e.json",
+      "sha256": "87752d3ae0267db4f4e91bfe09790fb173ad3fdefcb621c58e3d9948cf13eb3e",
+      "pointer": "/Материалы/0"
+    },
+    "material_id": "M01"
+  },
+  "readback_matches": true,
+  "alarm": {
+    "kind": "deficit",
+    "status": "alarm",
+    "state": "alarm",
+    "reference": "P4K-50F1A73D7FDA88AA5A552B58",
+    "preparation_reference": "P4K-58BA4F6D0C1885653C8F3F88",
+    "organization_id": 1,
+    "assignment_id": 1,
+    "cycle_id": "88c925b1-a398-4f5c-83ed-f5964d98cdab",
+    "outcome": "completed",
+    "outcome_label": "Подготовка завершена",
+    "operation_status": "completed",
+    "stage_label": "Проверяем материалы ситуации",
+    "last_confirmed_at": "2026-12-04T15:40:43.791867+03:00",
+    "case_id": "CASE.SPEC.02",
+    "case_version": "v0.10-pilot.1",
+    "summary": "Горизонт расчёта затрат",
+    "position": 1,
+    "situation_id": "07f3cc4d-2e68-4f61-8a65-db63cde6ea0a",
+    "gaps": [
+      {
+        "key": "cost_horizon",
+        "basis": {
+          "rule": {
+            "id": "specialist-preparation",
+            "path": "assessment_definitions/planning/specialist_preparation/1.0/rules.json",
+            "version": "1.0",
+            "checksum": "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
+          },
+          "model": "deepseek-flash",
+          "stage": "functional_materials",
+          "outcome": "applied"
+        },
+        "label": "Горизонт расчёта затрат",
+        "source": {
+          "ref": "M01",
+          "kind": "training_condition"
+        },
+        "applied": true,
+        "supplement": "Для учебного сравнения затрат используйте горизонт 12 месяцев.",
+        "material_id": "M01"
+      }
+    ],
+    "selection": {},
+    "decision_id": "bf6ef82a-0bed-4d9d-a55a-9c298dbf2c39",
+    "route_alarm_reference": "P4K-8DB1CAD3C960809C830F9EE6",
+    "versions": {
+      "rules": {
+        "id": "specialist-preparation",
+        "path": "assessment_definitions/planning/specialist_preparation/1.0/rules.json",
+        "version": "1.0",
+        "checksum": "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
+      },
+      "battery": {
+        "version": "0.10-pilot.1",
+        "checksum": "b3599a32095bdd6a8d35a405931c74c6916b59816ad9972ce8a34ebbc401e879"
+      },
+      "catalog": {
+        "id": "specialist-pilot",
+        "version": "1.4.6",
+        "checksum": "ef13ba076d03f1c95f829b41bdfe713468d96cfebf9ca1a41e58e70d98bab885"
+      },
+      "program": {
+        "id": 4,
+        "code": "specialist_pilot",
+        "version": "2.2",
+        "checksum": "cfd60d0c0c8809cd1928dcd29066480cb6fe4f52360136ccb0613565fc019799"
+      }
+    },
+    "questionnaire_revision_id": "1",
+    "environment": {
+      "mode": "local",
+      "origin": "http://127.0.0.1:8010",
+      "version": "2.1.110"
+    },
+    "handoff_text": "Дефицит данных ситуации\nКонтур: local · http://127.0.0.1:8010\nВерсия продукта при чтении: 2.1.110\nОрганизация: #1 · http://127.0.0.1:8010/?screen=admin-organizations&org=1\nНазначение: #1\nCycle: 88c925b1-a398-4f5c-83ed-f5964d98cdab\nНомер проблемы: P4K-50F1A73D7FDA88AA5A552B58\nНомер подготовки: P4K-58BA4F6D0C1885653C8F3F88\nИсход: Подготовка завершена"
+  }
+}

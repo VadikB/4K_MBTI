@@ -1,0 +1,231 @@
+"""Служебные сообщения о дефиците данных и расхождениях M7."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from Api import preparation_observation as observation
+
+
+OUTCOMES = {
+    "pending": "Ожидается результат подготовки",
+    "completed": "Подготовка завершена",
+    "excluded": "Ситуация исключена",
+    "failed": "Подготовка завершилась с ошибкой",
+    "no_route": "Нет доступных ситуаций",
+    "started": "Оценка началась",
+}
+
+FAILURE_STAGES = {
+    "18/profile_fit": "18/profile_fit · Проверка применимости ситуации",
+    "18/work_task": "18/work_task · Выбор рабочей задачи",
+    "functional_materials": "Генерация материалов ситуации",
+    "functional_handoff": "Проверка и сохранение материала",
+    "functional_tester_admission": "Проверка допуска материалов ситуации",
+}
+
+REFERENCE_SQL = "('P4K-' || upper(substr(encode(sha256(convert_to('alarm:' || alarm.operation_id, 'UTF8')), 'hex'), 1, 24)))"
+
+_SELECT = f"""
+    SELECT alarm.id * 3 AS cursor, {REFERENCE_SQL} AS reference, alarm.kind, alarm.scope_json,
+           a.id AS assignment_id, a.organization_id, c.cycle_id, c.started_at AS cycle_started_at,
+           op.status AS operation_status, op.result_json->>'stage' AS failure_stage,
+           op.completed_at AT TIME ZONE current_setting('TimeZone') AS operation_finished_at,
+           alarm.stage_started_at AS updated_at, seen.stage,
+           situation.assessment_situation_id, situation.created_at AS result_at,
+           COALESCE(pos.position_no, CASE WHEN decision.id IS NOT NULL THEN
+               CASE WHEN op.request_json->>'kind' IS DISTINCT FROM 'next' THEN 1
+                    WHEN jsonb_typeof(op.request_json #> '{{next_preparation_scope,after_position_no}}') = 'number'
+                    THEN (op.request_json #>> '{{next_preparation_scope,after_position_no}}')::integer + 1 END
+           END) AS position_no,
+           route_alarm.operation_id AS route_alarm_key
+    FROM preparation_observations alarm
+    JOIN m5_cycles c ON c.cycle_id::text = alarm.scope_json->>'cycle_id' AND c.usage_scope = 'assessment'
+    JOIN organization_assessment_assignments a ON a.id = c.assignment_id
+        AND a.organization_id = c.organization_id AND a.recipient_user_id = c.owner_user_id
+    LEFT JOIN product_cycle_preparation_operations op ON op.operation_id = alarm.scope_json->>'operation_id'
+        AND op.user_id = c.owner_user_id
+    LEFT JOIN LATERAL (
+        SELECT stage FROM preparation_observations
+        WHERE source = 'cycle' AND operation_id = op.operation_id ORDER BY id DESC LIMIT 1
+    ) seen ON TRUE
+    LEFT JOIN m7_route_decisions decision ON decision.id::text = alarm.scope_json->>'decision_id'
+        AND decision.cycle_db_id = c.id AND decision.status = 'SELECTED'
+    LEFT JOIN m7_route_assignments attached ON attached.decision_id = decision.id
+    LEFT JOIN m5_assessment_situations situation ON situation.id = attached.assessment_situation_db_id
+        AND situation.cycle_db_id = c.id AND situation.snapshot_json #> '{{admission,admitted}}' = 'true'::jsonb
+    LEFT JOIN m7_route_position_as_history history ON history.assessment_situation_db_id = situation.id
+    LEFT JOIN m7_route_positions pos ON pos.id = history.position_id AND pos.cycle_db_id = c.id
+    LEFT JOIN preparation_observations route_alarm ON route_alarm.source = 'alarm'
+        AND route_alarm.operation_id = alarm.scope_json->>'route_alarm_key' AND route_alarm.attempt_token = 'alarm'
+    WHERE alarm.source = 'alarm' AND alarm.attempt_token = 'alarm'
+"""
+
+
+def _key(cycle_id, revision_id, kind, *parts):
+    identity = [str(cycle_id), str(revision_id), kind, *parts]
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+
+def _fields(value, *names):
+    return {name: value[name] for name in names if value.get(name) is not None}
+
+
+def _versions(versions):
+    return {
+        name: _fields(value, "id", "code", "version", "checksum", "path") if isinstance(value, dict) else str(value)
+        for name, value in (versions or {}).items() if name in {"program", "battery", "rules", "model", "catalog"}
+    }
+
+
+def _gap(gap):
+    fact = _fields(gap, "key", "label", "reason", "material_id", "applied")
+    if gap.get("supplement"):
+        fact["supplement"] = gap["supplement"][:1500]
+    if gap.get("source"):
+        fact["source"] = _fields(gap["source"], "kind", "ref", "label")
+    if gap.get("basis"):
+        basis = _fields(gap["basis"], "stage", "rule", "model", "receipt", "field", "path", "outcome")
+        for field in ("rule", "model"):
+            if isinstance(basis.get(field), dict):
+                basis[field] = _fields(basis[field], "id", "version", "checksum", "path", "model")
+        fact["basis"] = basis
+    return fact
+
+
+def _route_coverage(coverage):
+    result = _fields(coverage, "available_target_count", "minimum_target_count", "minimum_target_count_met",
+                     "required_target_count", "required_target_ids", "available_required_target_count",
+                     "missing_required_target_ids", "required_target_ids_met", "missing_target_ids",
+                     "selected_case_ids", "battery_case_ids")
+    for field in ("battery_cases", "selected_cases"):
+        result[field] = [_fields(case, "case_id", "case_version", "target_ids") for case in coverage.get(field, [])]
+    result["excluded_cases"] = [
+        {**_fields(case, "case_id", "case_version", "reason_code", "status", "stage", "affected_target_ids",
+                   "reasons", "message"),
+         "criteria": [_fields(item, "criterion", "component", "status", "label") for item in case.get("criteria", [])]}
+        for case in coverage.get("excluded_cases", [])
+    ]
+    result["case_discrepancies"] = [
+        _fields(case, "case_id", "case_version", "reason_code", "requirement_kind", "expected_target_count",
+                "planned_target_count", "required_target_ids", "missing_target_ids", "unexpected_target_ids")
+        for case in coverage.get("case_discrepancies", [])
+    ]
+    result["target_gaps"] = [
+        _fields(target, "indicator_id", "reason_code", "case_ids") for target in coverage.get("target_gaps", [])
+    ]
+    return result
+
+
+def _record(connection, *, key, kind, cycle_id, operation_id, questionnaire_revision_id, outcome, payload):
+    scope = {
+        "cycle_id": str(cycle_id), "questionnaire_revision_id": str(questionnaire_revision_id),
+        "origin_operation_id": str(operation_id), "operation_id": str(operation_id), "outcome": outcome,
+        **payload,
+    }
+    connection.execute("""
+        INSERT INTO preparation_observations (source, operation_id, attempt_token, kind, stage, scope_json, status)
+        VALUES ('alarm', %s, 'alarm', %s, 'alarm', %s::jsonb, 'alarm')
+        ON CONFLICT (source, operation_id, attempt_token) DO UPDATE
+        SET scope_json = EXCLUDED.scope_json || jsonb_build_object('origin_operation_id',
+                          preparation_observations.scope_json->'origin_operation_id'),
+            stage_started_at = clock_timestamp()
+        WHERE (EXCLUDED.scope_json->>'outcome' <> 'pending'
+               OR preparation_observations.scope_json->>'outcome' IN ('pending', 'failed'))
+          AND preparation_observations.scope_json IS DISTINCT FROM
+               (EXCLUDED.scope_json || jsonb_build_object('origin_operation_id',
+                preparation_observations.scope_json->'origin_operation_id'))
+    """, (key, kind, json.dumps(scope, ensure_ascii=False)))
+    return observation.reference("alarm", key)
+
+
+def record_route(connection, *, cycle_id, operation_id, questionnaire_revision_id,
+                 coverage, versions, outcome="pending"):
+    if not coverage.get("alarm_required"):
+        return None
+    key = _key(cycle_id, questionnaire_revision_id, "route")
+    return _record(connection, key=key, kind="route", cycle_id=cycle_id, operation_id=operation_id,
+                   questionnaire_revision_id=questionnaire_revision_id, outcome=outcome,
+                   payload={"coverage": _route_coverage(coverage), "versions": _versions(versions)})
+
+
+def record_deficit(connection, *, cycle_id, operation_id, questionnaire_revision_id, case_id,
+                   case_version, gaps, decision_id=None, position=None, situation_id=None,
+                   selection=None, versions=None, outcome="pending"):
+    if not gaps:
+        return None
+    key = _key(cycle_id, questionnaire_revision_id, "deficit", case_id, case_version,
+               str(decision_id) if decision_id else None)
+    payload = {
+        "case_id": case_id, "case_version": case_version, "position": position,
+        "decision_id": str(decision_id) if decision_id else None,
+        "situation_id": str(situation_id) if situation_id else None,
+        "gaps": [_gap(gap) for gap in gaps], "versions": _versions(versions),
+        "selection": _fields(selection or {}, "status", "reason_code", "stage", "replacement_case_id",
+                             "replacement_case_version", "decision_id"),
+        "route_alarm_key": _key(cycle_id, questionnaire_revision_id, "route"),
+    }
+    return _record(connection, key=key, kind="deficit", cycle_id=cycle_id, operation_id=operation_id,
+                   questionnaire_revision_id=questionnaire_revision_id, outcome=outcome, payload=payload)
+
+
+def list_rows(connection, *, before, organization_id, limit):
+    return connection.execute(_SELECT + """
+        AND (%(before)s::bigint IS NULL OR alarm.id * 3 < %(before)s)
+        AND (%(organization_id)s::bigint IS NULL OR a.organization_id = %(organization_id)s)
+        ORDER BY alarm.id DESC LIMIT %(limit)s
+    """, {"before": before, "organization_id": organization_id, "limit": limit}).fetchall()
+
+
+def read(connection, reference):
+    return connection.execute(_SELECT + f" AND {REFERENCE_SQL} = %s", (reference,)).fetchone()
+
+
+def _outcome(row, scope):
+    if row["kind"] == "route" and row["cycle_started_at"]:
+        return "started"
+    if scope["outcome"] != "pending":
+        return scope["outcome"]
+    if row["result_at"] or row["operation_status"] == "completed":
+        return "completed"
+    if row["operation_status"] == "failed":
+        return "failed"
+    return "pending"
+
+
+def project(row, *, detail=False):
+    scope = row["scope_json"]
+    outcome = _outcome(row, scope)
+    stage = row["stage"] if row["stage"] in observation.STAGES else None
+    failure_stage = row["failure_stage"] if row["operation_status"] == "failed" else None
+    stage_label = FAILURE_STAGES.get(failure_stage) or (observation.STAGES[stage][0] if stage else None)
+    last_seen = max(value for value in (row["updated_at"], row["operation_finished_at"], row["result_at"],
+                     row["cycle_started_at"] if row["kind"] == "route" else None) if value is not None)
+    problem = {
+        "kind": row["kind"], "status": "alarm", "state": "alarm", "reference": row["reference"],
+        "preparation_reference": observation.reference("cycle", scope["origin_operation_id"]),
+        "organization_id": row["organization_id"], "assignment_id": row["assignment_id"],
+        "cycle_id": str(row["cycle_id"]), "outcome": outcome, "outcome_label": OUTCOMES[outcome],
+        "operation_status": row["operation_status"], "stage_label": stage_label,
+        "last_confirmed_at": last_seen.isoformat(),
+    }
+    if row["kind"] == "route":
+        coverage = scope["coverage"]
+        problem["coverage"] = coverage if detail else {
+            **_fields(coverage, "minimum_target_count", "available_target_count", "required_target_count",
+                      "available_required_target_count"),
+            "excluded_cases": [_fields(case, "case_id", "status") for case in coverage["excluded_cases"]],
+        }
+    else:
+        problem.update(_fields(scope, "case_id", "case_version"))
+        problem["summary"] = ", ".join(gap["label"] for gap in scope["gaps"][:2])
+        if detail:
+            situation_id = row["assessment_situation_id"] or scope["situation_id"]
+            problem.update(position=row["position_no"] or scope["position"],
+                           situation_id=str(situation_id) if situation_id else None,
+                           gaps=scope["gaps"], selection=scope["selection"], decision_id=scope["decision_id"],
+                           route_alarm_reference=(observation.reference("alarm", row["route_alarm_key"])
+                                                  if row["route_alarm_key"] else None))
+    if detail:
+        problem.update(versions=scope["versions"], questionnaire_revision_id=scope["questionnaire_revision_id"])
+    return problem

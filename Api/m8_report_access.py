@@ -259,6 +259,12 @@ def public_projection(report: dict, *, audience: str = "assessee") -> dict:
     for key in ("catalog_possibility", "cycle_plan"):
         if key in context:
             c67["coverage_context"][key] = _cut(context[key])
+    if isinstance(context.get("program_plan"), dict):
+        program = context["program_plan"]
+        c67["coverage_context"]["program_plan"] = _select(program, (
+            "numerator", "denominator", "ratio", "minimum_target_count", "minimum_target_count_met",
+            "required_target_count", "available_required_target_count", "required_target_ids_met",
+            "missing_required_target_ids"))
     c67["reliability"] = _select(source.get("reliability"), ("status",))
     c67["confidence"] = _select(source.get("confidence"), ("kind",))
     c67["time"] = _select(source.get("time"), ("started_at", "budget_seconds", "calendar_window_seconds", "calendar_deadline"))

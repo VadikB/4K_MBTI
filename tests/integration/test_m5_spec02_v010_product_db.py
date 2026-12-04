@@ -34,6 +34,7 @@ RECOMMENDATIONS = (
     "Спрошу руководителя подбора, возможна ли передача в 18:00. Пока это предложение, обязательство не принято. "
     "Сдаю рекомендацию коллеге как итог.",
 )
+SUPPLEMENT_TEXT = "Для учебного сравнения затрат используйте горизонт 12 месяцев."
 
 
 @pytest.fixture
@@ -152,7 +153,13 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
         selection["task"]["evidence"]["object"]["path"] = "user_context/regular_tasks"
     else:
         tasks = profile["regular_tasks"]
-    gateway = WorkTaskGateway(name, selection=selection)
+    supplements = [{"key": "cost_horizon", "label": "Горизонт расчёта затрат",
+                    "material_id": "M01", "quote": SUPPLEMENT_TEXT, "source": {"kind": "training_condition"}}]
+    gateway = WorkTaskGateway(name, selection=selection, supplements=supplements if name == "hr" else None)
+    expected_documents = dict(PACKETS[name])
+    if name == "hr":
+        gateway.initial_documents["M01"] += " " + SUPPLEMENT_TEXT
+        expected_documents["M01"] = gateway.initial_documents["M01"]
     with release_db() as connection:
         participant = connection.execute("INSERT INTO users(email,full_name) VALUES(%s,%s) RETURNING id",
                                          (f"spec02-v010-{name}@example.test", profile["position_or_status"])).fetchone()["id"]
@@ -180,7 +187,7 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
         assert current["response_format"] == "written"
         assert card["number_initial_materials"] and card["introduction"] == PACKETS[name][opening]
         assert [item["material_id"] for item in card["initial_materials"]] == material_ids
-        assert all(item["title"] and item["text"] == PACKETS[name][item["material_id"]] for item in card["initial_materials"])
+        assert all(item["title"] and item["text"] == expected_documents[item["material_id"]] for item in card["initial_materials"])
         reopened = payload(client.get(f"/users/assessment/cycles/{cycle}/runtime"))
         assert reopened["current_situation"]["participant_payload"] == card
         assert not reopened["trace"]["turns"]
@@ -188,8 +195,12 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
             saved = connection.execute("""SELECT cv.case_id,cv.case_version,s.execution_payload_json
                 FROM m5_assessment_situations s JOIN m5_case_versions cv ON cv.id=s.case_version_id
                 WHERE s.assessment_situation_id=%s""", (situation,)).fetchone()
-            selected = connection.execute("""SELECT assignment_id,catalog_ref_json,execution_manifest_checksum
+            selected = connection.execute("""SELECT assignment_id,catalog_ref_json,execution_manifest_json,execution_manifest_checksum
                 FROM m5_cycles WHERE cycle_id=%s""", (cycle,)).fetchone()
+            source = connection.execute("""SELECT specialist_preparation_binding_json FROM organization_assessment_source_bindings
+                WHERE assignment_id=%s""", (assignment,)).fetchone()["specialist_preparation_binding_json"]
+        assert source["specialist_preparation_policy_ref"] == selected["execution_manifest_json"]["runtime_refs"][
+            "specialist_preparation_policy_ref"]
         assert (saved["case_id"], saved["case_version"]) == ("CASE.SPEC.02", "v0.10-pilot.1")
         assert selected["assignment_id"] == assignment
         assert selected["catalog_ref_json"]["version"] == "1.4.6"
@@ -198,6 +209,17 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
         review = frozen["ai_operations"]["functional_personalization"]["tester"]
         assert review["aggregation"]["status"] == "PASS"
         assert set(review["independent_checks"]) == {"tester", "challenger"}
+        support = "/users/admin/support/preparation"
+        assert client.get(support).status_code == administrator.get(support).status_code == 403
+        monkeypatch.setattr(routes, "has_superadmin_access", lambda _connection, user: user.id == admin)
+        problems = payload(administrator.get(support, params={"organization_id": organization}))
+        details = [payload(administrator.get(support + "/" + row["reference"])) for row in problems["items"]]
+        if name == "hr":
+            deficit, = [item for item in details if item.get("case_id") == "CASE.SPEC.02"]
+            assert deficit["status"] == "alarm"
+            assert deficit["gaps"][0]["supplement"] == SUPPLEMENT_TEXT
+            assert deficit["gaps"][0]["applied"] is True
+            assert frozen["ai_operations"]["functional_personalization"]["situation_supplements"] == supplements
         finish = submission(client, release_db, monkeypatch, situation, frozen) if name == "hr" else None
         if directory := os.getenv("M5_SPEC02_V010_EVIDENCE"):
             file = Path(directory) / f"{name}-http.json"
@@ -206,4 +228,5 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
                 "scope": "LOCAL_CONTROLLED", "assignment_id": assignment, "cycle_id": cycle,
                 "catalog": selected["catalog_ref_json"], "execution_manifest_sha256": selected["execution_manifest_checksum"],
                 "profile_task": selection["task"], "start": runtime, "reopen": reopened, "submission": finish,
+                "problems": problems, "problem_details": details,
             }, ensure_ascii=False, default=str, indent=2) + "\n", encoding="utf-8")

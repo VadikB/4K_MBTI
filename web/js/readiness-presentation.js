@@ -37,7 +37,7 @@ export const waitingPresentation = (readiness = {}) => {
     detail: 'Время выполнения ещё не идёт.', button: 'Проверить готовность' };
 };
 
-export const readinessPresentation = (status, { retryAllowed = false, pendingStart = false, readbackAdmitted = false } = {}) => {
+export const readinessPresentation = (status, { retryAllowed = false, pendingStart = false, readbackAdmitted = false, noAvailableSituations = false } = {}) => {
   const action = 'refresh';
   const base = { action, button: 'Проверить состояние', timeNotice: true };
   const copy = {
@@ -55,7 +55,7 @@ export const readinessPresentation = (status, { retryAllowed = false, pendingSta
     organization: { title: 'Нужны сведения организации',
       description: 'Организация ещё завершает настройку вашей оценки. Ваши ответы сохранены, повторно заполнять их не потребуется.',
       detail: 'Когда сведения будут готовы, здесь появится следующий шаг.', button: 'Проверить готовность' },
-    failed: { title: 'Подготовка оценки', description: 'Ваши ответы сохранены.',
+    failed: { title: noAvailableSituations ? 'Подготовка остановлена' : 'Подготовка оценки', description: 'Ваши ответы сохранены.',
       detail: retryAllowed ? 'Вы можете повторить подготовку. Повторно проходить знакомство не нужно.' :
         'Повторная подготовка пока недоступна. Вы можете проверить, изменилось ли состояние.',
       action: retryAllowed ? 'retry' : action, button: retryAllowed ? 'Повторить подготовку' : base.button },
@@ -97,6 +97,7 @@ const preparationFailureCodes = new Set([
   'ASSESSMENT_VERIFICATION_INCOMPLETE',
   'ASSESSMENT_CATALOG_NO_ADMISSIBLE_SPECIALIST_CASE',
   'ASSESSMENT_PROGRAM_COVERAGE_UNAVAILABLE',
+  'ASSESSMENT_NO_AVAILABLE_SITUATIONS',
   'ASSESSMENT_AS_NOT_ADMITTED',
 ]);
 export const preparationFailureMessage = (error) => preparationFailureCodes.has(error?.code) ? error.message : '';

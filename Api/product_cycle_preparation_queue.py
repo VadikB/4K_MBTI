@@ -19,10 +19,13 @@ from fastapi.encoders import jsonable_encoder
 
 from Api.database import get_connection
 from Api import preparation_observation as observation
+from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
 from Api.m5_spec02_facts import SNAPSHOT_KEY as SPEC02_FACT_SNAPSHOT
 
 logger = logging.getLogger("agent4k.product_cycle_preparation")
 HEARTBEAT_INTERVAL_SECONDS = 30.0
+SPECIALIST_FIT_SNAPSHOT = "specialist_profile_fit"
+NO_AVAILABLE_SITUATIONS = "SPECIALIST_NO_AVAILABLE_SITUATIONS"
 
 
 def _canonical(value: dict) -> str:
@@ -38,7 +41,8 @@ def semantic_request(request: dict) -> dict:
 def _command_request(request: dict) -> dict:
     # These fields are derived by the server, never transport payload identity.
     return {key: value for key, value in request.items()
-            if key not in {"preparation_key", "next_preparation_scope", SPEC02_FACT_SNAPSHOT}}
+            if key not in {"preparation_key", "next_preparation_scope", SPEC02_FACT_SNAPSHOT,
+                           SPECIALIST_POLICY_REF, SPECIALIST_FIT_SNAPSHOT}}
 
 
 def _owned_profile_snapshot(connection, *, profile_id: int, user_id: int) -> dict | None:
@@ -113,6 +117,10 @@ PUBLIC_TECHNICAL_FAILURE = {
 }
 PROGRAM_COVERAGE_UNAVAILABLE = "PILOT_PLAN_PROGRAM_COVERAGE_UNAVAILABLE"
 PUBLIC_FAILURES_BY_PREFIX = {
+    NO_AVAILABLE_SITUATIONS: {
+        "code": "ASSESSMENT_NO_AVAILABLE_SITUATIONS",
+        "message": "Нет доступных ситуаций.",
+    },
     PROGRAM_COVERAGE_UNAVAILABLE: {
         "code": "ASSESSMENT_PROGRAM_COVERAGE_UNAVAILABLE",
         "message": "Подтверждённый профиль не позволяет составить маршрут с охватом назначенной программы.",
@@ -251,7 +259,8 @@ class ProductCyclePreparationQueue:
                           request_checksum,created_at,updated_at,completed_at
                    FROM product_cycle_preparation_operations op
                    WHERE user_id=%s AND status IN ('queued','running','completed','failed')
-                     AND ((request_json - 'idempotency_key' - 'preparation_key' - 'spec02_fact_snapshot')=%s::jsonb
+                     AND ((request_json - 'idempotency_key' - 'preparation_key' - 'spec02_fact_snapshot'
+                                        - 'specialist_preparation_policy_ref' - 'specialist_profile_fit')=%s::jsonb
                           OR (request_json->>'kind'='next' AND %s='next'
                               AND request_json->>'cycle_id'=%s
                               AND ((request_json->'next_preparation_scope') - 'plan_revision_id')
@@ -285,6 +294,14 @@ class ProductCyclePreparationQueue:
             if existing and SPEC02_FACT_SNAPSHOT in existing["request_json"]:
                 request[SPEC02_FACT_SNAPSHOT] = existing["request_json"][SPEC02_FACT_SNAPSHOT]
             self._guard_request(connection, request, user_id=user_id)
+            assigned = specialist_preparation_binding(
+                connection, assignment_id=request.get("assignment_id"),
+                questionnaire_revision_id=request.get("questionnaire_revision_id"),
+            )
+            if assigned:
+                request[SPECIALIST_POLICY_REF] = assigned[SPECIALIST_POLICY_REF]
+                if existing and SPECIALIST_FIT_SNAPSHOT in existing["request_json"]:
+                    request[SPECIALIST_FIT_SNAPSHOT] = existing["request_json"][SPECIALIST_FIT_SNAPSHOT]
             request_text = _canonical(request)
             request_checksum = hashlib.sha256(request_text.encode()).hexdigest()
             active = connection.execute("""SELECT id,request_json,created_at
@@ -493,6 +510,11 @@ class ProductCyclePreparationQueue:
             return saved
         facts = select(rules, source=source, preparation_key=key, cycle_id=cycle_id)
         request[SPEC02_FACT_SNAPSHOT] = facts
+        ProductCyclePreparationQueue._freeze_request(connection, job, request)
+        return facts
+
+    @staticmethod
+    def _freeze_request(connection, job: dict, request: dict) -> None:
         request_text = _canonical(request)
         updated = connection.execute(
             """UPDATE product_cycle_preparation_operations SET request_json=%s::jsonb,request_checksum=%s
@@ -501,7 +523,6 @@ class ProductCyclePreparationQueue:
         )
         if updated.rowcount != 1:
             raise RuntimeError("PRODUCT_CYCLE_PREPARATION_ATTEMPT_STALE")
-        return facts
 
     @contextmanager
     def _lease_heartbeat(self, job: dict):
@@ -567,8 +588,53 @@ class ProductCyclePreparationQueue:
                     WHERE source='cycle' AND operation_id=%s AND attempt_token=%s''',
                     (type(exc).__name__,str(job['operation_id']),str(job['attempt_token'])))
 
+    @staticmethod
+    def _record_specialist_route(connection, *, job: dict, result: dict, specialist: dict, first: bool) -> dict:
+        from Api import preparation_alarms
+
+        saved = result["plan"]
+        plan = saved["plan"]
+        binding = plan["pilot_plan_binding"]
+        coverage = plan["route_coverage"]
+        versions = {
+            "program": binding["program_ref"], "catalog": plan["catalog_ref"],
+            "battery": {"version": specialist["binding"]["catalog"]["package_version"],
+                        "checksum": plan["catalog_ref"]["package_checksum"]},
+            "rules": specialist["ref"],
+        }
+        scope = {"cycle_id": str(saved["cycle_id"]), "operation_id": str(job["operation_id"]),
+                 "questionnaire_revision_id": binding["assignment_scope"]["questionnaire_revision_id"],
+                 "versions": versions}
+        if not first:
+            return scope
+        if coverage["alarm_required"]:
+            preparation_alarms.record_route(connection, **scope, coverage=coverage,
+                outcome="no_route" if plan["status"] == "NO_ROUTE" else "pending")
+        catalog = {row["case_id"]: row for row in plan["catalog"]}
+        for exclusion in coverage["excluded_cases"]:
+            if exclusion["reason_code"] == "not_selected_by_program":
+                continue
+            case_id = exclusion["case_id"]
+            fit = catalog[case_id].get("profile_fit") or {}
+            issues = fit.get("issues") or []
+            if not issues:
+                continue
+            gaps = [{"key": ".".join(item[key] for key in ("criterion", "component") if key in item),
+                     "label": item["label"], "reason": (
+                        "Явное противоречие условию применимости." if item["status"] == "contradicted"
+                        else "Подтверждённых сведений недостаточно."
+                     ), "applied": False, "basis": {
+                         "stage": fit["stage"], "rule": specialist["ref"],
+                         "model": fit.get("provider_ref"), "outcome": item["status"],
+                     }} for item in issues]
+            selection = {"status": exclusion["status"], "reason_code": exclusion["reason_code"], "stage": fit["stage"]}
+            preparation_alarms.record_deficit(connection, **scope, case_id=case_id,
+                case_version=exclusion["case_version"], gaps=gaps, selection=selection, outcome="excluded")
+        return scope
+
     def _process_current_attempt(self, job: dict) -> None:
-        from Api import m10_product_flow, m7_cycle_planner, m5_battery_profile
+        from Api import m10_product_flow, m7_cycle_planner, m5_battery_profile, m5_specialist_policy
+        from Api import m5_specialist_supplements, preparation_alarms
         from Api.llm.deepseek_gateway import DeepSeekGateway
         from Api.llm.provider_contract import load_provider_contract
         from Api import m5_functional_generation_service
@@ -578,7 +644,7 @@ class ProductCyclePreparationQueue:
         from Api.cycle_execution_manifest import (
             M5_SPEC02_FACT_RULE_PATHS, ROOT,
             resolve_cycle_dependency, resolve_participant_grounding, resolve_review_response,
-            resolve_spec02_material_rules,
+            resolve_spec02_material_rules, resolve_specialist_preparation_policy,
         )
 
         failure_result = None
@@ -593,7 +659,7 @@ class ProductCyclePreparationQueue:
                 next_cycle_id = request.get("cycle_id") if request.get("kind") == "next" else None
                 if next_cycle_id:
                     existing_cycle = connection.execute(
-                        """SELECT cycle_id,personalized_profile_id FROM m5_cycles
+                        """SELECT * FROM m5_cycles
                            WHERE cycle_id=%s AND owner_user_id=%s""",
                         (next_cycle_id, job["user_id"]),
                     ).fetchone()
@@ -601,7 +667,7 @@ class ProductCyclePreparationQueue:
                         raise ValueError("M7_CYCLE_NOT_FOUND")
                 else:
                     existing_cycle = connection.execute(
-                        """SELECT c.cycle_id,c.personalized_profile_id FROM m7_plan_request_keys k
+                        """SELECT c.* FROM m7_plan_request_keys k
                            JOIN m7_cycle_plans p ON p.id=k.plan_id JOIN m5_cycles c ON c.id=p.cycle_db_id
                            WHERE k.created_by=%s AND k.key=%s""",
                         (job["user_id"], f"product-prepare:{preparation_key}"),
@@ -614,6 +680,17 @@ class ProductCyclePreparationQueue:
                 if request.get('profile_checksum') and (not profile or profile['checksum'] != request['profile_checksum']
                         or profile['organization_id'] != request.get('organization_id')):
                     raise ValueError('PRODUCT_CYCLE_PREPARATION_PROFILE_SCOPE_CHANGED')
+                assigned = specialist_preparation_binding(
+                    connection, assignment_id=request.get("assignment_id"),
+                    questionnaire_revision_id=request.get("questionnaire_revision_id"),
+                )
+                assigned_ref = assigned[SPECIALIST_POLICY_REF] if assigned else None
+                if assigned_ref != request.get(SPECIALIST_POLICY_REF):
+                    raise ValueError("M5_SPECIALIST_PREPARATION_ASSIGNMENT_SCOPE_CHANGED")
+                specialist = (resolve_specialist_preparation_policy(existing_cycle) if existing_cycle
+                              else m5_specialist_policy.load(assigned_ref) if assigned_ref else None)
+                if specialist and not next_cycle_id and specialist["ref"] != assigned_ref:
+                    raise ValueError("M5_SPECIALIST_PREPARATION_ASSIGNMENT_SCOPE_CHANGED")
                 if existing_cycle:
                     functional = m10_product_flow.uses_functional_generation(
                         connection, cycle_id=str(existing_cycle["cycle_id"]),
@@ -630,12 +707,20 @@ class ProductCyclePreparationQueue:
                         WHERE c.id=%s AND (cv.case_id LIKE 'CASE.SPEC.%%'
                             OR cv.content_json->>'schema_version'='4') LIMIT 1""",
                         (profile["assessment_configuration_id"],)).fetchone())
-                fit_review = {}
+                fit_review = request.get(SPECIALIST_FIT_SNAPSHOT) or {}
                 if functional and not existing_cycle and profile:
                     designs = m5_battery_profile.configuration_designs(
                         connection, configuration_id=profile["assessment_configuration_id"],
                     )
-                    if designs:
+                    if specialist:
+                        from Api import pilot_plan_binding
+
+                        source = pilot_plan_binding.program_for_profile(connection, profile,
+                            assigned_program=assigned["program_ref"])
+                        admission = pilot_plan_binding.validate_published_program(connection, source)
+                        pilot_plan_binding.validate_case_sources(connection, admission, source["catalog_version_id"])
+                        failure_result = {"stage": "18/profile_fit"}
+                    if designs and not fit_review:
                         provider = load_provider_contract()
                         connection.rollback()
                         observation.progress("plan")
@@ -643,12 +728,19 @@ class ProductCyclePreparationQueue:
                             profile["content_json"], designs, DeepSeekGateway(
                                 base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"],
                             ), operation_id=str(job["operation_id"]),
+                            **({"policy": specialist, "provider_ref": provider} if specialist else {}),
                         )
                         self._assert_current_attempt(connection, job, lock=True)
                         self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
                         current_profile = _owned_profile_snapshot(connection, profile_id=profile_id, user_id=job["user_id"])
                         if current_profile != profile:
                             raise ValueError("PRODUCT_CYCLE_PREPARATION_PROFILE_SCOPE_CHANGED")
+                        if specialist:
+                            request[SPECIALIST_FIT_SNAPSHOT] = fit_review
+                            self._freeze_request(connection, job, request)
+                            connection.commit()
+                            self._assert_current_attempt(connection, job, lock=True)
+                            self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
                 if next_cycle_id:
                     result = m10_product_flow.prepare_next_situation(
                         connection, cycle_id=str(next_cycle_id), user_id=int(job["user_id"]),
@@ -660,8 +752,16 @@ class ProductCyclePreparationQueue:
                         selected_skills=list(request["selected_skills"]), profile_id=profile_id,
                         defer_as=functional, exact_profile=bool(request.get('assignment_ref')),
                         profile_fit=fit_review,
+                        **({"specialist_policy": specialist, "assigned_program": assigned["program_ref"]}
+                           if specialist else {}),
                     )
                 decision = result["decision"]
+                alarm_scope = None
+                if specialist:
+                    alarm_scope = self._record_specialist_route(
+                        connection, job=job, result=result, specialist=specialist, first=not next_cycle_id,
+                    )
+                    failure_result = {"stage": "plan", "plan": {"cycle_id": alarm_scope["cycle_id"]}}
                 needs_generation = needs_functional_generation(
                     functional=functional,
                     decision=decision,
@@ -720,8 +820,12 @@ class ProductCyclePreparationQueue:
                             connection, job, request, cycle=frozen_cycle, rules_path=material_rules_path,
                             program_ref=program, case_version=decision["selected_case_version"],
                         )
+            if specialist and decision and decision["status"] == "NO_ADMISSIBLE_CASE":
+                raise ValueError(NO_AVAILABLE_SITUATIONS)
             saving_started = perf_counter()
             if needs_generation:
+                if specialist:
+                    failure_result = {"stage": "functional_materials", "plan": {"cycle_id": alarm_scope["cycle_id"]}}
                 with get_connection() as connection:
                     self._assert_current_attempt(connection, job)
                 snapshot = m5_functional_generation_service.build_passport_snapshot(
@@ -742,6 +846,7 @@ class ProductCyclePreparationQueue:
                     battery_pilot=(frozen_cycle.get("catalog_ref_json") or {}).get("battery_pilot") is True,
                     battery_scenario_package=(resolve_cycle_dependency(dict(frozen_cycle), "m5_battery_scenario")
                                               if "m5_battery_scenario" in dependencies else None),
+                    **({"specialist_policy": specialist} if specialist else {}),
                 )
                 provider = snapshot["refs"]["provider_contract"]
                 try:
@@ -753,7 +858,26 @@ class ProductCyclePreparationQueue:
                     # Test/injected transports may intentionally expose no constructor options;
                     # their sent identity remains captured in the immutable operation trace.
                     generation_gateway = DeepSeekGateway()
-                generated = m5_functional_generation_service.prepare(snapshot, generation_gateway)
+                def record_supplements(connection, rows, *, accepted=False, situation_id=None):
+                    gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
+                    if not gaps:
+                        return
+                    preparation_alarms.record_deficit(
+                        connection, **alarm_scope, case_id=decision["selected_case_id"],
+                        case_version=decision["selected_case_version"], decision_id=str(decision["id"]),
+                        position=decision.get("position_no"), situation_id=situation_id, gaps=gaps,
+                        outcome="completed" if accepted else "pending",
+                    )
+
+                def observe_supplements(rows):
+                    with get_connection() as connection:
+                        self._assert_current_attempt(connection, job, lock=True)
+                        record_supplements(connection, rows)
+
+                generated = m5_functional_generation_service.prepare(
+                    snapshot, generation_gateway,
+                    **({"observe_supplements": observe_supplements} if specialist else {}),
+                )
                 if not generated["admitted_for_participant"]:
                     failure_result = {
                         "stage": "functional_tester_admission",
@@ -766,6 +890,8 @@ class ProductCyclePreparationQueue:
                                     else "M5_FUNCTIONAL_AS_NOT_ADMITTED")
                     raise ValueError(failure_code + ":" + outcome)
                 saving_started = perf_counter()
+                if specialist:
+                    failure_result["stage"] = "functional_handoff"
                 trace = m5_functional_generation_service.build_persistence_trace(snapshot, generated)
                 if "review_response" in snapshot["refs"]:
                     from Api.assessment_start_readiness import functional_gate
@@ -784,6 +910,9 @@ class ProductCyclePreparationQueue:
                     )
                     result["decision"] = attached
                     result["plan"] = m7_cycle_planner.read_plan(connection, str(result["plan"]["cycle_id"]))
+                    if specialist:
+                        record_supplements(connection, generated["situation_supplements"], accepted=True,
+                                           situation_id=str(attached["assessment_situation_id"]))
             with get_connection() as connection:
                 self._assert_current_attempt(connection, job, lock=True)
                 self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
@@ -804,6 +933,8 @@ class ProductCyclePreparationQueue:
                      str(job['operation_id']), str(job['attempt_token'])))
         except Exception as exc:
             if failure_result is not None:
+                if stage := getattr(exc, "m5_preparation_stage", None):
+                    failure_result["stage"] = stage
                 setattr(exc, "failure_result", failure_result)
             raise
 

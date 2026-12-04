@@ -98,7 +98,7 @@ for (const width of [1440, 390, 320]) {
     await copy.focus();
     await page.keyboard.press('Enter');
     await expect(root.getByRole('status').filter({ hasText: 'Сведения скопированы.' })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(packet);
+    expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n')).toBe(packet);
     await expect(root.getByRole('button', { name: 'Отметить передачу' })).toHaveCount(0);
     await screenshot('handoff');
     await root.getByRole('link', { name: 'К карточке проблемы' }).click();
@@ -126,6 +126,68 @@ for (const width of [1440, 390, 320]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('Specialist alarms remain visible after a successful start and count in the organization', async ({ page }, info) => {
+  const routeRef = 'P4K-111111111111111111111111';
+  const deficitRef = 'P4K-222222222222222222222222';
+  const scope = {
+    organization_id: 3, assignment_id: 41, cycle_id: 'a25eb9f2-6af3-41cb-be81-06feb57f0287',
+    questionnaire_revision_id: '71', preparation_reference: reference, status: 'alarm', state: 'alarm',
+    operation_status: 'completed', last_confirmed_at: '2026-11-21T07:21:00+00:00', handoff_text: 'Синтетическая запись',
+  };
+  const routeAlarm = {
+    ...scope, kind: 'route', reference: routeRef, outcome: 'started', outcome_label: 'Оценка началась',
+    coverage: { available_target_count: 30, available_required_target_count: 30, required_target_count: 39,
+      minimum_target_count: 39, minimum_target_count_met: false, missing_required_target_ids: ['K4.I17'],
+      excluded_cases: [{ case_id: 'CASE.SPEC.09', reason_code: 'case_profile_data_insufficient',
+        criteria: [{ label: 'Не указан рабочий образец', status: 'unspecified' }] }],
+      battery_cases: [{ case_id: 'CASE.SPEC.01', target_ids: ['K4.I03'] }, { case_id: 'CASE.SPEC.09', target_ids: ['K4.I17'] }],
+      selected_cases: [{ case_id: 'CASE.SPEC.01', target_ids: ['K4.I03'] }], case_discrepancies: [] },
+  };
+  const deficitAlarm = {
+    ...scope, kind: 'deficit', reference: deficitRef, case_id: 'CASE.SPEC.02', case_version: 'v0.10-pilot.1',
+    outcome: 'completed', outcome_label: 'Подготовка завершена', summary: 'Горизонт расчёта стоимости не задан',
+    position: 1, situation_id: 'eef6879d-b384-4c48-9f35-6c8c0bd566b7', route_alarm_reference: routeRef,
+    gaps: [{ label: 'Горизонт расчёта стоимости', material_id: 'M01', applied: true,
+      supplement: 'Сравнить затраты за 12 месяцев', source: { kind: 'situation_condition' } }],
+  };
+  const reads = [];
+  await page.route('**' + endpoint + '**', async intercepted => {
+    const url = new URL(intercepted.request().url());
+    if (url.pathname === endpoint) {
+      reads.push(url.searchParams.get('organization_id'));
+      await intercepted.fulfill({ json: { items: [routeAlarm, deficitAlarm], next_before: null } });
+    } else {
+      const item = url.pathname.endsWith(routeRef) ? routeAlarm : deficitAlarm;
+      await intercepted.fulfill({ json: item });
+    }
+  });
+  await page.goto(preview.base + '/demo/superadmin/confirmed/');
+  await expect(page.getByRole('link', { name: /^Проблемы · Синтетическая ИТ-организация/u })).toHaveText('2 проблемы');
+  await page.getByRole('link', { name: 'Синтетическая ИТ-организация', exact: true }).click();
+  const card = page.locator('[data-organization-id="3"]');
+  await expect(card.locator('[data-org-problem-count]')).toHaveText('2 проблемы');
+  await card.getByRole('link', { name: 'Открыть список' }).click();
+  const root = page.locator('#platform-problems');
+  const deficitLink = root.getByRole('link', { name: 'SPEC.02 · дефицит данных' });
+  await expect(deficitLink).toBeVisible();
+  expect(reads).toContain('3');
+  await expect(root).toContainText('Доступны 30 из 39 обязательных индикаторов · Не вошли SPEC.09');
+  await expect(root).toContainText('Оценка началась');
+  await deficitLink.click();
+  await expect(root.getByRole('heading', { name: 'Горизонт расчёта стоимости' })).toBeVisible();
+  for (const text of ['Подготовка завершена', 'alarm', 'Сравнить затраты за 12 месяцев', 'M01', 'Условие ситуации']) {
+    await expect(root.getByText(text, { exact: true })).toBeVisible();
+  }
+  await page.screenshot({ path: info.outputPath('specialist-deficit-alarm.png'), fullPage: true });
+  await root.getByRole('link', { name: 'Расхождение маршрута' }).click();
+  await expect(root.getByRole('heading', { name: 'Расхождение маршрута оценки' })).toBeVisible();
+  await expect(root).toContainText('K4.I17');
+  await expect(root).toContainText('Недостаточно подтверждённых сведений');
+  await expect(root).toContainText('Не указан рабочий образец');
+  await expect(root.getByRole('heading', { name: 'Принятый маршрут' })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('specialist-route-alarm.png'), fullPage: true });
+});
 
 test('UX-05 organization administrator sees the same case number but cannot open the platform queue', async ({ page }, info) => {
   let called = false;

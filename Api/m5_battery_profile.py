@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from Api import m5_specialist_profile
 from Api.m5_case_runtime import checksum
 from Api.m5_participant_grounding import SOURCES
 from Api.m5_passport import allowed_profile
@@ -101,12 +102,20 @@ def _work_task_sources(profile: dict) -> dict:
     return evidence
 
 
-def _bind_work_task(receipt: dict, policy: dict, profile: dict, selection: object) -> dict:
+def _bind_work_task(receipt: dict, policy: dict, profile: dict, selection: object, *,
+                    specialist_policy: dict | None = None) -> dict:
     """Keep factual profile quotes separate from the proposed wording of the scenario."""
     if not isinstance(selection, dict) or selection.keys() != {"status", "task"}:
         raise ValueError("M5_BATTERY_WORK_TASK_REVIEW_INVALID")
     status, task = selection["status"], selection["task"]
+    stage = {"stage": "18/work_task"} if specialist_policy else {}
     if status in ("clarification_required", "incompatible") and task is None:
+        if specialist_policy:
+            label = specialist_policy["profile_fit"]["work_task_label"]
+            return {**receipt, **stage, "status": status, "criterion": "work_task", "message": label,
+                    "issues": [{"criterion": "work_task", "label": label,
+                                "status": "contradicted" if status == "incompatible" else "unspecified"}],
+                    "work_task_review": selection}
         key = "question" if status == "clarification_required" else "incompatibility"
         return {**receipt, "status": status, "criterion": "work_task", "message": policy[key],
                 "work_task_review": selection}
@@ -119,54 +128,101 @@ def _bind_work_task(receipt: dict, policy: dict, profile: dict, selection: objec
             or not all(isinstance(task[key], str) and task[key].strip() for key in WORK_TASK_FIELDS)
             or not isinstance(task["evidence"], dict) or task["evidence"].keys() != WORK_TASK_EVIDENCE.keys()):
         raise ValueError("M5_BATTERY_WORK_TASK_REVIEW_INVALID")
-    sources = _work_task_sources(profile)
+    if specialist_policy:
+        basis = m5_specialist_profile.work_task_basis(receipt)
+        sources = _confirmed_task_sources(profile)
+    else:
+        sources = _work_task_sources(profile)
     for field, proof in task["evidence"].items():
         if not isinstance(proof, dict) or proof.keys() != {"path", "quote"}:
             raise ValueError("M5_BATTERY_WORK_TASK_EVIDENCE_INVALID")
         path, quote = proof["path"], proof["quote"]
         if (not isinstance(path, str) or path not in sources
-                or not any(path == key or path.startswith(key + "/") for key in WORK_TASK_EVIDENCE[field])
                 or not isinstance(quote, str) or not quote.strip() or quote not in sources[path]):
             raise ValueError("M5_BATTERY_WORK_TASK_EVIDENCE_INVALID")
-    return {**receipt, "work_task_review": selection, "work_task_sources_checksum": checksum(sources)}
+        allowed = (any(part["path"] == path and quote in part["quote"] for part in basis[field])
+                   if specialist_policy else
+                   any(path == key or path.startswith(key + "/") for key in WORK_TASK_EVIDENCE[field]))
+        if not allowed:
+            raise ValueError("M5_BATTERY_WORK_TASK_EVIDENCE_INVALID")
+    return {**receipt, **stage, "work_task_review": selection, "work_task_sources_checksum": checksum(sources)}
 
 
-def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, operation_id: str) -> dict:
+def _confirmed_task_sources(profile: dict) -> dict:
+    return {path: value["text"] for path, value in
+            m5_specialist_profile.source_index(_sources(profile, allow_lists=True)).items()}
+
+
+def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, operation_id: str,
+                      specialist_policy: dict | None = None) -> dict:
     policy = subject["work_task"]
     user = {"profile": _work_task_sources(profile), "profile_fit": receipt["evidence"],
             "passport_ref": policy["passport_ref"], "requirement": policy["requirement"],
             "allowed_evidence_paths": {key: sorted(paths) for key, paths in WORK_TASK_EVIDENCE.items()},
             "required_task_fields": sorted(WORK_TASK_FIELDS)}
+    instruction = policy["instruction"]
+    if specialist_policy:
+        basis = m5_specialist_profile.work_task_basis(receipt)
+        user.update(profile=_confirmed_task_sources(profile), profile_fit_basis=basis,
+                    allowed_evidence_paths={key: sorted({part["path"] for part in proofs})
+                                            for key, proofs in basis.items()})
+        instruction += "\n\n" + specialist_policy["profile_fit"]["work_task_addendum"]
     raw = gateway.chat([
-        {"role": "system", "content": policy["instruction"]},
+        {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
     ], temperature=0.0, routing_key=f"m5-work-task:{operation_id}", response_format={"type": "json_object"})
     try:
         result = json.loads(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError("M5_BATTERY_WORK_TASK_REVIEW_INVALID") from exc
-    return _bind_work_task(receipt, policy, profile, result)
+    return _bind_work_task(receipt, policy, profile, result, specialist_policy=specialist_policy)
 
 
-def verified_receipt(profile: dict, design: dict, reviewed: dict | None) -> dict:
+def verified_receipt(profile: dict, design: dict, reviewed: dict | None, *, policy: dict | None = None) -> dict:
     subject = _subject(design)
     sources = _sources(profile, allow_lists=design["ref"]["version"] not in STRING_ONLY_RULES)
-    if reviewed is None:
+    if reviewed is None and policy is None:
         rows = {key: {"status": "unspecified", "field": None, "quote": None} for key in subject["criteria"]}
         return _receipt(subject, sources, rows)
     if not isinstance(reviewed, dict):
         raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID")
-    actual = _receipt(subject, sources, reviewed.get("evidence"))
+    if policy:
+        actual = m5_specialist_profile.receipt(
+            subject, sources, reviewed.get("candidate_evidence"), reviewed.get("semantic_review"),
+            policy, reviewed.get("provider_ref"),
+        )
+    else:
+        actual = _receipt(subject, sources, reviewed.get("evidence"))
     if "work_task" in subject and actual["status"] == "applicable":
-        actual = _bind_work_task(actual, subject["work_task"], profile, reviewed.get("work_task_review"))
+        actual = _bind_work_task(actual, subject["work_task"], profile, reviewed.get("work_task_review"),
+                                 specialist_policy=policy)
     if actual != reviewed:
         raise ValueError("M5_BATTERY_PROFILE_REVIEW_SOURCE_MISMATCH")
     return actual
 
 
-def review(profile: dict, designs: list[dict], gateway, *, operation_id: str) -> dict:
+def review(profile: dict, designs: list[dict], gateway, *, operation_id: str,
+           policy: dict | None = None, provider_ref: dict | None = None) -> dict:
     if not designs:
         return {}
+    if policy:
+        subjects = {_subject(design)["case_id"]: _subject(design) for design in designs}
+        provider = ({key: provider_ref[key] for key in ("version", "checksum", "model")}
+                    if provider_ref is not None else None)
+        receipts = m5_specialist_profile.review(
+            subjects, _sources(profile, allow_lists=True), gateway, policy=policy,
+            provider_ref=provider, operation_id=operation_id,
+        )
+        for key, subject in subjects.items():
+            if "work_task" in subject and receipts[key]["status"] == "applicable":
+                try:
+                    receipts[key] = _select_work_task(
+                        profile, subject, receipts[key], gateway, operation_id=operation_id, specialist_policy=policy,
+                    )
+                except Exception as exc:
+                    m5_specialist_profile.annotate_error(exc, "18/work_task")
+                    raise
+        return receipts
     source_modes = {design["ref"]["version"] not in STRING_ONLY_RULES for design in designs}
     if len(source_modes) != 1:
         raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID")

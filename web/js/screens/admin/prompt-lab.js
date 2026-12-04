@@ -6,10 +6,7 @@ import {
   adminPromptLabPromptText,
   adminPromptLabUserSelect,
   adminPromptLabCaseSelect,
-  adminPromptLabCasePickerButton,
   adminPromptLabCasePickerSummary,
-  adminPromptLabCaseDialog,
-  adminPromptLabCaseDialogClose,
   adminPromptLabCaseDialogList,
   adminPromptLabUserName,
   adminPromptLabRoleSelect,
@@ -31,10 +28,7 @@ import {
   adminPromptLabPaneDialog,
   adminPromptLabDialogUserSelect,
   adminPromptLabDialogCaseSelect,
-  adminPromptLabDialogCasePickerButton,
   adminPromptLabDialogCasePickerSummary,
-  adminPromptLabDialogCaseDialog,
-  adminPromptLabDialogCaseDialogClose,
   adminPromptLabDialogCaseDialogList,
   adminPromptLabDialogCaseHint,
   adminPromptLabDialogPrepareButton,
@@ -46,10 +40,8 @@ import {
   adminPromptLabDialogResult,
   adminPromptLabDialogUserMessage,
   adminPromptLabDialogSendButton,
-  adminPromptLabDialogResetButton,
-  adminPromptLabBackButton,
 } from '../../dom.js';
-import { escapeHtml, sanitizeDisplayRole, sanitizeDisplayMetaText, buildInitials } from '../../utils/format.js';
+import { escapeHtml } from '../../utils/format.js';
 import { readApiResponse, createOperationId } from '../../api.js';
 import { hideAllPanels, syncUrlState } from '../../router.js';
 import { setCurrentScreen } from '../../state.js';
@@ -1038,8 +1030,6 @@ export const renderPromptLabCaseQualityBlock = (quality) => {
     ['Читаемость', data.readability_score, 5],
     ['Разнообразие', data.diversity_score, 5],
   ].filter(([, value]) => value !== null && value !== undefined && value !== '');
-  const issues = Array.isArray(data.quality_issues) ? data.quality_issues : [];
-  const strengths = Array.isArray(data.quality_strengths) ? data.quality_strengths : [];
   const metricsHtml = metrics.length
     ? '<div class="admin-prompt-lab-result-summary">' +
       metrics

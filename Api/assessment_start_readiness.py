@@ -26,6 +26,14 @@ def plan_gate(content: dict, cycle: dict) -> dict | None:
         _require(type(cycle.get(name)) is int and cycle[name] > 0 and content.get(name) == cycle[name],
                  "TIMING_MISMATCH")
     binding = content.get("pilot_plan_binding")
+    from Api.cycle_execution_manifest import resolve_specialist_preparation_policy
+
+    specialist_policy = resolve_specialist_preparation_policy(cycle)
+    if specialist_policy is not None:
+        _require(content.get("specialist_preparation_policy_ref") == specialist_policy["ref"] and binding,
+                 "SPECIALIST_ROUTE_POLICY_INVALID")
+    else:
+        _require(content.get("specialist_preparation_policy_ref") is None, "SPECIALIST_ROUTE_POLICY_INVALID")
     if binding is None:
         _require(content["status"] == "READY" and planned == full, "APPROVED_BINDING_REQUIRED")
         return None
@@ -36,7 +44,8 @@ def plan_gate(content: dict, cycle: dict) -> dict | None:
     design = validate_snapshot(snapshot)
     _require(full == pairs(design["full_m2_matrix"]), "FULL_M2_MISMATCH")
     projected = project_plan(snapshot, targets=content["full_target_set"], catalog=content["catalog"],
-                             catalog_ref=content["catalog_ref"], role_ref=cycle["selected_role_ref_json"])
+                             catalog_ref=content["catalog_ref"], role_ref=cycle["selected_role_ref_json"],
+                             specialist_policy=specialist_policy)
     _require(planned == pairs(projected["planned_targets"])
              and set(content.get("outside_plan_target_ids", [])) == set(projected["outside_plan_target_ids"])
              and content.get("uncovered_planned_target_ids") == [], "TARGET_SET_MISMATCH")
@@ -76,6 +85,7 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     from Api.m5_functional_tester import (
         BATTERY_REVIEW_SCOPES, SERVER_BOUND_REVIEW_PACKAGES, aggregate, aggregate_reviews, reviewer_checks,
     )
+    from Api.m5_specialist_supplements import bind_sources, rules_for
     candidate = trace.get("accepted_as")
     _require(isinstance(candidate, dict) and candidate_checksum(candidate) == trace.get("candidate_checksum"),
              "FINAL_CANDIDATE_MISMATCH")
@@ -95,6 +105,16 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
                  "FINAL_REPAIR_MISMATCH")
     source = trace.get("source_snapshot") or {}
     refs = source.get("refs") or {}
+    if supplement_rules := rules_for(source):
+        stored = trace.get("situation_supplements")
+        _require(isinstance(stored, list) and candidate_checksum(stored) == trace.get("situation_supplements_checksum"),
+                 "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+        supplement_input = {"refs": refs, "profile": source["grounded_profile"]}
+        _require(bind_sources(supplement_input, candidate, stored) == stored, "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+        previous = repair.get("original_generation_operation") if repair else generation
+        _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [],
+                                     {"situation_supplement_contract": supplement_rules})
+                     for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
     package = refs.get("protocol_package") or {}
     protocol = tester.get("protocol") or {}
     battery = (cycle is not None or case_version is not None or tester.get("review_source") is not None
@@ -218,6 +238,8 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
         if binding:
             program = pilot_plan_binding.program_for_profile(
                 connection, profile, connection_id=binding["program_ref"]["connection_id"],
+                **({"assigned_program": binding["program_ref"]}
+                   if plan["content_json"].get("specialist_preparation_policy_ref") else {}),
             )
             _require(program is not None and program["id"] == binding["program_ref"]["id"]
                      and program["connection_id"] == binding["program_ref"]["connection_id"]

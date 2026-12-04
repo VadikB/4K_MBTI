@@ -158,6 +158,13 @@ def _skill_presentation(skill: dict, c56: dict, c46: dict, processing: dict, tem
     source_reasons = (c56.get("coverage") or {}).get("full_m2", {}).get("admissible_contributions", {}).get("missing_reasons") or {}
     source_codes = sorted({str(source_reasons[value]) for value in required - included if value in source_reasons})
     plan = c46["payload_json"].get("plan") or {}
+    coverage = plan.get("route_coverage") or {}
+    route_gaps = [gap for gap in coverage.get("target_gaps", []) if gap["indicator_id"] in required - planned]
+    route_reasons = []
+    if route_gaps:
+        missing_ids = ", ".join(sorted(gap["indicator_id"] for gap in route_gaps))
+        route_reasons.append({"code": "program_route_gap", "message":
+                              f"Для индикаторов {missing_ids} при подготовке оценки не удалось подобрать ситуации."})
     route = list(plan.get("untraversed_route") or [])
     positions = {int(value["position_no"]): value for value in (c46["payload_json"].get("route") or {}).get("positions") or []
                  if value.get("position_no") is not None}
@@ -176,7 +183,7 @@ def _skill_presentation(skill: dict, c56: dict, c46: dict, processing: dict, tem
         "outcome": outcome,
         "label": copy["outcomes"].get(outcome, copy["unknown_outcome"]),
         "reasons": ([{"code": code, "message": copy["reasons"].get(code, copy["unknown_reason"])} for code in codes]
-                    + [{"code": code, "message": copy["source_reasons"].get(code, copy["unknown_reason"])}
+                    + route_reasons + [{"code": code, "message": copy["source_reasons"].get(code, copy["unknown_reason"])}
                        for code in source_codes]),
         "source_reason_codes": source_codes,
         "required_indicator_ids": sorted(required),
@@ -184,6 +191,7 @@ def _skill_presentation(skill: dict, c56: dict, c46: dict, processing: dict, tem
         "missing_indicator_ids": sorted(required - included),
         "planned_indicator_ids": sorted(required & planned),
         "remaining_plan_relevant": bool(required & remaining_targets) if targets_known else None,
+        **({"program_route_gaps": route_gaps} if route_gaps else {}),
     }
 
 
@@ -206,7 +214,7 @@ def _coverage_context(c46: dict, c56: dict) -> dict:
             "ratio": (len(ids) / denominator) if denominator else None,
         }
 
-    return {
+    result = {
         "contract_version": "m8-coverage-context/1.0.0",
         "not_a_score": True,
         "catalog_possibility": {
@@ -231,6 +239,29 @@ def _coverage_context(c46: dict, c56: dict) -> dict:
             "meaning": "Result sufficiency is determined by M6/M8 rules, not by catalog or plan coverage",
         },
     }
+    if route_coverage := plan.get("route_coverage"):
+        program_ids = set(route_coverage["program_target_ids"])
+        battery_ids = {indicator for case in route_coverage["battery_cases"] for indicator in case["target_ids"]}
+        result["catalog_possibility"] = {
+            **cut(battery_ids & full_ids, len(full_ids)),
+            "meaning": "IndicatorID addressable by the assigned battery before case selection",
+        }
+        result["program_plan"] = {
+            **cut(planned_ids & program_ids, len(program_ids)),
+            "minimum_target_count": route_coverage["minimum_target_count"],
+            "minimum_target_count_met": route_coverage["minimum_target_count_met"],
+            "required_target_count": route_coverage["required_target_count"],
+            "available_required_target_count": route_coverage["available_required_target_count"],
+            "required_target_ids_met": route_coverage["required_target_ids_met"],
+            "program_target_ids": sorted(program_ids),
+            "planned_target_ids": sorted(planned_ids),
+            "missing_required_target_ids": route_coverage["missing_required_target_ids"],
+            "target_gaps": route_coverage["target_gaps"],
+            "excluded_cases": [{key: row[key] for key in
+                                ("case_id", "case_version", "reason_code", "affected_target_ids")}
+                               for row in route_coverage["excluded_cases"]],
+        }
+    return result
 
 
 def _build_payload(cycle: dict, c46: dict, calculation: dict, target_profile: dict | None,
@@ -761,7 +792,7 @@ def read_latest_report(connection, cycle_id: str, audience: str) -> dict:
     return read_report(connection, row["id"])
 
 
-def _pdf_coverage(coverage: dict) -> list[dict]:
+def _pdf_coverage(coverage: dict, context: dict | None = None) -> list[dict]:
     if not isinstance(coverage, dict):
         return []
     groups = {"full_m2": "Навыки, предусмотренные методикой", "cycle_plan": "Задания этой оценки"}
@@ -773,6 +804,11 @@ def _pdf_coverage(coverage: dict) -> list[dict]:
         "complete_components": "Полностью оценённые компоненты",
     }
     sections = []
+    if program := (context or {}).get("program_plan"):
+        sections.append({"title": "Состав оценки по программе", "rows": [{
+            "label": "Индикаторы в принятом маршруте от цели программы",
+            "value": f"{program['numerator']}/{program['denominator']}",
+        }]})
     for scope, title in groups.items():
         cuts = coverage.get(scope)
         if not isinstance(cuts, dict):
@@ -850,7 +886,7 @@ def render_pdf(report: dict) -> bytes:
         "correction": deepcopy(report.get("correction")),
         "skills": skills,
         "radars": radars,
-        "coverage": _pdf_coverage(c67.get("coverage") or {}),
+        "coverage": _pdf_coverage(c67.get("coverage") or {}, c67.get("coverage_context")),
         "limitations": c67["limitations"],
         "partial_result": c67.get("partial_result"),
         "processing": c67.get("processing", {"status":"completed","message":"Обработка завершена."}),

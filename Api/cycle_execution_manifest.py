@@ -221,6 +221,7 @@ def build_manifest(
     parameter_sources: Mapping[str, Any],
     catalog_ref: Mapping[str, Any] | None,
     program_ref: Mapping[str, Any] | None = None,
+    specialist_policy_ref: Mapping[str, Any] | None = None,
     project_role: Mapping[str, Any] | None = None,
     root: Path = ROOT,
     dependencies: Mapping[str, str] = DEFAULT_DEPENDENCIES,
@@ -277,6 +278,13 @@ def build_manifest(
                     )
     if project_role is not None:
         dependencies = {**dependencies, "m5_educational_role_interactions": PROJECT_ROLE_PROMPT}
+    if specialist_policy_ref is not None:
+        from Api import m5_specialist_policy
+
+        if (program_ref is None or catalog_ref is None
+                or specialist_policy_ref != m5_specialist_policy.binding_ref(program_ref, catalog_ref, root=root)):
+            raise ValueError(m5_specialist_policy.ERROR)
+        dependencies = {**dependencies, m5_specialist_policy.DEPENDENCY: m5_specialist_policy.RULES_PATH}
     snapshot = deepcopy(_dependency_snapshot(root, tuple(sorted(dependencies.items()))))
     manifest = {
         "schema_version": SCHEMA_VERSION,
@@ -291,6 +299,8 @@ def build_manifest(
             "parameter_sources": dict(parameter_sources),
             "catalog_ref": dict(catalog_ref) if catalog_ref else None,
             **({"project_role": deepcopy(dict(project_role))} if project_role is not None else {}),
+            **({"specialist_preparation_policy_ref": dict(specialist_policy_ref)}
+               if specialist_policy_ref is not None else {}),
         },
     }
     return manifest, checksum(manifest)
@@ -315,6 +325,19 @@ def resolve_spec02_material_rules(cycle: Mapping[str, Any]) -> Path | None:
     if M5_SPEC02_MATERIAL_RULES_DEPENDENCY not in manifest.get("dependencies", {}):
         return None
     return resolve_cycle_dependency(cycle, M5_SPEC02_MATERIAL_RULES_DEPENDENCY)
+
+
+def resolve_specialist_preparation_policy(cycle: Mapping[str, Any]) -> dict | None:
+    from Api import m5_specialist_policy
+
+    manifest = cycle.get("execution_manifest_json") or {}
+    ref = manifest.get("runtime_refs", {}).get("specialist_preparation_policy_ref")
+    if ref is None and m5_specialist_policy.DEPENDENCY not in manifest.get("dependencies", {}):
+        return None
+    path = resolve_cycle_dependency(cycle, m5_specialist_policy.DEPENDENCY)
+    if path != ROOT / m5_specialist_policy.RULES_PATH:
+        raise ValueError(m5_specialist_policy.ERROR)
+    return m5_specialist_policy.load(ref)
 
 
 def validate_manifest(manifest: Mapping[str, Any], expected_checksum: str) -> None:

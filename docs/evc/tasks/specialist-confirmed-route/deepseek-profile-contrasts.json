@@ -1,0 +1,814 @@
+{
+  "provider": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "version": "1.0.0",
+    "checksum": "a9b20456f413a8828ee2cca47356490ae98844542c8ad31c015f937abe951c8c"
+  },
+  "policy": {
+    "id": "specialist-preparation",
+    "version": "1.0",
+    "path": "assessment_definitions/planning/specialist_preparation/1.0/rules.json",
+    "checksum": "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
+  },
+  "synthetic": true,
+  "runs": [
+    {
+      "input": "mention_only",
+      "variant": "before",
+      "attempt": 1,
+      "input_checksum": "b88a4d1ca2acace5febd8d8fd5988a4f274b98a4070c8948cd995db62659e5d1",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "mention_only:before:1",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.127
+        }
+      ],
+      "elapsed_seconds": 1.127
+    },
+    {
+      "input": "mention_only",
+      "variant": "before",
+      "attempt": 2,
+      "input_checksum": "b88a4d1ca2acace5febd8d8fd5988a4f274b98a4070c8948cd995db62659e5d1",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "mention_only:before:2",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.229
+        }
+      ],
+      "elapsed_seconds": 1.229
+    },
+    {
+      "input": "mention_only",
+      "variant": "after",
+      "attempt": 1,
+      "input_checksum": "b88a4d1ca2acace5febd8d8fd5988a4f274b98a4070c8948cd995db62659e5d1",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "mention_only:after:1",
+      "criteria": {
+        "work": "unspecified",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [],
+          "comparison_inputs": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "clarification_required",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "clarification_required"
+      },
+      "call_count": 2,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 1.552
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 1.296
+        }
+      ],
+      "elapsed_seconds": 2.849
+    },
+    {
+      "input": "mention_only",
+      "variant": "after",
+      "attempt": 2,
+      "input_checksum": "b88a4d1ca2acace5febd8d8fd5988a4f274b98a4070c8948cd995db62659e5d1",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "mention_only:after:2",
+      "criteria": {
+        "work": "unspecified",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [],
+          "comparison_inputs": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "clarification_required",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "clarification_required"
+      },
+      "call_count": 2,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 2.118
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 1.68
+        }
+      ],
+      "elapsed_seconds": 3.798
+    },
+    {
+      "input": "comparison_in_first",
+      "variant": "before",
+      "attempt": 1,
+      "input_checksum": "f796c6b2b961bf0c0966fea24cb1d251b1d76d85ed03baf3519d2ae7095bfe69",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "comparison_in_first:before:1",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.261
+        }
+      ],
+      "elapsed_seconds": 1.262
+    },
+    {
+      "input": "comparison_in_first",
+      "variant": "before",
+      "attempt": 2,
+      "input_checksum": "f796c6b2b961bf0c0966fea24cb1d251b1d76d85ed03baf3519d2ae7095bfe69",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "comparison_in_first:before:2",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.512
+        }
+      ],
+      "elapsed_seconds": 1.512
+    },
+    {
+      "input": "comparison_in_first",
+      "variant": "after",
+      "attempt": 1,
+      "input_checksum": "f796c6b2b961bf0c0966fea24cb1d251b1d76d85ed03baf3519d2ae7095bfe69",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "comparison_in_first:after:1",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [
+            "user_context/regular_tasks"
+          ],
+          "comparison_inputs": [
+            "user_context/regular_tasks"
+          ],
+          "contradiction": []
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/work_task",
+      "work_task": "selected",
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 3,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 1.74
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 0.923
+        },
+        {
+          "operation": "m5-work-task",
+          "elapsed_seconds": 2.586
+        }
+      ],
+      "elapsed_seconds": 5.251
+    },
+    {
+      "input": "comparison_in_first",
+      "variant": "after",
+      "attempt": 2,
+      "input_checksum": "f796c6b2b961bf0c0966fea24cb1d251b1d76d85ed03baf3519d2ae7095bfe69",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "comparison_in_first:after:2",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [
+            "user_context/regular_tasks"
+          ],
+          "comparison_inputs": [
+            "user_context/regular_tasks"
+          ],
+          "contradiction": []
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/work_task",
+      "work_task": "selected",
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 3,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 2.058
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 1.043
+        },
+        {
+          "operation": "m5-work-task",
+          "elapsed_seconds": 2.003
+        }
+      ],
+      "elapsed_seconds": 5.106
+    },
+    {
+      "input": "comparison_in_second",
+      "variant": "before",
+      "attempt": 1,
+      "input_checksum": "2fcd02a9c711262b3774d0687f96c833c37d962f779f717cf4658783437e980c",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "comparison_in_second:before:1",
+      "criteria": {
+        "work": "unspecified",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "clarification_required",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "clarification_required"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.188
+        }
+      ],
+      "elapsed_seconds": 1.188
+    },
+    {
+      "input": "comparison_in_second",
+      "variant": "before",
+      "attempt": 2,
+      "input_checksum": "2fcd02a9c711262b3774d0687f96c833c37d962f779f717cf4658783437e980c",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "comparison_in_second:before:2",
+      "criteria": {
+        "work": "unspecified",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "clarification_required",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "clarification_required"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.317
+        }
+      ],
+      "elapsed_seconds": 1.318
+    },
+    {
+      "input": "comparison_in_second",
+      "variant": "after",
+      "attempt": 1,
+      "input_checksum": "2fcd02a9c711262b3774d0687f96c833c37d962f779f717cf4658783437e980c",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "comparison_in_second:after:1",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/decision_situations",
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [
+            "user_context/decision_situations"
+          ],
+          "comparison_inputs": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions",
+            "user_context/decision_situations"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/work_task",
+      "work_task": "selected",
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 3,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 2.025
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 0.979
+        },
+        {
+          "operation": "m5-work-task",
+          "elapsed_seconds": 1.874
+        }
+      ],
+      "elapsed_seconds": 4.879
+    },
+    {
+      "input": "comparison_in_second",
+      "variant": "after",
+      "attempt": 2,
+      "input_checksum": "2fcd02a9c711262b3774d0687f96c833c37d962f779f717cf4658783437e980c",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "comparison_in_second:after:2",
+      "criteria": {
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/decision_situations",
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [
+            "user_context/decision_situations"
+          ],
+          "comparison_inputs": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions",
+            "user_context/decision_situations"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/work_task",
+      "work_task": "selected",
+      "server_decision": "applicable",
+      "decisive_criterion": null,
+      "case_statuses": {
+        "CASE.SPEC.02": "applicable"
+      },
+      "call_count": 3,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 1.976
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 1.278
+        },
+        {
+          "operation": "m5-work-task",
+          "elapsed_seconds": 2.236
+        }
+      ],
+      "elapsed_seconds": 5.492
+    },
+    {
+      "input": "explicit_denial",
+      "variant": "before",
+      "attempt": 1,
+      "input_checksum": "b80d9addd74a3bbeaa6db226edcee7fe835cc4ebc1cf8455e68c0a93b6641844",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "explicit_denial:before:1",
+      "criteria": {
+        "work": "contradicted",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "incompatible",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "incompatible"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.019
+        }
+      ],
+      "elapsed_seconds": 1.02
+    },
+    {
+      "input": "explicit_denial",
+      "variant": "before",
+      "attempt": 2,
+      "input_checksum": "b80d9addd74a3bbeaa6db226edcee7fe835cc4ebc1cf8455e68c0a93b6641844",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "run_id": "explicit_denial:before:2",
+      "criteria": {
+        "work": "contradicted",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {},
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "incompatible",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "incompatible"
+      },
+      "call_count": 1,
+      "calls": [
+        {
+          "operation": "m5-v06-profile-fit",
+          "elapsed_seconds": 1.261
+        }
+      ],
+      "elapsed_seconds": 1.261
+    },
+    {
+      "input": "explicit_denial",
+      "variant": "after",
+      "attempt": 1,
+      "input_checksum": "b80d9addd74a3bbeaa6db226edcee7fe835cc4ebc1cf8455e68c0a93b6641844",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "explicit_denial:after:1",
+      "criteria": {
+        "work": "contradicted",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [],
+          "comparison_inputs": [],
+          "contradiction": [
+            "user_context/regular_tasks"
+          ]
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "incompatible",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "incompatible"
+      },
+      "call_count": 2,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 2.081
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 1.488
+        }
+      ],
+      "elapsed_seconds": 3.571
+    },
+    {
+      "input": "explicit_denial",
+      "variant": "after",
+      "attempt": 2,
+      "input_checksum": "b80d9addd74a3bbeaa6db226edcee7fe835cc4ebc1cf8455e68c0a93b6641844",
+      "scenario": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "run_id": "explicit_denial:after:2",
+      "criteria": {
+        "work": "contradicted",
+        "decision": "supported",
+        "authority": "supported"
+      },
+      "source_paths": {
+        "work": {
+          "object": [
+            "user_context/regular_tasks"
+          ],
+          "personal_comparison": [],
+          "comparison_inputs": [],
+          "contradiction": [
+            "user_context/regular_tasks"
+          ]
+        },
+        "decision": {
+          "recommendation": [
+            "user_context/decision_situations"
+          ],
+          "contradiction": []
+        },
+        "authority": {
+          "recommendation_authority": [
+            "user_context/constraints_and_interactions"
+          ],
+          "decision_owner": [
+            "user_context/constraints_and_interactions"
+          ],
+          "contradiction": []
+        }
+      },
+      "stage": "18/profile_fit",
+      "work_task": null,
+      "server_decision": "incompatible",
+      "decisive_criterion": "work",
+      "case_statuses": {
+        "CASE.SPEC.02": "incompatible"
+      },
+      "call_count": 2,
+      "calls": [
+        {
+          "operation": "m5-specialist-profile-evidence",
+          "elapsed_seconds": 1.806
+        },
+        {
+          "operation": "m5-specialist-profile-verification",
+          "elapsed_seconds": 0.915
+        }
+      ],
+      "elapsed_seconds": 2.722
+    }
+  ],
+  "status": "COMPLETED"
+}

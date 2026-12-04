@@ -183,13 +183,16 @@ def _create_c46(connection,cycle):
         JOIN LATERAL(SELECT * FROM m7_plan_revisions WHERE plan_id=p.id ORDER BY revision_no DESC LIMIT 1) r ON TRUE
         WHERE p.cycle_db_id=%s""",(cycle['id'],)).fetchone()
     state=read_cycle(connection,str(cycle['cycle_id']))
+    route_coverage = (plan['content_json'].get('route_coverage')
+                      if plan and plan['content_json'].get('specialist_preparation_policy_ref') else None)
     payload={'schema_version':1,'contract':'C-46','message_version':'1.0','owner':'PM-04','consumer':'PM-06',
         'cycle':{'id':str(cycle['cycle_id']),'owner_user_id':cycle['owner_user_id'],'profile_ref':cycle['profile_ref_json'],
             'selected_role_ref':cycle['selected_role_ref_json'],'usage_scope':cycle['usage_scope']},
         'goal':(plan['content_json']['goal'] if plan else None),'full_target_set':(plan['full_target_set_json'] if plan else cycle['target_set_json']),
         'plan':({'id':str(plan['id']),'revision_id':str(plan['revision_id']),'planned_target_set':plan['planned_target_set_json'],
             'observation_requirements':plan['observation_requirements_json'],'untraversed_route':plan['content_json'].get('route',[]),
-            'return_policy_snapshot':plan['content_json'].get('return_policy_snapshot'),'requirements_state':'pending'} if plan else None),
+            'return_policy_snapshot':plan['content_json'].get('return_policy_snapshot'),'requirements_state':'pending',
+            **({'route_coverage': route_coverage} if route_coverage is not None else {})} if plan else None),
         'composition':identity,'composition_checksum':composition_checksum,
         'sessions':[{'session_id':str(x['session_id']),'ordinal':x['ordinal'],'status':x['status'],'started_at':x['started_at'].isoformat() if x['started_at'] else None,
             'ended_at':x['ended_at'].isoformat() if x['ended_at'] else None,'close_reason':x['close_reason']} for x in sessions],

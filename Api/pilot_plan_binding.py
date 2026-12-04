@@ -8,7 +8,18 @@ from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT, _require, validate_program, validate_snapshot
 
 
-def program_for_profile(connection, profile: dict, *, connection_id: int | None = None) -> dict | None:
+def program_for_profile(connection, profile: dict, *, connection_id: int | None = None,
+                        assigned_program: dict | None = None) -> dict | None:
+    if assigned_program is not None:
+        row = connection.execute("""SELECT program.*,link.id AS connection_id,link.organization_id
+            FROM organization_assessment_program_connections link
+            JOIN assessment_program_definitions program ON program.id=link.program_definition_id
+            WHERE link.id=%s AND link.organization_id=%s AND program.assessment_configuration_id=%s""",
+            (assigned_program["connection_id"], profile["organization_id"], profile["assessment_configuration_id"]),
+        ).fetchone()
+        _require(row is not None and row["id"] == assigned_program["id"]
+                 and row["definition_checksum"] == assigned_program["checksum"], "PROGRAM_SCOPE_MISMATCH")
+        return dict(row)
     available = connection.execute(
         "SELECT to_regclass(current_schema()||'.assessment_program_definitions') AS relation"
     ).fetchone()

@@ -79,13 +79,14 @@ def task_selection(name):
 class WorkTaskGateway(PilotGateway):
     """Script model responses so the actual preparation and replay gates can be exercised."""
 
-    def __init__(self, name, *, mutation=None, selection=None, repaired=True, review_quote=None):
+    def __init__(self, name, *, mutation=None, selection=None, repaired=True, review_quote=None, supplements=None):
         super().__init__()
         self.name = name
         self.mutation = mutation
         self.selection = selection if selection is not None else task_selection(name)
         self.profile_calls = []
         self.review_quote = review_quote
+        self.supplements = supplements or []
         documents = PACKETS[name]
         initial = dict(documents)
         if mutation:
@@ -97,8 +98,32 @@ class WorkTaskGateway(PilotGateway):
     def chat(self, messages, **kwargs):
         request = json.loads(messages[-1]["content"])
         self.profile_calls.append(request)
-        if kwargs["routing_key"].startswith("m5-work-task:"):
+        routing = kwargs["routing_key"]
+        if routing.startswith("m5-work-task:"):
             return json.dumps(self.selection, ensure_ascii=False)
+        if routing.startswith("m5-specialist-profile-evidence:"):
+            work = (self.selection.get("task") or task_selection(self.name)["task"])["evidence"]["object"]["path"]
+            paths = {"work": work, "decision": "user_context/decision_situations",
+                     "authority": "user_context/constraints_and_interactions"}
+            profile = {row["path"]: row for row in request["profile"]}
+            outcomes = {}
+            for case, criteria in request["cases"].items():
+                outcomes[case] = {}
+                for key, criterion in criteria.items():
+                    source = profile.get(paths[key])
+                    evidence = ([{"field": source["field"], "path": paths[key], "quote": source["text"]}]
+                                if source and case == CASE_ID else [])
+                    outcomes[case][key] = {
+                        **dict.fromkeys(criterion["components"], evidence), "contradiction": [],
+                    }
+            return json.dumps({"cases": outcomes}, ensure_ascii=False)
+        if routing.startswith("m5-specialist-profile-verification:"):
+            return json.dumps({"cases": {
+                case: {"same_example": case == CASE_ID,
+                       "criteria": {key: {component: bool(fragments) for component, fragments in row.items()}
+                                    for key, row in criteria.items()}}
+                for case, criteria in request["evidence"].items()
+            }}, ensure_ascii=False)
         fields = {"work": "regular_tasks", "decision": "decision_situations",
                   "authority": "constraints_and_interactions"}
         outcomes = {}
@@ -126,7 +151,11 @@ class WorkTaskGateway(PilotGateway):
             candidate["AssessmentSituationID"] = str(uuid5(NAMESPACE_URL, f"spec02-v010:{self.name}"))
             for material in candidate["Материалы"]:
                 material["Текст"] = documents[material["MaterialID"]]
-            response.content = json.dumps(candidate, ensure_ascii=False)
+            request = json.loads(messages[-1]["content"])
+            response.content = json.dumps(
+                {"candidate_as": candidate, "supplements": self.supplements}
+                if "situation_supplement_contract" in request else candidate, ensure_ascii=False,
+            )
         return response
 
     def review_response(self, routing, payload, checks):
