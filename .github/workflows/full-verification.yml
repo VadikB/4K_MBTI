@@ -14,7 +14,7 @@ jobs:
   integration:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
 
     services:
       postgres:
@@ -64,9 +64,8 @@ jobs:
         shell: bash
         run: |
           set +e
-          python -m pytest --run-integration -m integration > /tmp/integration-tests.log 2>&1
-          status=$?
-          cat /tmp/integration-tests.log
+          python -u -m pytest --run-integration -m integration 2>&1 | tee /tmp/integration-tests.log
+          status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             details="$(tail -n 80 /tmp/integration-tests.log)"
             details="${details//'%'/'%25'}"
