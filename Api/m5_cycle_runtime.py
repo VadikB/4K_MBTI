@@ -75,6 +75,7 @@ def create_cycle(
     usage_scope: str = "assessment",
     catalog_ref: dict[str, Any] | None = None,
     program_ref: dict[str, Any] | None = None,
+    specialist_policy_ref: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     profile = _profile_row(connection, personalized_profile_id)
     assignment_id = None
@@ -149,6 +150,7 @@ def create_cycle(
         parameter_sources=sources,
         catalog_ref=catalog_ref,
         program_ref=program_ref if assignment_id is not None else None,
+        specialist_policy_ref=specialist_policy_ref,
         project_role=project_role,
     )
     value = {

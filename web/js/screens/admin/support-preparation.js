@@ -13,6 +13,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow',
 });
 const states = {
+  alarm: ['Проблема подготовки', 'alarm', 'error'],
   admission_denied: ['Следующая ситуация не допущена', 'Отказ допуска', 'error',
     'Материалы следующей ситуации не прошли обязательную проверку. Новое задание по этой попытке не подтверждено.'],
   failed: ['Подготовка следующей ситуации завершилась с ошибкой', 'Сбой подготовки', 'error',
@@ -52,9 +53,44 @@ const date = (value) => value && Number.isFinite(Date.parse(value))
   ? dateFormatter.format(new Date(value)) + ' МСК' : 'Нет подтверждённых сведений';
 const numberLabel = (value) => '#' + escapeHtml(value);
 const isInvitation = (model) => model.kind === 'invitation';
+const isAlarm = (model) => model.status === 'alarm';
 const stateFor = (model) => isInvitation(model) ? 'invitation_' + model.outcome
   : model.kind === 'report' ? 'report_' + model.state : model.state;
 const presentation = (model) => states[stateFor(model)] || states.unconfirmed;
+const caseCode = (value) => String(value || '').replace(/^CASE\./, '');
+
+const reasonLabels = {
+  case_not_applicable: 'Требование применимости явно не выполнено',
+  case_profile_data_insufficient: 'Недостаточно подтверждённых сведений',
+  case_not_admitted: 'Ситуация не допущена',
+  not_selected_by_program: 'Не выбран по правилу программы',
+  targets_already_covered: 'Цели уже покрыты выбранными ситуациями',
+  case_target_plan_mismatch: 'План целей отличается от требований к ситуации',
+  no_selected_case_for_target: 'Цель отсутствует в принятых ситуациях',
+};
+
+function problemTitle(model) {
+  if (model.kind === 'route') return 'Расхождение маршрута оценки';
+  if (model.kind === 'deficit') return caseCode(model.case_id) + ' · дефицит данных';
+  if (model.preparation_kind === 'assessment') {
+    return model.state === 'failed' ? 'Подготовка первой ситуации завершилась с ошибкой' : 'Подготовка первой ситуации';
+  }
+  return presentation(model)[0];
+}
+
+function coverageLabel(coverage) {
+  return coverage.required_target_count > 0
+    ? 'Доступны ' + coverage.available_required_target_count + ' из ' + coverage.required_target_count + ' обязательных индикаторов'
+    : 'В плане ' + coverage.available_target_count + ' индикаторов';
+}
+
+function queueSummary(model) {
+  if (model.kind === 'deficit') return model.summary;
+  if (model.kind !== 'route') return '';
+  const coverage = model.coverage;
+  const omitted = coverage.excluded_cases.map((item) => caseCode(item.case_id)).join(', ');
+  return coverageLabel(coverage) + (omitted ? ' · Не вошли ' + omitted : '');
+}
 
 function workspaceUrl(fields = {}) {
   return '/?' + new URLSearchParams({ screen: 'admin-platform-problems', ...fields });
@@ -79,15 +115,121 @@ function button(label, action, primary = false) {
     (primary ? ' support-primary' : '') + '">' + label + '</button>';
 }
 
+const versionLabel = (ref) => typeof ref === 'object'
+  ? [ref.code || ref.id || ref.model, ref.version, ref.path, ref.checksum].filter(Boolean).join(' · ') : ref;
+const idsLabel = (ids = []) => ids.join(', ') || 'Нет';
+
+function alarmRouteSections(coverage) {
+  const excluded = coverage.excluded_cases.map((item) => {
+    const criteria = (item.criteria || []).map((criterion) => typeof criterion === 'string' ? criterion : criterion.label);
+    const reason = reasonLabels[item.reason_code] || item.reason_code;
+    return [caseCode(item.case_id), [...new Set([item.case_version, reason, item.message, ...criteria,
+      item.stage, ...(item.reasons || [])].filter(Boolean))].join(' · ')];
+  });
+  const differences = coverage.case_discrepancies.map((item) => [caseCode(item.case_id),
+    item.planned_target_count + ' из ' + item.expected_target_count + ' целей в плане · отсутствуют ' +
+    idsLabel(item.missing_target_ids) + ' · дополнительные ' + idsLabel(item.unexpected_target_ids)]);
+  const caseList = (cases) => (cases || []).map((item) => [caseCode(item.case_id),
+    [item.case_version, idsLabel(item.target_ids)].filter(Boolean).join(' · ')]);
+  return '<section class="support-card"><h2>Покрытие целей</h2>' + definitions([
+    ['Обязательные индикаторы', coverageLabel(coverage)],
+    ['Уникальные цели принятого плана', coverage.available_target_count],
+    ...(coverage.minimum_target_count == null ? [] : [['Минимум по программе', coverage.minimum_target_count +
+      (coverage.minimum_target_count_met ? ' · выполнен' : ' · ниже минимума')]]),
+    ['Отсутствующие обязательные ID', idsLabel(coverage.missing_required_target_ids)],
+    ...((coverage.target_gaps || []).map((item) => [item.indicator_id, [
+      reasonLabels[item.reason_code] || item.reason_code, (item.case_ids || []).map(caseCode).join(', '),
+    ].filter(Boolean).join(' · ')])),
+  ]) + '</section>' +
+  (excluded.length ? '<section class="support-card"><h2>Невошедшие ситуации</h2>' + definitions(excluded) + '</section>' : '') +
+  (differences.length ? '<section class="support-card"><h2>Расхождения в целях ситуаций</h2>' +
+    definitions(differences) + '</section>' : '') +
+  '<section class="support-card"><h2>Назначенная батарея</h2>' + definitions(caseList(coverage.battery_cases)) + '</section>' +
+  '<section class="support-card"><h2>Принятый маршрут</h2>' +
+    (coverage.selected_cases?.length ? definitions(caseList(coverage.selected_cases)) : '<p>Нет доступных ситуаций.</p>') + '</section>';
+}
+
+function alarmDeficitSections(model) {
+  const sourceNames = {
+    situation_condition: 'Условие ситуации',
+    training_condition: 'Учебное условие',
+    organization_context: 'Контекст организации',
+    industry_reference: 'Отраслевой ориентир',
+  };
+  const basisNames = {
+    stage: 'Этап основания', rule: 'Правило', model: 'Модель', receipt: 'Квитанция',
+    field: 'Поле', path: 'Путь к основанию', outcome: 'Исход проверки',
+  };
+  const gaps = model.gaps.map((gap) => {
+    const source = gap.source && [gap.source.label || sourceNames[gap.source.kind] || gap.source.kind, gap.source.ref]
+      .filter(Boolean).join(' · ');
+    const outcome = gap.applied ? 'Вошло в материал' : model.outcome === 'pending' ? 'Ожидает принятия материала'
+      : gap.supplement ? 'Не вошло в материал' : 'Дополнение отсутствует';
+    return '<section class="support-card"><h2>' + escapeHtml(gap.label) + '</h2>' + definitions([
+      ...(gap.reason ? [['Причина', gap.reason]] : []),
+      ['Исход дополнения', outcome],
+      ...(gap.supplement ? [['Дополнение', gap.supplement]] : []),
+      ...(gap.material_id ? [['Материал', gap.material_id]] : []),
+      ...(source ? [['Источник', source]] : []),
+      ...Object.entries(gap.basis || {}).map(([key, value]) => [basisNames[key], versionLabel(value)]),
+    ]) + '</section>';
+  }).join('');
+  const selection = model.selection || {};
+  return gaps + (selection.status ? '<section class="support-card"><h2>Решение M7</h2>' + definitions([
+    ['Исход подбора', reasonLabels[selection.reason_code] || selection.reason_code || selection.status],
+    ...(selection.stage ? [['Этап', selection.stage]] : []),
+    ...(selection.decision_id ? [['Идентификатор решения', selection.decision_id]] : []),
+    ...(selection.replacement_case_id ? [['Замена', [caseCode(selection.replacement_case_id),
+      selection.replacement_case_version].filter(Boolean).join(' · ')]] : []),
+  ]) + '</section>' : '');
+}
+
+function alarmHtml(model, queueUrl, handoffUrl) {
+  const byReference = (reference) => workspaceUrl({ org: model.organization_id, issue: reference });
+  const versionNames = { program: 'Программа', battery: 'Батарея', rules: 'Правила', model: 'Модель', catalog: 'Каталог' };
+  const route = model.kind === 'route';
+  return '<a class="support-link" href="' + escapeHtml(queueUrl) + '">← К проблемам</a>' +
+    '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
+    '</div><h1 id="platform-problems-title" tabindex="-1">' + escapeHtml(problemTitle(model)) + '</h1>' +
+    '<p>' + escapeHtml(model.outcome_label) + '</p></div>' + statusBadge('alarm') + '</header>' +
+    '<div class="support-actions"><a class="support-button support-primary" href="' + escapeHtml(handoffUrl) +
+    '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
+    '<p class="support-notice" data-support-feedback role="status"></p>' +
+    '<div class="support-grid">' + (route ? alarmRouteSections(model.coverage) : alarmDeficitSections(model)) +
+    '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([
+      ['Номер проблемы', model.reference],
+      ['Код подготовки', model.preparation_reference],
+      ['Назначение', '#' + model.assignment_id],
+      ['Организация', '#' + model.organization_id],
+      ['Cycle', model.cycle_id],
+      ['Редакция ответов', model.questionnaire_revision_id],
+      ...(model.case_id ? [['Ситуация', caseCode(model.case_id) + ' · ' + model.case_version]] : []),
+      ...(model.position ? [['Позиция', model.position]] : []),
+      ...(model.situation_id ? [['Экземпляр ситуации', model.situation_id]] : []),
+      ...(model.decision_id ? [['Решение M7', model.decision_id]] : []),
+      ...(model.stage_label ? [['Последний этап подготовки', model.stage_label]] : []),
+      ...Object.entries(model.versions || {}).map(([name, value]) => [versionNames[name], versionLabel(value)]),
+      ['Последний сохранённый факт', date(model.last_confirmed_at)],
+    ]) + '<div class="support-actions"><a class="support-button" href="' +
+    escapeHtml(organizationUrl(model.organization_id)) + '">К организации</a><a class="support-button" href="' +
+    escapeHtml(byReference(model.preparation_reference)) + '">Подготовка</a>' +
+    (model.route_alarm_reference ? '<a class="support-button" href="' +
+      escapeHtml(byReference(model.route_alarm_reference)) + '">Расхождение маршрута</a>' : '') +
+    '</div></section></div>';
+}
+
 function queueHtml({ items, next_before: nextBefore }, queueFields, before, queueKind) {
   const rows = items.map((item) =>
     '<tr><td><a class="support-link support-row-title" href="' +
       escapeHtml(workspaceUrl({ ...queueFields, issue: item.reference })) + '">' +
-      presentation(item)[0] + '</a><div class="support-muted">' +
+      escapeHtml(problemTitle(item)) + '</a><div class="support-muted">' +
       escapeHtml(item.reference) + '</div></td>' +
     '<td data-label="Организация">' + numberLabel(item.organization_id) + '</td>' +
-    '<td data-label="Состояние">' + statusBadge(stateFor(item)) + '</td>' +
-    '<td data-label="Наблюдение">' + escapeHtml(date(item.last_confirmed_at)) + '</td></tr>').join('');
+    '<td data-label="Состояние">' + statusBadge(stateFor(item)) +
+      (isAlarm(item) ? '<div>' + escapeHtml(item.outcome_label) + '</div>' : '') + '</td>' +
+    '<td data-label="Наблюдение">' +
+      (isAlarm(item) ? '<div>' + escapeHtml(queueSummary(item)) + '</div>' : '') +
+      '<div class="support-muted">' + escapeHtml(date(item.last_confirmed_at)) + '</div></td></tr>').join('');
   const paging = [
     before ? '<a class="support-link" href="' + escapeHtml(workspaceUrl(queueFields)) +
       '">К новым случаям</a>' : '',
@@ -148,7 +290,9 @@ function invitationHtml(model, queueUrl, handoffUrl, stale, readFailure) {
 }
 
 function problemHtml(model, queueUrl, handoffUrl, stale) {
-  const [title, , , fact] = states[model.state] || states.unconfirmed;
+  const [, , , fact] = presentation(model);
+  const first = model.preparation_kind === 'assessment';
+  const ordinal = first ? 'первой' : 'следующей';
   const observed = model.stage_label || 'Этап не подтверждён';
   const previous = Number.isInteger(model.previous_position) && model.previous_position > 0
     ? 'Ситуация ' + model.previous_position + ' завершена. ' : '';
@@ -160,16 +304,17 @@ function problemHtml(model, queueUrl, handoffUrl, stale) {
   ];
   return '<a class="support-link" href="' + escapeHtml(queueUrl) + '">← К проблемам</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
-    '</div><h1 id="platform-problems-title" tabindex="-1">' + title + '</h1>' +
-    '<p>Подготовка следующей ситуации в назначении ' + numberLabel(model.assignment_id) + '.</p></div>' +
+    '</div><h1 id="platform-problems-title" tabindex="-1">' + escapeHtml(problemTitle(model)) + '</h1>' +
+    '<p>Подготовка ' + ordinal + ' ситуации в назначении ' + numberLabel(model.assignment_id) + '.</p></div>' +
     statusBadge(stale ? 'unconfirmed' : model.state) + '</header>' +
     '<div class="support-actions"><a class="support-button support-primary" href="' +
     escapeHtml(handoffUrl) + '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
     '<div class="support-grid"><section class="support-card"><h2>Наблюдаемое поведение</h2>' +
     definitions([
-      ['Последний подтверждённый факт', model.state === 'unconfirmed' ? observed : previous + fact],
-      ['Ожидаемое поведение', 'После допуска следующую ситуацию можно открыть отдельно.'],
+      ['Последний подтверждённый факт', model.state === 'unconfirmed' ? observed : previous +
+        (first ? fact.replaceAll('следующей', 'первой').replaceAll('новой', 'первой') : fact)],
+      ['Ожидаемое поведение', 'После допуска ' + (first ? 'первую' : 'следующую') + ' ситуацию можно открыть.'],
       ['Время подтверждённого факта', date(model.last_confirmed_at)],
       ['Время последнего успешного чтения', date(model.read_at)],
       ['Доступное действие', 'Проверить состояние той же подготовки.'],
@@ -185,7 +330,7 @@ function problemHtml(model, queueUrl, handoffUrl, stale) {
     '<section class="support-card"><h2>Что видят в продукте</h2>' +
     definitions([
       ['Участник', model.state === 'admission_denied'
-        ? 'Материалы следующей ситуации не прошли обязательную проверку. В подробностях доступен номер подготовки.'
+        ? 'Материалы ' + ordinal + ' ситуации не прошли обязательную проверку. В подробностях доступен номер подготовки.'
         : 'Номер подготовки в подробностях состояния оценки.'],
       ['Администратор организации', 'При сбое карточка участника показывает номер случая и действие «Проверить состояние».'],
     ]) + '</section><section class="support-card"><h2>Ход операции</h2>' +
@@ -252,7 +397,7 @@ function handoffHtml(model, problemUrl, packet) {
   return '<a class="support-link" href="' + escapeHtml(problemUrl) + '">← К карточке проблемы</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
     '</div><h1 id="platform-problems-title" tabindex="-1">Передача разработчику</h1>' +
-    '<p>' + presentation(model)[0] + '</p></div></header>' +
+    '<p>' + escapeHtml(problemTitle(model)) + '</p></div></header>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
     '<div class="support-grid"><section class="support-card"><h2>Обезличенные сведения</h2>' +
     '<p>Скопируйте текст и передайте его через рабочий канал команды.</p>' +
@@ -325,7 +470,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
     content.innerHTML = view === 'handoff' ? handoffHtml(model, problemUrl, packet())
       : reportCase ? reportHtml(model, queueUrl, handoffUrl, stale, operation)
         : invitationCase ? invitationHtml(model, queueUrl, handoffUrl, stale, readFailure)
-          : problemHtml(model, queueUrl, handoffUrl, stale);
+          : isAlarm(model) ? alarmHtml(model, queueUrl, handoffUrl) : problemHtml(model, queueUrl, handoffUrl, stale);
     const pdf = content.querySelector('[data-support-action="pdf"]');
     if (pdf) bindReportPdf(pdf, {
       status: content.querySelector('[data-support-pdf-status]'), isCurrent: active,

@@ -206,8 +206,9 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
                             project_role: dict | None = None,
                             project_role_prompt: Path | None = None,
                             battery_scenario_package: Path | None = None, battery_pilot: bool = False,
-                            battery_profile_fit: dict | None = None) -> dict:
-    from Api import m5_battery_contract
+                            battery_profile_fit: dict | None = None,
+                            specialist_policy: dict | None = None) -> dict:
+    from Api import m5_battery_contract, m5_specialist_policy
 
     contract, contract_ref, refs = passport_generation.read_as_package(as_package)
     if review_response_package is not None:
@@ -241,6 +242,10 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
     design = (runtime_rule_ref or {}).get("scenario_contract")
     battery_design = (m5_battery_contract.load_scenario(projected, battery_scenario_package, pilot=battery_pilot)
                       if battery else None)
+    if specialist_policy is not None:
+        if not battery_pilot or battery_design["ref"]["version"] != "1.11.1":
+            raise ValueError("M5_SPECIALIST_PREPARATION_POLICY_INVALID")
+        refs[m5_specialist_policy.DEPENDENCY] = specialist_policy["ref"]
     profile_view = allowed_profile(profile, include_confirmed_work=participant_grounding_package is not None)
     profile_ref = {"sha256": profile_checksum or checksum(profile), "sources": profile_sources or {}}
     grounding = {}
@@ -251,6 +256,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
         grounding = {
             "participant_grounding": participant_grounding.build(
                 profile_view, case["CaseID"], rules, work_task_bound="work_task" in (battery_design or {}),
+                all_confirmed_work_fields=specialist_policy is not None,
             ),
             "participant_grounding_rules": rules,
         }
@@ -260,10 +266,12 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
         fit = m5_battery_contract.validate_profile(
             profile, battery_design, battery_profile_fit,
             has_work_evidence=bool(grounding) and participant_grounding.has_work_evidence(profile_view),
+            specialist_policy=specialist_policy,
         )
         if fit is not None:
             if fit["status"] != "applicable":
-                raise ValueError(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:18/{fit['criterion']}: {fit['message']}")
+                stage = fit.get("stage", f"18/{fit['criterion']}")
+                raise ValueError(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:{stage}: {fit['message']}")
             refs["battery_profile_fit_checksum"] = runtime_checksum(fit)
             if "work_task" in battery_design:
                 work_task = {"passport_ref": battery_design["work_task"]["passport_ref"],
@@ -310,6 +318,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
         **({"battery_scenario": battery_design} if battery_design is not None else {}),
         **({"battery_pilot": True} if battery_pilot else {}),
         **({"work_task": work_task, "work_task_profile_fit": fit} if work_task is not None else {}),
+        **({"specialist_profile_fit": fit} if specialist_policy and fit and work_task is None else {}),
         **({"event_material_delivery": delivery} if delivery is not None else {}),
     }
     material_rules = _spec02_material_rules(snapshot)
@@ -1042,6 +1051,9 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
 
 
 def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = None) -> dict:
+    from Api import m5_specialist_supplements as supplements
+
+    raw, supplement_rows = supplements.split_response(raw, snapshot)
     if ("spec02_material_rules" in snapshot["refs"] and isinstance(raw, dict)
             and raw.keys() == {"candidate_as", "m06_comparisons"} and isinstance(raw["candidate_as"], dict)):
         # Archived responses can carry the comparison envelope of the draft.
@@ -1091,11 +1103,15 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
             **({"event_condition_changes": condition_changes} if condition_changes else {}),
         },
         "response_envelope_depth": depth,
+        **({"situation_supplements": supplements.bind_sources(snapshot, candidate, supplement_rows)}
+           if supplement_rows is not None else {}),
         "deterministic_validation": deterministic_checks(snapshot, candidate),
     }
 
 
 def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
+    from Api import m5_specialist_supplements
+
     instruction, contract = _generation_instructions(snapshot)
     if "as_contract" in snapshot:
         payload = passport_generation.provider_basis(snapshot)
@@ -1130,6 +1146,7 @@ def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
                            "preserve_author_meaning_observability_and_constraints": True,
                        }} if two_layer else {}),
                        "maximum_output_characters": int(len(canonical(snapshot["author_as_example"])) * 1.35)}}
+    payload = m5_specialist_supplements.add_request_basis(payload, snapshot)
     messages = [{"role": "system", "content": instruction},
                 {"role": "system", "content": "Содержательный контракт:\n" + contract},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
@@ -1479,6 +1496,8 @@ def _fixed_measurement_source(snapshot: dict, candidate: dict, aggregation: dict
 def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], tested: dict[str, Any],
                      gateway: Any) -> dict[str, Any]:
     """Request one corrected AS and assemble the same server-bound fields as in generation."""
+    from Api import m5_specialist_supplements
+
     instruction, contract = _generation_instructions(snapshot)
     battery_review = "review_source" in tested
     if "as_contract" in snapshot:
@@ -1536,6 +1555,9 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
     fixed_m03 = _fixed_measurement_source(snapshot, generation["candidate_as"], tested["aggregation"])
     if fixed_m03:
         payload["fixed_material_ids"] = ["M03"]
+    payload = m5_specialist_supplements.add_request_basis(payload, snapshot)
+    if "situation_supplements" in generation:
+        payload["previous_supplements"] = generation["situation_supplements"]
     messages = [
         {"role": "system", "content": instruction},
         {"role": "system", "content": "Содержательный контракт:\n" + contract},
@@ -1599,7 +1621,7 @@ def _unsubstantiated_period_relabel(original: dict, previous_review: dict, final
 
 
 def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path = PACKAGE,
-            runtime_package: Path = RUNTIME_PACKAGE) -> dict[str, Any]:
+            runtime_package: Path = RUNTIME_PACKAGE, observe_supplements=None) -> dict[str, Any]:
     provider = (snapshot.get("refs") or {}).get("provider_contract")
     if provider and hasattr(gateway, "model") and hasattr(gateway, "base_url"):
         actual_endpoint = f"{str(getattr(gateway, 'base_url', '')).rstrip('/')}/chat/completions"
@@ -1608,6 +1630,9 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
     from Api import preparation_observation as observation
     observation.materials()
     generation = generate(snapshot, gateway)
+    original_supplements = generation.get("situation_supplements")
+    if observe_supplements is not None and original_supplements:
+        observe_supplements(original_supplements)
     observation.progress('checking')
     tested = test_candidate(snapshot, generation, gateway)
     repair = None
@@ -1616,6 +1641,8 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
                  or tested["aggregation"]["deterministic_failures"])):
         observation.materials()
         repaired = repair_candidate(snapshot, generation, tested, gateway)
+        if observe_supplements is not None and (original_supplements or repaired.get("situation_supplements")):
+            observe_supplements(_merged_supplements(original_supplements, repaired.get("situation_supplements")))
         repair = {
             "original_candidate_checksum": generation["candidate_checksum"],
             "original_author_content_binding": generation["author_content_binding"],
@@ -1688,8 +1715,16 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
             "deterministic_validation": generation["deterministic_validation"],
             "generation_operation": generation["provider_operation"], "tester": tested,
             "repair": repair,
+            **({"situation_supplements": _merged_supplements(original_supplements, generation["situation_supplements"])}
+               if original_supplements is not None else {}),
             "admitted_for_participant": tested["aggregation"]["admitted_for_participant"],
             "compiled_case": compiled_case, "execution_rules": execution_rules}
+
+
+def _merged_supplements(original: list | None, final: list | None) -> list:
+    items = {row["key"]: {**row, "removed": True} for row in original or []}
+    items.update({row["key"]: row for row in final or []})
+    return list(items.values())
 
 
 def review_dispatches_match(tester: dict, *, candidate_sha256: str, review_round: int,
@@ -1763,17 +1798,24 @@ def archived_diagnostic_review_matches(refs: dict, protocol: dict) -> bool:
 def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
                                case_version: dict | None = None) -> dict:
     """Rebuild applicability for pre-existing traces using only pinned server inputs."""
-    from Api import m5_battery_contract, m5_battery_review
+    from Api import m5_battery_contract, m5_battery_review, m5_specialist_policy
     from Api.cycle_execution_manifest import (
         BATTERY_V04_SCENARIO_REFS, M5_BATTERY_REVIEW_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE,
         M5_SPEC02_MATERIAL_RULES, M5_SPEC02_MATERIAL_RULES_V1, M5_SPEC02_MATERIAL_RULES_V2, M5_SPEC02_MATERIAL_RULES_V3,
         M5_SPEC02_MATERIAL_RULES_V4, M5_SPEC02_MATERIAL_RULES_V5, M5_SPEC02_MATERIAL_RULES_V6, M5_SPEC02_MATERIAL_RULES_V7,
         STUDENT_BATTERY_BANK_VERSION,
         battery_pilot_review_path, battery_scenario_path, resolve_cycle_dependency, resolve_participant_grounding,
-        resolve_review_response, resolve_spec02_material_rules,
+        resolve_review_response, resolve_spec02_material_rules, resolve_specialist_preparation_policy,
     )
 
     refs = source["refs"]
+    policy_ref = refs.get(m5_specialist_policy.DEPENDENCY)
+    if cycle is None:
+        specialist_policy = m5_specialist_policy.load(policy_ref) if policy_ref is not None else None
+    else:
+        specialist_policy = resolve_specialist_preparation_policy(cycle)
+        if policy_ref != (specialist_policy["ref"] if specialist_policy is not None else None):
+            raise ValueError(m5_specialist_policy.ERROR)
     package = refs["protocol_package"]
     projected = source["case_version"]
     if cycle is None:
@@ -1835,6 +1877,7 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
                 or (cycle is not None and refs["profile"]["sha256"] != cycle["profile_ref_json"]["checksum"])
                 or participant_grounding.build(
                     grounded_profile, projected["case_id"], rules, work_task_bound="work_task" in scenario,
+                    all_confirmed_work_fields=specialist_policy is not None,
                 ) != basis):
             raise ValueError("PILOT_PLAN_PARTICIPANT_GROUNDING_MISMATCH")
     elif any(value is not None for value in (refs.get("participant_grounding"), grounded_profile, basis)):
@@ -1842,20 +1885,22 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
     if refs.get("spec02_material_rules") != _spec02_material_rules_ref(material_rules_path, projected["case_id"]):
         raise ValueError("PILOT_PLAN_SPEC02_MATERIAL_RULES_MISMATCH")
     material_rules = _spec02_material_rules(source)
-    if "work_task" in scenario:
+    if "work_task" in scenario or (specialist_policy and "profile_fit" in scenario):
         from Api.m5_battery_profile import verified_receipt
 
         work_profile = grounded_profile if grounded_profile is not None else source.get("work_task_profile")
-        fit = source.get("work_task_profile_fit")
+        fit = source.get("work_task_profile_fit" if "work_task" in scenario else "specialist_profile_fit")
         if not isinstance(work_profile, dict) or not isinstance(fit, dict):
             raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
-        verified = verified_receipt(work_profile, scenario, fit)
-        work_task = source.get("work_task")
+        verified = verified_receipt(work_profile, scenario, fit, policy=specialist_policy)
         if (verified["status"] != "applicable" or refs.get("battery_profile_fit_checksum") != runtime_checksum(verified)
-                or work_task != {"passport_ref": scenario["work_task"]["passport_ref"],
-                                 **verified["work_task_review"]["task"]}
                 or (cycle is not None and refs["profile"]["sha256"] != cycle["profile_ref_json"]["checksum"])):
             raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
+        if "work_task" in scenario:
+            work_task = source.get("work_task")
+            if work_task != {"passport_ref": scenario["work_task"]["passport_ref"],
+                             **verified["work_task_review"]["task"]}:
+                raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
     elif any(key in source for key in ("work_task", "work_task_profile", "work_task_profile_fit")):
         raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
     plan = m5_battery_review.build_plan(
@@ -1970,6 +2015,12 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) 
     candidate = prepared.get("candidate_as")
     if not isinstance(candidate, dict) or checksum(candidate) != prepared.get("candidate_checksum"):
         raise ValueError("M5_FUNCTIONAL_CANDIDATE_SNAPSHOT_MISMATCH")
+    supplement_receipt = None
+    from Api.m5_specialist_supplements import bind_sources, rules_for
+
+    if rules_for(snapshot) is not None:
+        rows = [row for row in prepared["situation_supplements"] if not row.get("removed")]
+        supplement_receipt = bind_sources(snapshot, candidate, rows)
     verified_spec02_package = "spec02_records" in snapshot or "work_task" in snapshot
     if verified_spec02_package and not m5_spec02_facts.presentation_matches(
         candidate, (prepared.get("compiled_case") or {}).get("participant_presentation", {}),
@@ -2009,10 +2060,14 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) 
                if "participant_grounding" in snapshot else {}),
             **({"work_task": snapshot["work_task"], "work_task_profile_fit": snapshot["work_task_profile_fit"]}
                if "work_task" in snapshot else {}),
+            **({"specialist_profile_fit": snapshot["specialist_profile_fit"]}
+               if "specialist_profile_fit" in snapshot else {}),
             **({"work_task_profile": snapshot["profile"]}
                if "work_task" in snapshot and "participant_grounding" not in snapshot else {}),
         },
         "accepted_as": candidate,
+        **({"situation_supplements": supplement_receipt,
+            "situation_supplements_checksum": checksum(supplement_receipt)} if supplement_receipt is not None else {}),
         "candidate_checksum": prepared["candidate_checksum"],
         "author_content_binding": prepared["author_content_binding"],
         "compiled_case_checksum": runtime_checksum(prepared["compiled_case"]),

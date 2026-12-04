@@ -108,6 +108,17 @@ def test_public_operation_explains_missing_admitted_specialist_case_without_inte
     assert "internal diagnostic" not in value["error"]["message"]
 
 
+def test_new_assignment_without_a_route_shows_stopped_reason_on_reopen() -> None:
+    value = public_operation({
+        "operation_id": "operation-no-route", "status": "failed", "error_code": "ValueError",
+        "error_message": "SPECIALIST_NO_AVAILABLE_SITUATIONS",
+        "preparation": {"reference": "P4K-00112233445566778899AABB"},
+    })
+    assert value["retry_allowed"] is False
+    assert value["error"] == {"code": "ASSESSMENT_NO_AVAILABLE_SITUATIONS", "message": "Нет доступных ситуаций."}
+    assert value["preparation"] == {"reference": "P4K-00112233445566778899AABB", "allowed_actions": []}
+
+
 @pytest.mark.parametrize(
     "status",
     ["WAITING_CURRENT_AS", "OUT_OF_TIME", "COLLECTION_CLOSED", "NO_ADMISSIBLE_CASE"],

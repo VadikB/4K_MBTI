@@ -29,7 +29,7 @@ def _profile_role(profile: dict) -> str:
 def _catalog(connection, *, role: str, rules: dict, planned_ids: set[str],
              catalog_db_id: int | None, usage_scope: str, battery_profile: dict | None = None,
              battery_scenario_package: Path | None = None,
-             profile_fit: dict | None = None) -> list[dict]:
+             profile_fit: dict | None = None, specialist_policy: dict | None = None) -> list[dict]:
     if catalog_db_id is None:
         rows=connection.execute("""SELECT cv.id,cv.case_id,cv.case_version,cv.status,cv.base_role,cv.content_json,
             array_agg(t.indicator_id ORDER BY t.display_order) AS target_ids
@@ -58,13 +58,17 @@ def _catalog(connection, *, role: str, rules: dict, planned_ids: set[str],
             design = load_scenario(content, battery_scenario_package or ROOT / RULE_PACKAGE,
                                    pilot=usage_scope == "assessment")
             try:
-                fit = validate_profile(battery_profile, design, (profile_fit or {}).get(row["case_id"]))
+                fit = validate_profile(battery_profile, design, (profile_fit or {}).get(row["case_id"]),
+                                       specialist_policy=specialist_policy)
             except ValueError as exc:
                 if "profile_fit" in design:
                     raise
                 reasons.append(str(exc))
             if fit is not None and fit["status"] != "applicable":
-                reasons.append(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:18/{fit['criterion']}")
+                address = fit.get("stage")
+                if not address or address == "18/profile_fit":
+                    address = f"18/{fit['criterion']}"
+                reasons.append(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:{address}")
         if catalog_db_id is None:
             evidence={item["scope"]:item["result"] for item in connection.execute(
                 "SELECT DISTINCT ON(scope) scope,result FROM m5_qa_evidence "
@@ -108,12 +112,15 @@ def ranked_route(catalog: list[dict], targets: list[dict]) -> tuple[list[dict], 
 
 def create_plan(connection, *, personalized_profile_id: int, selected_skills: list[str], created_by: int,
                 key: str, time_budget_seconds: int|None=None, calendar_window_seconds: int|None=None,
-                usage_scope: str = "qa", profile_fit: dict | None = None) -> dict:
+                usage_scope: str = "qa", profile_fit: dict | None = None,
+                specialist_policy: dict | None = None, assigned_program: dict | None = None) -> dict:
     if usage_scope not in {"qa", "assessment"}:
         raise ValueError("M7_USAGE_SCOPE_INVALID")
     request={"personalized_profile_id":personalized_profile_id,"selected_skills":sorted(set(selected_skills)),
              "time_budget_seconds":time_budget_seconds,"calendar_window_seconds":calendar_window_seconds,
              "usage_scope":usage_scope}
+    if specialist_policy is not None:
+        request.update(specialist_preparation_policy_ref=specialist_policy["ref"], assigned_program=assigned_program)
     request_hash=checksum(request)
     existing=connection.execute("SELECT plan_id,request_hash FROM m7_plan_request_keys WHERE created_by=%s AND key=%s",(created_by,key)).fetchone()
     if existing:
@@ -143,33 +150,39 @@ def create_plan(connection, *, personalized_profile_id: int, selected_skills: li
         from Api.cycle_execution_manifest import ROOT, battery_scenario_path
 
         battery_scenario_package = ROOT / battery_scenario_path(catalog_ref["package_version"], catalog_ref.get("scenario_ref"))
+    from Api import pilot_plan_binding
+    from Api.pilot_plan_admission import _require, project_plan
+    program = None
+    if specialist_policy is not None:
+        _require(usage_scope == "assessment" and catalog_ref.get("battery_pilot") and assigned_program,
+                 "SPECIALIST_ROUTE_POLICY_INVALID")
+        program = pilot_plan_binding.program_for_profile(connection, profile, assigned_program=assigned_program)
+    elif usage_scope == "assessment":
+        program = pilot_plan_binding.program_for_profile(connection, profile)
+    if catalog_ref.get("battery_pilot") and not (program and (program.get("source_refs_json") or {}).get("pilot_plan_admission")):
+        raise ValueError("PILOT_PLAN_APPROVED_BINDING_REQUIRED")
+    admission = None
+    if program and (program.get("source_refs_json") or {}).get("pilot_plan_admission") is not None:
+        admission = pilot_plan_binding.validate_published_program(connection, program)
+        if catalog_ref.get("battery_pilot") and "release_program" not in admission["review"]["payload"]:
+            raise ValueError("PILOT_PLAN_APPROVED_RELEASE_REQUIRED")
+        pilot_plan_binding.validate_case_sources(connection, admission, catalog_ref["db_id"])
     catalog=_catalog(connection,role=role,rules=rules,planned_ids=target_ids,
                      catalog_db_id=catalog_ref["db_id"],usage_scope=usage_scope,
                      battery_profile=profile["content_json"] if catalog_ref.get("battery_pilot") else None,
-                     battery_scenario_package=battery_scenario_package, profile_fit=profile_fit)
+                     battery_scenario_package=battery_scenario_package, profile_fit=profile_fit,
+                     specialist_policy=specialist_policy)
     route, uncovered = ranked_route(catalog, targets)
     overrides={name:value for name,value in {
         "time_budget_seconds":time_budget_seconds,"calendar_window_seconds":calendar_window_seconds}.items()
         if value is not None}
     resolved=resolve_parameters(connection,personalized_profile_id=personalized_profile_id,
                                 usage_scope=usage_scope,qa_overrides=overrides or None)
-    # Only a published, explicitly opted-in new ProgramDefinition can select a
-    # reduced plan. A local draft file and an arbitrary LIMITED route cannot.
-    from Api import pilot_plan_binding
-    from Api.pilot_plan_admission import project_plan
-    program = pilot_plan_binding.program_for_profile(connection, profile) if usage_scope == "assessment" else None
-    if catalog_ref.get("battery_pilot") and not (program and (program.get("source_refs_json") or {}).get("pilot_plan_admission")):
-        raise ValueError("PILOT_PLAN_APPROVED_BINDING_REQUIRED")
-    admission = None
     planned_targets = targets
     projection = None
-    if program and (program.get("source_refs_json") or {}).get("pilot_plan_admission") is not None:
-        admission = pilot_plan_binding.validate_published_program(connection, program)
-        if catalog_ref.get("battery_pilot") and "release_program" not in admission["review"]["payload"]:
-            raise ValueError("PILOT_PLAN_APPROVED_RELEASE_REQUIRED")
-        pilot_plan_binding.validate_case_sources(connection, admission, catalog_ref["db_id"])
+    if admission:
         projection = project_plan(admission, targets=targets, catalog=catalog,
-                                  catalog_ref=catalog_ref, role_ref=role_ref)
+                                  catalog_ref=catalog_ref, role_ref=role_ref, specialist_policy=specialist_policy)
         planned_targets = projection["planned_targets"]
         route = projection["route"]
         uncovered = target_ids - set().union(*(set(row["target_ids"]) for row in route))
@@ -183,6 +196,7 @@ def create_plan(connection, *, personalized_profile_id: int, selected_skills: li
                            "calendar_window":resolved["sources"]["calendar_window_seconds"],
                            "resolution_checksum":resolved["resolved_checksum"]},usage_scope=usage_scope,
         program_ref={key: program[key] for key in ("code", "version")} if admission else None,
+        **({"specialist_policy_ref": specialist_policy["ref"]} if specialist_policy is not None else {}),
         catalog_ref=(catalog_ref if catalog_ref.get("battery_pilot") else
                      {key:catalog_ref[key] for key in ("id","version","checksum","package_checksum","m2_checksum","db_id")}))
     session=create_session(connection,cycle_id=str(cycle["cycle_id"]),created_by=created_by)
@@ -200,6 +214,8 @@ def create_plan(connection, *, personalized_profile_id: int, selected_skills: li
         "known_limitations":["Cases are conditional opportunities; not guaranteed Evidence"],
         "duration_semantics":"planned case durations do not constrain selection; the Cycle budget limits actual elapsed collection time",
         "catalog":catalog,"algorithm_version":rules["algorithm_version"]}
+    if specialist_policy is not None:
+        content["specialist_preparation_policy_ref"] = specialist_policy["ref"]
     if admission:
         content.update(pilot_plan_binding=pilot_plan_binding.freeze(
             connection, program=program, profile=profile, cycle=cycle, snapshot=admission, resolved=resolved),
@@ -260,11 +276,12 @@ def choose_next(connection, *, cycle_id:str, expected_plan_revision_id:str, key:
         used={x["case_id"] for x in connection.execute("""SELECT p.case_id
             FROM m7_route_positions p WHERE p.cycle_db_id=%s""",(plan["cycle_db_id"],)).fetchall()}
         candidates=[]
+        fixed_route = plan["content_json"].get("specialist_preparation_policy_ref") is not None
         for item in plan["content_json"]["route"]:
             reasons=[]
             contribution=sorted(set(item["purpose_target_ids"])&needed)
             if item["case_id"] in used:reasons.append("CASE_ALREADY_USED_IN_CYCLE")
-            if not contribution:reasons.append("REQUIREMENT_ALREADY_MET")
+            if not contribution and not fixed_route:reasons.append("REQUIREMENT_ALREADY_MET")
             candidates.append({"case_id":item["case_id"],"case_version":item["case_version"],"contribution":contribution,"reasons":reasons})
         decision["considered"]=candidates
         selected=next((x for x in candidates if not x["reasons"]),None)

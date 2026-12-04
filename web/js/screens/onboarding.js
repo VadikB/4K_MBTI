@@ -165,6 +165,7 @@ const readinessStep = () => {
   if (dashboardEntryCycleId && model?.prepared_plan?.cycle_id !== dashboardEntryCycleId && status === 'ready') status = 'conflict';
   const step = readinessPresentation(status, {
     retryAllowed: model?.preparation_operation?.retry_allowed === true,
+    noAvailableSituations: model?.preparation_operation?.error?.code === 'ASSESSMENT_NO_AVAILABLE_SITUATIONS',
     pendingStart: hasPendingPreparedStart(model?.prepared_plan?.cycle_id), readbackAdmitted: startReadbackAdmitted,
   });
   if (status === 'preparing' && model?.preparation_operation?.operation_id) step.button = 'Проверить состояние';

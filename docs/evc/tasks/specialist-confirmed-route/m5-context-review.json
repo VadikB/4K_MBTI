@@ -1,0 +1,141 @@
+{
+  "status": "PASS",
+  "scope": "SYNTHETIC_LOCAL_CONTROLLED",
+  "synthetic": true,
+  "archived": {
+    "policy_ref": {
+      "id": "specialist-preparation",
+      "version": "1.0",
+      "path": "assessment_definitions/planning/specialist_preparation/1.0/rules.json",
+      "checksum": "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
+    },
+    "provider": null,
+    "controlled": [
+      "extract",
+      "work_task",
+      "verify"
+    ],
+    "live_calls": 0,
+    "verifier_inputs_equal": true,
+    "evidence_equal": true,
+    "cases": [
+      {
+        "profile": "positive",
+        "excerpt": {
+          "field": "decision_situations",
+          "path": "user_context/decision_situations/0",
+          "quote": "я сопоставляю два предложения по цене"
+        },
+        "source_context": null,
+        "personal_comparison": true,
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported",
+        "status": "applicable",
+        "stage": "18/work_task",
+        "elapsed_seconds": 0.043
+      },
+      {
+        "profile": "negative",
+        "excerpt": {
+          "field": "decision_situations",
+          "path": "user_context/decision_situations/0",
+          "quote": "я сопоставляю два предложения по цене"
+        },
+        "source_context": null,
+        "personal_comparison": true,
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported",
+        "status": "applicable",
+        "stage": "18/work_task",
+        "elapsed_seconds": 0.039
+      }
+    ]
+  },
+  "controlled": {
+    "policy_ref": {
+      "id": "specialist-preparation",
+      "version": "1.1",
+      "path": "assessment_definitions/planning/specialist_preparation/1.1/rules.json",
+      "checksum": "25b24e28c15a6159a2843e7771fe01545fc6971d891d6b6b869c807cdb755fc3"
+    },
+    "provider": null,
+    "controlled": [
+      "extract",
+      "work_task",
+      "verify"
+    ],
+    "live_calls": 0,
+    "verifier_inputs_equal": false,
+    "evidence_equal": true,
+    "cases": [
+      {
+        "profile": "positive",
+        "excerpt": {
+          "field": "decision_situations",
+          "path": "user_context/decision_situations/0",
+          "quote": "я сопоставляю два предложения по цене"
+        },
+        "source_context": [
+          "При оценке спецификаций я сопоставляю два предложения по цене.",
+          "Рекомендовал менеджеру сборку из CRM, потому что она давала актуальную цену по заявке."
+        ],
+        "personal_comparison": true,
+        "work": "supported",
+        "decision": "supported",
+        "authority": "supported",
+        "status": "applicable",
+        "stage": "18/work_task",
+        "elapsed_seconds": 0.038
+      },
+      {
+        "profile": "negative",
+        "excerpt": {
+          "field": "decision_situations",
+          "path": "user_context/decision_situations/0",
+          "quote": "я сопоставляю два предложения по цене"
+        },
+        "source_context": [
+          "Неверно было бы сказать, что я сопоставляю два предложения по цене. В действительности сравнивает клиент.",
+          "Рекомендовал менеджеру сборку из CRM, потому что она давала актуальную цену по заявке."
+        ],
+        "personal_comparison": false,
+        "work": "unspecified",
+        "decision": "supported",
+        "authority": "supported",
+        "status": "clarification_required",
+        "stage": "18/profile_fit",
+        "elapsed_seconds": 0.062
+      }
+    ],
+    "status": "PASS"
+  },
+  "live_verification": {
+    "status": "NOT_RUN",
+    "calls": 0,
+    "reason": "Автоматическая проверка разрешений отклонила отправку файлов кандидата по SSH на внешний хост."
+  },
+  "contextual_work_task": {
+    "status": "PASS",
+    "scope": "SYNTHETIC_ISOLATED_POSTGRESQL_HTTP",
+    "assignment_id": 1,
+    "cycle_id": "2434a25c-9f9d-48f3-ba25-107a59ed538d",
+    "situation_id": "90201120-9fc9-4889-ae9c-495f4ea450b4",
+    "work_object_context_paths": [
+      "organization_context/activity_description",
+      "role_profile/card/work_objects"
+    ],
+    "organization_source": "Подразделение принимает заявки на монтаж подъёмных платформ.",
+    "object": "заявки на монтаж подъёмных платформ",
+    "object_evidence": {
+      "path": "organization_context/activity_description",
+      "quote": "заявки на монтаж подъёмных платформ"
+    },
+    "authority_source_path": "user_context/constraints_and_interactions",
+    "material": {
+      "material_id": "M01",
+      "text": "Заказчик, письмо 6 апреля 09:05, действующий запрос. По шести заявкам на монтаж подъёмных платформ из CRM за 6–10 апреля нужны шесть самостоятельных коммерческих расчётов для бюджетного согласования поставки. В каждом требуются цена по позиции, срок и ссылка на действующие условия. Статус работы ожидаю сегодня в 15:00, комплект для согласования — 10 апреля к 17:00."
+    }
+  }
+}

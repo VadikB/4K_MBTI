@@ -1,0 +1,411 @@
+{
+  "scope": "Isolated PostgreSQL + HTTP with controlled provider; independent synthetic assignments",
+  "program": "specialist_pilot@2.2",
+  "battery": "0.10-pilot.1",
+  "policy_ref": {
+    "id": "specialist-preparation",
+    "path": "assessment_definitions/planning/specialist_preparation/1.1/rules.json",
+    "version": "1.1",
+    "checksum": "25b24e28c15a6159a2843e7771fe01545fc6971d891d6b6b869c807cdb755fc3"
+  },
+  "program_requirements": {
+    "required_target_ids": [
+      "K1.I01",
+      "K1.I06",
+      "K1.I09",
+      "K1.I11",
+      "K1.I13",
+      "K1.I14",
+      "K1.I15",
+      "K1.I16",
+      "K1.I17",
+      "K2.I01",
+      "K2.I02",
+      "K2.I06",
+      "K2.I07",
+      "K2.I08",
+      "K2.I10",
+      "K2.I13",
+      "K2.I14",
+      "K3.I01",
+      "K3.I02",
+      "K3.I03",
+      "K3.I06",
+      "K3.I07",
+      "K3.I09",
+      "K3.I10",
+      "K3.I11",
+      "K4.I02",
+      "K4.I03",
+      "K4.I05",
+      "K4.I06",
+      "K4.I07",
+      "K4.I08",
+      "K4.I10",
+      "K4.I12",
+      "K4.I13",
+      "K4.I14",
+      "K4.I15",
+      "K4.I16",
+      "K4.I17",
+      "K4.I18"
+    ],
+    "minimum_target_count": 39
+  },
+  "controls": [
+    {
+      "control": "full",
+      "assignment_id": 1,
+      "cycle_id": "a1a625bb-00fc-4621-ad55-262c22ab6f78",
+      "selected_case_ids": [
+        "CASE.SPEC.02",
+        "CASE.SPEC.03",
+        "CASE.SPEC.04",
+        "CASE.SPEC.07",
+        "CASE.SPEC.05",
+        "CASE.SPEC.01",
+        "CASE.SPEC.06",
+        "CASE.SPEC.08"
+      ],
+      "available_required_target_count": 39,
+      "required_target_count": 39,
+      "missing_required_target_ids": [],
+      "omitted_cases": [
+        {
+          "case_id": "CASE.SPEC.09",
+          "reasons": [],
+          "reason_code": "targets_already_covered",
+          "case_version": "v0.7-pilot.1",
+          "affected_target_ids": []
+        }
+      ],
+      "alarm_required": false,
+      "alarms": []
+    },
+    {
+      "control": "without-spec09",
+      "assignment_id": 1,
+      "cycle_id": "ed1b37a9-628d-4ef4-a7f5-95dc28a3656d",
+      "selected_case_ids": [
+        "CASE.SPEC.02",
+        "CASE.SPEC.03",
+        "CASE.SPEC.04",
+        "CASE.SPEC.07",
+        "CASE.SPEC.05",
+        "CASE.SPEC.01",
+        "CASE.SPEC.06",
+        "CASE.SPEC.08"
+      ],
+      "available_required_target_count": 39,
+      "required_target_count": 39,
+      "missing_required_target_ids": [],
+      "omitted_cases": [
+        {
+          "stage": "18/profile_fit",
+          "status": "clarification_required",
+          "case_id": "CASE.SPEC.09",
+          "message": "Не указан рабочий образец для оценки будущего коллеги",
+          "reasons": [
+            "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+          ],
+          "criteria": [
+            {
+              "label": "Не указан рабочий образец для оценки будущего коллеги",
+              "status": "unspecified",
+              "component": "object",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждён собственный вклад в оценку будущего коллеги",
+              "status": "unspecified",
+              "component": "selection_contribution",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждено право рекомендовать руководителю будущего коллегу",
+              "status": "unspecified",
+              "component": "recommendation_authority",
+              "criterion": "authority"
+            },
+            {
+              "label": "Не установлен владелец кадрового решения",
+              "status": "unspecified",
+              "component": "decision_owner",
+              "criterion": "authority"
+            }
+          ],
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.7-pilot.1",
+          "affected_target_ids": []
+        }
+      ],
+      "alarm_required": true,
+      "alarms": [
+        {
+          "kind": "deficit",
+          "case_id": "CASE.SPEC.09",
+          "status": "alarm",
+          "outcome": "excluded",
+          "reference": "P4K-21896BCA95E6DD6A9BC75CBB",
+          "selection": {
+            "stage": "18/profile_fit",
+            "status": "clarification_required",
+            "reason_code": "case_profile_data_insufficient"
+          }
+        },
+        {
+          "kind": "route",
+          "status": "alarm",
+          "outcome": "started",
+          "reference": "P4K-C4C21B9B2718C264F9E9F78A"
+        }
+      ]
+    },
+    {
+      "control": "without-spec02",
+      "assignment_id": 1,
+      "cycle_id": "9b5d76fb-4150-40fb-af85-7fcb598141eb",
+      "selected_case_ids": [
+        "CASE.SPEC.03",
+        "CASE.SPEC.04",
+        "CASE.SPEC.07",
+        "CASE.SPEC.05",
+        "CASE.SPEC.09",
+        "CASE.SPEC.06",
+        "CASE.SPEC.01",
+        "CASE.SPEC.08"
+      ],
+      "available_required_target_count": 32,
+      "required_target_count": 39,
+      "missing_required_target_ids": [
+        "K1.I06",
+        "K1.I09",
+        "K4.I03",
+        "K4.I05",
+        "K4.I13",
+        "K4.I14",
+        "K4.I17"
+      ],
+      "omitted_cases": [
+        {
+          "stage": "18/profile_fit",
+          "status": "clarification_required",
+          "case_id": "CASE.SPEC.02",
+          "message": "Не указан конкретный объект работы",
+          "reasons": [
+            "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+          ],
+          "criteria": [
+            {
+              "label": "Не указан конкретный объект работы",
+              "status": "unspecified",
+              "component": "object",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждено, что участник сам сопоставляет варианты",
+              "status": "unspecified",
+              "component": "personal_comparison",
+              "criterion": "work"
+            },
+            {
+              "label": "Не указаны сведения, по которым участник сопоставляет варианты",
+              "status": "unspecified",
+              "component": "comparison_inputs",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждена собственная обоснованная рекомендация",
+              "status": "unspecified",
+              "component": "recommendation",
+              "criterion": "decision"
+            },
+            {
+              "label": "Не подтверждено право изучать сведения и рекомендовать следующий шаг",
+              "status": "unspecified",
+              "component": "recommendation_authority",
+              "criterion": "authority"
+            },
+            {
+              "label": "Не установлен владелец внешнего обязательства",
+              "status": "unspecified",
+              "component": "decision_owner",
+              "criterion": "authority"
+            }
+          ],
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1",
+          "affected_target_ids": [
+            "K1.I06",
+            "K1.I09",
+            "K4.I03",
+            "K4.I05",
+            "K4.I13",
+            "K4.I14",
+            "K4.I17"
+          ]
+        }
+      ],
+      "alarm_required": true,
+      "alarms": [
+        {
+          "kind": "deficit",
+          "case_id": "CASE.SPEC.02",
+          "status": "alarm",
+          "outcome": "excluded",
+          "reference": "P4K-C8C439A50DE27BFD3EEDCEE1",
+          "selection": {
+            "stage": "18/profile_fit",
+            "status": "clarification_required",
+            "reason_code": "case_profile_data_insufficient"
+          }
+        },
+        {
+          "kind": "route",
+          "status": "alarm",
+          "outcome": "started",
+          "reference": "P4K-313B07DA636A00E4440D2C34"
+        }
+      ]
+    },
+    {
+      "control": "without-spec02-and-spec09",
+      "assignment_id": 1,
+      "cycle_id": "f7e4b8b8-a6fd-427c-b636-182a91f2fc30",
+      "selected_case_ids": [
+        "CASE.SPEC.03",
+        "CASE.SPEC.04",
+        "CASE.SPEC.07",
+        "CASE.SPEC.05",
+        "CASE.SPEC.01",
+        "CASE.SPEC.06",
+        "CASE.SPEC.08"
+      ],
+      "available_required_target_count": 30,
+      "required_target_count": 39,
+      "missing_required_target_ids": [
+        "K1.I06",
+        "K1.I09",
+        "K4.I03",
+        "K4.I05",
+        "K4.I12",
+        "K4.I13",
+        "K4.I14",
+        "K4.I16",
+        "K4.I17"
+      ],
+      "omitted_cases": [
+        {
+          "stage": "18/profile_fit",
+          "status": "clarification_required",
+          "case_id": "CASE.SPEC.02",
+          "message": "Не указан конкретный объект работы",
+          "reasons": [
+            "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+          ],
+          "criteria": [
+            {
+              "label": "Не указан конкретный объект работы",
+              "status": "unspecified",
+              "component": "object",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждено, что участник сам сопоставляет варианты",
+              "status": "unspecified",
+              "component": "personal_comparison",
+              "criterion": "work"
+            },
+            {
+              "label": "Не указаны сведения, по которым участник сопоставляет варианты",
+              "status": "unspecified",
+              "component": "comparison_inputs",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждена собственная обоснованная рекомендация",
+              "status": "unspecified",
+              "component": "recommendation",
+              "criterion": "decision"
+            },
+            {
+              "label": "Не подтверждено право изучать сведения и рекомендовать следующий шаг",
+              "status": "unspecified",
+              "component": "recommendation_authority",
+              "criterion": "authority"
+            },
+            {
+              "label": "Не установлен владелец внешнего обязательства",
+              "status": "unspecified",
+              "component": "decision_owner",
+              "criterion": "authority"
+            }
+          ],
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.10-pilot.1",
+          "affected_target_ids": [
+            "K1.I06",
+            "K1.I09",
+            "K4.I03",
+            "K4.I05",
+            "K4.I12",
+            "K4.I13",
+            "K4.I14",
+            "K4.I16",
+            "K4.I17"
+          ]
+        },
+        {
+          "stage": "18/profile_fit",
+          "status": "clarification_required",
+          "case_id": "CASE.SPEC.09",
+          "message": "Не указан рабочий образец для оценки будущего коллеги",
+          "reasons": [
+            "M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/work"
+          ],
+          "criteria": [
+            {
+              "label": "Не указан рабочий образец для оценки будущего коллеги",
+              "status": "unspecified",
+              "component": "object",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждён собственный вклад в оценку будущего коллеги",
+              "status": "unspecified",
+              "component": "selection_contribution",
+              "criterion": "work"
+            },
+            {
+              "label": "Не подтверждено право рекомендовать руководителю будущего коллегу",
+              "status": "unspecified",
+              "component": "recommendation_authority",
+              "criterion": "authority"
+            },
+            {
+              "label": "Не установлен владелец кадрового решения",
+              "status": "unspecified",
+              "component": "decision_owner",
+              "criterion": "authority"
+            }
+          ],
+          "reason_code": "case_profile_data_insufficient",
+          "case_version": "v0.7-pilot.1",
+          "affected_target_ids": [
+            "K4.I12",
+            "K4.I16"
+          ]
+        }
+      ],
+      "alarm_required": true,
+      "alarms": [
+        {
+          "kind": "route",
+          "status": "alarm",
+          "outcome": "started",
+          "reference": "P4K-F08A4BE315E5113E532F862D"
+        }
+      ]
+    }
+  ]
+}

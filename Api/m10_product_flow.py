@@ -86,7 +86,8 @@ def present_prepared_next(connection, *, result: dict) -> dict:
 
 def _prepare_next(connection, *, plan: dict, user_id: int, key: str, defer_as: bool = False) -> dict:
     """Prepare an admitted AS without presenting it or starting M7 time."""
-    observation.materials()
+    if plan.get("plan", {}).get("status") != "NO_ROUTE":
+        observation.materials()
     decision = m7_cycle_planner.choose_next(
         connection, cycle_id=str(plan["cycle_id"]), expected_plan_revision_id=str(plan["revision_id"]),
         key=key, created_by=user_id, policy=_policy(connection, cycle_id=str(plan["cycle_id"])),
@@ -98,7 +99,8 @@ def _prepare_next(connection, *, plan: dict, user_id: int, key: str, defer_as: b
 
 def prepare(connection, *, user_id: int, key: str,
             selected_skills: list[str] | None = None, profile_id: int | None = None,
-            defer_as: bool = False, exact_profile: bool = False, profile_fit: dict | None = None) -> dict:
+            defer_as: bool = False, exact_profile: bool = False, profile_fit: dict | None = None,
+            specialist_policy: dict | None = None, assigned_program: dict | None = None) -> dict:
     """Create/reuse one prepared Cycle; never start its Session or calendar window."""
     connection.execute("SELECT pg_advisory_xact_lock(%s)", (int(user_id),))
     organization_id = participant_profile.active_organization(connection, user_id)
@@ -140,8 +142,9 @@ def prepare(connection, *, user_id: int, key: str,
         connection, personalized_profile_id=profile_id,
         selected_skills=selected_skills or ["K1", "K2", "K3", "K4"],
         created_by=user_id, key=f"product-prepare:{key}", usage_scope=usage_scope, profile_fit=profile_fit,
+        specialist_policy=specialist_policy, assigned_program=assigned_program,
     )
-    if plan["plan"]["status"] == "NO_ROUTE":
+    if plan["plan"]["status"] == "NO_ROUTE" and specialist_policy is None:
         raise ValueError('M7_NO_ADMISSIBLE_CASE: Профиль готов. Ответственный специалист должен подготовить допустимые кейсы для выбранной роли и конфигурации.')
     result = _prepare_next(connection, plan=plan, user_id=user_id, key=f"product-prepared:{key}", defer_as=defer_as)
     return {"resumed": False, **result}
@@ -571,6 +574,9 @@ def participant_plan(plan: dict) -> dict:
     """Do not disclose the accepted design's hidden observability/source material."""
     content = dict(plan.get('plan') or {})
     binding = content.pop('pilot_plan_binding', None)
+    if content.pop("specialist_preparation_policy_ref", None) is not None:
+        content.pop("route_coverage", None)
+        content.pop("catalog", None)
     for key in ('route', 'catalog'):
         if any('profile_fit' in row for row in content.get(key, [])):
             content[key] = [{k: v for k, v in row.items() if k != 'profile_fit'} for row in content[key]]

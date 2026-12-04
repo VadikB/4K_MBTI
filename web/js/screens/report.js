@@ -2131,11 +2131,14 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
   if (requestedSkill) focusM8Skill(requestedSkill);
   const coverage = document.getElementById('m8-report-coverage');
   const context = c67.coverage_context || {};
-  const scopeSummary = context.contract_version
+  const programSummary = context.program_plan
+    ? `<p><strong>Индикаторы в принятом маршруте от цели программы:</strong> ${escapeHtml(coverageContextLabel(context.program_plan))}.</p>`
+    : '';
+  const scopeSummary = programSummary + (context.contract_version
     ? `<p><strong>Возможность каталога в выбранном составе:</strong> ${escapeHtml(coverageContextLabel(context.catalog_possibility))}. ` +
       `<strong>Задания этой оценки:</strong> ${escapeHtml(coverageContextLabel(context.cycle_plan))}.</p>` +
       `<p>Эти значения не являются баллом и не гарантируют, что навык удалось наблюдать или что наблюдение по ответу можно было учесть в результате.</p>`
-    : '';
+    : '');
   coverage.innerHTML = `<details><summary>Как получен результат</summary>${scopeSummary}` + Object.entries(c67.coverage || {}).map(([scope, cuts]) => `<section><h4>${escapeHtml(scope === 'full_m2' ? 'Навыки, предусмотренные методикой' : 'Задания этой оценки')}</h4>` +
     Object.entries(cuts).map(([name, cut]) => `<p><strong>${escapeHtml(coverageLabels[name] || 'Неизвестный разрез покрытия')}</strong>: ${escapeHtml(coverageLabel(cut))}</p>`).join('') + '</section>').join('') +
     `<p><strong>Проверка расчёта:</strong> ${c67.reliability?.status === 'verified' ? 'подтверждена в указанной области' : c67.reliability?.status === 'not_verified' ? 'ещё не подтверждена' : 'сведения о проверке отсутствуют'}.</p></details>`;

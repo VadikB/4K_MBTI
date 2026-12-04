@@ -24,8 +24,6 @@ import {
   adminMethodologySinglePoints,
   adminMethodologyCaseQuality,
   adminMethodologyDrawer,
-  adminMethodologyDrawerBackdrop,
-  adminMethodologyDetailClose,
   adminMethodologyDetailEdit,
   adminMethodologyDetailCancel,
   adminMethodologyDetailSave,
@@ -46,7 +44,6 @@ import {
   adminMethodologyScenarioPreview,
   adminMethodologyDetailRoles,
   adminMethodologyDetailSkills,
-  adminMethodologyDetailPersonalization,
   adminMethodologyDetailPersonalizationTable,
   adminMethodologyDetailBlocks,
   adminMethodologyDetailRedflags,
@@ -74,10 +71,9 @@ import {
   adminMethodologyDetailReviewerName,
   adminMethodologyDetailMethodologistComment,
   adminMethodologyDrawerPanel,
-  adminMethodologyBackButton,
 } from '../../dom.js';
 import { ADMIN_METHODOLOGY_RISK_PAGE_SIZE, ADMIN_METHODOLOGY_CASES_PAGE_SIZE } from '../../config.js';
-import { escapeHtml, highlightAdminInsightFigures, sanitizeDisplayMetaText } from '../../utils/format.js';
+import { escapeHtml } from '../../utils/format.js';
 import { readApiResponse } from '../../api.js';
 import { hideAllPanels, syncUrlState } from '../../router.js';
 import { initDefinitionAuthoring, loadDefinitionAuthoring } from './definition-authoring.js';

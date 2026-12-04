@@ -111,7 +111,10 @@ def validate_snapshot(snapshot: dict) -> dict:
         if "route_requirements" in design:
             requirements = design["route_requirements"]
             _require("release_program" in design and isinstance(requirements, dict)
-                     and requirements.keys() == {"minimum_target_count", "required_target_ids"}
+                     and {"minimum_target_count", "required_target_ids"} <= requirements.keys()
+                     and requirements.keys() <= {"minimum_target_count", "required_target_ids", "case_selection"}
+                     and requirements.get("case_selection", "all_assigned_cases") in {
+                         "all_assigned_cases", "planned_subset"}
                      and type(requirements["minimum_target_count"]) is int
                      and 0 < requirements["minimum_target_count"] <= len(planned)
                      and isinstance(requirements["required_target_ids"], list)
@@ -242,8 +245,95 @@ def project_eligible_route(catalog: list[dict], targets: list[dict], requirement
             "admissible": bool(route) and len(covered) >= requirements["minimum_target_count"] and not required_missing}
 
 
+NON_ALARM_ROUTE_OMISSIONS = {"not_selected_by_program", "targets_already_covered"}
+
+
+def _project_specialist_route(catalog: list[dict], targets: list[dict], design: dict, *, ranked_only: bool) -> dict:
+    from Api.m7_cycle_planner import ranked_route
+
+    requirements = design["route_requirements"]
+    chosen_cases = {row["case_id"] for row in (
+        design["proposed_primary_route"] if requirements.get("case_selection") == "planned_subset"
+        else design["cases"]
+    )}
+    target_ids = {row["indicator_id"] for row in targets}
+    expected_cases = {(row["case_id"], row["version"]): row for row in design["cases"]}
+    candidates = [{**row, "contribution_target_ids": sorted(set(row["contribution_target_ids"]) & target_ids)}
+                  for row in catalog if row["case_id"] in chosen_cases]
+    route, missing = ranked_route(candidates, targets)
+    if not ranked_only:
+        # Reproduce the projection saved with version 1.0 of the policy.
+        ranked_ids = {row["case_id"] for row in route}
+        route.extend({**row, "purpose_target_ids": row["contribution_target_ids"],
+                      "duration_source": "M5 CaseVersion planned range",
+                      "conditional": True, "reserve_for": []}
+                     for row in candidates if row["eligible"] and row["case_id"] not in ranked_ids)
+    covered = target_ids - missing
+    required = set(requirements["required_target_ids"])
+    required_missing = required - covered
+    excluded, discrepancies = [], []
+    selected_ids = {row["case_id"] for row in route}
+    for row in catalog:
+        case_id, version = row["case_id"], row["case_version"]
+        common = {"case_id": case_id, "case_version": version}
+        expected = set(expected_cases[(case_id, version)]["target_ids"])
+        if case_id in selected_ids:
+            actual = set(row["contribution_target_ids"]) & target_ids
+            if expected != actual:
+                discrepancies.append({**common, "reason_code": "case_target_plan_mismatch",
+                                      "expected_target_count": len(expected), "planned_target_count": len(actual),
+                                      "missing_target_ids": sorted(expected - actual),
+                                      "unexpected_target_ids": sorted(actual - expected)})
+            continue
+        if case_id not in chosen_cases:
+            excluded.append({**common, "reason_code": "not_selected_by_program",
+                             "reasons": [], "affected_target_ids": sorted(expected & missing)})
+            continue
+        if ranked_only and row["eligible"]:
+            reason = "targets_already_covered" if expected <= covered else "case_target_plan_mismatch"
+            excluded.append({**common, "reason_code": reason, "reasons": [],
+                             "affected_target_ids": sorted(expected & missing)})
+            continue
+        fit = row.get("profile_fit") or {}
+        status = fit.get("status")
+        reason = {"clarification_required": "case_profile_data_insufficient",
+                  "incompatible": "case_not_applicable"}.get(status, "case_not_admitted")
+        excluded.append({**common, "reason_code": reason, "reasons": row["reasons"],
+                         "affected_target_ids": sorted(expected & missing),
+                         **{key: fit[key] for key in ("status", "stage", "message") if key in fit},
+                         "criteria": fit.get("issues", [])})
+    minimum_met = len(covered) >= requirements["minimum_target_count"]
+    battery_cases = [{"case_id": row["case_id"], "case_version": row["version"], "target_ids": row["target_ids"]}
+                     for row in design["cases"]]
+    target_gaps = []
+    for indicator in sorted(missing):
+        causes = [{key: row[key] for key in ("case_id", "case_version", "reason_code")}
+                  for row in excluded if indicator in row["affected_target_ids"]]
+        causes.extend({key: row[key] for key in ("case_id", "case_version", "reason_code")}
+                      for row in discrepancies if indicator in row["missing_target_ids"])
+        target_gaps.append({"indicator_id": indicator, "reason_code": "no_selected_case_for_target",
+                            "case_ids": [row["case_id"] for row in causes], "causes": causes})
+    coverage = {
+        "available_target_count": len(covered), "minimum_target_count": requirements["minimum_target_count"],
+        "minimum_target_count_met": minimum_met, "required_target_count": len(required),
+        "required_target_ids": sorted(required), "available_required_target_count": len(required & covered),
+        "required_target_ids_met": not required_missing, "missing_required_target_ids": sorted(required_missing),
+        "missing_target_ids": sorted(missing), "program_target_ids": sorted(target_ids),
+        "battery_case_ids": [row["case_id"] for row in battery_cases],
+        "selected_case_ids": [row["case_id"] for row in route],
+        "battery_cases": battery_cases,
+        "selected_cases": [{"case_id": row["case_id"], "case_version": row["case_version"],
+                            "target_ids": row["contribution_target_ids"]} for row in route],
+        "excluded_cases": excluded, "case_discrepancies": discrepancies,
+        "target_gaps": target_gaps,
+        "alarm_required": (not minimum_met or bool(required_missing or discrepancies)
+                           or any(row["reason_code"] not in NON_ALARM_ROUTE_OMISSIONS for row in excluded)),
+    }
+    return {"route": route, "covered": covered, "coverage": coverage}
+
+
 def project_plan(snapshot: dict, *, targets: list[dict], catalog: list[dict],
-                 catalog_ref: dict, role_ref: dict) -> dict:
+                 catalog_ref: dict, role_ref: dict, specialist_policy: dict | None = None) -> dict:
     """Validate accepted sources and select the exact initial route, not their union."""
     design = validate_snapshot(snapshot)
     _require(pairs(targets) == pairs(design["full_m2_matrix"]), "FULL_M2_MISMATCH")
@@ -274,7 +364,19 @@ def project_plan(snapshot: dict, *, targets: list[dict], catalog: list[dict],
         for expected in design["cases"]:
             actual = available[(expected["case_id"], expected["version"])]
             _require(set(actual["target_ids"]) == set(expected["target_ids"]), "CASE_TARGET_SET_MISMATCH")
-        if "route_requirements" in design:
+        if specialist_policy is not None:
+            _require("route_requirements" in design
+                     and specialist_policy["route"]["unsatisfied_coverage"] == "continue_if_nonempty",
+                     "SPECIALIST_ROUTE_POLICY_INVALID")
+            projection = _project_specialist_route(
+                catalog, planned_targets, design,
+                ranked_only=specialist_policy["route"].get("selection") == "ranked_contribution",
+            )
+            coverage = projection["coverage"]
+            route = projection["route"]
+            planned_targets = [row for row in planned_targets if row["indicator_id"] in projection["covered"]]
+            outside = sorted({row["indicator_id"] for row in targets} - projection["covered"])
+        elif "route_requirements" in design:
             projection = project_eligible_route(catalog, planned_targets, design["route_requirements"])
             coverage = projection["coverage"]
             if not projection["admissible"]:

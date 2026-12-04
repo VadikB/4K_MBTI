@@ -73,10 +73,13 @@ def has_work_evidence(profile: dict) -> bool:
                ("user_context/regular_tasks", "user_context/decision_situations"))
 
 
-def build(profile: dict, case_id: str, rules: dict, *, work_task_bound: bool = False) -> dict:
+def build(profile: dict, case_id: str, rules: dict, *, work_task_bound: bool = False,
+          all_confirmed_work_fields: bool = False) -> dict:
     policy = rules["case_overrides"].get(case_id, {})
     required = policy.get("requires_work_evidence", False)
-    if required and not has_work_evidence(profile):
+    has_confirmed_work = (has_work_evidence(profile) or
+                          (all_confirmed_work_fields and _source_present(profile, "user_context/constraints_and_interactions")))
+    if required and not has_confirmed_work:
         raise ValueError("M5_BATTERY_PROFILE_CLARIFICATION_REQUIRED:18/рабочая функция и полномочия")
     position = _position(profile)
     task_first = policy.get("task_first", False)

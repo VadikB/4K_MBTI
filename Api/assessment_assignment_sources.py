@@ -1,7 +1,11 @@
 """Explicit tenant-authorized source refs; no global/default configuration selection."""
 from __future__ import annotations
 
+import json
+
 from Api.assessment_role_profiles import load_published_role_profile
+
+SPECIALIST_POLICY_REF = "specialist_preparation_policy_ref"
 
 
 # Both timestamps use the source/confirmation NOW() clock. An assignment's UTC
@@ -59,6 +63,8 @@ def ensure_schema(connection) -> None:
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE(assignment_id,operation_id)
     )""")
+    connection.execute("""ALTER TABLE organization_assessment_source_bindings
+        ADD COLUMN IF NOT EXISTS specialist_preparation_binding_json JSONB""")
     connection.execute("""CREATE OR REPLACE FUNCTION prevent_assignment_source_binding_change()
         RETURNS trigger AS $$ BEGIN
             RAISE EXCEPTION 'Assessment source binding revisions are immutable';
@@ -257,10 +263,53 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
         AND """ + confirmation_assignment_scope_sql(connection) + " LIMIT 1",
         (assignment_id, assignment['recipient_user_id'], organization_id, assignment['assignment_ref'])).fetchone():
         raise ValueError('ASSIGNMENT_SOURCES_FROZEN: Создайте новое назначение; подтверждённый профиль неизменяем.')
+    specialist = latest.get("specialist_preparation_binding_json") if latest else (
+        _new_specialist_preparation_binding(connection, program_binding, configuration_id)
+    )
+    if latest and specialist and latest["assessment_configuration_id"] != configuration_id:
+        raise ValueError("M5_SPECIALIST_PREPARATION_ASSIGNMENT_CONFIGURATION_CHANGED")
+    values = (assignment_id, questionnaire_revision_id, configuration_id, role_version_id, actor_user_id, operation_id)
+    if specialist is None:
+        return dict(connection.execute("""INSERT INTO organization_assessment_source_bindings
+            (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
+             assigned_by_user_id,operation_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""", values).fetchone())
     return dict(connection.execute("""INSERT INTO organization_assessment_source_bindings
         (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
-         assigned_by_user_id,operation_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""",
-        (assignment_id, questionnaire_revision_id, configuration_id, role_version_id, actor_user_id, operation_id)).fetchone())
+         assigned_by_user_id,operation_id,specialist_preparation_binding_json)
+        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING *""",
+        (*values, json.dumps(specialist))).fetchone())
+
+
+def _new_specialist_preparation_binding(connection, program: dict | None, configuration_id: int) -> dict | None:
+    if not program or program.get("program_code") != "specialist_pilot" or program.get("program_version") != "2.2":
+        return None
+    from Api import m5_specialist_policy, pilot_plan_binding
+    from Api.m5_catalog_integrity import resolve_configuration_catalog
+
+    assigned = connection.execute("SELECT * FROM assessment_program_definitions WHERE id=%s",
+                                  (program["program_definition_id"],)).fetchone()
+    if (not assigned or assigned["assessment_configuration_id"] != configuration_id
+            or assigned["catalog_version_id"] != program["catalog_version_id"]):
+        raise ValueError("M5_SPECIALIST_PREPARATION_PROGRAM_UNAVAILABLE")
+    pilot_plan_binding.validate_published_program(connection, assigned)
+    program_ref = {
+        "id": assigned["id"], "code": assigned["code"], "version": assigned["version"],
+        "connection_id": program["connection_id"], "checksum": assigned["definition_checksum"],
+    }
+    catalog_ref = resolve_configuration_catalog(connection, configuration_id=configuration_id, usage_scope="assessment")
+    return {SPECIALIST_POLICY_REF: m5_specialist_policy.binding_ref(program_ref, catalog_ref),
+            "program_ref": program_ref}
+
+
+def specialist_preparation_binding(connection, *, assignment_id: int | None,
+                                   questionnaire_revision_id: int | None) -> dict | None:
+    if assignment_id is None or questionnaire_revision_id is None:
+        return None
+    row = connection.execute("""SELECT to_jsonb(b)->'specialist_preparation_binding_json' AS value
+        FROM organization_assessment_source_bindings b
+        WHERE b.assignment_id=%s AND b.questionnaire_revision_id=%s
+        ORDER BY b.id DESC LIMIT 1""", (assignment_id, questionnaire_revision_id)).fetchone()
+    return row["value"] if row else None
 
 
 def profile_has_binding(connection, profile: dict) -> bool:
