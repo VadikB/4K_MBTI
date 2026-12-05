@@ -17,10 +17,12 @@ class LlmResponse:
 
 
 class LlmGatewayError(RuntimeError):
-    def __init__(self, message: str, *, sent: dict[str, Any], provider: dict[str, Any] | None = None) -> None:
+    def __init__(self, message: str, *, sent: dict[str, Any], provider: dict[str, Any] | None = None,
+                 response_content: str | None = None) -> None:
         super().__init__(message)
         self.sent = sent
         self.provider = provider or {}
+        self.response_content = response_content
 
 
 class LlmCapacityError(LlmGatewayError):

@@ -23,6 +23,7 @@ from scripts.plan_specialist_program_release import PACKAGE_DIR, build_admitted_
 from scripts.release_specialist_pilot import RELEASE_DIR, ROOT, load_release, release, release_configuration
 from tests.unit.test_m5_participant_grounding import FUNCTION_SUBSTITUTION, GroundingGateway
 from tests.unit.test_m5_review_clarification import CLARITY, ClarifyingGateway
+from tests.unit.test_m5_situation_review_policy import ReviewGateway
 
 
 @pytest.fixture
@@ -191,6 +192,9 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     from tests.integration.test_m5_battery_v04_db import V04Gateway
 
     controls = getattr(request, "param", None)
+    review_options = controls if isinstance(controls, dict) else {}
+    if review_options:
+        controls = review_options["gateway"]
     program_version = "2.1" if controls == "2.1" else "2.0"
     with release_db() as connection:
         publisher, _, org, _, _ = seed_baseline(connection)
@@ -235,14 +239,22 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     else:
         gateway_factory, legacy_cycle = controls, False
     gateway = gateway_factory()
-    if legacy_cycle:
+    if legacy_cycle or review_options.get("unmarked_cycle"):
         def build_legacy_manifest(**kwargs):
+            if review_options.get("unmarked_cycle"):
+                kwargs.pop("situation_review")
             manifest, _ = cycle_execution_manifest.build_manifest(**kwargs)
-            del manifest["dependencies"][cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_DEPENDENCY]
+            if legacy_cycle:
+                del manifest["dependencies"][cycle_execution_manifest.M5_PARTICIPANT_GROUNDING_DEPENDENCY]
             return manifest, cycle_execution_manifest.checksum(manifest)
 
         monkeypatch.setattr(m5_cycle_runtime, "build_manifest", build_legacy_manifest)
     monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
+    if review_options.get("broken_compiler"):
+        def cannot_compile(*args, **kwargs):
+            raise ValueError("SYNTHETIC_COMPILATION_ERROR")
+
+        monkeypatch.setattr("Api.m5_battery_contract.compile_candidate", cannot_compile)
     sessions.web_session_service.ensure_schema()
     app = FastAPI()
     app.include_router(routes.router)
@@ -260,12 +272,20 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
         confirmed = administrator.post(admin_path + f"/questionnaire/{form.json()['id']}/confirm",
                                        json={"recipients": ["participant"]})
         assert confirmed.status_code == 200, confirmed.text
-        assigned = administrator.post(admin_path + "/assessment-assignments", json={
+        assignment_payload = {
             "user_ids": [participant], "assignment_ref": "specialist-pilot", "operation_id": "v7-start-assignment",
-        })
+            **({"situation_review_mode": review_options["mode"]} if "mode" in review_options else {}),
+        }
+        assigned = administrator.post(admin_path + "/assessment-assignments", json=assignment_payload)
         assert assigned.status_code == 200, assigned.text
         assert assigned.json()["items"][0]["status"] == "assigned", assigned.text
         assignment_id = assigned.json()["items"][0]["assignment_id"]
+        if "mode" in review_options:
+            replay = administrator.post(admin_path + "/assessment-assignments", json=assignment_payload)
+            assert replay.json() == assigned.json()
+            altered = administrator.post(admin_path + "/assessment-assignments",
+                                         json={**assignment_payload, "situation_review_mode": "standard"})
+            assert altered.status_code == 409, altered.text
 
         acquaintance = f"/users/{participant}/acquaintance"
         initial = client.get(acquaintance).json()
@@ -296,6 +316,10 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
         worker._process(job)
         operation = client.get(f"/users/assessment/cycles/preparation/{operation_id}")
         assert operation.status_code == 200, operation.text
+        if review_options.get("unmarked_cycle") or review_options.get("broken_compiler"):
+            assert operation.json()["status"] == "failed", operation.text
+            yield SimpleNamespace(operation_id=operation_id, assignment_id=assignment_id, operation=operation.json())
+            return
         assert operation.json()["status"] == "completed", operation.text
         roles = {call[0].split(":")[1] for call in gateway.calls}
         assert roles == {"generation", "tester", "challenger"}
@@ -330,6 +354,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
             client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
             first=first, started_at=started_at, participant_id=participant, start_request=request, gateway=gateway,
             publisher=publisher, organization_id=org, legacy_cycle=legacy_cycle, program_version=program_version,
+            operation_id=operation_id,
         )
 
 
@@ -347,6 +372,145 @@ def test_synthetic_assignment_opens_the_prepared_v7_card_and_keeps_start_time(re
         assert connection.execute("""SELECT count(*) AS n FROM m5_cycle_time_intervals
             WHERE cycle_db_id=%s AND interval_type='collecting'""", (pilot.cycle_db_id,)).fetchone()["n"] == 1
     assert {call[0].split(":")[1] for call in pilot.gateway.calls} == {"generation", "tester", "challenger"}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [{
+    "gateway": lambda: ReviewGateway(reject=("tester",)), "unmarked_cycle": True,
+}], indirect=True, ids=["unmarked-blocks"])
+def test_unmarked_cycle_still_blocks_a_reviewer_refusal(release_db, opened_specialist_pilot):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    with release_db() as connection:
+        receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
+        cycle = connection.execute("SELECT id,execution_manifest_json FROM m5_cycles WHERE assignment_id=%s",
+                                   (pilot.assignment_id,)).fetchone()
+        assert "situation_review" not in cycle["execution_manifest_json"]["runtime_refs"]
+        assert not connection.execute("SELECT 1 FROM m5_assessment_situations WHERE cycle_db_id=%s",
+                                      (cycle["id"],)).fetchone()
+    assert receipt["decision"]["actual"] == {"admitted": False, "reason": "STANDARD_REVIEW_BLOCKED"}
+    assert receipt["presented_version"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [{
+    "gateway": lambda: ReviewGateway(transport="missing"), "unmarked_cycle": True,
+}], indirect=True, ids=["review-timeout"])
+def test_unmarked_cycle_retains_the_technical_retry(release_db, opened_specialist_pilot):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    assert pilot.operation["retry_allowed"] is True
+    with release_db() as connection:
+        receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
+    assert receipt["role_statuses"] == {"tester": "INCOMPLETE", "challenger": "PASS"}
+    assert receipt["decision"]["standard"]["admitted"] is False
+    assert receipt["presented_version"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [{
+    "gateway": lambda: ReviewGateway(reject=("challenger",)), "mode": "advisory", "broken_compiler": True,
+}], indirect=True, ids=["server-failure"])
+def test_advisory_queue_saves_both_reasons_for_a_server_block(release_db, opened_specialist_pilot):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    with release_db() as connection:
+        receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
+        assert not connection.execute("""SELECT 1 FROM m5_assessment_situations s
+            JOIN m5_cycles c ON c.id=s.cycle_db_id WHERE c.assignment_id=%s""",
+            (pilot.assignment_id,)).fetchone()
+    assert receipt["decision"]["actual"] == {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
+    assert receipt["decision"]["server_failures"][0]["code"] == "M5_FUNCTIONAL_COMPILATION_FAILED"
+    assert receipt["role_statuses"] == {"tester": "PASS", "challenger": "FAIL"}
+    assert receipt["presented_version"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [{
+    "gateway": lambda: ReviewGateway(reject=("tester",)), "mode": "advisory",
+}], indirect=True, ids=["advisory"])
+def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(release_db, opened_specialist_pilot):
+    from Api import m7_cycle_planner
+    from Api.m5_situation_review_policy import cycle_rule
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+    from tests.integration.test_m5_battery_scenario_db import submit
+    from tests.integration.test_m10_product_path_db import _drain_product_pipeline, _resolve_interim_for_finish
+
+    pilot = opened_specialist_pilot
+    cycle_id = pilot.cycle_id
+    runtime_path = f"/users/assessment/cycles/{cycle_id}/runtime"
+    route_path = f"/users/assessment/m7/cycles/{cycle_id}"
+    first_as = pilot.first["assessment_situation_id"]
+    situation = first_as
+    first_ref = reference("cycle", pilot.operation_id)
+    with release_db() as connection:
+        cycle = read_cycle(connection, cycle_id)
+        frozen_rule = cycle_rule(cycle)
+        route = m7_cycle_planner.read_plan(connection, cycle_id)["plan"]["route"]
+        initial = lookup(connection, first_ref)[-1]["functional_preparation"]
+    assert frozen_rule == {"mode": "advisory", "version": "1"}
+    assert initial["role_statuses"] == {"tester": "FAIL", "challenger": "PASS"}
+    assert initial["decision"]["standard"] == {"review_status": "FAIL", "admitted": False}
+    assert initial["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+    assert initial["presented_version"]["assessment_situation_id"] == first_as
+    assert len(route) >= 2
+    assert pilot.client.get(runtime_path).json()["current_situation"] == pilot.first
+
+    for position, _ in enumerate(route, start=1):
+        events, _ = submit(release_db, situation,
+                           "Сопоставляю данные, предлагаю рабочий шаг и оговариваю предел проверки.",
+                           {}, control="FINAL")
+        assert any(event["event_type"] == "scenario_completed" for event in events)
+        with release_db() as connection:
+            _resolve_interim_for_finish(connection, release_db, situation, user_id=pilot.participant_id)
+        finished = pilot.client.post(route_path + "/finish-situation", json={"idempotency_key": f"advisory-finish:{position}"})
+        assert finished.status_code == 200, finished.text
+        if position == len(route):
+            break
+        paused = pilot.client.get(runtime_path).json()
+        assert paused["between_situations"] is True
+        next_id = "next:" + situation
+        queued = pilot.client.post(route_path + "/next", json={
+            "idempotency_key": next_id, "after_assessment_situation_id": situation,
+        })
+        assert queued.status_code == 201, queued.text
+        job = pilot.worker._claim()
+        assert job["operation_id"] == next_id
+        pilot.worker._process(job)
+        operation = pilot.client.get(f"/users/assessment/cycles/preparation/{next_id}")
+        assert operation.json()["status"] == "completed", operation.text
+        ready = pilot.client.get(runtime_path).json()["next_presentation"]
+        with release_db() as connection:
+            waiting = lookup(connection, reference("cycle", next_id))[-1]["functional_preparation"]
+        assert waiting["presented_version"] is None
+        assert waiting["decision"]["rule"] == frozen_rule
+        presented = pilot.client.post(route_path + "/present-next", json=ready)
+        assert presented.status_code == 201, presented.text
+        situation = ready["assessment_situation_id"]
+        assert pilot.client.get(runtime_path).json()["current_situation"]["assessment_situation_id"] == situation
+        with release_db() as connection:
+            resumed = lookup(connection, reference("cycle", next_id))[-1]["functional_preparation"]
+        assert resumed["presented_version"]["assessment_situation_id"] == situation
+        assert resumed["presented_version"]["candidate_checksum"] == waiting["candidate_checksum"]
+
+    _drain_product_pipeline(release_db)
+    report = pilot.client.get(f"/users/assessment/m8/cycles/{cycle_id}/reports/latest")
+    assert report.status_code == 200, report.text
+    c67 = report.json()["c67"]
+    assert any(skill["score"] is not None for skill in c67["skills"])
+    assert any(competency["skill_ids"] for competency in c67["competencies"])
+    pdf = pilot.client.get(f"/users/assessment/m8/reports/{c67['report_id']}/pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    with release_db() as connection:
+        assert cycle_rule(read_cycle(connection, cycle_id)) == frozen_rule
+        assert lookup(connection, first_ref)[-1]["functional_preparation"] == initial
 
 
 @pytest.mark.integration

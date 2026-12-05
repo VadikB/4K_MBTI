@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
+from Api.m5_situation_review_policy import ReviewMode
+
 
 def _utc_invitation_expiry(value: datetime | None) -> str | None:
     if value is None:
@@ -264,6 +266,7 @@ class AssessmentAssignmentRequest(BaseModel):
     operation_id: str = Field(min_length=8, max_length=200)
     assessment_configuration_id: int | None = Field(default=None, gt=0)
     role_profile_version_id: int | None = Field(default=None, gt=0)
+    situation_review_mode: ReviewMode | None = None
 
     @model_validator(mode='after')
     def source_pair(self):

@@ -202,6 +202,7 @@ class DeepSeekGateway:
                         routing_key or "auto",
                     )
                     choice = body["choices"][0]
+                    content = (choice.get("message") or {}).get("content")
                     if choice.get("finish_reason") == "length":
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "truncated",
@@ -210,14 +211,15 @@ class DeepSeekGateway:
                                               provider={"transport_attempts": transport_attempts,
                                                         "request_id": body.get("id"), "model": body.get("model"),
                                                         "revision": body.get("system_fingerprint"),
-                                                        "finish_reason": "length", "usage": body.get("usage")})
-                    content = choice["message"].get("content")
+                                                        "finish_reason": "length", "usage": body.get("usage")},
+                                              response_content=str(content) if content is not None else None)
                     if content is None or not str(content).strip():
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "empty_response",
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek returned an empty response", sent=sent,
-                                              provider={"transport_attempts": transport_attempts})
+                                              provider={"transport_attempts": transport_attempts},
+                                              response_content=str(content) if content is not None else None)
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                         "outcome": "completed",
                         "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
