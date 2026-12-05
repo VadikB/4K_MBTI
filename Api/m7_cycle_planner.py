@@ -330,10 +330,22 @@ def attach_functional_generated_as(connection, *, decision_id: str, prepared_res
             or generation_trace.get("execution_rules_checksum") != runtime_checksum(prepared_result["execution_rules"])):
         raise ValueError("M5_FUNCTIONAL_HANDOFF_INTEGRITY_MISMATCH")
     cycle = connection.execute(
-        "SELECT cycle_id,personalized_profile_id,usage_scope,status,catalog_ref_json "
+        "SELECT cycle_id,personalized_profile_id,usage_scope,status,catalog_ref_json,"
+        "execution_manifest_json,execution_manifest_checksum "
         "FROM m5_cycles WHERE id=%s FOR UPDATE",
         (decision["cycle_db_id"],),
     ).fetchone()
+    from Api.m5_situation_review_policy import cycle_rule
+
+    frozen_rule = cycle_rule(cycle)
+    admission = generation_trace.get("admission_decision")
+    if ((generation_trace.get("cycle_id") is not None or frozen_rule["mode"] == "advisory")
+            and generation_trace.get("cycle_id") != str(cycle["cycle_id"])):
+        raise ValueError("M5_FUNCTIONAL_CYCLE_SCOPE_MISMATCH")
+    if ((not admission and frozen_rule["mode"] == "advisory")
+            or (admission and (admission != prepared_result.get("admission_decision")
+                               or admission["rule"] != frozen_rule or not admission["actual"]["admitted"]))):
+        raise ValueError("M5_FUNCTIONAL_ADMISSION_RULE_MISMATCH")
     if cycle["status"] in {"collection_closed", "calculation_pending", "calculated", "failed"}:
         raise ValueError("M7_COLLECTION_CLOSED")
     from Api.m5_battery_profile import PILOT_PACKAGE_VERSIONS
@@ -382,7 +394,11 @@ def present(connection, *, decision_id:str, expected_revision:int) -> dict:
     if cycle["status"] in {"prepared","interrupted"}:
         start_session(connection,session_id=str(cycle["sessions"][-1]["session_id"]))
     elif cycle["status"]!="active":raise ValueError("M7_COLLECTION_CLOSED")
-    current=connection.execute("SELECT status,assessment_situation_id FROM m5_assessment_situations WHERE id=%s FOR UPDATE",(decision["assigned_as_db_id"],)).fetchone()
+    current=connection.execute("""SELECT status,assessment_situation_id FROM m5_assessment_situations
+        WHERE id=%s AND cycle_db_id=%s AND session_db_id=%s FOR UPDATE""",
+        (decision["assigned_as_db_id"], decision["cycle_db_id"], decision["session_db_id"])).fetchone()
+    if not current:
+        raise ValueError("M5_AS_SCOPE_MISMATCH")
     if current["status"]=="active":return {"decision":decision,"presentation":{"assessment_situation_id":current["assessment_situation_id"],"status":"active","idempotent":True}}
     if current["status"]!="admitted":raise ValueError("AS_NOT_ADMITTED")
     presentation=start_situation(connection,str(current["assessment_situation_id"]))

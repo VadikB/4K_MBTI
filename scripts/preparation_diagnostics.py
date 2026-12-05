@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from Api.database import get_connection
+from Api.m5_situation_review_policy import review_round
 from Api.preparation_observation import OWNERS
 
 
@@ -28,7 +29,8 @@ def _review_receipts(tested):
             {**_provider_receipt(batch), 'batch_no': batch['batch_no'],
              'required_check_ids': batch['required_check_ids'],
              **({'clarification': {key: batch['clarification'][key] for key in
-                 ('accepted_check_ids', 'error', 'elapsed_ms') if key in batch['clarification']}}
+                 ('accepted_check_ids', 'error', 'error_category', 'elapsed_ms', 'partial_response_content')
+                 if key in batch['clarification']}}
                 if batch.get('clarification') else {}),
              'protocol_errors': [
                  {**error, 'check_id': check_id, 'reviewer': reviewer, 'batch_no': batch['batch_no']}
@@ -42,13 +44,22 @@ def _review_receipts(tested):
 
 def _functional_preparation(connection, operation, failure):
     prepared = failure
+    presentation = None
     if operation['status'] == 'completed' and operation['prepared_as_db_id'] is not None:
         receipt = connection.execute('''SELECT s.execution_payload_json
-                #>'{ai_operations,functional_personalization}' AS trace
+                #>'{ai_operations,functional_personalization}' AS trace,
+                s.assessment_situation_id, a.presented_at
             FROM m5_assessment_situations s JOIN m5_cycles c ON c.id=s.cycle_db_id
+            LEFT JOIN m7_route_assignments a ON a.assessment_situation_db_id=s.id AND a.decision_id::text=%s
             WHERE s.id=%s AND c.cycle_id::text=%s''',
-            (operation['prepared_as_db_id'], operation['prepared_cycle_id'])).fetchone()
+            (operation['prepared_decision_id'], operation['prepared_as_db_id'], operation['prepared_cycle_id'])).fetchone()
         prepared = receipt['trace'] if receipt else None
+        if receipt and receipt['presented_at'] and prepared:
+            presentation = {
+                'assessment_situation_id': str(receipt['assessment_situation_id']),
+                'candidate_checksum': prepared['candidate_checksum'],
+                'presented_at': receipt['presented_at'].isoformat(),
+            }
     generation = (prepared or {}).get('generation_operation')
     if not generation or not isinstance(generation.get('operation_id'), str):
         return None
@@ -58,6 +69,7 @@ def _functional_preparation(connection, operation, failure):
         return None
     tested = prepared['tester']
     repair = prepared.get('repair')
+    original = repair['original_tester'] if repair else tested
     refs = (prepared.get('source_snapshot') or {}).get('refs') or {}
     return {
         'operation_id': operation_id,
@@ -67,12 +79,21 @@ def _functional_preparation(connection, operation, failure):
         'tester_protocol': tested['protocol'],
         'admission_status': tested['aggregation']['status'],
         'admitted_for_participant': prepared['admitted_for_participant'],
+        'decision': prepared.get('admission_decision'),
+        'presented_version': presentation,
+        'deterministic_validation': prepared.get('deterministic_validation'),
+        'role_statuses': tested.get('review_statuses'),
+        'review_skipped': tested.get('review_skipped'),
+        'role_results': tested.get('independent_checks'),
         'generation': _provider_receipt(repair['original_generation_operation'] if repair else generation),
-        'initial_reviews': _review_receipts(repair['original_tester'] if repair else tested),
+        'initial_reviews': _review_receipts(original),
         'repair': {**_provider_receipt(repair['repair_generation_operation']),
                    'original_candidate_checksum': repair['original_candidate_checksum'],
+                   'original_role_statuses': original.get('review_statuses'),
+                   'original_role_results': original.get('independent_checks'),
+                   'original_deterministic_validation': repair.get('original_deterministic_validation'),
                    'outcome': repair.get('outcome')} if repair else None,
-        'recheck': _review_receipts(tested) if repair and repair.get('outcome') != 'UNCHANGED_CANDIDATE' else None,
+        'recheck': _review_receipts(tested) if review_round(repair) == 2 else None,
     }
 
 
@@ -96,7 +117,10 @@ def lookup(connection, code):
                 request_json->>'assignment_id' AS assignment_id, request_json->>'cycle_id' AS cycle_id,
                 request_json->>'preparation_key' AS preparation_key,
                 result_json->'plan'->>'cycle_id' AS prepared_cycle_id,
+                result_json->'decision'->>'id' AS prepared_decision_id,
                 result_json->'decision'->'assigned_as_db_id' AS prepared_as_db_id,
+                result_json->'review_rule' AS review_rule,
+                result_json->>'stage' AS failure_stage,
                 result_json->'generated' AS functional_failure,
                 result_json->'generated'->'candidate_checksum' AS candidate_checksum,
                 result_json->'generated'->'tester'->'aggregation' AS admission_aggregation,

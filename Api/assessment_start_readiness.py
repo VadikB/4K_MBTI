@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from Api.m5_case_runtime import checksum
 from Api import m5_spec02_facts
+from Api import m5_situation_review_policy as review_policy
 from Api.pilot_plan_admission import _require, pairs, project_plan, validate_snapshot
 
 CONTRACT = "m7_start_readiness/1"
@@ -76,7 +77,7 @@ def plan_gate(content: dict, cycle: dict) -> dict | None:
 
 def functional_gate(trace: dict, *, operation_id: str | None = None,
                     cycle: dict | None = None, case_version: dict | None = None) -> None:
-    """Check mandatory stages and the terminal candidate; never alter admission."""
+    """Recheck the terminal candidate and the decision made under the frozen rule."""
     from Api.m5_participant_grounding import sent_with_basis
     from Api.m5_functional_generation_service import (
         archived_diagnostic_review_matches, bound_review_results_match, checksum as candidate_checksum,
@@ -93,16 +94,32 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     _require(trace.get("tester_input_checksum") == (tester.get("provider_operation") or {}).get("input_checksum")
              and bool(trace.get("tester_input_checksum")), "STAGE_INPUT_MISMATCH")
     aggregation = tester.get("aggregation") or {}
-    _require(trace.get("admitted_for_participant") is True
-             and aggregation.get("admitted_for_participant") is True
-             and aggregation.get("status") in {"PASS", "PASS_WITH_WARNINGS"}, "AS_NOT_ADMITTED")
+    admission = trace.get("admission_decision")
+    frozen_rule = (review_policy.cycle_rule(cycle) if cycle is not None else
+                   admission["rule"] if admission else review_policy.rule())
+    _require(trace.get("admitted_for_participant") is True, "AS_NOT_ADMITTED")
+    if not admission:
+        _require(frozen_rule["mode"] == "standard"
+                 and aggregation.get("admitted_for_participant") is True
+                 and aggregation.get("status") in {"PASS", "PASS_WITH_WARNINGS"}, "AS_NOT_ADMITTED")
+    else:
+        _require(admission.get("rule") == frozen_rule, "AS_NOT_ADMITTED")
+        if cycle is not None and (trace.get("cycle_id") is not None or frozen_rule["mode"] == "advisory"):
+            _require(trace.get("cycle_id") == str(cycle["cycle_id"]), "AS_SCOPE_MISMATCH")
     generation = trace.get("generation_operation") or {}
     repair = trace.get("repair")
+    round_no = review_policy.review_round(repair)
     _require(bool(generation.get("operation_id")) and bool(generation.get("input_checksum"))
-             and generation.get("kind") == ("generation_repair" if repair else "generation"), "GENERATION_STAGE_MISSING")
+             and generation.get("kind") == ("generation_repair" if round_no == 2 else "generation"),
+             "GENERATION_STAGE_MISSING")
     if repair:
-        _require((repair.get("repair_generation_operation") or {}).get("operation_id") == generation["operation_id"],
-                 "FINAL_REPAIR_MISMATCH")
+        if round_no == 2:
+            _require((repair.get("repair_generation_operation") or {}).get("operation_id") == generation["operation_id"],
+                     "FINAL_REPAIR_MISMATCH")
+        else:
+            _require(repair.get("original_generation_operation") == generation
+                     and repair.get("original_candidate_checksum") == trace["candidate_checksum"]
+                     and repair.get("original_tester") == tester, "FINAL_REPAIR_MISMATCH")
     source = trace.get("source_snapshot") or {}
     refs = source.get("refs") or {}
     if supplement_rules := rules_for(source):
@@ -117,7 +134,7 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
                      for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
     package = refs.get("protocol_package") or {}
     protocol = tester.get("protocol") or {}
-    battery = (cycle is not None or case_version is not None or tester.get("review_source") is not None
+    battery = (case_version is not None or tester.get("review_source") is not None
                or protocol.get("scope") in BATTERY_REVIEW_SCOPES
                or protocol.get("version") in SERVER_BOUND_REVIEW_PACKAGES
                or package.get("version") in SERVER_BOUND_REVIEW_PACKAGES.values())
@@ -151,12 +168,12 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
             "assessment_situation_id": candidate["AssessmentSituationID"], "as_version": candidate["Version"],
         } and tester.get("candidate_checksum") == tester.get("reviewed_candidate_checksum") == trace["candidate_checksum"],
                  "REVIEW_CANDIDATE_MISMATCH")
-        if repair:
+        if round_no == 2:
             _require(repair.get("repair_generation_operation") == generation
                      and repair.get("original_candidate_checksum") != trace["candidate_checksum"]
                      and repair.get("outcome") == aggregation["status"], "FINAL_REPAIR_MISMATCH")
     _require(review_dispatches_match(tester, candidate_sha256=trace["candidate_checksum"],
-                                    review_round=2 if repair else 1, operation_id=operation_id),
+                                    review_round=round_no, operation_id=operation_id),
              "REVIEW_DISPATCH_MISMATCH")
     batch_ids = [generation["operation_id"]]
     for reviewer, name in (("tester", "provider_operation"), ("challenger", "challenger_operation")):
@@ -185,10 +202,25 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     _require(len(batch_ids) == len(set(batch_ids)), "DUPLICATE_STAGE_OPERATION")
     if operation_id is not None:
         _require(all(item.startswith(operation_id + ":") for item in batch_ids), "OPERATION_SCOPE_MISMATCH")
-    recomputed = (aggregate_reviews(deterministic, tester["independent_checks"], plan["protocol"])
-                  if plan is not None else aggregate(deterministic, tester.get("checks") or []))
-    _require(recomputed["admitted_for_participant"] is True and recomputed["status"] == aggregation["status"],
-             "AS_NOT_ADMITTED")
+    recomputed = (aggregate_reviews(deterministic, tester["independent_checks"], protocol)
+                  if plan is not None or admission else aggregate(deterministic, tester.get("checks") or []))
+    if admission:
+        _require(frozen_rule == review_policy.rule(frozen_rule["mode"])
+                 and recomputed == aggregation, "REVIEW_RESULTS_MISMATCH")
+        schema_version = admission.get("schema_version", 1)
+        _require(schema_version in {1, review_policy.DECISION_SCHEMA_VERSION}, "REVIEW_RESULTS_MISMATCH")
+        # Older immutable receipts did not record the technical outcome of the standard rule.
+        provider_call_unavailable = schema_version != 1 and any(review_policy.unavailable_calls(tester, repair))
+        expected = review_policy.decision(
+            frozen_rule, recomputed, candidate=candidate, candidate_checksum=trace["candidate_checksum"],
+            provider_call_unavailable=provider_call_unavailable,
+        )
+        if schema_version == 1:
+            expected.pop("schema_version")
+        _require(admission == expected and expected["actual"]["admitted"], "AS_NOT_ADMITTED")
+    else:
+        _require(recomputed["admitted_for_participant"] is True and recomputed["status"] == aggregation["status"],
+                 "AS_NOT_ADMITTED")
 
 
 def read(connection, *, cycle_id: str, user_id: int) -> dict:
@@ -279,13 +311,14 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
                  and situation["snapshot_json"]["case_ref"]["id"] == selected["selected_case_id"]
                  and str(situation["snapshot_json"]["case_ref"]["version"]) == str(selected["selected_case_version"]),
                  "AS_SCOPE_MISMATCH")
+        trace = ((situation["execution_payload_json"].get("ai_operations") or {}).get("functional_personalization") or {})
         if binding:
             _require((selected["selected_case_id"], selected["selected_case_version"]) == (
                 plan["content_json"]["route"][0]["case_id"], plan["content_json"]["route"][0]["case_version"]),
                 "INITIAL_ROUTE_MISMATCH")
-            trace = ((situation["execution_payload_json"].get("ai_operations") or {}).get("functional_personalization") or {})
+        if binding or (trace and review_policy.cycle_rule(cycle)["mode"] == "advisory"):
             source_case = None
-            if cycle["catalog_ref_json"].get("battery_pilot") is True:
+            if (cycle["catalog_ref_json"] or {}).get("battery_pilot") is True:
                 source_case = connection.execute(
                     """SELECT cv.content_json, cv.content_checksum FROM m5_case_versions cv
                        JOIN m5_catalog_case_versions member ON member.case_version_id=cv.id
@@ -295,7 +328,7 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
                 _require(source_case is not None and checksum(source_case["content_json"]) == source_case["content_checksum"],
                          "REVIEW_CASE_MISMATCH")
             functional_gate(trace, operation_id=result.get("preparation_operation_id"),
-                            cycle=cycle if source_case else None,
+                            cycle=cycle,
                             case_version=source_case["content_json"] if source_case else None)
             if facts := (trace.get("source_snapshot") or {}).get(m5_spec02_facts.SNAPSHOT_KEY):
                 _require(cycle.get("assignment_id") is not None
@@ -311,6 +344,7 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
             if fit := plan["content_json"]["route"][0].get("profile_fit"):
                 _require(trace["source_snapshot"]["refs"].get("battery_profile_fit_checksum") == checksum(fit),
                          "PROFILE_SCOPE_MISMATCH")
+        if binding:
             design = validate_snapshot(binding["admission_snapshot"])
             expected_case = next(row for row in design["cases"] if row["case_id"] == selected["selected_case_id"])
             versions = {row["indicator_id"]: row["m2_version"] for row in design["full_m2_matrix"]}

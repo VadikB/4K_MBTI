@@ -6,11 +6,37 @@ import json
 
 
 def command_request(*, assignment_ref, user_ids, role_profile_version_id=None,
-                    assessment_configuration_id=None) -> dict:
+                    assessment_configuration_id=None, situation_review_mode=None) -> dict:
     return {'assignment_ref': str(assignment_ref).strip(),
             'user_ids': sorted(set(int(value) for value in user_ids)),
             'role_profile_version_id': role_profile_version_id,
-            'assessment_configuration_id': assessment_configuration_id}
+            'assessment_configuration_id': assessment_configuration_id,
+            **({'situation_review_mode': situation_review_mode} if situation_review_mode is not None else {})}
+
+
+def situation_review_mode(connection, *, assignment_id: int) -> str:
+    """Read the parameter of the command that actually created this assignment."""
+    if not _results_available(connection):
+        return "standard"
+    row = connection.execute('''SELECT receipt.request_json->>'situation_review_mode' AS mode
+        FROM organization_assessment_assignments assignment
+        JOIN organization_assessment_source_bindings source
+          ON source.assignment_id=assignment.id AND source.operation_id=assignment.operation_id
+        JOIN organization_assessment_assignment_operation_results receipt
+          ON receipt.organization_id=assignment.organization_id
+         AND receipt.actor_user_id=source.assigned_by_user_id
+         AND receipt.operation_id=assignment.operation_id
+        WHERE assignment.id=%s AND receipt.result_json->'items' @>
+            jsonb_build_array(jsonb_build_object('assignment_id',assignment.id,'status','assigned'))''',
+        (assignment_id,)).fetchone()
+    return row['mode'] if row and row['mode'] is not None else 'standard'
+
+
+def _results_available(connection) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass(current_schema()||'.organization_assessment_assignment_operation_results') AS relation"
+    ).fetchone()
+    return bool(row and row.get("relation"))
 
 
 def fingerprint(request: dict, *, legacy=False) -> str:
@@ -66,8 +92,7 @@ def read(connection, *, organization_id, actor_user_id, operation_id, request) -
     receipt = check_scope(connection, scope=scope, request=request)
     if receipt is None:
         return None
-    available = connection.execute("SELECT to_regclass(current_schema()||'.organization_assessment_assignment_operation_results') AS relation").fetchone()
-    if available and available.get('relation'):
+    if _results_available(connection):
         saved = connection.execute('''SELECT request_json,result_json,request_fingerprint
             FROM organization_assessment_assignment_operation_results
             WHERE organization_id=%s AND actor_user_id=%s AND operation_id=%s''', scope).fetchone()

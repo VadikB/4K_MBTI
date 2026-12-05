@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import zlib
+from http.client import IncompleteRead
 from urllib import error, request
 
 from Api.config import settings
@@ -16,6 +17,33 @@ from Api.llm.provider_contract import GATEWAY_VERSION, load_provider_contract
 
 
 logger = logging.getLogger("agent4k.deepseek.gateway")
+
+
+def _read_completion(response, *, sent, transport_attempts, started_at):
+    raw = b""
+    try:
+        raw = response.read()
+        body = json.loads(raw.decode("utf-8"))
+    except IncompleteRead as exc:
+        raw = exc.partial
+        outcome = "incomplete_body"
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        outcome = "invalid_json"
+    else:
+        choices = body.get("choices") if isinstance(body, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if isinstance(choice, dict) and isinstance(choice.get("message"), dict):
+            return body, choice
+        outcome = "invalid_envelope"
+    transport_attempts.append({
+        "attempt": len(transport_attempts) + 1, "outcome": outcome,
+        "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
+    })
+    raise LlmGatewayError(
+        "DeepSeek returned an unreadable completion",
+        sent=sent, provider={"transport_attempts": transport_attempts},
+        response_content=raw.decode("utf-8", errors="replace") if raw else None,
+    )
 
 
 class OperationBudget:
@@ -193,7 +221,9 @@ class DeepSeekGateway:
                     if operation_budget is not None:
                         effective_timeout = min(timeout_seconds, operation_budget.reserve())
                     with request.urlopen(req, timeout=effective_timeout) as response:
-                        body = json.loads(response.read().decode("utf-8"))
+                        body, choice = _read_completion(
+                            response, sent=sent, transport_attempts=transport_attempts, started_at=attempt_started_at,
+                        )
                     logger.info(
                         "DeepSeek request completed duration_ms=%.2f queue_wait_ms=%.2f paused_db_connections=%s routing_key=%s",
                         (time.perf_counter() - request_started_at) * 1000,
@@ -201,7 +231,7 @@ class DeepSeekGateway:
                         paused_connection_count,
                         routing_key or "auto",
                     )
-                    choice = body["choices"][0]
+                    content = choice["message"].get("content")
                     if choice.get("finish_reason") == "length":
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "truncated",
@@ -210,14 +240,15 @@ class DeepSeekGateway:
                                               provider={"transport_attempts": transport_attempts,
                                                         "request_id": body.get("id"), "model": body.get("model"),
                                                         "revision": body.get("system_fingerprint"),
-                                                        "finish_reason": "length", "usage": body.get("usage")})
-                    content = choice["message"].get("content")
+                                                        "finish_reason": "length", "usage": body.get("usage")},
+                                              response_content=str(content) if content is not None else None)
                     if content is None or not str(content).strip():
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "empty_response",
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek returned an empty response", sent=sent,
-                                              provider={"transport_attempts": transport_attempts})
+                                              provider={"transport_attempts": transport_attempts},
+                                              response_content=str(content) if content is not None else None)
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                         "outcome": "completed",
                         "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})

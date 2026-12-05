@@ -223,6 +223,7 @@ def build_manifest(
     program_ref: Mapping[str, Any] | None = None,
     specialist_policy_ref: Mapping[str, Any] | None = None,
     project_role: Mapping[str, Any] | None = None,
+    situation_review: Mapping[str, Any] | None = None,
     root: Path = ROOT,
     dependencies: Mapping[str, str] = DEFAULT_DEPENDENCIES,
 ) -> tuple[dict[str, Any], str]:
@@ -300,6 +301,7 @@ def build_manifest(
             "target_set_checksum": target_set_checksum,
             "parameter_sources": dict(parameter_sources),
             "catalog_ref": dict(catalog_ref) if catalog_ref else None,
+            **({"situation_review": dict(situation_review)} if situation_review is not None else {}),
             **({"project_role": deepcopy(dict(project_role))} if project_role is not None else {}),
             **({"specialist_preparation_policy_ref": dict(specialist_policy_ref)}
                if specialist_policy_ref is not None else {}),

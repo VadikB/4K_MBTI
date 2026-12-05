@@ -21,6 +21,8 @@ from Api import m5_participant_grounding as participant_grounding
 from Api import m5_passport_generation as passport_generation
 from Api import m5_review_clarification as review_clarification
 from Api import m5_spec02_facts
+from Api import m5_specialist_supplements
+from Api import m5_situation_review_policy as review_policy
 from Api.cycle_execution_manifest import (
     M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V9, M5_SPEC02_FACT_RULES_V12,
     M5_SPEC02_M02_SLOT_RULE_PATHS, M5_SPEC02_MATERIAL_RULES,
@@ -668,8 +670,10 @@ def bind_indicator_target_layers(snapshot: dict[str, Any], candidate: Any) -> An
 bind_frozen_author_indicator_content = bind_indicator_target_layers
 
 
-def concrete_adapted_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+def concrete_adapted_candidate(candidate: Any) -> Any:
     """Return the concrete AS view while keeping the frozen author layer separate."""
+    if not isinstance(candidate, dict):
+        return candidate
     concrete = deepcopy(candidate)
     layers = candidate.get(INDICATOR_LAYER_FIELD)
     adapted = layers.get("adapted") if isinstance(layers, dict) else None
@@ -682,7 +686,8 @@ def concrete_adapted_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
 
 def _trace(response: Any, *, operation_id: str, kind: str, input_checksum: str) -> dict[str, Any]:
     return {"operation_id": operation_id, "kind": kind, "input_checksum": input_checksum,
-            "sent": response.sent, "provider": response.provider}
+            "sent": response.sent if response is not None else {},
+            "provider": response.provider if response is not None else {}}
 
 
 def _review_batches(checks: list[dict], batch_size: int):
@@ -838,6 +843,20 @@ def _message_fingerprint(messages: list[dict[str, str]]) -> tuple[str, int]:
     return checksum(encoded), len(encoded)
 
 
+REVIEW_JSON_INVALID = "PROVIDER_JSON_INVALID_RETRY_EXHAUSTED"
+
+
+def _review_error(checks: list[dict], code: str, candidate_checksum: str | None = None) -> dict:
+    reasons = {
+        review_policy.REVIEW_CALL_UNAVAILABLE: "Рецензент не вернул ответ.",
+        REVIEW_JSON_INVALID: "Исчерпан технический повтор JSON-ответа проверки.",
+    }
+    return {"candidate_checksum": candidate_checksum, "checks": [{
+        "check_id": item["check_id"], "status": "TECHNICAL_ERROR",
+        "reason": reasons[code], "protocol_error_code": code,
+    } for item in checks]}
+
+
 def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation_id: str,
                       max_tokens: int, temperature: float,
                       retry_instruction: str, review_checks: list[dict[str, Any]] | None = None,
@@ -865,11 +884,39 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
             **review_context, "request_sha256": input_checksum, "request_id": routing_key, "attempt": attempt,
         } if review_context is not None else None)
         started_at = perf_counter()
-        response = gateway.chat_with_trace(
-            current, temperature=temperature, timeout_seconds=300, max_tokens=max_tokens,
-            routing_key=routing_key,
-            response_format={"type": "json_object"}, **budget,
-        )
+        try:
+            response = gateway.chat_with_trace(
+                current, temperature=temperature, timeout_seconds=300, max_tokens=max_tokens,
+                routing_key=routing_key,
+                response_format={"type": "json_object"}, **budget,
+            )
+        except (LlmGatewayError, TimeoutError, ConnectionError, ValueError) as exc:
+            if (clarification or (review_checks is None and not allow_invalid_repair)
+                    or (isinstance(exc, ValueError)
+                        and str(exc) not in {"OPERATION_DEADLINE_EXCEEDED", "OPERATION_ATTEMPT_LIMIT"})):
+                raise
+            if calls is not None:
+                partial_response = getattr(exc, "response_content", None)
+                sent = getattr(exc, "sent", {})
+                binding = {}
+                if dispatch is not None and "messages" in sent:
+                    actual_messages = sent["messages"]
+                    binding["review_binding_matches"] = (isinstance(actual_messages, list)
+                                                         and _message_fingerprint(actual_messages) == fingerprint)
+                calls.append({
+                    "attempt": attempt, "input_checksum": input_checksum, "request_id": routing_key,
+                    "request_messages": current, "elapsed_ms": round((perf_counter() - started_at) * 1000, 3),
+                    "call_error": review_policy.REVIEW_CALL_UNAVAILABLE,
+                    "error_category": str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
+                    **({"partial_response_content": partial_response} if partial_response is not None else {}),
+                    **({"review_dispatch": dispatch} if dispatch is not None else {}),
+                    **binding,
+                    "provider": {key: value for key, value in getattr(exc, "provider", {}).items()
+                                 if key in {"finish_reason", "transport_attempts", "queue_wait_ms"}},
+                })
+            raw = (_review_error(review_checks, review_policy.REVIEW_CALL_UNAVAILABLE, candidate_checksum)
+                   if review_checks is not None else None)
+            return raw, None, failures
         binding_matches = True
         if dispatch is not None:
             sent_messages = response.sent.get("messages")
@@ -901,11 +948,7 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                              "finish_reason": response.provider.get("finish_reason")})
             if attempt == 2:
                 if review_checks is not None:
-                    return {"candidate_checksum": candidate_checksum, "checks": [{
-                        "check_id": item["check_id"], "status": "TECHNICAL_ERROR",
-                        "reason": "Исчерпан технический повтор JSON-ответа проверки.",
-                        "protocol_error_code": "PROVIDER_JSON_INVALID_RETRY_EXHAUSTED",
-                    } for item in review_checks]}, response, failures
+                    return _review_error(review_checks, REVIEW_JSON_INVALID, candidate_checksum), response, failures
                 if allow_invalid_repair:
                     return None, response, failures
                 raise ValueError("M5_FUNCTIONAL_PROVIDER_JSON_INVALID") from exc
@@ -950,7 +993,7 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
     raw, response, parse_failures = _strict_json_call(
         gateway, messages, operation_id=operation_id, max_tokens=16384, temperature=0,
         retry_instruction=retry_instruction, review_checks=definitions, candidate_checksum=candidate_checksum,
-        calls=calls, initial_fingerprint=fingerprint, record_response=bool(review_ref),
+        calls=calls, initial_fingerprint=fingerprint, record_response=True,
         review_context=context, budget=budget,
     )
     checks = _bound_batch_checks(
@@ -963,7 +1006,7 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
         "parse_failures": parse_failures, "calls": calls,
         **({**review_ref, "reviewer": reviewer} if review_ref else {}),
     }
-    if instruction is None or len(calls) != 1 or calls[0]["review_binding_matches"] is not True:
+    if instruction is None or len(calls) != 1 or calls[0].get("review_binding_matches") is not True:
         return checks, batch
     scoped_messages, scope = review_clarification.clarification_messages(
         plan, checks, call=calls[0], initial_messages=messages, review_basis=review_basis, instruction=instruction,
@@ -979,11 +1022,14 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
             retry_instruction=retry_instruction, review_checks=scope, calls=calls, record_response=True,
             review_context=scoped_context, budget=budget, clarification=True,
         )
-    except (LlmGatewayError, ValueError) as exc:
+    except (LlmGatewayError, TimeoutError, ConnectionError, ValueError) as exc:
         if isinstance(exc, ValueError) and str(exc) not in {"OPERATION_DEADLINE_EXCEEDED", "OPERATION_ATTEMPT_LIMIT"}:
             raise
         batch["clarification"] = {
             "sent": getattr(exc, "sent", {}), "accepted_check_ids": [], "error": "REVIEW_CLARIFICATION_UNAVAILABLE",
+            "request_messages": scoped_messages,
+            "error_category": str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
+            "partial_response_content": getattr(exc, "response_content", None),
             "elapsed_ms": round((perf_counter() - started) * 1000, 3),
         }
         return checks, batch
@@ -1050,15 +1096,18 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     return rules
 
 
-def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = None) -> dict:
-    from Api import m5_specialist_supplements as supplements
-
-    raw, supplement_rows = supplements.split_response(raw, snapshot)
+def _unpack_candidate_response(snapshot: dict, raw: Any) -> tuple[Any, int, list | None]:
+    raw, supplement_rows = m5_specialist_supplements.split_response(raw, snapshot)
     if ("spec02_material_rules" in snapshot["refs"] and isinstance(raw, dict)
             and raw.keys() == {"candidate_as", "m06_comparisons"} and isinstance(raw["candidate_as"], dict)):
         # Archived responses can carry the comparison envelope of the draft.
         raw = {"candidate_as": raw["candidate_as"]}
     proposed, depth = extract_candidate_as(raw)
+    return proposed, depth, supplement_rows
+
+
+def _assemble_candidate(snapshot: dict, proposed: Any, *, envelope_depth: int = 0,
+                        supplement_rows: list | None = None, fixed_m03: dict | None = None) -> dict:
     condition_changes = []
     if "battery_scenario" in snapshot:
         from Api.m5_battery_contract import bind
@@ -1102,16 +1151,14 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
             **({"event_material_changes": changes} if changes else {}),
             **({"event_condition_changes": condition_changes} if condition_changes else {}),
         },
-        "response_envelope_depth": depth,
-        **({"situation_supplements": supplements.bind_sources(snapshot, candidate, supplement_rows)}
+        "response_envelope_depth": envelope_depth,
+        **({"situation_supplements": m5_specialist_supplements.bind_sources(snapshot, candidate, supplement_rows)}
            if supplement_rows is not None else {}),
         "deterministic_validation": deterministic_checks(snapshot, candidate),
     }
 
 
 def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
-    from Api import m5_specialist_supplements
-
     instruction, contract = _generation_instructions(snapshot)
     if "as_contract" in snapshot:
         payload = passport_generation.provider_basis(snapshot)
@@ -1160,7 +1207,8 @@ def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
         calls=calls, initial_fingerprint=fingerprint,
         record_response="participant_grounding" in snapshot or "work_task" in snapshot,
     )
-    return {**_assemble_candidate(snapshot, raw),
+    proposed, depth, supplement_rows = _unpack_candidate_response(snapshot, raw)
+    return {**_assemble_candidate(snapshot, proposed, envelope_depth=depth, supplement_rows=supplement_rows),
             "provider_operation": {**_trace(response, operation_id=operation_id, kind="generation", input_checksum=input_checksum),
                                    "parse_failures": parse_failures, "calls": calls}}
 
@@ -1196,9 +1244,9 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
     batch_size = 8
     battery_review = plan["protocol"].get("scope") in BATTERY_REVIEW_SCOPES
     server_bound = plan["protocol"].get("version") in SERVER_BOUND_REVIEW_PACKAGES
-    concrete_candidate = (generation["candidate_as"] if battery_review
-                          else concrete_adapted_candidate(generation["candidate_as"]))
-    layers = ({} if battery_review else generation["candidate_as"].get(INDICATOR_LAYER_FIELD, {}))
+    candidate = generation["candidate_as"]
+    concrete_candidate = candidate if battery_review else concrete_adapted_candidate(candidate)
+    layers = candidate.get(INDICATOR_LAYER_FIELD, {}) if isinstance(candidate, dict) and not battery_review else {}
     review_basis = {
         "candidate_as": concrete_candidate if isinstance(concrete_candidate, dict) else None,
         "missing_required_paths": generation["deterministic_validation"].get("missing_required_paths", ()),
@@ -1301,6 +1349,7 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
             return {
                 "protocol": plan["protocol"], "checks": [], "review_skipped": "INVALID_CANDIDATE_STRUCTURE",
                 "aggregation": aggregate(deterministic, [], scoped_findings=True),
+                "review_statuses": {"tester": "NOT_RUN", "challenger": "NOT_RUN"},
                 "candidate_checksum": generation["candidate_checksum"], "reviewed_candidate_checksum": None,
                 "review_source": review_ref, "independent_checks": {"tester": [], "challenger": []},
                 "provider_operation": {"batches": []}, "challenger_operation": {"batches": []},
@@ -1442,6 +1491,8 @@ def test_candidate(snapshot: dict[str, Any], generation: dict[str, Any], gateway
     tester_input_checksum = checksum([item["input_checksum"] for item in tester_operations])
     challenger_input_checksum = checksum([item["input_checksum"] for item in challenger_operations])
     return {"protocol": plan["protocol"], "checks": merged_checks, "aggregation": aggregation,
+            "review_statuses": {role: aggregate(None, rows)["status"] if rows else "NOT_RUN"
+                                for role, rows in independent_checks.items()},
             "candidate_checksum": generation["candidate_checksum"],
             "reviewed_candidate_checksum": candidate_checksum,
             **({"review_source": review_ref} if battery_review else {}),
@@ -1496,8 +1547,6 @@ def _fixed_measurement_source(snapshot: dict, candidate: dict, aggregation: dict
 def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], tested: dict[str, Any],
                      gateway: Any) -> dict[str, Any]:
     """Request one corrected AS and assemble the same server-bound fields as in generation."""
-    from Api import m5_specialist_supplements
-
     instruction, contract = _generation_instructions(snapshot)
     battery_review = "review_source" in tested
     if "as_contract" in snapshot:
@@ -1522,12 +1571,14 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
         }
     else:
         repair_instruction, repair_prompt_ref = _load_repair_instruction(ROOT / snapshot["refs"]["repair_package"]["path"])
+        original = generation["candidate_as"]
+        layers = original.get(INDICATOR_LAYER_FIELD, {}) if isinstance(original, dict) else {}
         payload = {
             "profile": snapshot["profile"], "case": snapshot["case"],
             "author_as_example": snapshot["author_as_example"],
-            "rejected_candidate_as": concrete_adapted_candidate(generation["candidate_as"]),
-            "author_indicator_layer": generation["candidate_as"].get(INDICATOR_LAYER_FIELD, {}).get("author"),
-            "adapted_indicator_layer": generation["candidate_as"].get(INDICATOR_LAYER_FIELD, {}).get("adapted"),
+            "rejected_candidate_as": concrete_adapted_candidate(original),
+            "author_indicator_layer": layers.get("author"),
+            "adapted_indicator_layer": layers.get("adapted"),
             "blocking_failures": tested["aggregation"]["blocking_failures"],
             "deterministic_failures": tested["aggregation"]["deterministic_failures"],
             "requirements": {
@@ -1574,9 +1625,20 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
     raw, response, parse_failures = _strict_json_call(
         gateway, messages, operation_id=operation_id, max_tokens=32768, temperature=0.1,
         retry_instruction=_frozen_file(snapshot, "protocol_json_retry").read_text(encoding="utf-8"),
-        calls=calls, initial_fingerprint=fingerprint, record_response=battery_review, allow_invalid_repair=battery_review,
+        calls=calls, initial_fingerprint=fingerprint, record_response=True, allow_invalid_repair=True,
     )
-    assembled = _assemble_candidate(snapshot, raw, fixed_m03=fixed_m03)
+    operation = {**_trace(response, operation_id=operation_id, kind="generation_repair",
+                          input_checksum=input_checksum),
+                 "prompt_ref": repair_prompt_ref, "parse_failures": parse_failures, "calls": calls}
+    if response is None:
+        return {"repair_unavailable": True, "provider_operation": operation}
+    if not isinstance(raw, dict) or not raw:
+        return {"invalid_repair_response": True, "provider_operation": operation}
+    proposed, depth, supplement_rows = _unpack_candidate_response(snapshot, raw)
+    if not proposed:
+        return {"invalid_repair_response": True, "provider_operation": operation}
+    assembled = _assemble_candidate(snapshot, proposed, envelope_depth=depth, supplement_rows=supplement_rows,
+                                    fixed_m03=fixed_m03)
     if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") == M5_SPEC02_MATERIAL_RULES:
         previous = generation["candidate_as"]
         unsupported = unsupported_calendar_repair(_material_text(previous, "M03"),
@@ -1591,12 +1653,7 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
             validation.update(status="FAIL", checks=[*validation["checks"], failure],
                               errors=[*validation["errors"], {"check": failure["code"], "path": failure["path"],
                                                                "error_class": "candidate_validation"}])
-    return {**assembled,
-            **({"invalid_repair_response": True} if battery_review and len(parse_failures) == 2 else {}),
-            "provider_operation": {**_trace(response, operation_id=operation_id, kind="generation_repair",
-                                              input_checksum=input_checksum),
-                                   "prompt_ref": repair_prompt_ref,
-                                   "parse_failures": parse_failures, "calls": calls}}
+    return {**assembled, "provider_operation": operation}
 
 
 def _unsubstantiated_period_relabel(original: dict, previous_review: dict, final_review: dict) -> bool:
@@ -1621,13 +1678,16 @@ def _unsubstantiated_period_relabel(original: dict, previous_review: dict, final
 
 
 def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path = PACKAGE,
-            runtime_package: Path = RUNTIME_PACKAGE, observe_supplements=None) -> dict[str, Any]:
+            runtime_package: Path = RUNTIME_PACKAGE, observe_supplements=None,
+            admission_rule: dict | None = None) -> dict[str, Any]:
     provider = (snapshot.get("refs") or {}).get("provider_contract")
     if provider and hasattr(gateway, "model") and hasattr(gateway, "base_url"):
         actual_endpoint = f"{str(getattr(gateway, 'base_url', '')).rstrip('/')}/chat/completions"
         if str(getattr(gateway, "model", "")) != provider["model"] or actual_endpoint != provider["endpoint"]:
             raise ValueError("M5_FUNCTIONAL_PROVIDER_IDENTITY_MISMATCH")
     from Api import preparation_observation as observation
+    frozen_rule = admission_rule if admission_rule is not None else review_policy.rule()
+    standard_mode = frozen_rule["mode"] == "standard"
     observation.materials()
     generation = generate(snapshot, gateway)
     original_supplements = generation.get("situation_supplements")
@@ -1636,7 +1696,8 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
     observation.progress('checking')
     tested = test_candidate(snapshot, generation, gateway)
     repair = None
-    if (not tested["aggregation"]["admitted_for_participant"]
+    if (not (standard_mode and any(review_policy.unavailable_calls(tested)))
+            and not tested["aggregation"]["admitted_for_participant"]
             and (tested["aggregation"]["blocking_failures"]
                  or tested["aggregation"]["deterministic_failures"])):
         observation.materials()
@@ -1644,6 +1705,7 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
         if observe_supplements is not None and (original_supplements or repaired.get("situation_supplements")):
             observe_supplements(_merged_supplements(original_supplements, repaired.get("situation_supplements")))
         repair = {
+            "original_candidate_as": generation["candidate_as"],
             "original_candidate_checksum": generation["candidate_checksum"],
             "original_author_content_binding": generation["author_content_binding"],
             "original_deterministic_validation": generation["deterministic_validation"],
@@ -1652,9 +1714,9 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
             "repair_generation_operation": repaired["provider_operation"],
         }
         battery_review = "review_source" in tested
-        if battery_review:
-            repair["original_candidate_as"] = generation["candidate_as"]
-        if repaired.get("invalid_repair_response"):
+        if repaired.get("repair_unavailable"):
+            repair["outcome"] = "REPAIR_CALL_UNAVAILABLE"
+        elif repaired.get("invalid_repair_response"):
             repair["outcome"] = "INVALID_REPAIR_RESPONSE"
         elif ((snapshot.get("case_content_contract") or battery_review)
               and repaired["candidate_checksum"] == generation["candidate_checksum"]):
@@ -1662,7 +1724,7 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
         else:
             observation.progress('checking')
             generation, tested = repaired, test_candidate(snapshot, repaired, gateway, review_round=2)
-            if (battery_review and tested["aggregation"]["admitted_for_participant"]
+            if (battery_review
                     and _unsubstantiated_period_relabel(repair["original_candidate_as"], repair["original_tester"], tested)):
                 validation = generation["deterministic_validation"]
                 failure = {
@@ -1681,34 +1743,29 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
                 repair["outcome"] = tested["aggregation"]["status"]
     compiled_case = None
     execution_rules = None
-    if tested["aggregation"]["admitted_for_participant"]:
-        if "battery_scenario" in snapshot:
-            from Api.m5_battery_contract import compile_candidate
-
-            compiled_case, execution_rules = compile_candidate(
-                snapshot, generation["candidate_as"], generation["candidate_checksum"],
+    aggregation = tested["aggregation"]
+    provider_call_unavailable = any(review_policy.unavailable_calls(tested, repair))
+    review_dispatch_failed = not tested.get("review_skipped") and not review_dispatches_match(
+        tested, candidate_sha256=generation["candidate_checksum"],
+        review_round=review_policy.review_round(repair), operation_id=snapshot["operation_id"],
+    )
+    compilation_error = None
+    if not (aggregation["deterministic_failures"] or aggregation["deterministic_protocol_errors"]
+            or (standard_mode and provider_call_unavailable)):
+        try:
+            compiled_case, execution_rules = _compile_prepared_candidate(
+                snapshot, generation, functional_package, runtime_package,
             )
-        elif "as_contract" in snapshot:
-            compiled_case, execution_rules = passport_generation.compile_candidate(
-                snapshot, generation["candidate_as"], generation["candidate_checksum"],
-            )
-        else:
-            compiler_profile = ((((snapshot.get("refs") or {}).get("package") or {}).get("compiler") or {})
-                                .get("source_schema_profile") or "functional-personalization-indicator-v1")
-            compiled_case = compile_case_values(
-                case=snapshot["case"], situation=generation["candidate_as"],
-                case_source_name=Path(snapshot["refs"]["case"]["path"]).name,
-                case_source_checksum=snapshot["refs"]["case"]["sha256"],
-                as_source_name=f"generated-{generation['candidate_checksum']}.json",
-                as_source_checksum=generation["candidate_checksum"],
-                source_schema_profile=compiler_profile,
-            )
-            package_cases = json.loads((functional_package / "case-package.json").read_text(encoding="utf-8"))["cases"]
-            package_version = json.loads((functional_package / "manifest.json").read_text(encoding="utf-8"))["version"]
-            runtime_bindings = load_runtime_rule_package(
-                runtime_package, package_cases, expected_case_package_version=package_version
-            )["bindings"]
-            execution_rules = build_execution_rules([compiled_case], runtime_bindings)
+        except Exception as exc:
+            # Keep completed reviews available even when the compiler itself fails.
+            compilation_error = {"stage": "compilation", "code": "M5_FUNCTIONAL_COMPILATION_FAILED",
+                                 "error": str(exc) or type(exc).__name__}
+    admission = review_policy.decision(
+        frozen_rule, aggregation, candidate=generation["candidate_as"],
+        candidate_checksum=generation["candidate_checksum"], compilation_error=compilation_error,
+        review_dispatch_failed=review_dispatch_failed, provider_call_unavailable=provider_call_unavailable,
+    )
+    admitted = admission["actual"]["admitted"]
     return {"schema_version": 1, "input_snapshot_checksum": checksum(snapshot),
             "candidate_as": generation["candidate_as"], "candidate_checksum": generation["candidate_checksum"],
             "author_content_binding": generation["author_content_binding"],
@@ -1717,8 +1774,34 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
             "repair": repair,
             **({"situation_supplements": _merged_supplements(original_supplements, generation["situation_supplements"])}
                if original_supplements is not None else {}),
-            "admitted_for_participant": tested["aggregation"]["admitted_for_participant"],
-            "compiled_case": compiled_case, "execution_rules": execution_rules}
+            "admission_decision": admission, "admitted_for_participant": admitted,
+            "compiled_case": compiled_case if admitted else None,
+            "execution_rules": execution_rules if admitted else None}
+
+
+def _compile_prepared_candidate(snapshot: dict, generation: dict, functional_package: Path,
+                                runtime_package: Path) -> tuple[dict, dict]:
+    candidate, version = generation["candidate_as"], generation["candidate_checksum"]
+    if "battery_scenario" in snapshot:
+        from Api.m5_battery_contract import compile_candidate
+
+        return compile_candidate(snapshot, candidate, version)
+    if "as_contract" in snapshot:
+        return passport_generation.compile_candidate(snapshot, candidate, version)
+    compiler = (snapshot["refs"].get("package") or {}).get("compiler") or {}
+    compiled = compile_case_values(
+        case=snapshot["case"], situation=candidate,
+        case_source_name=Path(snapshot["refs"]["case"]["path"]).name,
+        case_source_checksum=snapshot["refs"]["case"]["sha256"],
+        as_source_name=f"generated-{version}.json", as_source_checksum=version,
+        source_schema_profile=compiler.get("source_schema_profile") or "functional-personalization-indicator-v1",
+    )
+    package_cases = _read(functional_package / "case-package.json")["cases"]
+    package_version = _read(functional_package / "manifest.json")["version"]
+    runtime_bindings = load_runtime_rule_package(
+        runtime_package, package_cases, expected_case_package_version=package_version,
+    )["bindings"]
+    return compiled, build_execution_rules([compiled], runtime_bindings)
 
 
 def _merged_supplements(original: list | None, final: list | None) -> list:
@@ -1754,10 +1837,17 @@ def review_dispatches_match(tester: dict, *, candidate_sha256: str, review_round
             clarification = batch.get("clarification")
             sent = batch.get("sent", {}).get("messages")
             if clarification is not None:
-                if (len(calls) != 2 or not tester["review_source"].get("response_contract")
+                unavailable = clarification.get("error") == "REVIEW_CLARIFICATION_UNAVAILABLE"
+                if (len(calls) != (1 if unavailable else 2) or not tester["review_source"].get("response_contract")
                         or batch["input_checksum"] != calls[0].get("input_checksum")
                         or not _review_call_matches(calls[0], sent, dispatch, check_ids, request_id, 1)):
                     return False
+                if unavailable:
+                    requested = clarification.get("request_messages")
+                    actual = (clarification.get("sent") or {}).get("messages")
+                    if requested is not None and actual is not None and actual != requested:
+                        return False
+                    continue
                 scoped_ids = (calls[1].get("review_dispatch") or {}).get("check_ids")
                 if (not isinstance(scoped_ids, list) or not scoped_ids
                         or scoped_ids != [key for key in check_ids if key in scoped_ids]
@@ -1775,14 +1865,28 @@ def review_dispatches_match(tester: dict, *, candidate_sha256: str, review_round
 def _review_call_matches(call: dict, sent: list | None, dispatch: dict, check_ids: list[str],
                          request_id: str, attempt: int) -> bool:
     response = call.get("response_content")
-    return (isinstance(sent, list) and isinstance(response, str)
-            and call.get("review_binding_matches") is True
-            and call.get("response_sha256") == checksum(response.encode("utf-8"))
+    if call.get("call_error") == review_policy.REVIEW_CALL_UNAVAILABLE:
+        sent = call.get("request_messages")
+        response_matches = (response is None and call.get("request_id") == request_id
+                            and bool(call.get("error_category")) and call.get("review_binding_matches") is not False)
+    else:
+        response_matches = (isinstance(response, str) and call.get("review_binding_matches") is True
+                            and call.get("response_sha256") == checksum(response.encode("utf-8")))
+    return (isinstance(sent, list) and response_matches
             and _message_fingerprint(sent)[0] == call.get("input_checksum")
             and call.get("review_dispatch") == {
                 **dispatch, "check_ids": check_ids, "request_id": request_id,
                 "attempt": attempt, "request_sha256": call["input_checksum"],
             })
+
+
+def _replay_review_response(call: dict, definitions: list[dict]) -> Any:
+    if call.get("call_error") == review_policy.REVIEW_CALL_UNAVAILABLE:
+        return _review_error(definitions, review_policy.REVIEW_CALL_UNAVAILABLE)
+    try:
+        return json.loads(call["response_content"])
+    except json.JSONDecodeError:
+        return _review_error(definitions, REVIEW_JSON_INVALID)
 
 
 def archived_diagnostic_review_matches(refs: dict, protocol: dict) -> bool:
@@ -1954,7 +2058,7 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
             clarification = batch.get("clarification")
             try:
                 instruction = plan.get("review_instruction")
-                initial_messages = batch["sent"]["messages"]
+                initial_messages = batch["sent"].get("messages") or calls[-1]["request_messages"]
                 if work_task_payload := plan.get("work_task_payload"):
                     if not participant_grounding.sent_with_basis(initial_messages, work_task_payload):
                         return False
@@ -1975,7 +2079,7 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
                         p00_paragraph_sources=paragraphs, p00_profile_evidence_options=options,
                     ):
                         return False
-                raw = json.loads(calls[0 if clarification else -1]["response_content"])
+                raw = _replay_review_response(calls[0 if clarification else -1], batch_definitions)
                 rows = _bound_batch_checks(raw, batch_definitions)
                 if clarification:
                     batch_plan = {**plan, "required_checks": batch_definitions, "not_applicable_checks": []}
@@ -1984,14 +2088,21 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
                         review_basis=review_basis, instruction=plan["review_instruction"], grounding_review=grounding_review,
                     )
                     scope_ids = [item["check_id"] for item in scope]
-                    if (not scope_ids or scope_ids != calls[1]["review_dispatch"]["check_ids"]
-                            or messages != clarification["sent"]["messages"]):
+                    if not scope_ids:
                         return False
-                    rows, accepted = review_clarification.apply_clarification(
-                        rows, json.loads(calls[1]["response_content"]), messages, batch_plan, scope,
-                        review_basis=review_basis, reviewer=reviewer,
-                    )
-                    if accepted != scope_ids or accepted != clarification.get("accepted_check_ids"):
+                    if clarification.get("error") == "REVIEW_CLARIFICATION_UNAVAILABLE":
+                        if messages != clarification.get("request_messages"):
+                            return False
+                        accepted = []
+                    else:
+                        if (scope_ids != calls[1]["review_dispatch"]["check_ids"]
+                                or messages != clarification["sent"]["messages"]):
+                            return False
+                        rows, accepted = review_clarification.apply_clarification(
+                            rows, _replay_review_response(calls[1], scope), messages, batch_plan, scope,
+                            review_basis=review_basis, reviewer=reviewer,
+                        )
+                    if accepted != clarification.get("accepted_check_ids"):
                         return False
             except (json.JSONDecodeError, KeyError, IndexError, TypeError):
                 return False
@@ -2008,7 +2119,8 @@ def bound_review_results_match(plan: dict, definitions: list[dict], records: lis
                for item in normalized)
 
 
-def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) -> dict[str, Any]:
+def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any], *,
+                            cycle_id: str | None = None) -> dict[str, Any]:
     """Build the immutable PM-03 -> PM-04 hand-off kept in the AS snapshot."""
     if checksum(snapshot) != prepared.get("input_snapshot_checksum"):
         raise ValueError("M5_FUNCTIONAL_INPUT_SNAPSHOT_MISMATCH")
@@ -2039,7 +2151,7 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) 
             and tester.get("protocol") != snapshot["applicability_plan"]["protocol"]):
         raise ValueError("M5_FUNCTIONAL_REVIEW_PROTOCOL_MISMATCH")
     if not review_dispatches_match(tester, candidate_sha256=prepared["candidate_checksum"],
-                                   review_round=2 if prepared.get("repair") else 1,
+                                   review_round=review_policy.review_round(prepared.get("repair")),
                                    operation_id=snapshot["operation_id"]):
         raise ValueError("M5_FUNCTIONAL_REVIEW_DISPATCH_MISMATCH")
     layers = candidate.get(INDICATOR_LAYER_FIELD)
@@ -2078,6 +2190,8 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any]) 
         "tester": tester,
         "tester_input_checksum": tester["provider_operation"]["input_checksum"],
         "admitted_for_participant": prepared["admitted_for_participant"],
+        **({"admission_decision": prepared["admission_decision"]} if "admission_decision" in prepared else {}),
+        **({"cycle_id": cycle_id} if cycle_id is not None else {}),
     }
     if isinstance(layers, dict):
         trace["indicator_target_layers"] = layers
