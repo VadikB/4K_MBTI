@@ -29,6 +29,7 @@ from tests.unit.test_m5_review_clarification import AUTHORITY, CLARITY, Clarifyi
 
 
 SCENARIO_EXECUTABILITY = "common.scenario_executability"
+WRAPPED_EMPTY_REPAIR = '{"candidate_as":{}}'
 
 
 @pytest.fixture
@@ -187,7 +188,8 @@ def pin_original_evidence_mechanism(monkeypatch):
 
 class Pilot21ReviewGateway(ControlledV06Gateway):
     def __init__(self, *, reject=(), tester_transport=None, wire_gateway=None, repair=None,
-                 target_case="CASE.SPEC.02", review_fault=None, invalid_material=False):
+                 target_case="CASE.SPEC.02", review_fault=None, invalid_material=False,
+                 wrap_repair=False, remove_repair_materials=False):
         super().__init__()
         self.reject = reject
         self.tester_transport = tester_transport
@@ -196,6 +198,8 @@ class Pilot21ReviewGateway(ControlledV06Gateway):
         self.target_case = target_case
         self.review_fault = review_fault
         self.invalid_material = invalid_material
+        self.wrap_repair = wrap_repair
+        self.remove_repair_materials = remove_repair_materials
 
     def chat_with_trace(self, messages, **kwargs):
         key = kwargs["routing_key"]
@@ -223,6 +227,10 @@ class Pilot21ReviewGateway(ControlledV06Gateway):
                 material["Текст"] += "\n\nПлановая комплектность заявок варианта A за июль составляет 81 %."
             if self.repair == "changed" and ":generation:repair:" in key:
                 candidate["Название"] += " · уточнённая редакция"
+                if self.remove_repair_materials:
+                    candidate["Материалы"] = []
+                if self.wrap_repair:
+                    candidate = {"candidate_as": candidate}
             response.content = json.dumps(candidate, ensure_ascii=False)
         if self.review_fault == "mismatch" and ":tester:01:" in key:
             response.sent["messages"] = [*messages, {"role": "system", "content": "Synthetic dispatch mismatch"}]
@@ -720,7 +728,18 @@ def test_next_review_errors_use_the_frozen_rule_and_gateway_receipt(
     ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "{}"}},
      ["{}"], True),
     ({"faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "{}"}}, ["{}"], False),
-], indirect=["opened_specialist_pilot"], ids=["damaged-json", "json-null", "empty-object", "empty-object-standard"])
+    ({"mode": "advisory",
+      "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": WRAPPED_EMPTY_REPAIR}},
+     [WRAPPED_EMPTY_REPAIR], True),
+    ({"faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": WRAPPED_EMPTY_REPAIR}},
+     [WRAPPED_EMPTY_REPAIR], False),
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",),
+                                   "repair": '{"candidate_as":{"candidate_as":{}}}'}},
+     ['{"candidate_as":{"candidate_as":{}}}'], True),
+], indirect=["opened_specialist_pilot"], ids=[
+    "damaged-json", "json-null", "empty-object", "empty-object-standard",
+    "wrapped-empty", "wrapped-empty-standard", "nested-empty",
+])
 def test_next_repair_without_a_candidate_preserves_spec03(
     release_db, opened_specialist_pilot, repair_responses, admitted, record_property,
 ):
@@ -744,6 +763,8 @@ def test_next_repair_without_a_candidate_preserves_spec03(
     assert [call["response_content"] for call in repair["calls"]] == repair_responses
     assert receipt["recheck"] is None
     assert receipt["role_statuses"] == repair["original_role_statuses"] == {"tester": "FAIL", "challenger": "PASS"}
+    assert receipt["role_results"] == repair["original_role_results"]
+    assert receipt["initial_reviews"]["tester"] and receipt["initial_reviews"]["challenger"]
     assert receipt["deterministic_validation"] == repair["original_deterministic_validation"]
     assert receipt["deterministic_validation"]["status"] == "PASS"
     assert receipt["decision"]["standard"] == {"review_status": "FAIL", "admitted": False}
@@ -768,9 +789,65 @@ def test_next_repair_without_a_candidate_preserves_spec03(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("opened_specialist_pilot", [{
-    "faults": {"reject": ("tester",)}, "mode": "advisory",
-}], indirect=True, ids=["advisory"])
+@pytest.mark.parametrize("opened_specialist_pilot", [
+    {"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "changed"}},
+    {"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "changed",
+                                  "wrap_repair": True}},
+    {"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "changed",
+                                  "wrap_repair": True, "remove_repair_materials": True}},
+], indirect=True, ids=["direct", "wrapped", "wrapped-without-materials"])
+def test_next_repair_with_new_spec03_is_checked(release_db, opened_specialist_pilot, record_property):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    next_id, status = _prepare_next_after_spec02(release_db, pilot)
+    preparation_ref = reference("cycle", next_id)
+    with release_db() as connection:
+        receipt = lookup(connection, preparation_ref)[-1]["functional_preparation"]
+    repair = receipt["repair"]
+    record_property("preparation", preparation_ref)
+    record_property("original_checksum", repair["original_candidate_checksum"])
+    record_property("selected_checksum", receipt["candidate_checksum"])
+    record_property("admission", receipt["decision"]["actual"]["reason"])
+    assert repair["original_role_statuses"] == {"tester": "FAIL", "challenger": "PASS"}
+    assert receipt["candidate_checksum"] != repair["original_candidate_checksum"]
+    assert receipt["decision"]["checked_version"]["checksum"] == receipt["candidate_checksum"]
+    assert receipt["presented_version"] is None
+
+    raw = json.loads(repair["calls"][0]["response_content"])
+    candidate = raw["candidate_as"] if pilot.gateway.wrap_repair else raw
+    assert candidate["Название"].endswith(" · уточнённая редакция")
+    if pilot.gateway.remove_repair_materials:
+        assert candidate["Материалы"] == []
+        assert status["status"] == "failed"
+        assert repair["outcome"] == "FAIL"
+        assert receipt["decision"]["actual"] == {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
+        assert {"stage": "validation", "code": "battery_namespace"} in receipt["decision"]["server_failures"]
+    else:
+        assert status["status"] == "completed"
+        assert repair["outcome"] == "PASS"
+        assert receipt["role_statuses"] == {"tester": "PASS", "challenger": "PASS"}
+        assert receipt["recheck"]["tester"] and receipt["recheck"]["challenger"]
+        assert receipt["decision"]["actual"] == {"admitted": True, "reason": "STANDARD_RULE_PASSED"}
+        runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+        route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+        ready = pilot.client.get(runtime_path).json()["next_presentation"]
+        presented = pilot.client.post(route_path + "/present-next", json=ready)
+        assert presented.status_code == 201, presented.text
+        with release_db() as connection:
+            presented_version = lookup(connection, preparation_ref)[-1]["functional_preparation"]["presented_version"]
+        assert presented_version["candidate_checksum"] == receipt["candidate_checksum"]
+        assert presented_version["assessment_situation_id"] == ready["assessment_situation_id"]
+        record_property("presented_checksum", presented_version["candidate_checksum"])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [
+    {"faults": {"reject": ("tester",)}, "mode": "advisory"},
+    {"faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": WRAPPED_EMPTY_REPAIR},
+     "mode": "advisory"},
+], indirect=True, ids=["advisory", "wrapped-empty-repair"])
 def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
     release_db, opened_specialist_pilot, record_property,
 ):
@@ -794,9 +871,7 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
         route = m7_cycle_planner.read_plan(connection, cycle_id)["plan"]["route"]
         initial = lookup(connection, first_ref)[-1]["functional_preparation"]
     assert frozen_rule == {"mode": "advisory", "version": "1"}
-    assert initial["role_statuses"] == {"tester": "FAIL", "challenger": "PASS"}
-    assert initial["decision"]["standard"] == {"review_status": "FAIL", "admitted": False}
-    assert initial["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+    assert initial["decision"]["rule"] == frozen_rule
     assert initial["presented_version"]["assessment_situation_id"] == first_as
     expected_cases = [
         ("CASE.SPEC.02", "v0.9-pilot.1"), ("CASE.SPEC.03", "v0.6-pilot.1"),
@@ -805,6 +880,8 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
         ("CASE.SPEC.06", "v0.6-pilot.1"), ("CASE.SPEC.08", "v0.7-pilot.1"),
     ]
     assert [(row["case_id"], row["case_version"]) for row in route] == expected_cases
+    disputed_case = pilot.gateway.target_case
+    disputed = (first_ref, initial) if disputed_case == expected_cases[0][0] else None
     assert pilot.client.get(runtime_path).json()["current_situation"] == pilot.first
 
     presence = pilot.client.post(route_path + "/presence", json={
@@ -850,8 +927,9 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
         operation = pilot.client.get(f"/users/assessment/cycles/preparation/{next_id}")
         assert operation.json()["status"] == "completed", operation.text
         ready = pilot.client.get(runtime_path).json()["next_presentation"]
+        next_ref = reference("cycle", next_id)
         with release_db() as connection:
-            waiting = lookup(connection, reference("cycle", next_id))[-1]["functional_preparation"]
+            waiting = lookup(connection, next_ref)[-1]["functional_preparation"]
         assert waiting["presented_version"] is None
         assert waiting["decision"]["rule"] == frozen_rule
         presented = pilot.client.post(route_path + "/present-next", json=ready)
@@ -859,9 +937,22 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
         situation = ready["assessment_situation_id"]
         assert pilot.client.get(runtime_path).json()["current_situation"]["assessment_situation_id"] == situation
         with release_db() as connection:
-            resumed = lookup(connection, reference("cycle", next_id))[-1]["functional_preparation"]
+            resumed = lookup(connection, next_ref)[-1]["functional_preparation"]
         assert resumed["presented_version"]["assessment_situation_id"] == situation
         assert resumed["presented_version"]["candidate_checksum"] == waiting["candidate_checksum"]
+        if expected_cases[position][0] == disputed_case:
+            disputed = (next_ref, resumed)
+
+    assert disputed is not None
+    disputed_ref, disputed_receipt = disputed
+    assert disputed_receipt["role_statuses"] == {"tester": "FAIL", "challenger": "PASS"}
+    assert disputed_receipt["decision"]["standard"] == {"review_status": "FAIL", "admitted": False}
+    assert disputed_receipt["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+    if pilot.gateway.repair == WRAPPED_EMPTY_REPAIR:
+        repair = disputed_receipt["repair"]
+        assert repair["outcome"] == "INVALID_REPAIR_RESPONSE"
+        assert [call["response_content"] for call in repair["calls"]] == [WRAPPED_EMPTY_REPAIR]
+        assert repair["original_candidate_checksum"] == disputed_receipt["presented_version"]["candidate_checksum"]
 
     _drain_product_pipeline(release_db)
     report = pilot.client.get(f"/users/assessment/m8/cycles/{cycle_id}/reports/latest")
@@ -874,6 +965,7 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
     with release_db() as connection:
         assert cycle_rule(read_cycle(connection, cycle_id)) == frozen_rule
         assert lookup(connection, first_ref)[-1]["functional_preparation"] == initial
+        assert lookup(connection, disputed_ref)[-1]["functional_preparation"] == disputed_receipt
         presented_route = connection.execute("""SELECT d.selected_case_id, d.selected_case_version
             FROM m7_route_decisions d JOIN m7_route_assignments a ON a.decision_id=d.id
             WHERE d.cycle_db_id=%s AND a.presented_at IS NOT NULL ORDER BY a.presented_at, d.created_at""",
@@ -882,6 +974,8 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
     record_property("program", "specialist_pilot@2.1")
     record_property("cycle_id", cycle_id)
     record_property("first_preparation_reference", first_ref)
+    record_property("disputed_preparation_reference", disputed_ref)
+    record_property("disputed_presented_checksum", disputed_receipt["presented_version"]["candidate_checksum"])
     record_property("catalog_version", cycle["catalog_ref_json"]["version"])
     record_property("presented_route", json.dumps(
         [{"position": index, **row} for index, row in enumerate(presented_route, start=1)], ensure_ascii=False,

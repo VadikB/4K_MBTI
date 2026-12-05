@@ -21,6 +21,7 @@ from Api import m5_participant_grounding as participant_grounding
 from Api import m5_passport_generation as passport_generation
 from Api import m5_review_clarification as review_clarification
 from Api import m5_spec02_facts
+from Api import m5_specialist_supplements
 from Api import m5_situation_review_policy as review_policy
 from Api.cycle_execution_manifest import (
     M5_SPEC02_FACT_RULE_PATHS, M5_SPEC02_FACT_RULES, M5_SPEC02_FACT_RULES_V9, M5_SPEC02_FACT_RULES_V12,
@@ -1095,15 +1096,18 @@ def _spec02_material_rules(snapshot: dict) -> dict | None:
     return rules
 
 
-def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = None) -> dict:
-    from Api import m5_specialist_supplements as supplements
-
-    raw, supplement_rows = supplements.split_response(raw, snapshot)
+def _unpack_candidate_response(snapshot: dict, raw: Any) -> tuple[Any, int, list | None]:
+    raw, supplement_rows = m5_specialist_supplements.split_response(raw, snapshot)
     if ("spec02_material_rules" in snapshot["refs"] and isinstance(raw, dict)
             and raw.keys() == {"candidate_as", "m06_comparisons"} and isinstance(raw["candidate_as"], dict)):
         # Archived responses can carry the comparison envelope of the draft.
         raw = {"candidate_as": raw["candidate_as"]}
     proposed, depth = extract_candidate_as(raw)
+    return proposed, depth, supplement_rows
+
+
+def _assemble_candidate(snapshot: dict, proposed: Any, *, envelope_depth: int = 0,
+                        supplement_rows: list | None = None, fixed_m03: dict | None = None) -> dict:
     condition_changes = []
     if "battery_scenario" in snapshot:
         from Api.m5_battery_contract import bind
@@ -1147,16 +1151,14 @@ def _assemble_candidate(snapshot: dict, raw: Any, *, fixed_m03: dict | None = No
             **({"event_material_changes": changes} if changes else {}),
             **({"event_condition_changes": condition_changes} if condition_changes else {}),
         },
-        "response_envelope_depth": depth,
-        **({"situation_supplements": supplements.bind_sources(snapshot, candidate, supplement_rows)}
+        "response_envelope_depth": envelope_depth,
+        **({"situation_supplements": m5_specialist_supplements.bind_sources(snapshot, candidate, supplement_rows)}
            if supplement_rows is not None else {}),
         "deterministic_validation": deterministic_checks(snapshot, candidate),
     }
 
 
 def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
-    from Api import m5_specialist_supplements
-
     instruction, contract = _generation_instructions(snapshot)
     if "as_contract" in snapshot:
         payload = passport_generation.provider_basis(snapshot)
@@ -1205,7 +1207,8 @@ def generate(snapshot: dict[str, Any], gateway: Any) -> dict[str, Any]:
         calls=calls, initial_fingerprint=fingerprint,
         record_response="participant_grounding" in snapshot or "work_task" in snapshot,
     )
-    return {**_assemble_candidate(snapshot, raw),
+    proposed, depth, supplement_rows = _unpack_candidate_response(snapshot, raw)
+    return {**_assemble_candidate(snapshot, proposed, envelope_depth=depth, supplement_rows=supplement_rows),
             "provider_operation": {**_trace(response, operation_id=operation_id, kind="generation", input_checksum=input_checksum),
                                    "parse_failures": parse_failures, "calls": calls}}
 
@@ -1544,8 +1547,6 @@ def _fixed_measurement_source(snapshot: dict, candidate: dict, aggregation: dict
 def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], tested: dict[str, Any],
                      gateway: Any) -> dict[str, Any]:
     """Request one corrected AS and assemble the same server-bound fields as in generation."""
-    from Api import m5_specialist_supplements
-
     instruction, contract = _generation_instructions(snapshot)
     battery_review = "review_source" in tested
     if "as_contract" in snapshot:
@@ -1633,7 +1634,11 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
         return {"repair_unavailable": True, "provider_operation": operation}
     if not isinstance(raw, dict) or not raw:
         return {"invalid_repair_response": True, "provider_operation": operation}
-    assembled = _assemble_candidate(snapshot, raw, fixed_m03=fixed_m03)
+    proposed, depth, supplement_rows = _unpack_candidate_response(snapshot, raw)
+    if not proposed:
+        return {"invalid_repair_response": True, "provider_operation": operation}
+    assembled = _assemble_candidate(snapshot, proposed, envelope_depth=depth, supplement_rows=supplement_rows,
+                                    fixed_m03=fixed_m03)
     if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") == M5_SPEC02_MATERIAL_RULES:
         previous = generation["candidate_as"]
         unsupported = unsupported_calendar_repair(_material_text(previous, "M03"),
