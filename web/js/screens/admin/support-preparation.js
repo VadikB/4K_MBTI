@@ -71,6 +71,7 @@ const reasonLabels = {
 
 function problemTitle(model) {
   if (model.kind === 'route') return 'Расхождение маршрута оценки';
+  if (model.kind === 'context_case') return caseCode(model.case_id) + ' · расхождение контекста';
   if (model.kind === 'deficit') return caseCode(model.case_id) + ' · дефицит данных';
   if (model.preparation_kind === 'assessment') {
     return model.state === 'failed' ? 'Подготовка первой ситуации завершилась с ошибкой' : 'Подготовка первой ситуации';
@@ -85,7 +86,7 @@ function coverageLabel(coverage) {
 }
 
 function queueSummary(model) {
-  if (model.kind === 'deficit') return model.summary;
+  if (['deficit', 'context_case'].includes(model.kind)) return model.summary;
   if (model.kind !== 'route') return '';
   const coverage = model.coverage;
   const omitted = coverage.excluded_cases.map((item) => caseCode(item.case_id)).join(', ');
@@ -184,6 +185,47 @@ function alarmDeficitSections(model) {
   ]) + '</section>' : '');
 }
 
+const contextStages = { selection: 'Подбор рабочей задачи', materials: 'Проверка материалов перед выдачей' };
+const contextConclusions = {
+  contradiction: 'Прямое противоречие',
+  insufficient_context: 'Недостаточно данных',
+  passport_uncertainty: 'Требуется методический разбор паспорта',
+};
+
+function contextCaseSections(model) {
+  const { finding, receipt, selected, history } = model;
+  const cite = ({ path, quote }) => path + ' · «' + quote + '»';
+  const sources = receipt.sources || {};
+  const contextNames = { user_context: 'Контекст участника', organization_context: 'Контекст организации',
+    role_profile: 'Ролевой профиль' };
+  const passport = sources.passport?.passport;
+  const sourceVersions = [
+    ...(passport?.file ? [['Источник паспорта', passport.file + ' · ' + (passport.pointer || '')]] : []),
+    ...Object.entries(sources.context?.sources || {}).map(([key, id]) => [contextNames[key] || key, 'Версия #' + id]),
+  ];
+  const timeline = history.map((entry) => entry.finding ? [
+    [contextStages[entry.receipt.stage], date(entry.at)].filter(Boolean).join(' · '),
+    [contextConclusions[entry.finding.kind], entry.receipt.candidate_checksum, entry.finding.consequence]
+      .filter(Boolean).join(' · '),
+  ] : [[entry.selected.replacement ? 'Замена ситуации' : 'Выбор версии', date(entry.at)].filter(Boolean).join(' · '),
+    [entry.selected.checksum, entry.situation_id].filter(Boolean).join(' · ')]);
+  return '<section class="support-card"><h2>' + escapeHtml(contextConclusions[finding.kind]) + '</h2>' + definitions([
+    ['Этап обнаружения', contextStages[receipt.stage]],
+    ['Предпосылка', finding.premise],
+    ['Требование паспорта', cite(finding.requirement)],
+    ...sourceVersions,
+    ...finding.evidence.map((source) => ['Фрагмент основания', cite(source)]),
+    ...(finding.checked.length ? [['Проверенные источники', finding.checked.join(', ')]] : []),
+    ...finding.alternatives.map((alternative) => ['Проверенный вариант', alternative]),
+    ['Последствие', finding.consequence],
+    ...(receipt.candidate_checksum ? [['Снимок проверенных материалов', receipt.candidate_checksum]] : []),
+    ...(selected && selected.checksum !== receipt.candidate_checksum
+      ? [['Снимок выбранной версии', selected.checksum]] : []),
+    ...(model.current_situation_id && model.current_situation_id !== model.situation_id
+      ? [['Текущая ситуация', model.current_situation_id]] : []),
+  ]) + '</section><section class="support-card"><h2>История находки</h2>' + definitions(timeline) + '</section>';
+}
+
 function alarmHtml(model, queueUrl, handoffUrl) {
   const byReference = (reference) => workspaceUrl({ org: model.organization_id, issue: reference });
   const versionNames = { program: 'Программа', battery: 'Батарея', rules: 'Правила', model: 'Модель', catalog: 'Каталог' };
@@ -191,11 +233,12 @@ function alarmHtml(model, queueUrl, handoffUrl) {
   return '<a class="support-link" href="' + escapeHtml(queueUrl) + '">← К проблемам</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
     '</div><h1 id="platform-problems-title" tabindex="-1">' + escapeHtml(problemTitle(model)) + '</h1>' +
-    '<p>' + escapeHtml(model.outcome_label) + '</p></div>' + statusBadge('alarm') + '</header>' +
+    '<p>' + escapeHtml(model.outcome_label) + '</p></div>' + (model.active === false ? '' : statusBadge('alarm')) + '</header>' +
     '<div class="support-actions"><a class="support-button support-primary" href="' + escapeHtml(handoffUrl) +
     '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
-    '<div class="support-grid">' + (route ? alarmRouteSections(model.coverage) : alarmDeficitSections(model)) +
+    '<div class="support-grid">' + (route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
+      ? contextCaseSections(model) : alarmDeficitSections(model)) +
     '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([
       ['Номер проблемы', model.reference],
       ['Код подготовки', model.preparation_reference],
@@ -225,7 +268,7 @@ function queueHtml({ items, next_before: nextBefore }, queueFields, before, queu
       escapeHtml(problemTitle(item)) + '</a><div class="support-muted">' +
       escapeHtml(item.reference) + '</div></td>' +
     '<td data-label="Организация">' + numberLabel(item.organization_id) + '</td>' +
-    '<td data-label="Состояние">' + statusBadge(stateFor(item)) +
+    '<td data-label="Состояние">' + (item.active === false ? '' : statusBadge(stateFor(item))) +
       (isAlarm(item) ? '<div>' + escapeHtml(item.outcome_label) + '</div>' : '') + '</td>' +
     '<td data-label="Наблюдение">' +
       (isAlarm(item) ? '<div>' + escapeHtml(queueSummary(item)) + '</div>' : '') +
@@ -240,7 +283,7 @@ function queueHtml({ items, next_before: nextBefore }, queueFields, before, queu
   return (rows ? '<table class="support-table"><thead><tr><th scope="col">Проблема</th>' +
     '<th scope="col">Организация</th><th scope="col">Состояние</th><th scope="col">Наблюдение</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>' :
-    '<p class="support-empty">' + ({
+    '<p class="support-empty">' + (queueFields.history ? 'Исправленных находок пока нет.' : {
       invitation: 'Приглашений с неизвестным исходом нет.',
       report: 'Затянувшейся обработки и подтверждённых сбоев подготовки отчётов нет.',
       preparation: 'Неразрешённых сбоев подготовки следующей ситуации нет.',
@@ -326,6 +369,9 @@ function problemHtml(model, queueUrl, handoffUrl, stale) {
       ['Источник', model.stage_source ? model.source + ' · ' + model.stage_source : model.source],
       ...(model.failure_class ? [['Класс отказа', model.failure_class]] : []),
       ...(model.result_source ? [['Источник подтверждения допуска', model.result_source]] : []),
+      ...(model.context_review_errors || []).map(({ stage, step, category }) => [
+        'Технический сбой проверки контекста', [contextStages[stage], step, category].filter(Boolean).join(' · '),
+      ]),
     ]) + '<p class="support-muted">Инженерный поиск принимает этот номер подготовки.</p></section>' +
     '<section class="support-card"><h2>Что видят в продукте</h2>' +
     definitions([
@@ -433,7 +479,8 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
   const queueKind = reportCase || (!invitationCase && !isPreparation && params.get('kind') === 'report') ? 'report'
     : invitationCase || (!isPreparation && params.get('kind') === 'invitation') ? 'invitation' : 'preparation';
   const endpoint = '/users/admin/support/' + { invitation: 'invitations', preparation: 'preparation', report: 'reports' }[queueKind];
-  const queueFields = { ...(organization ? { org: organization } : {}),
+  const history = queueKind === 'preparation' && params.get('history') === '1';
+  const queueFields = { ...(history ? { history: '1' } : {}), ...(organization ? { org: organization } : {}),
     ...(queueKind === 'preparation' ? {} : { kind: queueKind }) };
   const exactReport = params.get('report_id') || '';
   let reportId = reportCase && new RegExp('^' + uuidPattern + '$', 'i').test(exactReport) ? exactReport.toLowerCase() : '';
@@ -537,6 +584,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
     const filters = new URLSearchParams();
     if (organization) filters.set('organization_id', organization);
     if (before) filters.set('before', before);
+    if (history) filters.set('history', 'true');
     target.innerHTML = '<p class="support-empty" role="status">Загружаем проблемы…</p>';
     try {
       const response = await fetchWithDeadline(endpoint + (filters.size ? '?' + filters : ''),
@@ -633,12 +681,16 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
     '<section class="support-card"><form method="get" action="/" class="support-filter">' +
     '<input type="hidden" name="screen" value="admin-platform-problems">' +
     (queueKind !== 'preparation' ? '<input type="hidden" name="kind" value="' + queueKind + '">' : '') +
+    (history ? '<input type="hidden" name="history" value="1">' : '') +
     '<label>Поиск<input type="search" name="issue" ' +
     'placeholder="P4K-…, INV-… или Cycle" title="Номер подготовки, приглашения или Cycle" autocomplete="off"></label>' +
     '<label>Организация<input type="text" name="org" inputmode="numeric" pattern="[1-9][0-9]*" ' +
     'placeholder="Номер организации" value="' + escapeHtml(organization) + '"></label>' +
     '<button type="submit" class="support-button">Найти</button></form>' +
     (reference ? '<p class="support-notice" role="status">Введите номер подготовки, приглашения или Cycle.</p>' : '') +
+    (queueKind === 'preparation' ? '<a class="support-link" href="' +
+      escapeHtml(workspaceUrl({ ...(organization ? { org: organization } : {}), ...(history ? {} : { history: '1' }) })) +
+      '">' + (history ? 'Активные проблемы' : 'История исправлений') + '</a>' : '') +
     '<div data-support-list></div></section>';
   void readQueue();
 }

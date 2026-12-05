@@ -291,8 +291,29 @@ def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, can
     confirmed = {**first, "quote": "горизонт 12 месяцев",
                  "source": {"kind": "participant_answer", "path": "/user_context/decision_situations",
                             "quote": "горизонт 12 месяцев"}}
-    gateway = WorkTaskGateway("hr", mutation="object", selection=selection, supplements=[first],
-                              repaired_supplements=[confirmed])
+    from tests.context_case_review_fixture import context_reply, fragment
+    from tests.spec02_v010_fixture import MUTATIONS
+
+    displaced = MUTATIONS["object"][3]
+
+    def classify(sources, stage):
+        evidence = fragment(sources, "candidate", displaced) if stage == "materials" else None
+        if evidence:
+            confirmed_object = fragment(sources, "context", tasks)
+            assert confirmed_object is not None
+            return ("contradiction", "Рабочий объект сравнения",
+                    "Участник сравнивал бы другую работу вместо первичной проверки анкет.",
+                    [confirmed_object, evidence])
+        return None
+
+    class ContextReviewGateway(WorkTaskGateway):
+        def chat_with_trace(self, messages, **options):
+            if ":context-case:" in options["routing_key"]:
+                return context_reply(messages, classify=classify)
+            return super().chat_with_trace(messages, **options)
+
+    gateway = ContextReviewGateway("hr", mutation="object", selection=selection, supplements=[first],
+                                   repaired_supplements=[confirmed])
     gateway.initial_documents["M01"] += " Для учебного сравнения затрат задан горизонт 6 месяцев."
     gateway.repaired_documents = {**gateway.repaired_documents,
                                   "M01": PACKETS["hr"]["M01"] + " Для расчёта затрат принят горизонт 12 месяцев."}
@@ -317,7 +338,11 @@ def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, can
             with pending_lock:
                 if not pending:
                     listing = payload(administrator.get(support, params={"organization_id": organization}))
-                    notice = next(item for item in listing["items"] if item.get("case_id") == "CASE.SPEC.02")
+                    notice = next(item for item in listing["items"] if item["kind"] == "deficit"
+                                  and item.get("case_id") == "CASE.SPEC.02")
+                    context_notice, = [item for item in listing["items"] if item["kind"] == "context_case"]
+                    assert context_notice["outcome"] == "pending"
+                    pending["context_reference"] = context_notice["reference"]
                     pending.update(count=len(listing["items"]), reference=notice["reference"], outcome=notice["outcome"])
             return review(routing, request, checks)
 
@@ -327,7 +352,18 @@ def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, can
         accepted = next(item for item in situation["participant_payload"]["initial_materials"] if item["material_id"] == "M01")
         listing = payload(administrator.get(support, params={"organization_id": organization}))
         assert pending["outcome"] == "pending"
-        assert len(listing["items"]) == pending["count"] - 1
+        assert len(listing["items"]) == pending["count"] - 2
+        history = payload(administrator.get(support, params={"organization_id": organization, "history": True}))
+        resolved, = history["items"]
+        assert resolved["reference"] == pending["context_reference"] and not resolved["active"]
+        corrected = payload(administrator.get(support + "/" + resolved["reference"]))
+        assert corrected["outcome"] == "corrected" and corrected["assignment_id"] == assignment
+        assert corrected["situation_id"] == situation["assessment_situation_id"]
+        assert corrected["receipt"]["stage"] == "materials"
+        assert corrected["receipt"]["candidate_checksum"] != corrected["selected"]["checksum"]
+        assert corrected["finding"]["evidence"][-1]["quote"] == displaced
+        assert corrected["route_alarm_reference"] is None or administrator.get(
+            support + "/" + corrected["route_alarm_reference"]).status_code == 200
         assert pending["reference"] not in {item["reference"] for item in listing["items"]}
         assert administrator.get(support + "/" + pending["reference"]).status_code == 404
         assert confirmed["quote"] in accepted["text"] and first["quote"] not in accepted["text"]

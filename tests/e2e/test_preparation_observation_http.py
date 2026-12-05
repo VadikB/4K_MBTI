@@ -69,8 +69,8 @@ def test_platform_preparation_endpoints_use_exact_reference_and_reject_other_rol
                 'stage_label': 'Проверяем материалы ситуации', 'last_confirmed_at': '2026-11-21T12:00:00Z',
                 'failure_class': 'ASSESSMENT_AS_NOT_ADMITTED'}
 
-    def listed(_connection, *, before, organization_id):
-        reads.append((before, organization_id))
+    def listed(_connection, *, before, organization_id, history):
+        reads.append((before, organization_id, history))
         return {'items': [], 'next_before': None}
 
     monkeypatch.setattr(routes.support_preparation, 'read', find)
@@ -90,6 +90,7 @@ def test_platform_preparation_endpoints_use_exact_reference_and_reject_other_rol
         listed_response = client.get(path, params={'before': 20, 'organization_id': 10})
         assert listed_response.status_code == 200
         assert listed_response.headers['Cache-Control'] == 'no-store'
+        assert client.get(path, params={'history': 'true', 'organization_id': 10}).status_code == 200
         assert client.get(path, params={'before': 2**63}).status_code == 422
         assert client.get(f'{path}/wrong-format').status_code == 404
         absent = 'P4K-' + '0' * 24
@@ -105,4 +106,4 @@ def test_platform_preparation_endpoints_use_exact_reference_and_reject_other_rol
             assert body['environment'] == {'mode': routes.settings.app_origin_mode,
                 'origin': routes.settings.public_app_origin, 'version': routes.get_app_version()}
         assert client.post(f'{path}/{reference}').status_code == 405
-    assert reads == [(20, 10), absent, reference, reference]
+    assert reads == [(20, 10, False), (None, 10, True), absent, reference, reference]

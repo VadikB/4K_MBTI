@@ -134,3 +134,7 @@ M8 v1.2 §6.1 + M4 v1.0 §3–6 → исторический PersonalizedProfile
 eligibility 11.1 неизменны. [Отчёт и карта полей/61 Indicators](tasks/task11-2-m4-recommendation-context.md).
 Локальные unit/owned DB/HTTP/browser PASS; экспертное утверждение и объединённая
 приёмка после 10.6 отдельны, baseline не присвоен.
+
+## Диагностика расхождения контекста и AS
+
+M1 v1.4 §4–5 и Change 01 И-2/3 задают закреплённый профиль, требования Case и условия наблюдения. Дополнительное правило оповещения задано в [карточке задачи](tasks/context-case-alerts.md). C-23 → PM-03 → C-34 использует утверждённые в назначении источники. [Правило v1](../../assessment_definitions/prompts/m5_context_case_review/v1/prompt.md) проверяет итог подбора и конкретного кандидата до передачи PM-04. [Очередь подготовки](../../Api/product_cycle_preparation_queue.py) фиксирует версию правила, квитанцию и решение о выбранном экземпляре, [очередь оповещений](../../Api/preparation_alarms.py) восстанавливает карточку. Проверки через HTTP — [«Специалист»](../../tests/integration/test_m5_spec02_v010_product_db.py) и [«Студент»](../../tests/integration/test_m5_student_assignment_owned_stand.py), [параллельное восстановление](../../tests/integration/test_context_case_alarm_history_db.py).

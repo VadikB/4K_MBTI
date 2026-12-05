@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "m5_context_case_review",
+  "version": "v1",
+  "status": "draft",
+  "artifacts": [
+    {"name": "prompt.md", "sha256": "a4f4a80dbaed9ae0b7981bf8232b81042bd96974564732aa7f697732ab6c9f1a"}
+  ]
+}

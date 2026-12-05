@@ -242,6 +242,16 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
             return manifest, cycle_execution_manifest.checksum(manifest)
 
         monkeypatch.setattr(m5_cycle_runtime, "build_manifest", build_legacy_manifest)
+    from tests.context_case_review_fixture import context_reply
+
+    chat = gateway.chat_with_trace
+
+    def controlled_chat(messages, **options):
+        if ":context-case:" in options["routing_key"]:
+            return context_reply(messages, classify=lambda sources, stage: None)
+        return chat(messages, **options)
+
+    monkeypatch.setattr(gateway, "chat_with_trace", controlled_chat)
     monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
     sessions.web_session_service.ensure_schema()
     app = FastAPI()

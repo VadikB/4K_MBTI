@@ -52,7 +52,7 @@ class GeneratedCandidateReplacementProvider:
 
     def prepare(self, connection, *, context: dict) -> dict:
         row = connection.execute("""SELECT o.status,o.candidate_as_db_id,o.position_id,o.expected_as_db_id,
-            o.input_json,o.validation_json,s.assessment_situation_id,s.case_version_id,
+            o.input_json,o.validation_json,o.output_checksum,s.assessment_situation_id,s.case_version_id,
             s.cycle_db_id,s.session_db_id,s.personalized_profile_id,s.usage_scope,
             cv.case_id,cv.case_version,
             (SELECT d.admitted FROM m5_admission_decisions d
@@ -75,8 +75,12 @@ class GeneratedCandidateReplacementProvider:
                 row["case_id"] != context["case_id"] or row["case_version"] != context["case_version"] or
                 not row["admitted"] or not (row["validation_json"] or {}).get("admitted")):
             raise ValueError("M5_EQUIVALENT_CANDIDATE_ADMISSION_INVALID")
+        reviews = (row["validation_json"] or {}).get("context_case_reviews") or []
+        review = next((item for item in reviews if item["stage"] == "materials"
+                       and item["candidate_checksum"] == row["output_checksum"]), None)
         return {"id": int(row["candidate_as_db_id"]),
-                "assessment_situation_id": str(row["assessment_situation_id"]), "status": "admitted"}
+                "assessment_situation_id": str(row["assessment_situation_id"]), "status": "admitted",
+                "context_case_review": review}
 
 
 def ensure_schema(connection) -> None:
@@ -297,6 +301,13 @@ def replace_current(connection, *, cycle_id: str, position_no: int,
         VALUES(%s,%s,%s,'current',%s)""", (position["id"], new["id"], ordinal, operation_id))
     connection.execute("""UPDATE m7_route_positions SET current_as_db_id=%s,state='not_presented',updated_at=NOW()
         WHERE id=%s""", (new["id"], position["id"]))
+    if review := candidate.get("context_case_review"):
+        from Api import preparation_alarms
+
+        preparation_alarms.schedule_context_replacement(
+            connection, cycle_id=cycle_id, position_id=position["id"], ordinal=ordinal,
+            situation_id=str(new["assessment_situation_id"]), review=review,
+        )
     result = {"operation_id": str(operation_id), "cycle_id": cycle_id, "position_no": position_no,
               "old_assessment_situation_id": str(old["assessment_situation_id"]),
               "new_assessment_situation_id": str(new["assessment_situation_id"]),
