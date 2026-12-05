@@ -28,6 +28,9 @@ from tests.unit.test_m5_participant_grounding import FUNCTION_SUBSTITUTION, Grou
 from tests.unit.test_m5_review_clarification import AUTHORITY, CLARITY, ClarifyingGateway
 
 
+SCENARIO_EXECUTABILITY = "common.scenario_executability"
+
+
 @pytest.fixture
 def release_db(test_database_url, monkeypatch):
     name = "specialist_release_pytest_" + uuid4().hex
@@ -205,11 +208,11 @@ class Pilot21ReviewGateway(ControlledV06Gateway):
             if self.wire_gateway:
                 return self.wire_gateway.chat_with_trace(messages, **kwargs)
             raise LlmGatewayError("Synthetic Tester timeout", sent={"messages": messages})
-        if ":generation:repair:" in key and self.repair in {"invalid", "timeout"}:
+        if ":generation:repair:" in key and self.repair not in {None, "changed"}:
             self.calls.append((key, messages, payload))
             if self.repair == "timeout":
                 raise LlmGatewayError("Synthetic repair timeout", sent={"messages": messages})
-            return SimpleNamespace(content="{", sent={"messages": messages}, provider={})
+            return SimpleNamespace(content=self.repair, sent={"messages": messages}, provider={})
         response = super().chat_with_trace(messages, **kwargs)
         if ":generation:" in key:
             candidate = json.loads(response.content)
@@ -230,6 +233,12 @@ class Pilot21ReviewGateway(ControlledV06Gateway):
         if payload["candidate_as"]["CaseID"] == self.target_case and dispatch["round"] == 1:
             role = dispatch["reviewer"]
             for row in checks:
+                if (row["check_id"] == SCENARIO_EXECUTABILITY and role == "tester"
+                        and self.review_fault == "missing_requirement_ref"):
+                    row.update(status="FAIL", reason="Синтетическое замечание о ходе сценария.", findings=[{
+                        "code": "SCENARIO_WINDOW_INFEASIBLE", "severity": "blocking", "paths": row["evidence_paths"],
+                        "reason": "Недостаточно времени на подтверждение полномочий.",
+                    }])
                 if row["check_id"] != AUTHORITY:
                     continue
                 if role in self.reject:
@@ -240,11 +249,6 @@ class Pilot21ReviewGateway(ControlledV06Gateway):
                 if role == "tester" and self.review_fault == "reported_code":
                     row.update(status="TECHNICAL_ERROR", reason="Синтетический код из ответа роли.",
                                protocol_error_code="REVIEW_DISPATCH_MISMATCH")
-                if role == "tester" and self.review_fault == "missing_requirement_ref":
-                    row.update(status="FAIL", reason="Синтетическое замечание о ходе сценария.", findings=[{
-                        "code": "SCENARIO_WINDOW_INFEASIBLE", "severity": "blocking", "paths": row["evidence_paths"],
-                        "reason": "Недостаточно времени на подтверждение полномочий.",
-                    }])
         return super().review_response(routing, payload, checks)
 
 
@@ -551,17 +555,23 @@ def test_advisory_first_saves_bad_tester_http_completion(release_db, opened_spec
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("opened_specialist_pilot", "outcome", "presented"), [
-    ({"mode": "advisory", "faults": {"reject": ("tester",), "repair": "invalid"}}, "INVALID_REPAIR_RESPONSE", True),
-    ({"mode": "advisory", "faults": {"reject": ("tester",), "repair": "timeout"}}, "REPAIR_CALL_UNAVAILABLE", True),
+@pytest.mark.parametrize(("opened_specialist_pilot", "repair_responses", "presented"), [
+    ({"mode": "advisory", "faults": {"reject": ("tester",), "repair": "{"}}, ["{", "{"], True),
+    ({"mode": "advisory", "faults": {"reject": ("tester",), "repair": "timeout"}}, None, True),
     ({"mode": "advisory", "first_status": "failed",
-      "faults": {"reject": ("tester",), "repair": "invalid", "invalid_material": True}}, "INVALID_REPAIR_RESPONSE", False),
-    ({"first_status": "failed", "faults": {"reject": ("tester",), "repair": "invalid", "invalid_material": True}},
-     "INVALID_REPAIR_RESPONSE", False),
-], indirect=["opened_specialist_pilot"],
-    ids=["invalid-json", "repair-timeout", "original-material-blocked", "standard-material-blocked"])
+      "faults": {"reject": ("tester",), "repair": "{", "invalid_material": True}}, ["{", "{"], False),
+    ({"first_status": "failed", "faults": {"reject": ("tester",), "repair": "{", "invalid_material": True}},
+     ["{", "{"], False),
+    ({"mode": "advisory", "first_status": "failed",
+      "faults": {"reject": ("tester",), "repair": "{}", "invalid_material": True}}, ["{}"], False),
+    ({"first_status": "failed", "faults": {"reject": ("tester",), "repair": "{}", "invalid_material": True}},
+     ["{}"], False),
+], indirect=["opened_specialist_pilot"], ids=[
+    "invalid-json", "repair-timeout", "original-material-blocked", "standard-material-blocked",
+    "empty-repair-advisory-material-blocked", "empty-repair-standard-material-blocked",
+])
 def test_advisory_bad_repair_reuses_only_an_admissible_original(
-    release_db, opened_specialist_pilot, outcome, presented,
+    release_db, opened_specialist_pilot, repair_responses, presented,
 ):
     from Api.preparation_observation import reference
     from scripts.preparation_diagnostics import lookup
@@ -570,13 +580,14 @@ def test_advisory_bad_repair_reuses_only_an_admissible_original(
     with release_db() as connection:
         receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
     repair = receipt["repair"]
-    assert repair["outcome"] == outcome
     assert repair["original_candidate_checksum"] == receipt["candidate_checksum"] == receipt["decision"]["checked_version"]["checksum"]
     assert receipt["recheck"] is None and repair["original_role_results"] == receipt["role_results"]
     assert receipt["initial_reviews"]["tester"] and receipt["initial_reviews"]["challenger"]
-    if outcome == "INVALID_REPAIR_RESPONSE":
-        assert [call["response_content"] for call in repair["calls"]] == ["{", "{"]
+    if repair_responses is not None:
+        assert repair["outcome"] == "INVALID_REPAIR_RESPONSE"
+        assert [call["response_content"] for call in repair["calls"]] == repair_responses
     else:
+        assert repair["outcome"] == "REPAIR_CALL_UNAVAILABLE"
         assert repair["calls"][0]["call_error"] == "PROVIDER_CALL_UNAVAILABLE"
     if presented:
         assert receipt["presented_version"]["candidate_checksum"] == receipt["candidate_checksum"]
@@ -622,6 +633,30 @@ def test_standard_verdict_keeps_transport_priority_when_the_other_role_requests_
         assert pilot.operation["retry_allowed"] is True and receipt["presented_version"] is None
 
 
+def _prepare_next_after_spec02(release_db, pilot):
+    from tests.integration.test_m5_battery_scenario_db import submit
+    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+
+    route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+    first_as = pilot.first["assessment_situation_id"]
+    submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
+    with release_db() as connection:
+        _resolve_interim_for_finish(connection, release_db, first_as, user_id=pilot.participant_id)
+    response = pilot.client.post(route_path + "/finish-situation", json={"idempotency_key": "finish-spec02"})
+    assert response.status_code == 200, response.text
+    next_id = "next:" + first_as
+    queued = pilot.client.post(route_path + "/next", json={
+        "idempotency_key": next_id, "after_assessment_situation_id": first_as,
+    })
+    assert queued.status_code == 201, queued.text
+    job = pilot.worker._claim()
+    assert job["operation_id"] == next_id
+    pilot.worker._process(job)
+    operation = pilot.client.get(f"/users/assessment/cycles/preparation/{next_id}")
+    assert operation.status_code == 200, operation.text
+    return next_id, operation.json()
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(("opened_specialist_pilot", "admitted", "reason", "review_error"), [
     ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "review_fault": "reported_code"}},
@@ -639,29 +674,13 @@ def test_next_review_errors_use_the_frozen_rule_and_gateway_receipt(
 ):
     from Api.preparation_observation import reference
     from scripts.preparation_diagnostics import lookup
-    from tests.integration.test_m5_battery_scenario_db import submit
-    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
 
     pilot = opened_specialist_pilot
-    runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
-    route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
-    first_as = pilot.first["assessment_situation_id"]
-    submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
-    with release_db() as connection:
-        _resolve_interim_for_finish(connection, release_db, first_as, user_id=pilot.participant_id)
-    response = pilot.client.post(route_path + "/finish-situation", json={"idempotency_key": "dispatch-finish-first"})
-    assert response.status_code == 200, response.text
-    next_id = "next:" + first_as
-    queued = pilot.client.post(route_path + "/next", json={
-        "idempotency_key": next_id, "after_assessment_situation_id": first_as,
-    })
-    assert queued.status_code == 201, queued.text
-    job = pilot.worker._claim()
-    assert job["operation_id"] == next_id
-    pilot.worker._process(job)
-    status = pilot.client.get(f"/users/assessment/cycles/preparation/{next_id}").json()
+    next_id, status = _prepare_next_after_spec02(release_db, pilot)
     assert status["status"] == ("completed" if admitted else "failed"), status
     if admitted:
+        runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+        route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
         ready = pilot.client.get(runtime_path).json()["next_presentation"]
         presented = pilot.client.post(route_path + "/present-next", json=ready)
         assert presented.status_code == 201, presented.text
@@ -678,11 +697,74 @@ def test_next_review_errors_use_the_frozen_rule_and_gateway_receipt(
         assert receipt["presented_version"]["assessment_situation_id"] == ready["assessment_situation_id"]
     else:
         assert receipt["presented_version"] is None
-    batch = receipt["initial_reviews"]["tester"][0]
-    assert batch["calls"][0]["review_binding_matches"] is not dispatch_mismatch
-    assert any(item["code"] == review_error for item in batch["protocol_errors"])
+    batches = receipt["initial_reviews"]["tester"]
+    errors = [(batch, item) for batch in batches for item in batch["protocol_errors"] if item["code"] == review_error]
+    assert errors
     if review_error == "FINDING_BASIS_REQUIRED":
-        assert "SCENARIO_WINDOW_INFEASIBLE" in batch["calls"][0]["response_content"]
+        batch, error = errors[0]
+        assert error["check_id"] == SCENARIO_EXECUTABILITY and error["path"].endswith("/requirement_ref")
+        raw = json.loads(batch["calls"][0]["response_content"])
+        finding, = next(row["findings"] for row in raw["checks"] if row["check_id"] == SCENARIO_EXECUTABILITY)
+        assert finding["code"] == "SCENARIO_WINDOW_INFEASIBLE" and "requirement_ref" not in finding
+        assert batch["calls"][0]["review_binding_matches"] is True
+    else:
+        assert batches[0]["calls"][0]["review_binding_matches"] is not dispatch_mismatch
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "repair_responses", "admitted"), [
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "{"}},
+     ["{", "{"], True),
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "null"}},
+     ["null"], True),
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "{}"}},
+     ["{}"], True),
+    ({"faults": {"target_case": "CASE.SPEC.03", "reject": ("tester",), "repair": "{}"}}, ["{}"], False),
+], indirect=["opened_specialist_pilot"], ids=["damaged-json", "json-null", "empty-object", "empty-object-standard"])
+def test_next_repair_without_a_candidate_preserves_spec03(
+    release_db, opened_specialist_pilot, repair_responses, admitted, record_property,
+):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    next_id, status = _prepare_next_after_spec02(release_db, pilot)
+    preparation_ref = reference("cycle", next_id)
+    with release_db() as connection:
+        receipt = lookup(connection, preparation_ref)[-1]["functional_preparation"]
+    repair = receipt["repair"]
+    original_checksum = repair["original_candidate_checksum"]
+    record_property("preparation", preparation_ref)
+    record_property("repair_responses", json.dumps(repair_responses))
+    record_property("original_checksum", original_checksum)
+    record_property("selected_checksum", receipt["candidate_checksum"])
+    record_property("admission", receipt["decision"]["actual"]["reason"])
+    assert status["status"] == ("completed" if admitted else "failed"), receipt["decision"]
+    assert repair["outcome"] == "INVALID_REPAIR_RESPONSE"
+    assert [call["response_content"] for call in repair["calls"]] == repair_responses
+    assert receipt["recheck"] is None
+    assert receipt["role_statuses"] == repair["original_role_statuses"] == {"tester": "FAIL", "challenger": "PASS"}
+    assert receipt["deterministic_validation"] == repair["original_deterministic_validation"]
+    assert receipt["deterministic_validation"]["status"] == "PASS"
+    assert receipt["decision"]["standard"] == {"review_status": "FAIL", "admitted": False}
+    assert receipt["decision"]["server_failures"] == []
+    assert receipt["candidate_checksum"] == receipt["decision"]["checked_version"]["checksum"] == original_checksum
+    assert receipt["presented_version"] is None
+
+    if admitted:
+        runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+        route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+        ready = pilot.client.get(runtime_path).json()["next_presentation"]
+        presented = pilot.client.post(route_path + "/present-next", json=ready)
+        assert presented.status_code == 201, presented.text
+        with release_db() as connection:
+            receipt = lookup(connection, preparation_ref)[-1]["functional_preparation"]
+        assert receipt["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+        assert receipt["presented_version"]["assessment_situation_id"] == ready["assessment_situation_id"]
+        assert receipt["presented_version"]["candidate_checksum"] == original_checksum
+        record_property("presented_checksum", receipt["presented_version"]["candidate_checksum"])
+    else:
+        assert receipt["decision"]["actual"] == {"admitted": False, "reason": "STANDARD_REVIEW_BLOCKED"}
 
 
 @pytest.mark.integration

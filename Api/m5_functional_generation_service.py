@@ -1631,7 +1631,7 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
                  "prompt_ref": repair_prompt_ref, "parse_failures": parse_failures, "calls": calls}
     if response is None:
         return {"repair_unavailable": True, "provider_operation": operation}
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or not raw:
         return {"invalid_repair_response": True, "provider_operation": operation}
     assembled = _assemble_candidate(snapshot, raw, fixed_m03=fixed_m03)
     if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") == M5_SPEC02_MATERIAL_RULES:
