@@ -140,3 +140,12 @@ def test_readiness_does_not_accept_an_advisory_decision_under_an_unmarked_cycle(
     corrupt["tester"]["independent_checks"]["tester"][0]["reason"] = "Подменённый результат"
     with pytest.raises(ValueError, match="REVIEW_RESULTS_MISMATCH"):
         functional_gate(corrupt)
+
+
+def test_readiness_can_replay_an_advisory_receipt_from_before_the_transport_reason(fixed_spec02):
+    result = generation.prepare(fixed_spec02, ReviewGateway(transport="missing"),
+                                admission_rule=policy.rule("advisory"))
+    trace = generation.build_persistence_trace(fixed_spec02, result)
+    trace["admission_decision"].pop("schema_version")
+    trace["admission_decision"]["standard"].pop("reason")
+    functional_gate(trace, operation_id=fixed_spec02["operation_id"])

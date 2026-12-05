@@ -1,4 +1,5 @@
 import json
+from http.client import IncompleteRead
 
 import pytest
 
@@ -47,6 +48,29 @@ def test_empty_and_truncated_responses_are_technical_failures(monkeypatch, conte
     gateway = DeepSeekGateway(api_keys=["secret"], model="deepseek-flash")
     with pytest.raises(LlmGatewayError, match=message):
         gateway.chat_with_trace([{"role":"user","content":"Return JSON."}], response_format={"type":"json_object"})
+
+
+@pytest.mark.parametrize(("wire", "interrupt", "outcome"), [
+    (b'{"choices":[', False, "invalid_json"),
+    (b'{"choices":[]}', False, "invalid_envelope"),
+    (b'{"choices":[null]}', False, "invalid_envelope"),
+    (b'{"choices":', True, "incomplete_body"),
+])
+def test_unreadable_completion_preserves_the_wire_body_and_dispatch(monkeypatch, wire, interrupt, outcome):
+    class WireResponse(Response):
+        def read(self):
+            if interrupt:
+                raise IncompleteRead(wire, 100)
+            return wire
+
+    monkeypatch.setattr("Api.llm.deepseek_gateway.request.urlopen", lambda *_a, **_k: WireResponse(None))
+    gateway = DeepSeekGateway(api_keys=["synthetic-control"])
+    messages = [{"role": "user", "content": "Return JSON."}]
+    with pytest.raises(LlmGatewayError) as failure:
+        gateway.chat_with_trace(messages, response_format={"type": "json_object"})
+    assert failure.value.sent["messages"] == messages
+    assert failure.value.response_content == wire.decode()
+    assert failure.value.provider["transport_attempts"][0]["outcome"] == outcome
 
 
 def test_preflight_discloses_presence_not_secret_and_contract_is_versioned():

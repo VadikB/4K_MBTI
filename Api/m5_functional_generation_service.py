@@ -842,13 +842,12 @@ def _message_fingerprint(messages: list[dict[str, str]]) -> tuple[str, int]:
     return checksum(encoded), len(encoded)
 
 
-REVIEW_CALL_UNAVAILABLE = "PROVIDER_CALL_UNAVAILABLE"
 REVIEW_JSON_INVALID = "PROVIDER_JSON_INVALID_RETRY_EXHAUSTED"
 
 
 def _review_error(checks: list[dict], code: str, candidate_checksum: str | None = None) -> dict:
     reasons = {
-        REVIEW_CALL_UNAVAILABLE: "Рецензент не вернул ответ.",
+        review_policy.REVIEW_CALL_UNAVAILABLE: "Рецензент не вернул ответ.",
         REVIEW_JSON_INVALID: "Исчерпан технический повтор JSON-ответа проверки.",
     }
     return {"candidate_checksum": candidate_checksum, "checks": [{
@@ -897,17 +896,25 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 raise
             if calls is not None:
                 partial_response = getattr(exc, "response_content", None)
+                sent = getattr(exc, "sent", {})
+                binding = {}
+                if dispatch is not None and "messages" in sent:
+                    actual_messages = sent["messages"]
+                    binding["review_binding_matches"] = (isinstance(actual_messages, list)
+                                                         and _message_fingerprint(actual_messages) == fingerprint)
                 calls.append({
                     "attempt": attempt, "input_checksum": input_checksum, "request_id": routing_key,
                     "request_messages": current, "elapsed_ms": round((perf_counter() - started_at) * 1000, 3),
-                    "call_error": REVIEW_CALL_UNAVAILABLE,
+                    "call_error": review_policy.REVIEW_CALL_UNAVAILABLE,
                     "error_category": str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
                     **({"partial_response_content": partial_response} if partial_response is not None else {}),
                     **({"review_dispatch": dispatch} if dispatch is not None else {}),
+                    **binding,
                     "provider": {key: value for key, value in getattr(exc, "provider", {}).items()
                                  if key in {"finish_reason", "transport_attempts", "queue_wait_ms"}},
                 })
-            raw = _review_error(review_checks, REVIEW_CALL_UNAVAILABLE, candidate_checksum) if review_checks is not None else None
+            raw = (_review_error(review_checks, review_policy.REVIEW_CALL_UNAVAILABLE, candidate_checksum)
+                   if review_checks is not None else None)
             return raw, None, failures
         binding_matches = True
         if dispatch is not None:
@@ -1624,6 +1631,8 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
                  "prompt_ref": repair_prompt_ref, "parse_failures": parse_failures, "calls": calls}
     if response is None:
         return {"repair_unavailable": True, "provider_operation": operation}
+    if not isinstance(raw, dict):
+        return {"invalid_repair_response": True, "provider_operation": operation}
     assembled = _assemble_candidate(snapshot, raw, fixed_m03=fixed_m03)
     if (snapshot["refs"].get("spec02_material_rules") or {}).get("path") == M5_SPEC02_MATERIAL_RULES:
         previous = generation["candidate_as"]
@@ -1639,9 +1648,7 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
             validation.update(status="FAIL", checks=[*validation["checks"], failure],
                               errors=[*validation["errors"], {"check": failure["code"], "path": failure["path"],
                                                                "error_class": "candidate_validation"}])
-    return {**assembled,
-            **({"invalid_repair_response": True} if len(parse_failures) == 2 else {}),
-            "provider_operation": operation}
+    return {**assembled, "provider_operation": operation}
 
 
 def _unsubstantiated_period_relabel(original: dict, previous_review: dict, final_review: dict) -> bool:
@@ -1674,6 +1681,8 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
         if str(getattr(gateway, "model", "")) != provider["model"] or actual_endpoint != provider["endpoint"]:
             raise ValueError("M5_FUNCTIONAL_PROVIDER_IDENTITY_MISMATCH")
     from Api import preparation_observation as observation
+    frozen_rule = admission_rule if admission_rule is not None else review_policy.rule()
+    standard_mode = frozen_rule["mode"] == "standard"
     observation.materials()
     generation = generate(snapshot, gateway)
     original_supplements = generation.get("situation_supplements")
@@ -1682,7 +1691,8 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
     observation.progress('checking')
     tested = test_candidate(snapshot, generation, gateway)
     repair = None
-    if (not tested["aggregation"]["admitted_for_participant"]
+    if (not (standard_mode and any(review_policy.unavailable_calls(tested)))
+            and not tested["aggregation"]["admitted_for_participant"]
             and (tested["aggregation"]["blocking_failures"]
                  or tested["aggregation"]["deterministic_failures"])):
         observation.materials()
@@ -1728,10 +1738,15 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
                 repair["outcome"] = tested["aggregation"]["status"]
     compiled_case = None
     execution_rules = None
-    frozen_rule = admission_rule if admission_rule is not None else review_policy.rule()
     aggregation = tested["aggregation"]
+    provider_call_unavailable = any(review_policy.unavailable_calls(tested, repair))
+    review_dispatch_failed = not tested.get("review_skipped") and not review_dispatches_match(
+        tested, candidate_sha256=generation["candidate_checksum"],
+        review_round=review_policy.review_round(repair), operation_id=snapshot["operation_id"],
+    )
     compilation_error = None
-    if not (aggregation["deterministic_failures"] or aggregation["deterministic_protocol_errors"]):
+    if not (aggregation["deterministic_failures"] or aggregation["deterministic_protocol_errors"]
+            or (standard_mode and provider_call_unavailable)):
         try:
             compiled_case, execution_rules = _compile_prepared_candidate(
                 snapshot, generation, functional_package, runtime_package,
@@ -1743,6 +1758,7 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
     admission = review_policy.decision(
         frozen_rule, aggregation, candidate=generation["candidate_as"],
         candidate_checksum=generation["candidate_checksum"], compilation_error=compilation_error,
+        review_dispatch_failed=review_dispatch_failed, provider_call_unavailable=provider_call_unavailable,
     )
     admitted = admission["actual"]["admitted"]
     return {"schema_version": 1, "input_snapshot_checksum": checksum(snapshot),
@@ -1822,6 +1838,10 @@ def review_dispatches_match(tester: dict, *, candidate_sha256: str, review_round
                         or not _review_call_matches(calls[0], sent, dispatch, check_ids, request_id, 1)):
                     return False
                 if unavailable:
+                    requested = clarification.get("request_messages")
+                    actual = (clarification.get("sent") or {}).get("messages")
+                    if requested is not None and actual is not None and actual != requested:
+                        return False
                     continue
                 scoped_ids = (calls[1].get("review_dispatch") or {}).get("check_ids")
                 if (not isinstance(scoped_ids, list) or not scoped_ids
@@ -1840,9 +1860,10 @@ def review_dispatches_match(tester: dict, *, candidate_sha256: str, review_round
 def _review_call_matches(call: dict, sent: list | None, dispatch: dict, check_ids: list[str],
                          request_id: str, attempt: int) -> bool:
     response = call.get("response_content")
-    if call.get("call_error") == REVIEW_CALL_UNAVAILABLE:
+    if call.get("call_error") == review_policy.REVIEW_CALL_UNAVAILABLE:
         sent = call.get("request_messages")
-        response_matches = response is None and call.get("request_id") == request_id and bool(call.get("error_category"))
+        response_matches = (response is None and call.get("request_id") == request_id
+                            and bool(call.get("error_category")) and call.get("review_binding_matches") is not False)
     else:
         response_matches = (isinstance(response, str) and call.get("review_binding_matches") is True
                             and call.get("response_sha256") == checksum(response.encode("utf-8")))
@@ -1855,8 +1876,8 @@ def _review_call_matches(call: dict, sent: list | None, dispatch: dict, check_id
 
 
 def _replay_review_response(call: dict, definitions: list[dict]) -> Any:
-    if call.get("call_error") == REVIEW_CALL_UNAVAILABLE:
-        return _review_error(definitions, REVIEW_CALL_UNAVAILABLE)
+    if call.get("call_error") == review_policy.REVIEW_CALL_UNAVAILABLE:
+        return _review_error(definitions, review_policy.REVIEW_CALL_UNAVAILABLE)
     try:
         return json.loads(call["response_content"])
     except json.JSONDecodeError:

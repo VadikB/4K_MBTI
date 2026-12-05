@@ -2,7 +2,7 @@ import json
 import shutil
 from contextlib import contextmanager
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import psycopg
 import pytest
@@ -13,6 +13,8 @@ from psycopg.rows import dict_row
 from Api import assessment_contexts, assessment_programs, cycle_execution_manifest, database, m5_cycle_runtime, pilot_plan_binding
 from Api.assessment_methodology_publication import publish_m2_qa_configuration
 from Api.assessment_role_profiles import publish_base_roles
+from Api.llm.contracts import LlmGatewayError
+from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_catalog_integrity import case_admission, publish_catalog, resolve_configuration_catalog, resolve_profile_base_role
 from Api.m5_cycle_runtime import create_cycle, create_session, read_cycle, start_session
 from Api.m5_storage import import_package
@@ -21,9 +23,9 @@ from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from Api.schema_bootstrap import bootstrap_base
 from scripts.plan_specialist_program_release import PACKAGE_DIR, build_admitted_materials
 from scripts.release_specialist_pilot import RELEASE_DIR, ROOT, load_release, release, release_configuration
+from tests.integration.test_m5_battery_v06_scenarios_db import ControlledV06Gateway
 from tests.unit.test_m5_participant_grounding import FUNCTION_SUBSTITUTION, GroundingGateway
-from tests.unit.test_m5_review_clarification import CLARITY, ClarifyingGateway
-from tests.unit.test_m5_situation_review_policy import ReviewGateway
+from tests.unit.test_m5_review_clarification import AUTHORITY, CLARITY, ClarifyingGateway
 
 
 @pytest.fixture
@@ -180,6 +182,72 @@ def pin_original_evidence_mechanism(monkeypatch):
     _pin_evidence_mechanism(monkeypatch, "1.0.1")
 
 
+class Pilot21ReviewGateway(ControlledV06Gateway):
+    def __init__(self, *, reject=(), tester_transport=None, wire_gateway=None, repair=None,
+                 target_case="CASE.SPEC.02", review_fault=None, invalid_material=False):
+        super().__init__()
+        self.reject = reject
+        self.tester_transport = tester_transport
+        self.wire_gateway = wire_gateway
+        self.repair = repair
+        self.target_case = target_case
+        self.review_fault = review_fault
+        self.invalid_material = invalid_material
+
+    def chat_with_trace(self, messages, **kwargs):
+        key = kwargs["routing_key"]
+        payload = json.loads(next(item["content"] for item in reversed(messages) if item["role"] == "user"))
+        case_id = (payload.get("candidate_as") or payload.get("case") or {}).get("CaseID")
+        if case_id != self.target_case:
+            return super().chat_with_trace(messages, **kwargs)
+        if self.tester_transport and ":tester:01:" in key and payload["review_dispatch"]["round"] == 1:
+            self.calls.append((key, messages, payload))
+            if self.wire_gateway:
+                return self.wire_gateway.chat_with_trace(messages, **kwargs)
+            raise LlmGatewayError("Synthetic Tester timeout", sent={"messages": messages})
+        if ":generation:repair:" in key and self.repair in {"invalid", "timeout"}:
+            self.calls.append((key, messages, payload))
+            if self.repair == "timeout":
+                raise LlmGatewayError("Synthetic repair timeout", sent={"messages": messages})
+            return SimpleNamespace(content="{", sent={"messages": messages}, provider={})
+        response = super().chat_with_trace(messages, **kwargs)
+        if ":generation:" in key:
+            candidate = json.loads(response.content)
+            operation = key.split(":generation:", 1)[0]
+            candidate["AssessmentSituationID"] = str(uuid5(NAMESPACE_URL, f"task1-review:{operation}:{case_id}"))
+            if self.invalid_material:
+                material = next(row for row in candidate["Материалы"] if row["MaterialID"] == "M03")
+                material["Текст"] += "\n\nПлановая комплектность заявок варианта A за июль составляет 81 %."
+            if self.repair == "changed" and ":generation:repair:" in key:
+                candidate["Название"] += " · уточнённая редакция"
+            response.content = json.dumps(candidate, ensure_ascii=False)
+        if self.review_fault == "mismatch" and ":tester:01:" in key:
+            response.sent["messages"] = [*messages, {"role": "system", "content": "Synthetic dispatch mismatch"}]
+        return response
+
+    def review_response(self, routing, payload, checks):
+        dispatch = payload["review_dispatch"]
+        if payload["candidate_as"]["CaseID"] == self.target_case and dispatch["round"] == 1:
+            role = dispatch["reviewer"]
+            for row in checks:
+                if row["check_id"] != AUTHORITY:
+                    continue
+                if role in self.reject:
+                    row.update(status="FAIL", reason="Синтетическое замечание о мандате.", findings=[{
+                        "code": "AUTHORITY_BLOCKER", "severity": "blocking", "paths": row["evidence_paths"],
+                        "reason": "Отсутствует подтверждение полномочий.", "requirement_ref": AUTHORITY,
+                    }])
+                if role == "tester" and self.review_fault == "reported_code":
+                    row.update(status="TECHNICAL_ERROR", reason="Синтетический код из ответа роли.",
+                               protocol_error_code="REVIEW_DISPATCH_MISMATCH")
+                if role == "tester" and self.review_fault == "missing_requirement_ref":
+                    row.update(status="FAIL", reason="Синтетическое замечание о ходе сценария.", findings=[{
+                        "code": "SCENARIO_WINDOW_INFEASIBLE", "severity": "blocking", "paths": row["evidence_paths"],
+                        "reason": "Недостаточно времени на подтверждение полномочий.",
+                    }])
+        return super().review_response(routing, payload, checks)
+
+
 @pytest.fixture
 def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     from fastapi import FastAPI
@@ -193,9 +261,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
 
     controls = getattr(request, "param", None)
     review_options = controls if isinstance(controls, dict) else {}
-    if review_options:
-        controls = review_options["gateway"]
-    program_version = "2.1" if controls == "2.1" else "2.0"
+    program_version = "2.1" if review_options or controls == "2.1" else "2.0"
     with release_db() as connection:
         publisher, _, org, _, _ = seed_baseline(connection)
         # Use a fresh participant so that no pre-existing Cycle can satisfy the test.
@@ -229,8 +295,6 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     monkeypatch.setattr(auth_service, "get_connection", release_db)
     auth_service.auth_service.ensure_schema()
     if program_version == "2.1":
-        from tests.integration.test_m5_battery_v06_scenarios_db import ControlledV06Gateway
-
         controls = ControlledV06Gateway
     elif controls is None:
         controls = V04Gateway
@@ -239,6 +303,16 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     else:
         gateway_factory, legacy_cycle = controls, False
     gateway = gateway_factory()
+    if review_options:
+        faults = review_options.get("faults", {})
+        wire = {"invalid_wire": b'{"choices":[', "empty_choices": b'{"choices":[]}'}.get(faults.get("tester_transport"))
+        if wire is not None:
+            from contextlib import nullcontext
+
+            monkeypatch.setattr(deepseek_gateway.request, "urlopen",
+                                lambda *_args, **_kwargs: nullcontext(SimpleNamespace(read=lambda: wire)))
+        wire_gateway = DeepSeekGateway(api_keys=["synthetic-control"]) if wire is not None else None
+        gateway = Pilot21ReviewGateway(**faults, wire_gateway=wire_gateway)
     if legacy_cycle or review_options.get("unmarked_cycle"):
         def build_legacy_manifest(**kwargs):
             if review_options.get("unmarked_cycle"):
@@ -276,10 +350,18 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
             "user_ids": [participant], "assignment_ref": "specialist-pilot", "operation_id": "v7-start-assignment",
             **({"situation_review_mode": review_options["mode"]} if "mode" in review_options else {}),
         }
+        with release_db() as connection:
+            connected = assessment_programs.current_connection(connection, organization_id=org)
+        assert (connected["program_code"], connected["program_version"]) == ("specialist_pilot", program_version)
+        assert connected["program_status"] == "published" and connected["program_definition_id"] == published["program_id"]
         assigned = administrator.post(admin_path + "/assessment-assignments", json=assignment_payload)
         assert assigned.status_code == 200, assigned.text
         assert assigned.json()["items"][0]["status"] == "assigned", assigned.text
         assignment_id = assigned.json()["items"][0]["assignment_id"]
+        with release_db() as connection:
+            binding = connection.execute("""SELECT assessment_configuration_id FROM organization_assessment_source_bindings
+                WHERE assignment_id=%s ORDER BY id DESC LIMIT 1""", (assignment_id,)).fetchone()
+        assert binding["assessment_configuration_id"] == connected["assessment_configuration_id"]
         if "mode" in review_options:
             replay = administrator.post(admin_path + "/assessment-assignments", json=assignment_payload)
             assert replay.json() == assigned.json()
@@ -316,27 +398,44 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
         worker._process(job)
         operation = client.get(f"/users/assessment/cycles/preparation/{operation_id}")
         assert operation.status_code == 200, operation.text
-        if review_options.get("unmarked_cycle") or review_options.get("broken_compiler"):
-            assert operation.json()["status"] == "failed", operation.text
-            yield SimpleNamespace(operation_id=operation_id, assignment_id=assignment_id, operation=operation.json())
+        from Api.m7_cycle_planner import read_plan
+
+        with release_db() as connection:
+            saved = connection.execute("SELECT cycle_id FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone()
+            cycle_id = str(saved["cycle_id"])
+            before = read_cycle(connection, cycle_id)
+            frozen_plan = read_plan(connection, cycle_id)["plan"]
+        program = frozen_plan["pilot_plan_binding"]["program_ref"]
+        assert (program["code"], program["version"], program["id"]) == (
+            connected["program_code"], connected["program_version"], connected["program_definition_id"],
+        )
+        assert before["catalog_ref_json"]["version"] == published["catalog_version"]
+        if review_options:
+            assert before["catalog_ref_json"]["version"] == "1.4.5"
+        pilot = SimpleNamespace(
+            client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
+            participant_id=participant, gateway=gateway, publisher=publisher, organization_id=org,
+            legacy_cycle=legacy_cycle, program_version=program_version, operation_id=operation_id,
+            operation=operation.json(),
+        )
+        assert pilot.operation["status"] == review_options.get("first_status", "completed"), pilot.operation.get("error")
+        if pilot.operation["status"] == "failed":
+            yield pilot
             return
-        assert operation.json()["status"] == "completed", operation.text
         roles = {call[0].split(":")[1] for call in gateway.calls}
         assert roles == {"generation", "tester", "challenger"}
 
         state = client.get(acquaintance).json()
         plan = state["prepared_plan"]
         readiness = plan["start_readiness"]
-        cycle_id = plan["cycle_id"]
+        assert cycle_id == plan["cycle_id"]
         assert state["assignment_id"] == assignment_id
         assert readiness["can_start"] is True and readiness["reasons"] == [], readiness
         assert readiness["plan_revision_id"] == plan["revision_id"]
         assert readiness["cycle_id"] == cycle_id
         assert readiness["pilot_admission"]["program_ref"]["version"] == program_version
         with release_db() as connection:
-            before = read_cycle(connection, cycle_id)
             assert before["started_at"] is None and before["consumed_seconds"] == 0
-            assert before["catalog_ref_json"]["version"] == published["catalog_version"]
             assert observation_read(connection, "cycle", operation_id)["status"] == "completed"
 
         request = {"cycle_id": cycle_id, "idempotency_key": "v7-start-click"}
@@ -350,12 +449,10 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
         with release_db() as connection:
             started_at = read_cycle(connection, cycle_id)["started_at"]
             assert started_at is not None
-        yield SimpleNamespace(
-            client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
-            first=first, started_at=started_at, participant_id=participant, start_request=request, gateway=gateway,
-            publisher=publisher, organization_id=org, legacy_cycle=legacy_cycle, program_version=program_version,
-            operation_id=operation_id,
-        )
+        pilot.first = first
+        pilot.started_at = started_at
+        pilot.start_request = request
+        yield pilot
 
 
 @pytest.mark.integration
@@ -376,7 +473,7 @@ def test_synthetic_assignment_opens_the_prepared_v7_card_and_keeps_start_time(re
 
 @pytest.mark.integration
 @pytest.mark.parametrize("opened_specialist_pilot", [{
-    "gateway": lambda: ReviewGateway(reject=("tester",)), "unmarked_cycle": True,
+    "faults": {"reject": ("tester",)}, "unmarked_cycle": True, "first_status": "failed",
 }], indirect=True, ids=["unmarked-blocks"])
 def test_unmarked_cycle_still_blocks_a_reviewer_refusal(release_db, opened_specialist_pilot):
     from Api.preparation_observation import reference
@@ -396,7 +493,7 @@ def test_unmarked_cycle_still_blocks_a_reviewer_refusal(release_db, opened_speci
 
 @pytest.mark.integration
 @pytest.mark.parametrize("opened_specialist_pilot", [{
-    "gateway": lambda: ReviewGateway(transport="missing"), "unmarked_cycle": True,
+    "faults": {"tester_transport": "timeout"}, "unmarked_cycle": True, "first_status": "failed",
 }], indirect=True, ids=["review-timeout"])
 def test_unmarked_cycle_retains_the_technical_retry(release_db, opened_specialist_pilot):
     from Api.preparation_observation import reference
@@ -413,7 +510,7 @@ def test_unmarked_cycle_retains_the_technical_retry(release_db, opened_specialis
 
 @pytest.mark.integration
 @pytest.mark.parametrize("opened_specialist_pilot", [{
-    "gateway": lambda: ReviewGateway(reject=("challenger",)), "mode": "advisory", "broken_compiler": True,
+    "faults": {"reject": ("challenger",)}, "mode": "advisory", "broken_compiler": True, "first_status": "failed",
 }], indirect=True, ids=["server-failure"])
 def test_advisory_queue_saves_both_reasons_for_a_server_block(release_db, opened_specialist_pilot):
     from Api.preparation_observation import reference
@@ -432,10 +529,169 @@ def test_advisory_queue_saves_both_reasons_for_a_server_block(release_db, opened
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "outcome", "wire"), [
+    ({"mode": "advisory", "faults": {"tester_transport": "invalid_wire"}}, "invalid_json", '{"choices":['),
+    ({"mode": "advisory", "faults": {"tester_transport": "empty_choices"}}, "invalid_envelope", '{"choices":[]}'),
+], indirect=["opened_specialist_pilot"], ids=["damaged-json", "empty-choices"])
+def test_advisory_first_saves_bad_tester_http_completion(release_db, opened_specialist_pilot, outcome, wire):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    with release_db() as connection:
+        receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
+    call = receipt["initial_reviews"]["tester"][0]["calls"][0]
+    assert call["partial_response_content"] == wire
+    assert call["provider"]["transport_attempts"][0]["outcome"] == outcome
+    assert call["review_binding_matches"] is True
+    assert receipt["role_statuses"] == {"tester": "INCOMPLETE", "challenger": "PASS"}
+    assert receipt["decision"]["standard"]["reason"] == "PROVIDER_CALL_UNAVAILABLE"
+    assert receipt["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+    assert receipt["presented_version"]["assessment_situation_id"] == pilot.first["assessment_situation_id"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "outcome", "presented"), [
+    ({"mode": "advisory", "faults": {"reject": ("tester",), "repair": "invalid"}}, "INVALID_REPAIR_RESPONSE", True),
+    ({"mode": "advisory", "faults": {"reject": ("tester",), "repair": "timeout"}}, "REPAIR_CALL_UNAVAILABLE", True),
+    ({"mode": "advisory", "first_status": "failed",
+      "faults": {"reject": ("tester",), "repair": "invalid", "invalid_material": True}}, "INVALID_REPAIR_RESPONSE", False),
+    ({"first_status": "failed", "faults": {"reject": ("tester",), "repair": "invalid", "invalid_material": True}},
+     "INVALID_REPAIR_RESPONSE", False),
+], indirect=["opened_specialist_pilot"],
+    ids=["invalid-json", "repair-timeout", "original-material-blocked", "standard-material-blocked"])
+def test_advisory_bad_repair_reuses_only_an_admissible_original(
+    release_db, opened_specialist_pilot, outcome, presented,
+):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    with release_db() as connection:
+        receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
+    repair = receipt["repair"]
+    assert repair["outcome"] == outcome
+    assert repair["original_candidate_checksum"] == receipt["candidate_checksum"] == receipt["decision"]["checked_version"]["checksum"]
+    assert receipt["recheck"] is None and repair["original_role_results"] == receipt["role_results"]
+    assert receipt["initial_reviews"]["tester"] and receipt["initial_reviews"]["challenger"]
+    if outcome == "INVALID_REPAIR_RESPONSE":
+        assert [call["response_content"] for call in repair["calls"]] == ["{", "{"]
+    else:
+        assert repair["calls"][0]["call_error"] == "PROVIDER_CALL_UNAVAILABLE"
+    if presented:
+        assert receipt["presented_version"]["candidate_checksum"] == receipt["candidate_checksum"]
+        assert receipt["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+    else:
+        assert receipt["decision"]["actual"] == {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
+        assert {"stage": "validation", "code": "SPEC02_EXTRA_CLAIM"} in receipt["decision"]["server_failures"]
+        assert any(row["code"] == "SPEC02_EXTRA_CLAIM" and row["path"] == "candidate_as/Материалы/M03/Текст"
+                   and "81 %" in row["actual"] for row in receipt["deterministic_validation"]["checks"])
+        assert receipt["presented_version"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "advisory"), [
+    ({"first_status": "failed",
+      "faults": {"tester_transport": "timeout", "reject": ("challenger",), "repair": "changed"}}, False),
+    ({"mode": "advisory",
+      "faults": {"tester_transport": "timeout", "reject": ("challenger",), "repair": "changed"}}, True),
+], indirect=["opened_specialist_pilot"], ids=["default-standard", "advisory"])
+def test_standard_verdict_keeps_transport_priority_when_the_other_role_requests_repair(
+    release_db, opened_specialist_pilot, advisory,
+):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+
+    pilot = opened_specialist_pilot
+    with release_db() as connection:
+        detail = lookup(connection, reference("cycle", pilot.operation_id))[-1]
+    receipt = detail["functional_preparation"]
+    assert receipt["initial_reviews"]["tester"][0]["calls"][0]["call_error"] == "PROVIDER_CALL_UNAVAILABLE"
+    assert receipt["decision"]["standard"]["reason"] == "PROVIDER_CALL_UNAVAILABLE"
+    assert receipt["decision"]["standard"]["admitted"] is False
+    if advisory:
+        assert receipt["repair"]["original_role_statuses"] == {"tester": "INCOMPLETE", "challenger": "FAIL"}
+        assert receipt["repair"]["original_candidate_checksum"] != receipt["candidate_checksum"]
+        assert receipt["role_statuses"] == {"tester": "PASS", "challenger": "PASS"}
+        assert receipt["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
+    else:
+        assert receipt["role_statuses"] == {"tester": "INCOMPLETE", "challenger": "FAIL"}
+        assert receipt["repair"] is None and not any(":generation:repair:" in call[0] for call in pilot.gateway.calls)
+        assert receipt["decision"]["rule"]["mode"] == "standard"
+        assert detail["operation"]["error_code"] == "LlmGatewayError"
+        assert pilot.operation["retry_allowed"] is True and receipt["presented_version"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "admitted", "reason", "review_error"), [
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "review_fault": "reported_code"}},
+     True, "ADVISORY_REVIEW", "REVIEW_DISPATCH_MISMATCH"),
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "review_fault": "mismatch"}},
+     False, "SERVER_CHECK_FAILED", "REVIEW_DISPATCH_MISMATCH"),
+    ({"mode": "advisory", "faults": {"target_case": "CASE.SPEC.03", "review_fault": "missing_requirement_ref"}},
+     True, "ADVISORY_REVIEW", "FINDING_BASIS_REQUIRED"),
+    ({"faults": {"target_case": "CASE.SPEC.03", "review_fault": "missing_requirement_ref"}},
+     False, "STANDARD_REVIEW_BLOCKED", "FINDING_BASIS_REQUIRED"),
+], indirect=["opened_specialist_pilot"],
+    ids=["code-from-tester", "gateway-dispatch-mismatch", "advisory-incomplete", "standard-incomplete"])
+def test_next_review_errors_use_the_frozen_rule_and_gateway_receipt(
+    release_db, opened_specialist_pilot, admitted, reason, review_error,
+):
+    from Api.preparation_observation import reference
+    from scripts.preparation_diagnostics import lookup
+    from tests.integration.test_m5_battery_scenario_db import submit
+    from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
+
+    pilot = opened_specialist_pilot
+    runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+    route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+    first_as = pilot.first["assessment_situation_id"]
+    submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
+    with release_db() as connection:
+        _resolve_interim_for_finish(connection, release_db, first_as, user_id=pilot.participant_id)
+    response = pilot.client.post(route_path + "/finish-situation", json={"idempotency_key": "dispatch-finish-first"})
+    assert response.status_code == 200, response.text
+    next_id = "next:" + first_as
+    queued = pilot.client.post(route_path + "/next", json={
+        "idempotency_key": next_id, "after_assessment_situation_id": first_as,
+    })
+    assert queued.status_code == 201, queued.text
+    job = pilot.worker._claim()
+    assert job["operation_id"] == next_id
+    pilot.worker._process(job)
+    status = pilot.client.get(f"/users/assessment/cycles/preparation/{next_id}").json()
+    assert status["status"] == ("completed" if admitted else "failed"), status
+    if admitted:
+        ready = pilot.client.get(runtime_path).json()["next_presentation"]
+        presented = pilot.client.post(route_path + "/present-next", json=ready)
+        assert presented.status_code == 201, presented.text
+    with release_db() as connection:
+        receipt = lookup(connection, reference("cycle", next_id))[-1]["functional_preparation"]
+    assert receipt["role_statuses"] == {"tester": "INCOMPLETE", "challenger": "PASS"}
+    assert receipt["decision"]["standard"] == {"review_status": "INCOMPLETE", "admitted": False}
+    assert receipt["decision"]["actual"] == {"admitted": admitted, "reason": reason}
+    dispatch_mismatch = reason == "SERVER_CHECK_FAILED"
+    assert receipt["decision"]["server_failures"] == (
+        [{"stage": "review_dispatch", "code": "REVIEW_DISPATCH_MISMATCH"}] if dispatch_mismatch else []
+    )
+    if admitted:
+        assert receipt["presented_version"]["assessment_situation_id"] == ready["assessment_situation_id"]
+    else:
+        assert receipt["presented_version"] is None
+    batch = receipt["initial_reviews"]["tester"][0]
+    assert batch["calls"][0]["review_binding_matches"] is not dispatch_mismatch
+    assert any(item["code"] == review_error for item in batch["protocol_errors"])
+    if review_error == "FINDING_BASIS_REQUIRED":
+        assert "SCENARIO_WINDOW_INFEASIBLE" in batch["calls"][0]["response_content"]
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("opened_specialist_pilot", [{
-    "gateway": lambda: ReviewGateway(reject=("tester",)), "mode": "advisory",
+    "faults": {"reject": ("tester",)}, "mode": "advisory",
 }], indirect=True, ids=["advisory"])
-def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(release_db, opened_specialist_pilot):
+def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
+    release_db, opened_specialist_pilot, record_property,
+):
     from Api import m7_cycle_planner
     from Api.m5_situation_review_policy import cycle_rule
     from Api.preparation_observation import reference
@@ -460,13 +716,38 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
     assert initial["decision"]["standard"] == {"review_status": "FAIL", "admitted": False}
     assert initial["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
     assert initial["presented_version"]["assessment_situation_id"] == first_as
-    assert len(route) >= 2
+    expected_cases = [
+        ("CASE.SPEC.02", "v0.9-pilot.1"), ("CASE.SPEC.03", "v0.6-pilot.1"),
+        ("CASE.SPEC.04", "v0.8-pilot.1"), ("CASE.SPEC.07", "v0.7-pilot.1"),
+        ("CASE.SPEC.05", "v0.7-pilot.1"), ("CASE.SPEC.01", "v0.8-pilot.1"),
+        ("CASE.SPEC.06", "v0.6-pilot.1"), ("CASE.SPEC.08", "v0.7-pilot.1"),
+    ]
+    assert [(row["case_id"], row["case_version"]) for row in route] == expected_cases
     assert pilot.client.get(runtime_path).json()["current_situation"] == pilot.first
 
-    for position, _ in enumerate(route, start=1):
+    presence = pilot.client.post(route_path + "/presence", json={
+        "client_id": str(uuid4()), "expected_assessment_situation_id": first_as,
+    })
+    assert presence.status_code == 200, presence.text
+    with release_db() as connection:
+        connection.execute("""UPDATE m5_cycle_time_intervals SET started_at=started_at-INTERVAL '3 minutes'
+            WHERE cycle_db_id=%s AND interval_type='collecting' AND ended_at IS NULL""", (pilot.cycle_db_id,))
+        connection.execute("""UPDATE m7_return_presence_clients
+            SET last_seen_at=last_seen_at-INTERVAL '3 minutes', lease_expires_at=lease_expires_at-INTERVAL '3 minutes'
+            WHERE cycle_db_id=%s""", (pilot.cycle_db_id,))
+    returning = pilot.client.get(route_path + "/return-state")
+    assert returning.status_code == 200 and returning.json()["allowed_action"] == "continue_current", returning.text
+    continued = pilot.client.post(route_path + "/return-continue", json={
+        "position_no": 1, "idempotency_key": "advisory-resume-first", "expected_state": "active",
+        "expected_assessment_situation_id": first_as,
+    })
+    assert continued.status_code == 200 and continued.json()["assessment_situation_id"] == first_as, continued.text
+    assert continued.json()["branch"] == "continued_current"
+
+    for position, (case_id, _) in enumerate(expected_cases, start=1):
         events, _ = submit(release_db, situation,
                            "Сопоставляю данные, предлагаю рабочий шаг и оговариваю предел проверки.",
-                           {}, control="FINAL")
+                           {}, control="STOP" if case_id == "CASE.SPEC.03" else "FINAL")
         assert any(event["event_type"] == "scenario_completed" for event in events)
         with release_db() as connection:
             _resolve_interim_for_finish(connection, release_db, situation, user_id=pilot.participant_id)
@@ -511,6 +792,21 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
     with release_db() as connection:
         assert cycle_rule(read_cycle(connection, cycle_id)) == frozen_rule
         assert lookup(connection, first_ref)[-1]["functional_preparation"] == initial
+        presented_route = connection.execute("""SELECT d.selected_case_id, d.selected_case_version
+            FROM m7_route_decisions d JOIN m7_route_assignments a ON a.decision_id=d.id
+            WHERE d.cycle_db_id=%s AND a.presented_at IS NOT NULL ORDER BY a.presented_at, d.created_at""",
+            (pilot.cycle_db_id,)).fetchall()
+    assert [(row["selected_case_id"], row["selected_case_version"]) for row in presented_route] == expected_cases
+    record_property("program", "specialist_pilot@2.1")
+    record_property("cycle_id", cycle_id)
+    record_property("first_preparation_reference", first_ref)
+    record_property("catalog_version", cycle["catalog_ref_json"]["version"])
+    record_property("presented_route", json.dumps(
+        [{"position": index, **row} for index, row in enumerate(presented_route, start=1)], ensure_ascii=False,
+    ))
+    record_property("radar_competencies", len(c67["competencies"]))
+    record_property("radar_scored_skills", sum(skill["score"] is not None for skill in c67["skills"]))
+    record_property("pdf_bytes", len(pdf.content))
 
 
 @pytest.mark.integration

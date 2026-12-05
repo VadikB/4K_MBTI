@@ -1,11 +1,14 @@
 """Versioned decision at the PM-03 hand-off to PM-04."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Literal
 
 ReviewMode = Literal["standard", "advisory"]
 RULE_KEY = "situation_review"
 RULE_VERSION = "1"
+DECISION_SCHEMA_VERSION = 2
+REVIEW_CALL_UNAVAILABLE = "PROVIDER_CALL_UNAVAILABLE"
 
 
 def rule(mode: ReviewMode = "standard") -> dict:
@@ -28,18 +31,35 @@ def cycle_rule(cycle: dict) -> dict:
     return frozen
 
 
+def unavailable_calls(tester: dict, repair: dict | None = None) -> Iterator[dict]:
+    """Find provider failures in server receipts across the original and selected reviews."""
+    rounds = (repair["original_tester"], tester) if repair else (tester,)
+    for tested in rounds:
+        for key in ("provider_operation", "challenger_operation"):
+            for batch in tested[key].get("batches", ()):
+                yield from (call for call in batch["calls"] if call.get("call_error") == REVIEW_CALL_UNAVAILABLE)
+    if repair:
+        yield from (call for call in repair["repair_generation_operation"].get("calls", ())
+                    if call.get("call_error") == REVIEW_CALL_UNAVAILABLE)
+
+
 def decision(frozen_rule: dict, tested: dict, *, candidate: dict | None, candidate_checksum: str,
-             compilation_error: dict | None = None) -> dict:
+             compilation_error: dict | None = None, review_dispatch_failed: bool = False,
+             provider_call_unavailable: bool = False) -> dict:
     server_failures = [
         {"stage": "validation", "code": item.get("code") or item.get("check")}
         for item in (*tested["deterministic_failures"], *tested["deterministic_protocol_errors"])
     ]
-    if any(error.get("code") == "REVIEW_DISPATCH_MISMATCH" for error in tested["verification_errors"]):
+    if review_dispatch_failed:
         server_failures.append({"stage": "review_dispatch", "code": "REVIEW_DISPATCH_MISMATCH"})
     if compilation_error:
         server_failures.append(compilation_error)
-    standard = {"review_status": tested["status"],
-                "admitted": tested["admitted_for_participant"] and not server_failures}
+    standard = {
+        "review_status": tested["status"],
+        "admitted": tested["admitted_for_participant"] and not server_failures and not provider_call_unavailable,
+    }
+    if provider_call_unavailable:
+        standard["reason"] = REVIEW_CALL_UNAVAILABLE
     if server_failures:
         actual = {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
     elif standard["admitted"]:
@@ -47,8 +67,9 @@ def decision(frozen_rule: dict, tested: dict, *, candidate: dict | None, candida
     elif frozen_rule["mode"] == "advisory":
         actual = {"admitted": True, "reason": "ADVISORY_REVIEW"}
     else:
-        actual = {"admitted": False, "reason": "STANDARD_REVIEW_BLOCKED"}
+        actual = {"admitted": False, "reason": standard.get("reason", "STANDARD_REVIEW_BLOCKED")}
     return {
+        "schema_version": DECISION_SCHEMA_VERSION,
         "rule": frozen_rule,
         "checked_version": {"checksum": candidate_checksum,
                             "version": candidate.get("Version") if isinstance(candidate, dict) else None},

@@ -207,8 +207,16 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     if admission:
         _require(frozen_rule == review_policy.rule(frozen_rule["mode"])
                  and recomputed == aggregation, "REVIEW_RESULTS_MISMATCH")
-        expected = review_policy.decision(frozen_rule, recomputed, candidate=candidate,
-                                          candidate_checksum=trace["candidate_checksum"])
+        schema_version = admission.get("schema_version", 1)
+        _require(schema_version in {1, review_policy.DECISION_SCHEMA_VERSION}, "REVIEW_RESULTS_MISMATCH")
+        # Older immutable receipts did not record the technical outcome of the standard rule.
+        provider_call_unavailable = schema_version != 1 and any(review_policy.unavailable_calls(tester, repair))
+        expected = review_policy.decision(
+            frozen_rule, recomputed, candidate=candidate, candidate_checksum=trace["candidate_checksum"],
+            provider_call_unavailable=provider_call_unavailable,
+        )
+        if schema_version == 1:
+            expected.pop("schema_version")
         _require(admission == expected and expected["actual"]["admitted"], "AS_NOT_ADMITTED")
     else:
         _require(recomputed["admitted_for_participant"] is True and recomputed["status"] == aggregation["status"],

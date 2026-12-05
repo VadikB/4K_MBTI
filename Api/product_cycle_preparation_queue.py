@@ -20,6 +20,7 @@ from fastapi.encoders import jsonable_encoder
 from Api.database import get_connection
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
+from Api.m5_situation_review_policy import unavailable_calls
 from Api.m5_spec02_facts import SNAPSHOT_KEY as SPEC02_FACT_SNAPSHOT
 
 logger = logging.getLogger("agent4k.product_cycle_preparation")
@@ -151,14 +152,8 @@ def retry_allowed(operation: dict) -> bool:
 
 
 def _review_transport_retryable(prepared: dict) -> bool:
-    repair = prepared.get("repair") or {}
-    operations = [repair.get("repair_generation_operation") or {}]
-    for tested in (repair.get("original_tester"), prepared["tester"]):
-        if tested:
-            for role in ("provider_operation", "challenger_operation"):
-                operations.extend(tested[role].get("batches", ()))
     return any(call.get("error_category") in RETRYABLE_TECHNICAL_ERRORS
-               for operation in operations for call in operation.get("calls", ()))
+               for call in unavailable_calls(prepared["tester"], prepared.get("repair")))
 
 
 def public_operation(operation: dict) -> dict:
