@@ -3708,11 +3708,12 @@ def _require_platform_support_access(connection, user: UserResponse | None) -> N
 @router.get("/admin/support/preparation")
 def list_support_preparation(request: Request, response: Response,
                              before: int | None = Query(None, gt=0, le=2**63 - 1),
-                             organization_id: int | None = Query(None, gt=0, le=2**63 - 1)) -> dict:
+                             organization_id: int | None = Query(None, gt=0, le=2**63 - 1),
+                             history: bool = False) -> dict:
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     with get_connection() as connection:
         _require_platform_support_access(connection, user)
-        result = support_preparation.list_failures(connection, before=before, organization_id=organization_id)
+        result = support_preparation.list_failures(connection, before=before, organization_id=organization_id, history=history)
     response.headers["Cache-Control"] = "no-store"
     return result
 
@@ -7294,7 +7295,11 @@ def generate_owned_equivalent_candidate(cycle_id:UUID,position_no:int,
                 connection.commit()
             raise HTTPException(status_code=409,detail=failed['error_code'])
         try:
+            selection_review = m5_equivalent_generation.check_context(claimed)
             output=m5_equivalent_generation.run_provider(provider,claimed)
+            materials_review = m5_equivalent_generation.check_context(
+                claimed, candidate=output, previous=(selection_review or {}).get("findings", ()))
+            context_reviews = tuple(review for review in (selection_review, materials_review) if review is not None)
         except Exception as exc:
             code=f'M5_EQUIVALENT_PROVIDER_FAILED:{type(exc).__name__}'
             with get_connection() as connection:
@@ -7305,7 +7310,7 @@ def generate_owned_equivalent_candidate(cycle_id:UUID,position_no:int,
         with get_connection() as connection:
             policy=json.loads((M5_PACKAGE_DIR/'admission-policy.json').read_text())
             result=m5_equivalent_generation.complete_generation(connection,operation_id=str(claimed['id']),
-                lease_token=str(claimed['lease_token']),candidate=output,policy=policy)
+                lease_token=str(claimed['lease_token']),candidate=output,policy=policy,context_reviews=context_reviews)
             connection.commit()
         if result.get('status')!='completed':
             raise HTTPException(status_code=409,detail=result.get('error_code','M5_EQUIVALENT_CANDIDATE_NOT_ADMITTED'))

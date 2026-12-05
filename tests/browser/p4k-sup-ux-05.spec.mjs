@@ -220,3 +220,47 @@ test('UX-05 organization administrator sees the same case number but cannot open
   await expect(page.getByRole('link', { name: 'Проблемы', exact: true })).toBeHidden();
   expect(called).toBe(false);
 });
+
+test('Карточка расхождения показывает основание и исход в мобильной очереди', async ({ page }, info) => {
+  const card = JSON.parse(await readFile(new URL(
+    '../../docs/evc/evidence/context-case-alerts/student-card.json', import.meta.url,
+  ), 'utf8'));
+  const detail = { ...card, organization_id: 3, handoff_text: 'Синтетическая запись' };
+  const closed = {
+    ...detail, active: false, outcome: 'corrected', outcome_label: 'Выбранная версия устранила расхождение',
+  };
+  let resolved = false;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**' + endpoint + '**', async intercepted => {
+    const url = new URL(intercepted.request().url());
+    const item = resolved ? closed : detail;
+    if (url.pathname === endpoint) {
+      const history = url.searchParams.get('history') === 'true';
+      return intercepted.fulfill({ json: { items: history === resolved ? [item] : [], next_before: null } });
+    }
+    expect(url.pathname).toBe(endpoint + '/' + detail.reference);
+    return intercepted.fulfill({ json: item });
+  });
+  const root = page.locator('#platform-problems');
+  await page.goto(preview.base + '/demo/superadmin/confirmed/');
+  await page.getByRole('link', { name: 'Проблемы', exact: true }).click();
+  const open = root.getByRole('link', { name: 'STUD.01 · расхождение контекста' });
+  await expect(root).toContainText(detail.summary);
+  await open.click();
+  await expect(root.getByRole('heading', { name: 'Недостаточно данных' })).toBeVisible();
+  await expect(root).toContainText(detail.finding.evidence[0].quote);
+  await expect(root).toContainText(detail.finding.consequence);
+  await expect(root).toContainText(detail.outcome_label);
+  await expect(root).toContainText(detail.preparation_reference);
+  await expect(root.getByRole('heading', { name: 'История находки' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: info.outputPath('student-context-case-alarm.png'), fullPage: true });
+
+  resolved = true;
+  await root.getByRole('link', { name: 'К проблемам' }).click();
+  await expect(open).toHaveCount(0);
+  await root.getByRole('link', { name: 'История исправлений' }).click();
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(root).toContainText(closed.outcome_label);
+});

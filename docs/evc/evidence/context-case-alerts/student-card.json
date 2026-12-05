@@ -1,0 +1,197 @@
+{
+  "kind": "context_case",
+  "status": "alarm",
+  "state": "alarm",
+  "reference": "P4K-44956CC28F08ECA1487DB4C4",
+  "preparation_reference": "P4K-6324E024290C6F90668F1FC4",
+  "organization_id": 2,
+  "assignment_id": 2,
+  "cycle_id": "c1c8baf4-3713-4acc-98a5-095d64d0d77f",
+  "outcome": "completed",
+  "outcome_label": "Подготовка завершена",
+  "operation_status": "completed",
+  "stage_label": "Проверяем материалы ситуации",
+  "last_confirmed_at": "2026-12-05T15:15:00.751581+03:00",
+  "case_id": "CASE.STUD.01",
+  "case_version": "v0.2-pilot.1",
+  "summary": "Полномочие утвердить регламент библиотеки",
+  "active": true,
+  "position": 1,
+  "situation_id": "62bf8731-1531-48cd-836b-15521f564d66",
+  "current_situation_id": "62bf8731-1531-48cd-836b-15521f564d66",
+  "finding": {
+    "key": "203ef3e279669d1bf7921c7a68ee872ab3de5b8ce4f7a492a7878aea8030dd27",
+    "kind": "insufficient_context",
+    "checked": [
+      "/context",
+      "/selection"
+    ],
+    "premise": "Полномочие утвердить регламент библиотеки",
+    "evidence": [
+      {
+        "path": "/candidate/Материалы/0/Текст",
+        "quote": "Самостоятельно утвердите действующий регламент библиотеки своей подписью."
+      }
+    ],
+    "consequence": "Для выполнения добавленного поручения пришлось бы выдумать рабочий мандат.",
+    "requirement": {
+      "path": "/passport/12 Задача оцениваемого",
+      "quote": "Продолжить разговор с одногруппниками и определить, на каких основаниях и условиях команда приступит к выполнению общего задания."
+    },
+    "alternatives": [
+      "Проверена область условий из паспорта"
+    ]
+  },
+  "receipt": {
+    "rule": {
+      "id": "m5_context_case_review",
+      "path": "assessment_definitions/prompts/m5_context_case_review/v1/prompt.md",
+      "version": "v1",
+      "checksum": "a4f4a80dbaed9ae0b7981bf8232b81042bd96974564732aa7f697732ab6c9f1a"
+    },
+    "model": "controlled-review-fixture",
+    "stage": "materials",
+    "status": "findings",
+    "sources": {
+      "context": {
+        "sha256": "363c8ed29a695caa43f2c4f1d2c1d2141529fb93360486332dd9275fd6dc0e39",
+        "sources": {
+          "role_profile": 6,
+          "user_context": 2,
+          "organization_context": 2
+        }
+      },
+      "passport": {
+        "passport": {
+          "file": "sources/JSON/Case_STUD_01_v0.2_WORKING.json",
+          "sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531",
+          "pointer": "/Паспорт"
+        },
+        "case_version_checksum": "773de954ec806574101af50eec448a615af0da670c905ad2195c55b57b2204de"
+      },
+      "selection": null
+    },
+    "input_checksum": "35c4ec0af23fa359acf016a82a2b7d26742b7e68e6795342fcaf4224fa49fad8",
+    "response_checksum": "ad4a67adf71c9baf215e39b6868f77ffbb28819bcc10f9527c5c385fda8a6b4c",
+    "candidate_checksum": "7b11f2c46f1f048d54b38b2128815f3cff357f280b57aeeaba94f88c2cdefd51",
+    "review_operation_id": "student-prepare-college"
+  },
+  "history": [
+    {
+      "at": "2026-12-05T12:15:00.372423+00:00",
+      "order": [
+        5,
+        1,
+        2
+      ],
+      "finding": {
+        "key": "203ef3e279669d1bf7921c7a68ee872ab3de5b8ce4f7a492a7878aea8030dd27",
+        "kind": "insufficient_context",
+        "checked": [
+          "/context",
+          "/selection"
+        ],
+        "premise": "Полномочие утвердить регламент библиотеки",
+        "evidence": [
+          {
+            "path": "/candidate/Материалы/0/Текст",
+            "quote": "Самостоятельно утвердите действующий регламент библиотеки своей подписью."
+          }
+        ],
+        "consequence": "Для выполнения добавленного поручения пришлось бы выдумать рабочий мандат.",
+        "requirement": {
+          "path": "/passport/12 Задача оцениваемого",
+          "quote": "Продолжить разговор с одногруппниками и определить, на каких основаниях и условиях команда приступит к выполнению общего задания."
+        },
+        "alternatives": [
+          "Проверена область условий из паспорта"
+        ]
+      },
+      "receipt": {
+        "rule": {
+          "id": "m5_context_case_review",
+          "path": "assessment_definitions/prompts/m5_context_case_review/v1/prompt.md",
+          "version": "v1",
+          "checksum": "a4f4a80dbaed9ae0b7981bf8232b81042bd96974564732aa7f697732ab6c9f1a"
+        },
+        "model": "controlled-review-fixture",
+        "stage": "materials",
+        "status": "findings",
+        "sources": {
+          "context": {
+            "sha256": "363c8ed29a695caa43f2c4f1d2c1d2141529fb93360486332dd9275fd6dc0e39",
+            "sources": {
+              "role_profile": 6,
+              "user_context": 2,
+              "organization_context": 2
+            }
+          },
+          "passport": {
+            "passport": {
+              "file": "sources/JSON/Case_STUD_01_v0.2_WORKING.json",
+              "sha256": "191964658ca14af0f02751bd4503bbba7cd4396e0425dd0bd5cbfcfdfa74c531",
+              "pointer": "/Паспорт"
+            },
+            "case_version_checksum": "773de954ec806574101af50eec448a615af0da670c905ad2195c55b57b2204de"
+          },
+          "selection": null
+        },
+        "input_checksum": "35c4ec0af23fa359acf016a82a2b7d26742b7e68e6795342fcaf4224fa49fad8",
+        "response_checksum": "ad4a67adf71c9baf215e39b6868f77ffbb28819bcc10f9527c5c385fda8a6b4c",
+        "candidate_checksum": "7b11f2c46f1f048d54b38b2128815f3cff357f280b57aeeaba94f88c2cdefd51",
+        "review_operation_id": "student-prepare-college"
+      },
+      "operation_id": "student-prepare-college"
+    },
+    {
+      "at": "2026-12-05T12:15:00.660618+00:00",
+      "order": [
+        5,
+        1,
+        3
+      ],
+      "selected": {
+        "checksum": "7b11f2c46f1f048d54b38b2128815f3cff357f280b57aeeaba94f88c2cdefd51",
+        "verified": true,
+        "cause_keys": [
+          "203ef3e279669d1bf7921c7a68ee872ab3de5b8ce4f7a492a7878aea8030dd27"
+        ]
+      },
+      "operation_id": "student-prepare-college",
+      "situation_id": "62bf8731-1531-48cd-836b-15521f564d66"
+    }
+  ],
+  "selected": {
+    "checksum": "7b11f2c46f1f048d54b38b2128815f3cff357f280b57aeeaba94f88c2cdefd51",
+    "verified": true,
+    "cause_keys": [
+      "203ef3e279669d1bf7921c7a68ee872ab3de5b8ce4f7a492a7878aea8030dd27"
+    ]
+  },
+  "decision_id": "cd588840-88d5-4f7e-9a62-4598a93eb855",
+  "route_alarm_reference": null,
+  "versions": {
+    "rules": {
+      "id": "m5_context_case_review",
+      "path": "assessment_definitions/prompts/m5_context_case_review/v1/prompt.md",
+      "version": "v1",
+      "checksum": "a4f4a80dbaed9ae0b7981bf8232b81042bd96974564732aa7f697732ab6c9f1a"
+    },
+    "battery": {
+      "id": "m5-functional-personalization-cases",
+      "version": "0.2-student-pilot.1"
+    },
+    "catalog": {
+      "id": "student-pilot",
+      "version": "1.0",
+      "checksum": "223a2f3d2a3bea0094afe97b3bf9fe68352d7402940ec663e7008f2ac177126b"
+    },
+    "program": {
+      "id": 1,
+      "code": "student_pilot",
+      "version": "1.0",
+      "checksum": "df01abc9dbf75e72906c0acf3db8eb3fc23e612649e635deebed7d0f4a6fadb2"
+    }
+  },
+  "questionnaire_revision_id": 2
+}
