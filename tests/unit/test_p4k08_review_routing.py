@@ -88,9 +88,53 @@ def test_stud04_combined_model_fragment_cannot_cross_explicit_private_switch(stu
     assert "OLEG" not in adapter.character_texts
 
 
-def test_stud04_quoted_vocative_does_not_change_the_private_channel(stud04):
+@pytest.mark.parametrize("closing_quote", ["\n»", ""], ids=["closed", "in-progress"])
+def test_stud04_quoted_vocative_does_not_change_the_private_channel(stud04, closing_quote):
     payload, state, _ = stud04
-    text = f"{NIKA_TEXT} Образец: «\n{OLEG_TEXT}\n»"
+    text = f"{NIKA_TEXT} Образец: «\n{OLEG_TEXT}{closing_quote}"
     plan, adapter = _student_plan(payload, state, "quoted", text, [(NIKA_TEXT, ["NIKA"]), (OLEG_TEXT, ["OLEG"])])
     assert _scopes(plan, text) == [(text, ["NIKA"])]
     assert adapter.character_texts == {"NIKA": text}
+
+
+def test_stud04_verified_heading_uses_original_coordinates_with_indentation(stud04):
+    payload, state, _ = stud04
+    oleg = "\n\u202f\tОлег, отложи проверку до завтра."
+    kostya = "Для Кости\u00a0лично — подтвердите новый порядок."
+    text = f"{NIKA_TEXT}{oleg}\n{kostya}"
+    plan, adapter = _student_plan(payload, state, "indented", text, [
+        (NIKA_TEXT, ["NIKA"]), (oleg, ["OLEG"]), (kostya, ["KOSTYA"]),
+    ])
+
+    assert _scopes(plan, text) == [(NIKA_TEXT, ["NIKA"]), (oleg.strip(), ["OLEG"]), (kostya, ["KOSTYA"])]
+    assert plan.fragments[1] == {
+        "start": len(NIKA_TEXT), "end": len(NIKA_TEXT + oleg), "recipient_ids": ["OLEG"],
+    }
+    assert adapter.character_texts == {"NIKA": NIKA_TEXT, "OLEG": oleg}
+
+
+@pytest.mark.parametrize(("second", "readers"), [
+    ("Олегу пока не передаю окно.", ["OLEG"]),
+    ("Олег, подтверди окно с 19:30 до 19:40.", ["NIKA", "OLEG"]),
+])
+def test_stud04_uncertain_second_fragment_is_withheld(stud04, second, readers):
+    payload, state, _ = stud04
+    text = f"{NIKA_TEXT} {second}"
+    plan, adapter = _student_plan(payload, state, "disputed", text, [(NIKA_TEXT, ["NIKA"]), (second, readers)])
+
+    assert _scopes(plan, text) == [(NIKA_TEXT, ["NIKA"])]
+    assert adapter.character_texts == {"NIKA": NIKA_TEXT}
+    assert any(reply.recipients == ("assessee",) and reply.occurred_rule_ids == () for reply in plan.replies)
+
+
+def test_stud04_unresolved_intervening_scope_keeps_other_verified_parts(stud04):
+    payload, state, _ = stud04
+    intervening = "О сроке пока не сообщаю Косте."
+    text = f"{NIKA_TEXT} {intervening} {OLEG_TEXT}"
+    plan, adapter = _student_plan(payload, state, "intervening", text, [
+        (NIKA_TEXT, ["NIKA"]), (intervening, ["KOSTYA"]), (OLEG_TEXT, ["OLEG"]),
+    ])
+
+    assert _scopes(plan, text) == [(NIKA_TEXT, ["NIKA"]), (OLEG_TEXT, ["OLEG"])]
+    assert adapter.character_texts == {"NIKA": NIKA_TEXT, "OLEG": OLEG_TEXT}
+    assert any(reply.recipients == ("assessee",) and reply.occurred_rule_ids == () for reply in plan.replies)
