@@ -625,6 +625,17 @@ class ProductCyclePreparationQueue:
             error_message = str(exc)[:2000]
             error_code = ASSIGNMENT_SCOPE_CHANGED if error_message == ASSIGNMENT_SCOPE_CHANGED else type(exc).__name__
             with get_connection() as connection:
+                if run and error_message in {"W02_ASSIGNMENT_SOURCES_REQUIRED", "W02_PROFILE_ASSIGNMENT_SCOPE_MISMATCH"}:
+                    # Revocation uses UTC while the queue timestamp uses the session time zone.
+                    revoked = connection.execute(
+                        """SELECT 1 FROM internal_cycle_review_runs r
+                           JOIN organization_assessment_assignments a ON a.id=r.assignment_id
+                           WHERE r.run_no=%s AND a.id=%s AND a.recipient_user_id=%s AND a.status='revoked'
+                             AND a.revoked_at >= (%s::timestamp AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'UTC')""",
+                        (run["run_no"], job["request_json"].get("assignment_id"), job["user_id"], job.get("created_at")),
+                    ).fetchone()
+                    if revoked:
+                        error_code = ASSIGNMENT_SCOPE_CHANGED
                 stopped = connection.execute(
                     """UPDATE product_cycle_preparation_operations
                        SET status='failed',result_json=%s::jsonb,error_code=%s,error_message=%s,
