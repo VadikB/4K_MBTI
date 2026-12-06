@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from Api import cycle_review_store as store
 
@@ -14,19 +14,36 @@ class Scope:
     run_no: str
     factory: object
     refs: dict
+    provenance_cache: dict = field(default_factory=dict)
 
 
 _scope = ContextVar("cycle_review_scope", default=None)
 _attempt = ContextVar("cycle_review_attempt", default=None)
+_last_attempt = ContextVar("cycle_review_last_attempt", default=None)
+
+
+def is_recording():
+    return _scope.get() is not None
+
+
+def last_attempt_id():
+    return _last_attempt.get()
+
+
+def record_processing(body, *, attempt_id):
+    if attempt_id is not None:
+        record("model_validation", body, attempt_id=attempt_id)
 
 
 @contextmanager
-def observing(run, factory, **refs):
-    scope = Scope(run["run_no"], factory, refs) if run is not None else None
+def observing(run, factory, *, provenance_cache=None, **refs):
+    scope = Scope(run["run_no"], factory, refs, {} if provenance_cache is None else provenance_cache) if run is not None else None
     token = _scope.set(scope)
+    last = _last_attempt.set(None)
     try:
         yield
     finally:
+        _last_attempt.reset(last)
         _scope.reset(token)
 
 
@@ -36,7 +53,8 @@ def scoped(**refs):
     if current is None:
         yield
     else:
-        with observing({"run_no": current.run_no}, current.factory, **{**current.refs, **refs}):
+        with observing({"run_no": current.run_no}, current.factory,
+                       provenance_cache=current.provenance_cache, **{**current.refs, **refs}):
             yield
 
 
@@ -45,7 +63,14 @@ def record(kind, body, **refs):
     if scope is None:
         return None
     with scope.factory() as connection:
+        return record_in(connection, kind, body, **refs)
+
+
+def record_in(connection, kind, body, **refs):
+    scope = _scope.get()
+    if scope is not None:
         return store.append(connection, scope.run_no, kind, {**scope.refs, **refs}, body)
+    return None
 
 
 def record_exchange(kind, messages, details, **refs):
@@ -55,6 +80,11 @@ def record_exchange(kind, messages, details, **refs):
     with scope.factory() as connection:
         scope_refs = {**scope.refs, **refs}
         if messages is not None:
+            from Api import cycle_review_provenance
+
+            scope_refs["provenance"] = cycle_review_provenance.capture(
+                connection, scope.run_no, scope_refs, messages, cache=scope.provenance_cache,
+            )
             scope_refs["messages"] = [
                 {**{key: value for key, value in message.items() if key != "content"},
                  **({"content_sha256": store.put(connection, scope.run_no, message["content"])}
@@ -74,24 +104,25 @@ def invoke(gateway, messages, *, role, trace=False, capture_refs=None, **options
                                                "thinking") if key in options}
     attempt_id = record_exchange("request_prepared", messages,
                                   {"model": getattr(gateway, "model", None), "parameters": parameters}, **refs)
-    token = _attempt.set(attempt_id)
+    _last_attempt.set(attempt_id)
+    token = _attempt.set({"attempt_id": attempt_id, "role": role, "request_key": request_key})
     try:
         result = call(messages, **options)
     except Exception as exc:
         _response(getattr(exc, "sent", {}), getattr(exc, "provider", {}), getattr(exc, "response_content", None),
-                  type(exc).__name__, attempt_id)
+                  type(exc).__name__)
         raise
     else:
         if trace:
-            _response(getattr(result, "sent", {}), getattr(result, "provider", {}), result.content, "received", attempt_id)
+            _response(getattr(result, "sent", {}), getattr(result, "provider", {}), result.content, "received")
         else:
-            _response({}, {}, result, "received", attempt_id)
+            _response({}, {}, result, "received")
         return result
     finally:
         _attempt.reset(token)
 
 
-def _response(sent, provider, content, status, attempt_id):
+def _response(sent, provider, content, status):
     sent = sent or {}
     provider = provider or {}
     record_exchange("provider_result", sent.get("messages"), {
@@ -100,24 +131,24 @@ def _response(sent, provider, content, status, attempt_id):
         "model": sent.get("model"),
         "provider": {key: provider[key] for key in ("model", "request_id", "revision", "finish_reason",
                      "usage", "queue_wait_ms", "transport_attempts") if key in provider},
-    }, attempt_id=attempt_id)
+    }, **_attempt.get())
 
 
 def transport_started(number, sent, timeout):
-    attempt_id = _attempt.get()
-    if attempt_id is not None:
+    refs = _attempt.get()
+    if refs is not None:
         record_exchange("transport_started", sent.get("messages"), {
             "provider": sent.get("provider"), "model": sent.get("model"),
             "gateway_version": sent.get("gateway_version"), "contract": sent.get("contract"),
             "parameters": {**sent.get("parameters", {}), "effective_timeout_seconds": timeout},
-        }, attempt_id=attempt_id, transport_attempt=number)
+        }, transport_attempt=number, **refs)
 
 
 def transport_finished(number, outcome, content=None, **details):
-    attempt_id = _attempt.get()
-    if attempt_id is not None:
+    refs = _attempt.get()
+    if refs is not None:
         record("transport_finished", {"outcome": outcome, "response_content": content, **details},
-               attempt_id=attempt_id, transport_attempt=number)
+               transport_attempt=number, **refs)
 
 def _review_results(tester):
     return {key: tester[key] for key in ("protocol", "review_source", "review_skipped", "review_statuses",

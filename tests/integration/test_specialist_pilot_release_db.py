@@ -405,8 +405,12 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
                 internal_run = cycle_review_store.register(connection, operator, assignment_id=assignment_id,
                     documents=documents, release=cycle_review_store.app_release())
                 if review_options.get("checkpoint_before_cycle"):
-                    cycle_review_publication.checkpoint(connection, operator, internal_run["run_no"],
-                        step="До знакомства", reason="Запланированная остановка приёмочного сценария")
+                    from Api import cycle_review_html_v1
+
+                    with monkeypatch.context() as legacy:
+                        legacy.setattr(cycle_review_publication, "cycle_review_html", cycle_review_html_v1)
+                        cycle_review_publication.checkpoint(connection, operator, internal_run["run_no"],
+                            step="До знакомства", reason="Запланированная остановка приёмочного сценария")
             internal_run = dict(internal_run, document_fixture=documents, actor=operator,
                                 administrator_id=administrator_id)
         acquaintance = f"/users/{participant}/acquaintance"
@@ -682,13 +686,14 @@ def test_standard_verdict_keeps_transport_priority_when_the_other_role_requests_
         assert pilot.operation["retry_allowed"] is True and receipt["presented_version"] is None
 
 
-def _prepare_next_after_spec02(release_db, pilot):
+def _prepare_next_after_spec02(release_db, pilot, *, first_submitted=False):
     from tests.integration.test_m5_battery_scenario_db import submit
     from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
 
     route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
     first_as = pilot.first["assessment_situation_id"]
-    submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
+    if not first_submitted:
+        submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
     with release_db() as connection:
         _resolve_interim_for_finish(connection, release_db, first_as, user_id=pilot.participant_id)
     response = pilot.client.post(route_path + "/finish-situation", json={"idempotency_key": "finish-spec02"})
@@ -1517,6 +1522,45 @@ def test_first_and_next_preserve_confirmed_m4_after_profile_edit(release_db, ope
                                                    cycle=current_cycle, case_version=source["case_version"])
 
 
+def _fail_and_retry_first_turn(release_db, pilot):
+    from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
+    from Api.m5_scenario_runtime import submit_turn_detached
+    from tests.integration.test_m5_battery_scenario_db import TurnGateway
+
+    class InvalidFirstResponse(TurnGateway):
+        def chat(self, messages, **kwargs):
+            if not self.failed:
+                self.failed = True
+                return "{"
+            return super().chat(messages, **kwargs)
+
+    first_as = pilot.first["assessment_situation_id"]
+    with release_db() as connection:
+        operations = connection.execute(
+            "SELECT execution_payload_json->'ai_operations' AS operations FROM m5_assessment_situations"
+            " WHERE assessment_situation_id=%s", (first_as,),
+        ).fetchone()["operations"]
+    gateway = InvalidFirstResponse({}, control="FINAL")
+    gateway.failed = False
+    request_id, turn_id = str(uuid4()), str(uuid4())
+    args = {
+        "assessment_situation_id": first_as, "request_id": request_id, "turn_id": turn_id,
+        "content": "Сопоставляю данные и формулирую рекомендацию.", "connection_factory": release_db,
+        "semantic_adapter": DeepSeekSemanticAdapter(gateway, operation=operations["semantic_decision"]),
+        "character_adapter": DeepSeekCharacterAdapter(gateway, operation=operations["character_response"]),
+    }
+    with pytest.raises(ValueError, match="SEMANTIC_OUTPUT_INVALID"):
+        submit_turn_detached(**args)
+    result = submit_turn_detached(**args)
+    assert any(event["event_type"] == "scenario_completed" for event in result["events"])
+    with release_db() as connection:
+        attempt = connection.execute(
+            "SELECT status,attempt_no,attempt_token FROM m5_turn_operations WHERE request_id=%s", (request_id,),
+        ).fetchone()
+        assert attempt["status"] == "applied" and attempt["attempt_no"] == 2
+    return request_id, turn_id, str(attempt["attempt_token"])
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(("opened_specialist_pilot", "advisory"), [
     ({"internal_run": True, "checkpoint_before_cycle": True, "mode": "advisory",
@@ -1525,7 +1569,7 @@ def test_first_and_next_preserve_confirmed_m4_after_profile_edit(release_db, ope
       "review_fault": "missing_requirement_ref"}}, False),
 ], indirect=["opened_specialist_pilot"], ids=["advisory-completed", "standard-stopped"])
 def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
-    release_db, opened_specialist_pilot, advisory, tmp_path,
+    release_db, opened_specialist_pilot, advisory, tmp_path, monkeypatch,
 ):
     import os
     import subprocess
@@ -1547,6 +1591,9 @@ def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
         if advisory:
             partial = publication.export(connection, actor, run_no, version=1)
             assert "ещё не создан" in bytes(partial["html"]).decode()
+            assert partial["template_version"] == "1"
+            rebuilt_partial = publication.rebuild(connection, actor, run_no, version=1)
+            assert rebuilt_partial["html"] == partial["html"]
         with pytest.raises(PermissionError):
             publication.export(connection, None, run_no)
         with pytest.raises(PermissionError):
@@ -1555,13 +1602,32 @@ def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
         with pytest.raises(PermissionError):
             publication.export(connection, SimpleNamespace(id=pilot.participant_id, email=LOCAL_SUPERADMIN_EMAIL), run_no)
 
-    next_id, result = _prepare_next_after_spec02(release_db, pilot)
+    if advisory:
+        failed_request, failed_turn, retry_token = _fail_and_retry_first_turn(release_db, pilot)
+    next_id, result = _prepare_next_after_spec02(release_db, pilot, first_submitted=advisory)
     assert result["status"] == ("completed" if advisory else "failed")
     disputed_reference = reference("cycle", next_id)
     runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
     route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
     participant = None
     if advisory:
+        from Api import m8_descriptive_report
+        from Api.llm.contracts import LlmResponse
+
+        validate_m8 = m8_descriptive_report._validated_response
+
+        def with_receipt(gateway, **kwargs):
+            class RecordedM8Transport:
+                def chat_with_trace(self, messages, *, routing_key, **options):
+                    content = ('{"summary":null,"claims":[]}' if kwargs["schema"] is not None
+                               and routing_key.startswith("m8-description:") and not routing_key.endswith(":technical-correction")
+                               else gateway.chat(messages, routing_key=routing_key, **options))
+                    return LlmResponse(content, {"request_id": routing_key},
+                                       {"model": "controlled-m8", "messages": messages})
+
+            return validate_m8(RecordedM8Transport(), **kwargs)
+
+        monkeypatch.setattr(m8_descriptive_report, "_validated_response", with_receipt)
         for index, entry in enumerate(plan["route"][1:], 2):
             ready = pilot.client.get(runtime_path).json()["next_presentation"]
             presented = pilot.client.post(route_path + "/present-next", json=ready)
@@ -1593,14 +1659,42 @@ def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
         assert run_no.encode() not in pdf.content
 
-    assert publication.publish_pending(release_db) == 1
-    assert publication.publish_pending(release_db) == 0
+    assert publication.publish_pending(release_db) == (2 if advisory else 1)
+
+    idle_connections = []
+
+    def idle_factory():
+        idle_connections.append(True)
+        return release_db()
+
+    assert publication.publish_pending(idle_factory) == 0
+    assert len(idle_connections) == 1
     with release_db() as connection:
         saved = publication.export(connection, actor, run_no)
         history = publication.history(connection, actor, run_no)
         saved_events = store.read_events(connection, run_no)
         versions = [row["version"] for row in history["versions"]]
-        assert versions == ([1, 2] if advisory else [1])
+        assert versions == ([1, 2, 3] if advisory else [1])
+        if advisory:
+            stopped = publication.export(connection, actor, run_no, version=2)
+            stop_snapshot = connection.execute("""
+                SELECT c.body FROM internal_cycle_review_files f JOIN internal_cycle_review_content c
+                  ON c.run_no=f.run_no AND c.sha256=f.snapshot_sha256
+                WHERE f.run_no=%s AND f.version=2
+            """, (run_no,)).fetchone()
+            snapshot = json.loads(store.unpack(stop_snapshot["body"]))
+            state = snapshot["state"]
+            assert state["status"] == "stopped" and state["reason"] == "SEMANTIC_OUTPUT_INVALID"
+            assert state["operation_id"] == failed_request and state["turn_id"] == failed_turn
+            assert state["operation_attempt"] == 1 and state["attempt_token"] != retry_token
+            assert "late_source_read" not in state and snapshot["report"] is None
+            assert [e["scope"]["operation_attempt"] for e in snapshot["events"]
+                    if e["scope"].get("operation_id") == failed_request and e["kind"] == "dialogue_input"] == [1]
+            assert state["reason"].encode() in stopped["html"]
+            assert failed_request.encode() in stopped["html"]
+            rebuilt_stop = publication.rebuild(connection, actor, run_no, version=2)
+            assert rebuilt_stop["html"] == stopped["html"]
+            assert stopped["html_sha256"] == store.digest(stopped["html"])
         assert history["cycle_id"] == pilot.cycle_id or str(history["cycle_id"]) == pilot.cycle_id
         for role in ("generator", "tester", "challenger"):
             messages = store.messages_for(connection, run_no, saved_events)
@@ -1611,6 +1705,19 @@ def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
                      "content": messages[ref["content_sha256"]]} for ref in request["scope"]["messages"]] == fixture
             assert next(event for event in saved_events if event["kind"] == "provider_result"
                         and event["scope"]["attempt_id"] == request["id"])["body"]["response_content"]
+        from Api.cycle_review_html import _model_calls, _verified_messages
+        calls = _model_calls({"events": saved_events})
+        proof = [item for item in calls if item[0]["scope"]["role"] == "context_review"]
+        assert len(proof) == (16 if advisory else 4)
+        assert all(any(v.get("kind") == "context_review" for v in validations) for _, _, validations in proof)
+        if advisory:
+            first, corrected = [item for item in calls if item[0]["scope"]["role"] == "m8-description"]
+            assert corrected[0]["scope"]["call_attempt"] == 2
+            assert corrected[0]["scope"]["retry_of_attempt_id"] == first[0]["id"]
+            assert first[2][0]["status"] == "rejected"
+            assert _verified_messages(corrected[1])
+            assert any(item[0]["scope"]["phase"] == "evidence" and _verified_messages(item[1]) is None
+                       for item in calls)
         built = publication.rebuild(connection, actor, run_no, version=saved["version"])
         assert bytes(built["html"]) == bytes(saved["html"])
     html = bytes(saved["html"]).decode()
@@ -1662,3 +1769,20 @@ def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
                         "passport_versions": [(item["case_id"], item["case_version"]) for item in plan["route"]],
                         "fixture": "synthetic", "state": history["state"]}
         (folder / f"{mode}.json").write_text(json.dumps(version_info, ensure_ascii=False, default=str, indent=2))
+        if advisory:
+            proof_dir = folder / "Остановка и продолжение"
+            proof_dir.mkdir(exist_ok=True)
+            (proof_dir / "advisory-stopped.html").write_bytes(stopped["html"])
+            proof = {
+                "run_no": run_no, "cycle_id": pilot.cycle_id, "assignment_id": pilot.assignment_id,
+                "case_id": plan["route"][0]["case_id"], "case_version": plan["route"][0]["case_version"],
+                "file_version": stopped["version"], "sha256": stopped["html_sha256"],
+                "template_version": stopped["template_version"], "state": state,
+                "retry": {"request_id": failed_request, "turn_id": failed_turn, "attempt": 2,
+                          "attempt_token": retry_token, "status": "applied"},
+                "completed_version": saved["version"], "completed_sha256": saved["html_sha256"],
+                "rebuilt_matches": rebuilt_stop["html"] == stopped["html"], "fixture": "synthetic",
+            }
+            (proof_dir / "advisory-stopped.json").write_text(
+                json.dumps(proof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+            )

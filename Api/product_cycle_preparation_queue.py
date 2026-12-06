@@ -572,6 +572,7 @@ class ProductCyclePreparationQueue:
             thread.join(timeout=1.0)
 
     def _process(self, job: dict) -> None:
+        run = None
         try:
             with self._lease_heartbeat(job):
                 observer = observation.begin('cycle', job['operation_id'], job['attempt_token'],
@@ -599,20 +600,29 @@ class ProductCyclePreparationQueue:
                 return
             logger.exception("Product Cycle preparation failed operation_id=%s", job["operation_id"])
             with get_connection() as connection:
-                connection.execute(
+                stopped = connection.execute(
                     """UPDATE product_cycle_preparation_operations
                        SET status='failed',result_json=%s::jsonb,error_code=%s,error_message=%s,
                            completed_at=NOW(),updated_at=NOW(),locked_at=NULL,attempt_token=NULL
-                       WHERE id=%s AND status='running' AND attempt_token=%s""",
+                       WHERE id=%s AND status='running' AND attempt_token=%s
+                       RETURNING id,operation_id,attempts,error_code,result_json->>'stage' AS failure_stage,
+                           result_json#>'{generated,admission_decision}' AS failure_decision""",
                     (json.dumps(jsonable_encoder(getattr(exc, "failure_result", None)), ensure_ascii=False)
                      if getattr(exc, "failure_result", None) else None,
                      type(exc).__name__, str(exc)[:2000], job["id"], job["attempt_token"]),
-                )
+                ).fetchone()
                 connection.execute('''UPDATE preparation_observations SET
                     status=CASE WHEN status='lease_expired' THEN status ELSE 'failed' END,
                     error_category=COALESCE(error_category,%s)
                     WHERE source='cycle' AND operation_id=%s AND attempt_token=%s''',
                     (type(exc).__name__,str(job['operation_id']),str(job['attempt_token'])))
+
+                if run and stopped:
+                    from Api import cycle_review_publication, cycle_review_snapshot
+
+                    state = cycle_review_snapshot.preparation_failure(stopped)
+                    state["attempt_token"] = str(job["attempt_token"])
+                    cycle_review_publication.queue_terminal(connection, run, state=state)
 
     @staticmethod
     def _schedule_specialist_route(connection, *, job: dict, result: dict, specialist: dict, first: bool) -> dict:
@@ -709,10 +719,11 @@ class ProductCyclePreparationQueue:
 
         def finalize(connection, *, candidate_checksum, situation_id):
             receipt = receipts[candidate_checksum]
-            save(connection, selected={"checksum": candidate_checksum,
-                                       "verified": receipt["status"] != "technical_error",
-                                       "cause_keys": [finding["key"] for finding in receipt.get("findings", [])]},
-                 situation_id=situation_id)
+            selected = {"checksum": candidate_checksum, "verified": receipt["status"] != "technical_error",
+                        "cause_keys": [finding["key"] for finding in receipt.get("findings", [])]}
+            save(connection, selected=selected, situation_id=situation_id)
+            cycle_review_capture.record_in(connection, "context_review_selection",
+                {**selected, "situation_id": situation_id}, **scope)
 
         return check, finalize
 
@@ -810,12 +821,13 @@ class ProductCyclePreparationQueue:
                         provider = load_provider_contract()
                         connection.rollback()
                         observation.progress("plan")
-                        fit_review = m5_battery_profile.review(
-                            profile["content_json"], designs, DeepSeekGateway(
-                                base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"],
-                            ), operation_id=str(job["operation_id"]),
-                            **({"policy": specialist, "provider_ref": provider} if specialist else {}),
-                        )
+                        with cycle_review_capture.scoped(frozen_profile_id=profile_id):
+                            fit_review = m5_battery_profile.review(
+                                profile["content_json"], designs, DeepSeekGateway(
+                                    base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"],
+                                ), operation_id=str(job["operation_id"]),
+                                **({"policy": specialist, "provider_ref": provider} if specialist else {}),
+                            )
                         self._assert_current_attempt(connection, job, lock=True)
                         self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
                         current_profile = _owned_profile_snapshot(connection, profile_id=profile_id, user_id=job["user_id"])
@@ -967,6 +979,7 @@ class ProductCyclePreparationQueue:
                     # their sent identity remains captured in the immutable operation trace.
                     generation_gateway = DeepSeekGateway()
                 with cycle_review_capture.scoped(cycle_id=str(frozen_cycle["cycle_id"]),
+                        frozen_profile_id=frozen_cycle["personalized_profile_id"],
                         case_id=decision["selected_case_id"], case_version=decision["selected_case_version"],
                         decision_id=str(decision["id"]), position=decision.get("position_no")):
                     cycle_review_capture.record("as_input", snapshot)

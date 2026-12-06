@@ -21,7 +21,7 @@ def _operations(connection, run, *, latest_only=False):
         (cycle_id, str(run["assignment_id"]), cycle_id, cycle_id)).fetchall()
 
 
-def current_state(connection, run, *, manual=None):
+def cycle_details(connection, run):
     cycle = None
     pipeline = None
     if run["cycle_id"]:
@@ -34,6 +34,34 @@ def current_state(connection, run, *, manual=None):
         if cycle:
             pipeline = {key: cycle[key] for key in ("pipeline_status", "stage", "error_code", "pipeline_revision",
                         "latest_report_id", "latest_results_revision_id", "latest_calculation_id")}
+    return cycle, pipeline
+
+
+def preparation_failure(operation):
+    decision = operation["failure_decision"] or {}
+    return {
+        "key": f"preparation:{operation['id']}:{operation['attempts']}",
+        "status": "stopped", "step": operation["failure_stage"] or "preparation",
+        "reason": (decision.get("actual") or {}).get("reason") or operation["error_code"],
+        "preparation_reference": reference("cycle", operation["operation_id"]),
+        "operation_id": operation["operation_id"], "operation_attempt": operation["attempts"],
+    }
+
+
+def dialogue_failure(operation):
+    return {"key": f"dialogue:{operation['id']}:{operation['attempt_no']}", "status": "stopped",
+            "step": "dialogue", "reason": operation["error_code"], "operation_id": operation["request_id"],
+            "operation_attempt": operation["attempt_no"], "attempt_token": str(operation["attempt_token"]),
+            "turn_id": str(operation["turn_id"])}
+
+
+def interruption(cycle):
+    return {"key": f"cycle:{cycle['status']}:{cycle['updated_at']}", "status": "stopped",
+            "step": cycle["status"], "reason": cycle.get("close_reason")}
+
+
+def current_state(connection, run, *, manual=None):
+    cycle, pipeline = cycle_details(connection, run)
     if pipeline and pipeline["pipeline_status"] in {"ready", "failed"}:
         return cycle, {
             "key": f"pipeline:{pipeline['pipeline_revision']}:{pipeline['pipeline_status']}",
@@ -42,24 +70,16 @@ def current_state(connection, run, *, manual=None):
         }
     operations = _operations(connection, run, latest_only=True)
     if operations and (operation := operations[0])["status"] == "failed":
-        decision = operation["failure_decision"] or {}
-        return cycle, {
-            "key": f"preparation:{operation['id']}:{operation['attempts']}",
-            "status": "stopped", "step": operation["failure_stage"] or "preparation",
-            "reason": (decision.get("actual") or {}).get("reason") or operation["error_code"],
-            "preparation_reference": reference("cycle", operation["operation_id"]), "pipeline": pipeline,
-        }
+        return cycle, {**preparation_failure(operation), "pipeline": pipeline}
     if cycle:
-        last_turn = connection.execute("""SELECT t.id,t.attempt_no,t.status,t.error_code
+        last_turn = connection.execute("""SELECT t.id,t.request_id,t.turn_id,t.attempt_token,t.attempt_no,t.status,t.error_code
             FROM m5_turn_operations t JOIN m5_assessment_situations s ON s.id=t.assessment_situation_db_id
             WHERE s.cycle_db_id=%s AND s.status IN ('active','paused') ORDER BY t.locked_at DESC,t.id DESC LIMIT 1""",
             (cycle["id"],)).fetchone()
         if last_turn and last_turn["status"] == "failed":
-            return cycle, {"key": f"dialogue:{last_turn['id']}:{last_turn['attempt_no']}", "status": "stopped",
-                           "step": "dialogue", "reason": last_turn["error_code"], "pipeline": pipeline}
+            return cycle, {**dialogue_failure(last_turn), "pipeline": pipeline}
         if cycle["status"] in {"interrupted", "terminated"}:
-            return cycle, {"key": f"cycle:{cycle['status']}:{cycle['updated_at']}", "status": "stopped",
-                           "step": cycle["status"], "reason": cycle.get("close_reason"), "pipeline": pipeline}
+            return cycle, {**interruption(cycle), "pipeline": pipeline}
     if manual:
         return cycle, {"key": "checkpoint:" + store.digest(store.encoded(manual)), "status": "stopped",
                        **manual, "pipeline": pipeline}
@@ -165,8 +185,8 @@ def _assessment_evidence(connection, cycle_db_id, calculation):
     return [dict(row, in_calculation=str(row["ia_id"]) in used) for row in bindings]
 
 
-def collect(connection, run, cycle, state):
-    events = store.read_events(connection, run["run_no"])
+def collect(connection, run, cycle, state, *, event_through=None):
+    events = store.read_events(connection, run["run_no"], through=event_through)
     registration = next(event["body"] for event in events if event["kind"] == "registration")
     profile = _context(connection, registration["assignment"], cycle)
     operations = _operations(connection, run)

@@ -62,6 +62,24 @@ def ensure_schema(connection):
         UNIQUE (run_no, state_key, snapshot_sha256),
         FOREIGN KEY (run_no, snapshot_sha256) REFERENCES internal_cycle_review_content(run_no, sha256) ON DELETE CASCADE
     )""")
+    queue_exists = connection.execute(
+        "SELECT to_regclass(current_schema()||'.internal_cycle_review_pending') AS relation"
+    ).fetchone()["relation"]
+    connection.execute("""CREATE TABLE IF NOT EXISTS internal_cycle_review_pending (
+        id BIGSERIAL PRIMARY KEY,
+        run_no TEXT NOT NULL REFERENCES internal_cycle_review_runs(run_no) ON DELETE CASCADE,
+        state_key TEXT NOT NULL,
+        state JSONB,
+        snapshot_sha256 TEXT,
+        event_through BIGINT,
+        UNIQUE (run_no, state_key),
+        FOREIGN KEY (run_no, snapshot_sha256) REFERENCES internal_cycle_review_content(run_no, sha256)
+    )""")
+    if not queue_exists:
+        # A one-time upgrade catch-up for a terminal state saved by the previous writer.
+        connection.execute("""INSERT INTO internal_cycle_review_pending(run_no,state_key)
+            SELECT run_no,'upgrade' FROM internal_cycle_review_runs
+            ON CONFLICT(run_no,state_key) DO NOTHING""")
     connection.execute("""INSERT INTO platform_permissions(code,description)
         VALUES(%s,'Регистрация и выгрузка собственных внутренних прогонов') ON CONFLICT(code) DO NOTHING""",
         (PERMISSION,))
@@ -92,7 +110,10 @@ def unpack(body: bytes) -> bytes:
 
 
 def put(connection, run_no: str, value) -> str:
-    body = encoded(value)
+    return put_bytes(connection, run_no, encoded(value))
+
+
+def put_bytes(connection, run_no: str, body: bytes) -> str:
     key = digest(body)
     connection.execute("""INSERT INTO internal_cycle_review_content(run_no,sha256,body)
         VALUES(%s,%s,%s) ON CONFLICT(run_no,sha256) DO NOTHING""", (run_no, key, pack(body)))
@@ -115,11 +136,12 @@ def messages_for(connection, run_no: str, events: list) -> dict:
     return {row["sha256"]: json.loads(unpack(row["body"])) for row in rows}
 
 
-def read_events(connection, run_no: str) -> list:
+def read_events(connection, run_no: str, *, through=None) -> list:
     rows = connection.execute("""SELECT e.id,e.kind,e.scope,e.recorded_at,e.body_sha256,c.body
         FROM internal_cycle_review_events e JOIN internal_cycle_review_content c
           ON c.run_no=e.run_no AND c.sha256=e.body_sha256
-        WHERE e.run_no=%s ORDER BY e.id""", (run_no,)).fetchall()
+        WHERE e.run_no=%s AND (%s::bigint IS NULL OR e.id<=%s)
+        ORDER BY e.id""", (run_no, through, through)).fetchall()
     for row in rows:
         row["body"] = json.loads(unpack(row["body"]))
     return rows

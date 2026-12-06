@@ -634,8 +634,15 @@ def _record_addressed_attempts(connection, *, row: dict, turn: dict, attempt: di
         )
 
 
+def _queue_failed_turn_review(connection, run, operation):
+    if run:
+        from Api import cycle_review_publication, cycle_review_snapshot
+
+        cycle_review_publication.queue_terminal(connection, run, state=cycle_review_snapshot.dialogue_failure(operation))
+
+
 def _fail_detached_turn(connection_factory, *, row: dict, turn: dict, attempt: dict,
-                        operation_ref: str, error: Exception) -> None:
+                        operation_ref: str, error: Exception, review_run=None) -> None:
     with connection_factory() as connection:
         connection.execute("SELECT id FROM m5_cycles WHERE id=%s FOR UPDATE", (row["cycle_db_id"],))
         current = connection.execute(
@@ -656,10 +663,11 @@ def _fail_detached_turn(connection_factory, *, row: dict, turn: dict, attempt: d
             connection, cycle_db_id=int(row["cycle_db_id"]), session_db_id=int(row["session_db_id"]),
             operation_ref=operation_ref, reason="m5_turn_provider_failed",
         )
-        connection.execute(
-            "UPDATE m5_turn_operations SET status='failed',error_code=%s,completed_at=NOW() WHERE id=%s",
+        stopped = connection.execute(
+            "UPDATE m5_turn_operations SET status='failed',error_code=%s,completed_at=NOW() WHERE id=%s RETURNING *",
             (code[:200], current["id"]),
-        )
+        ).fetchone()
+        _queue_failed_turn_review(connection, review_run, stopped)
         connection.commit()
 
 
@@ -930,7 +938,7 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
                 decisions, replies = _plan_legacy_provider_turn(payload, factual_state, content, turn_id, adapter, responder)
     except Exception as exc:
         _fail_detached_turn(connection_factory, row=row, turn=turn, attempt=attempt,
-                            operation_ref=operation_ref, error=exc)
+                            operation_ref=operation_ref, error=exc, review_run=run)
         raise
 
     with connection_factory() as connection:
@@ -964,10 +972,12 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
         except Exception as exc:
             code = str(exc)
             status = "rejected_late" if code in {"M5_AS_NOT_ACTIVE", "M5_STATE_REVISION_CONFLICT", "M5_TURN_SUPERSEDED", "M7_COLLECTION_CLOSED", "M7_TIME_LIMIT_REACHED"} else "failed"
-            connection.execute(
-                "UPDATE m5_turn_operations SET status=%s,error_code=%s,completed_at=NOW() WHERE id=%s",
+            stopped = connection.execute(
+                "UPDATE m5_turn_operations SET status=%s,error_code=%s,completed_at=NOW() WHERE id=%s RETURNING *",
                 (status, code, operation["id"]),
-            )
+            ).fetchone()
+            if status == "failed":
+                _queue_failed_turn_review(connection, run, stopped)
             connection.commit()
             raise
         if is_addressed:

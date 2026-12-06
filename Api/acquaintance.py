@@ -601,6 +601,13 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
          readiness.get("questionnaire_revision_id"), json.dumps(schema, ensure_ascii=False),
          json.dumps(answer_set, ensure_ascii=False), checksum, user_context_version_id, profile_id),
     ).fetchone()
+    if profile_id is not None:
+        from Api import cycle_review_provenance, cycle_review_store
+
+        run = cycle_review_store.for_assignment(connection, binding["assignment_id"], user_id=user_id)
+        if run:
+            cycle_review_provenance.record_profile(connection, run["run_no"], row,
+                                                   source_position=(user or {}).get("position"))
     return dict(row)
 
 

@@ -867,7 +867,7 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                       record_response: bool = False, allow_invalid_repair: bool = False,
                       review_context: dict[str, Any] | None = None,
                       budget: dict[str, Any] | None = None, clarification: bool = False,
-                      capture_role: str | None = None,
+                      capture_role: str | None = None, previous_attempt_id: int | None = None,
                       ) -> tuple[Any, Any, list[dict[str, Any]]]:
     """Retry one malformed envelope, or use the remaining attempt for a scoped clarification."""
     from Api import cycle_review_capture
@@ -894,7 +894,7 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 gateway, current, role=role, trace=True,
                 capture_refs={"candidate_checksum": candidate_checksum or (review_context or {}).get("candidate_sha256"),
                               "call_attempt": attempt,
-                              "retry_of": operation_id if attempt > 1 else None,
+                              "retry_of_attempt_id": previous_attempt_id,
                               "review_dispatch": dispatch},
                 temperature=temperature, timeout_seconds=300, max_tokens=max_tokens,
                 routing_key=routing_key,
@@ -927,6 +927,7 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
             raw = (_review_error(review_checks, review_policy.REVIEW_CALL_UNAVAILABLE, candidate_checksum)
                    if review_checks is not None else None)
             return raw, None, failures
+        previous_attempt_id = cycle_review_capture.last_attempt_id()
         binding_matches = True
         if dispatch is not None:
             sent_messages = response.sent.get("messages")
@@ -945,8 +946,8 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 )},
             })
         if not binding_matches:
-            cycle_review_capture.record("model_validation", {"code": "REVIEW_DISPATCH_MISMATCH"},
-                                        request_key=routing_key)
+            cycle_review_capture.record_processing({"code": "REVIEW_DISPATCH_MISMATCH"},
+                                                   attempt_id=previous_attempt_id)
             return {"checks": [{
                 "check_id": item["check_id"], "status": "TECHNICAL_ERROR",
                 "reason": "Отправка рецензенту не подтверждена трассой шлюза.",
@@ -955,8 +956,8 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
         try:
             return json.loads(response.content), response, failures
         except json.JSONDecodeError as exc:
-            cycle_review_capture.record("model_validation", {"code": "PROVIDER_JSON_INVALID", "position": exc.pos},
-                                        request_key=routing_key)
+            cycle_review_capture.record_processing({"code": "PROVIDER_JSON_INVALID", "position": exc.pos},
+                                                   attempt_id=previous_attempt_id)
             failures.append({"attempt": attempt, "code": "PROVIDER_JSON_INVALID",
                              "position": exc.pos, "response_characters": len(response.content),
                              "finish_reason": response.provider.get("finish_reason")})
@@ -1010,9 +1011,18 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
         calls=calls, initial_fingerprint=fingerprint, record_response=True,
         review_context=context, budget=budget, capture_role=reviewer,
     )
+    from Api import cycle_review_capture
+
+    initial_attempt_id = cycle_review_capture.last_attempt_id()
     checks = _bound_batch_checks(
         raw, definitions, candidate_checksum if echo_checksum else None, reviewer=reviewer.capitalize(),
     )
+    cycle_review_capture.record_processing({"kind": "independent_review", "checks": checks},
+                                           attempt_id=initial_attempt_id)
+    if initial_attempt_id is not None:
+        normalized = normalize_results(plan, checks, reviewer=reviewer, **review_basis)
+        cycle_review_capture.record_processing({"kind": "normalized_review", "checks": normalized},
+                                               attempt_id=initial_attempt_id)
     batch = {
         **_trace(response, operation_id=operation_id, input_checksum=fingerprint[0],
                  kind="independent_tester_v2_batch" if reviewer == "tester" else "independent_tester_v2_challenger_batch"),
@@ -1035,6 +1045,7 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
             gateway, scoped_messages, operation_id=operation_id, max_tokens=16384, temperature=0,
             retry_instruction=retry_instruction, review_checks=scope, calls=calls, record_response=True,
             review_context=scoped_context, budget=budget, clarification=True, capture_role=reviewer,
+            previous_attempt_id=initial_attempt_id,
         )
     except (LlmGatewayError, TimeoutError, ConnectionError, ValueError) as exc:
         if isinstance(exc, ValueError) and str(exc) not in {"OPERATION_DEADLINE_EXCEEDED", "OPERATION_ATTEMPT_LIMIT"}:
@@ -1050,6 +1061,18 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
     checks, accepted = review_clarification.apply_clarification(
         checks, corrected, scoped_messages, plan, scope, review_basis=review_basis, reviewer=reviewer,
     )
+    scoped_ids = {item["check_id"] for item in scope}
+    cycle_review_capture.record_processing({
+        "kind": "independent_review", "checks": [item for item in checks if item["check_id"] in scoped_ids],
+        "accepted_check_ids": accepted,
+    }, attempt_id=cycle_review_capture.last_attempt_id())
+    clarified_attempt_id = cycle_review_capture.last_attempt_id()
+    if clarified_attempt_id is not None:
+        scoped_plan = {**plan, "required_checks": scope, "not_applicable_checks": []}
+        normalized = normalize_results(scoped_plan, _bound_batch_checks(corrected, scope), reviewer=reviewer,
+                                       **review_basis)
+        cycle_review_capture.record_processing({"kind": "normalized_review", "checks": normalized},
+                                               attempt_id=clarified_attempt_id)
     batch["parse_failures"].extend(failures)
     batch["clarification"] = {"sent": correction_response.sent, "accepted_check_ids": accepted}
     return checks, batch
@@ -1706,10 +1729,15 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
     standard_mode = frozen_rule["mode"] == "standard"
     observation.materials()
     generation = generate(snapshot, gateway)
-    cycle_review_capture.record("as_candidate", {
+    generator_attempt_id = cycle_review_capture.last_attempt_id()
+    candidate_event_id = cycle_review_capture.record("as_candidate", {
         "candidate_as": generation["candidate_as"], "candidate_checksum": generation["candidate_checksum"],
         "deterministic_validation": generation["deterministic_validation"],
     })
+    cycle_review_capture.record_processing({
+        "kind": "generated_candidate", "candidate_checksum": generation["candidate_checksum"],
+        "status": generation["deterministic_validation"]["status"], "candidate_event_id": candidate_event_id,
+    }, attempt_id=generator_attempt_id)
     if observe_candidate is not None:
         observe_candidate(generation)
     original_supplements = generation.get("situation_supplements")
@@ -1724,9 +1752,16 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
                  or tested["aggregation"]["deterministic_failures"])):
         observation.materials()
         repaired = repair_candidate(snapshot, generation, tested, gateway)
-        cycle_review_capture.record("as_repair", {key: repaired[key] for key in ("candidate_as",
+        repair_attempt_id = cycle_review_capture.last_attempt_id()
+        repair_event_id = cycle_review_capture.record("as_repair", {key: repaired[key] for key in ("candidate_as",
             "candidate_checksum", "invalid_repair_response", "repair_unavailable", "deterministic_validation")
             if key in repaired}, original_candidate_checksum=generation["candidate_checksum"])
+        cycle_review_capture.record_processing({
+            "kind": "repair_candidate", "candidate_checksum": repaired.get("candidate_checksum"),
+            "candidate_event_id": repair_event_id, "status": ("unavailable" if repaired.get("repair_unavailable")
+                else "invalid" if repaired.get("invalid_repair_response")
+                else repaired["deterministic_validation"]["status"]),
+        }, attempt_id=repair_attempt_id)
         if observe_supplements is not None and (original_supplements or repaired.get("situation_supplements")):
             observe_supplements(_merged_supplements(original_supplements, repaired.get("situation_supplements")))
         repair = {

@@ -267,6 +267,11 @@ def complete(connection,*,cycle_id,key,action,reason,initiated_by,participant_co
         'final_handoff_ids':handoffs,'continuation_intent_id':str(intent_id) if intent_id else None,'c46_revision_id':str(c46['id']) if c46 else None,
         'processing_status':'pending' if handoffs else 'not_required'}
     connection.execute('INSERT INTO m7_completion_commands VALUES(%s,%s,%s,%s::jsonb,NOW())',(cycle['id'],key,request_checksum,json.dumps(result)))
+    if action=='interrupt_for_continuation':
+        from Api import cycle_review_publication, cycle_review_store
+
+        marked_run = cycle_review_store.for_cycle(connection, cycle['id'])
+        cycle_review_publication.queue_terminal(connection, marked_run, interrupted=True)
     return result
 
 def create_additional_session(connection,*,cycle_id,intent_id,key,created_by):

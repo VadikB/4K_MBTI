@@ -105,6 +105,10 @@ def _set_state(connection, cycle_db_id: int, *, status: str, stage: str, error: 
 
     if stage in {'evidence_queued', 'assessment_queued'}:
         _observe_report_queue(connection)
+    if status in {"ready", "failed"}:
+        from Api import cycle_review_publication, cycle_review_store
+
+        cycle_review_publication.queue_terminal(connection, cycle_review_store.for_cycle(connection, cycle_db_id))
 
 
 def _observe_report_queue(connection):

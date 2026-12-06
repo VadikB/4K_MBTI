@@ -422,6 +422,11 @@ def transition_session(connection, *, session_id: str, action: str, reason: str)
         "close_reason=%s,updated_at=NOW() WHERE id=%s",
         (cycle_status, cycle_status, reason, session["cycle_db_id"]),
     )
+    if cycle_status == "interrupted":
+        from Api import cycle_review_publication, cycle_review_store
+
+        marked_run = cycle_review_store.for_cycle(connection, session["cycle_db_id"])
+        cycle_review_publication.queue_terminal(connection, marked_run, interrupted=True)
     return dict(row)
 
 
