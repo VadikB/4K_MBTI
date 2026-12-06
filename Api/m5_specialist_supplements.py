@@ -16,9 +16,27 @@ ARRAY_FIELDS = {"Материалы", "Активные персонажи", "З
                 "IndicatorObservability"}
 _POINTER = re.compile(r"(?:/(?:[^~/]|~[01])+)+")
 _INDEX = re.compile(r"0|[1-9][0-9]{0,5}")
-_CLAUSE_BOUNDARY = re.compile(r"[\n;!?]+|\.(?=\s|$)")
-_NEGATION_BEFORE = re.compile(r"\b(?:не(?!\s+только\b)|ни|нет|нельзя|запрещено)(?:\s+\w+){0,2}\s*$", re.I)
-_NEGATION_AFTER = re.compile(r"^\s+(?:\w+\s+){0,2}(?:не(?!\s+только\b)|нельзя|запрещено)\s+\w", re.I)
+_TERM = re.compile(r"[^\W\d_]{3,}")
+_FUNCTION_WORDS = frozenset({"без", "для", "или", "как", "либо", "между", "над", "перед", "под", "после",
+                             "при", "среди", "также", "через", "что", "чтобы"})
+_COMPARATIVE = r"(?:реже|чаще|менее|более|меньше|больше|раньше|позже|дольше|короче)"
+_CLAUSE_BOUNDARY = re.compile(rf"[\n;!?]+|\.(?=\s|$)|,\s*(?=(?:но|однако|зато)\b(?!\s+не\s+{_COMPARATIVE}\b))", re.I)
+_NEGATION = rf"не(?!\s+(?:только|{_COMPARATIVE})\b)"
+_NEGATION_BEFORE = re.compile(rf"\b(?:{_NEGATION}|ни|нет)(?:\s+\w+){{0,3}}\s*$", re.I)
+_FOLLOWING_NEGATION = rf"(?:{_NEGATION}|нельзя|запрещ\w*)\s+\w"
+_NEGATION_AFTER = re.compile(rf"^\s+(?:\w+\s+){{0,2}}{_FOLLOWING_NEGATION}", re.I)
+_MARKER_NEGATION_AFTER = re.compile(rf"^\s+{_FOLLOWING_NEGATION}", re.I)
+_PROHIBITION = re.compile(
+    r"\b(?:нельзя|запрещ\w*|не\s+(?:\w+\s+){0,2}(?:вправе|могу|можете|можно|имею|имеете|разреш\w*|положено))\b", re.I,
+)
+_PARTICIPANT = re.compile(r"\b(?:вы|вам|вас|вами|ваш\w*|участник\w*|оцениваем\w*)\b", re.I)
+_AUTHORITY = re.compile(
+    r"\b(?:(?P<direct>(?:примите|принимаете)\s+(?:\w+\s+){0,2}решени\w*|утвердите|подпишите|утверждаете|подписываете)|"
+    r"вправе|име\w+\s+право|уполномоч\w*|разрешено|полномочи\w*|"
+    r"(?:приня\w+|принима\w+)\s+(?:\w+\s+){0,2}решени\w*|"
+    r"(?:решени\w*|право)\s+(?:(?:оста\w+|закрепл\w+)\s+)?за\s+|"
+    r"утвержда(?:ть|ет|ю)|подписыва(?:ть|ет|ю))\b", re.I,
+)
 
 
 class SupplementReceiptError(ValueError):
@@ -89,9 +107,7 @@ def _check_frame(raw, fields):
 def recoverable_candidate_as(snapshot: dict, raw):
     """Find complete passport fields even when the response used a wrong wrapper."""
     fields = snapshot["as_contract"]["fields"]
-    for _ in range(3):
-        if not isinstance(raw, dict):
-            return None
+    while isinstance(raw, dict):
         if set(fields) <= raw.keys():
             return {field: raw[field] for field in fields}
         raw = raw.get("candidate_as")
@@ -116,7 +132,7 @@ def _source_value(profile: dict, path: str, *, strict=False):
     return value
 
 
-def _confirmed_source(profile: dict, fields: list[str], fact: str, *, strict=False) -> dict | None:
+def _confirmed_source(profile: dict, fields: list[str], fact: str, *, fact_scopes=None) -> dict | None:
     # A standalone value can occur in an answer about an unrelated part of the work.
     if sum(any(character.isalpha() for character in word) for word in fact.split()) < 2:
         return None
@@ -129,7 +145,11 @@ def _confirmed_source(profile: dict, fields: list[str], fact: str, *, strict=Fal
             (path, value),
         )
         for fragment_path, text in fragments:
-            if isinstance(text, str) and (_supported_quote(text, fact) if strict else phrase.search(text)):
+            if not isinstance(text, str):
+                continue
+            same_fact = (phrase.search(text) if fact_scopes is None else
+                         _compatible_fact_scopes(fact_scopes, _fact_scopes(text, fact)))
+            if same_fact:
                 return {"kind": "participant_answer", "path": fragment_path, "quote": fact}
     return None
 
@@ -151,22 +171,55 @@ def _clause_context(value, start, end):
     return before, after
 
 
-def _supported_quote(value, quote):
+def _supported_quote(value, quote, *, following_negation=_NEGATION_AFTER):
     """A lexical fragment cannot erase a negation attached to the same claim."""
+    return next(_supported_spans(value, quote, following_negation=following_negation), None) is not None
+
+
+def _supported_spans(value, quote, *, following_negation=_NEGATION_AFTER):
     for match in _quote_spans(value, quote):
         before, after = _clause_context(value, *match.span())
-        if not (_NEGATION_BEFORE.search(before) or _NEGATION_AFTER.match(after)):
-            return True
-    return False
+        if not (_NEGATION_BEFORE.search(before) or _PROHIBITION.search(before)
+                or following_negation.match(after)):
+            yield match.span(), before, after
+
+
+def _terms(text):
+    return set(_TERM.findall(text.casefold().replace("ё", "е"))) - _FUNCTION_WORDS
+
+
+def _fact_scopes(value, evidence, *, cited_text=None):
+    ranges = [(0, len(value))] if cited_text is None else [match.span() for match in _quote_spans(value, cited_text)]
+    return [(_terms(before) | _terms(after)) - _terms(evidence)
+            for (start, end), before, after in _supported_spans(value, evidence)
+            if any(lower <= start and end <= upper for lower, upper in ranges)]
+
+
+def _compatible_fact_scopes(left, right):
+    # A standalone claim can be quoted in full. When both clauses carry a subject or purpose
+    # outside the shared words, require corroboration from that context as well.
+    return any(min(len(first), len(second)) < 3 or len(first & second) >= 2
+               for first in left for second in right)
+
+
+def _quoted_clauses(value, quote):
+    boundaries = [0, *(match.end() for match in _CLAUSE_BOUNDARY.finditer(value)), len(value)]
+    for (start, end), _, _ in _supported_spans(value, quote):
+        yield [value[lower:upper] for lower, upper in zip(boundaries, boundaries[1:])
+               if lower < end and start < upper and re.search(r"\w", value[max(lower, start):min(upper, end)])]
 
 
 def _has_training_marker(value, quote, markers):
-    for match in _quote_spans(value, quote):
-        before, after = _clause_context(value, *match.span())
-        clause = (before + quote + after).casefold()
-        if any(re.search(r"(?<!\w)" + re.escape(marker.casefold()) + r"(?!\w)", clause) for marker in markers):
-            return True
-    return False
+    return any(clauses and all(any(_supported_quote(clause.casefold(), marker.casefold(),
+                                                   following_negation=_MARKER_NEGATION_AFTER)
+                                   for marker in markers) for clause in clauses)
+               for clauses in _quoted_clauses(value, quote))
+
+
+def _assigns_authority(value, quote):
+    return any((match.group("direct") or _PARTICIPANT.search(clause)) and _supported_quote(clause, match.group())
+               for clauses in _quoted_clauses(value, quote) for outer_clause in clauses
+               for clause in outer_clause.split(",") for match in _AUTHORITY.finditer(clause))
 
 
 def _material_index(candidate):
@@ -231,7 +284,11 @@ def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, mat
         value = _source_value(profile, path, strict=True)
         if not _text(value):
             raise SupplementReceiptError(f"{pointer}/path", "SOURCE_PATH_NOT_IN_PROFILE")
-        if not _text(evidence) or not _supported_quote(value, evidence) or not _supported_quote(quote, evidence):
+        if not _text(evidence) or len(_terms(evidence)) < 2:
+            raise SupplementReceiptError(f"{pointer}/quote", "SOURCE_QUOTE_NOT_VERBATIM")
+        source_scopes = _fact_scopes(value, evidence)
+        material_scopes = _fact_scopes(material, evidence, cited_text=quote)
+        if not _compatible_fact_scopes(source_scopes, material_scopes):
             raise SupplementReceiptError(f"{pointer}/quote", "SOURCE_QUOTE_NOT_VERBATIM")
     elif kind == "industry_reference":
         if source.keys() != {"kind", "ref"} or not _text(ref := source.get("ref")) or ref not in rules["industry_references"]:
@@ -240,23 +297,48 @@ def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, mat
         raise SupplementReceiptError(pointer, "SOURCE_FIELDS")
     elif not _has_training_marker(material, quote, rules["training_condition_markers"]):
         raise SupplementReceiptError(f"{pointer}/kind", "TRAINING_CONDITION_NOT_LABELLED")
-    if kind != "participant_answer" and rules.get("prefer_confirmed_participant_answer"):
+    if kind == "participant_answer":
+        return
+    if not rules["may_establish_personal_function_or_authority"] and _assigns_authority(material, quote):
+        raise SupplementReceiptError(f"{pointer}/kind", "SOURCE_CANNOT_ESTABLISH_PERSONAL_AUTHORITY")
+    if rules.get("prefer_confirmed_participant_answer"):
         fact = source["quote"] if kind == "organization_context" else quote
-        if _confirmed_source(profile, fields, fact, strict=True):
+        scopes = source_scopes if kind == "organization_context" else _fact_scopes(material, fact)
+        if _confirmed_source(profile, fields, fact, fact_scopes=scopes):
             raise SupplementReceiptError(f"{pointer}/kind", "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED")
 
 
-def recoverable_supplements(raw):
-    for _ in range(3):
-        if not isinstance(raw, dict):
-            return None
-        if isinstance(rows := raw.get("supplements"), list):
-            return rows
-        raw = raw.get("candidate_as")
+def recover_supplement_rows(value):
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        if value and all(isinstance(row, dict) and key == row.get("key") and ROW_FIELDS & row.keys()
+                         for key, row in value.items()):
+            return list(value.values())
+        if ROW_FIELDS & value.keys():
+            return [value]
     return None
 
 
-def validate_technical_correction(snapshot, original, corrected, *, assembled_candidate):
+def combine_recoverable_rows(earlier, later):
+    checksums = {checksum(row) for row in earlier}
+    return [*earlier, *(row for row in later if checksum(row) not in checksums)]
+
+
+def recoverable_supplements(raw):
+    result = None
+    while isinstance(raw, dict):
+        if (rows := recover_supplement_rows(raw.get("supplements"))) is not None:
+            result = rows if result is None else combine_recoverable_rows(result, rows)
+        raw = raw.get("candidate_as")
+    return result
+
+
+def _stable_key(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value) is not None
+
+
+def validate_technical_correction(snapshot, original, corrected, *, assembled_candidate, previous_supplements=None):
     """One correction can repair a locator while leaving the already received AS and facts fixed."""
     previous_as = recoverable_candidate_as(snapshot, original)
     if previous_as is not None and checksum(previous_as) != checksum(corrected["candidate_as"]):
@@ -269,74 +351,145 @@ def validate_technical_correction(snapshot, original, corrected, *, assembled_ca
         if not isinstance(row, dict) or not _text(key := row.get("key")) or key in rows:
             raise SupplementReceiptError(f"/supplements/{index}/key", "SUPPLEMENT_KEY_INVALID_OR_DUPLICATED")
         rows[key] = row
-    if len(previous_rows) != len(rows):
+    recoverable_keys = (required_repair_supplement_keys(assembled_candidate, previous_supplements, previous_rows)
+                        if previous_supplements and len(rows) > len(previous_rows) else set())
+    if not 0 <= len(rows) - len(previous_rows) <= len(recoverable_keys & rows.keys()):
         raise SupplementReceiptError("/supplements", "TECHNICAL_CORRECTION_CHANGED_ROW_COUNT")
     previous_keys = set()
+    malformed_rows = []
     for index, previous in enumerate(previous_rows):
-        if not isinstance(previous, dict) or not _text(key := previous.get("key")) or not re.fullmatch(
-                r"[a-z][a-z0-9_]{0,63}", key):
-            continue
         pointer = f"/supplements/{index}"
-        if key in previous_keys or key not in rows:
+        if not isinstance(previous, dict) or not _stable_key(key := previous.get("key")) or key in previous_keys:
+            malformed_rows.append((previous, pointer))
+            continue
+        if key not in rows:
             raise SupplementReceiptError(f"{pointer}/key", "TECHNICAL_CORRECTION_CHANGED_KEY")
         previous_keys.add(key)
-        current = rows[key]
+        _validate_row_correction(snapshot, assembled_candidate, previous, rows[key], pointer)
+    unmatched = {key: row for key, row in rows.items() if key not in previous_keys}
+    for previous, pointer in malformed_rows:
+        if not isinstance(previous, dict):
+            raise SupplementReceiptError(pointer, "TECHNICAL_CORRECTION_UNIDENTIFIED_ROW")
+        matches = []
+        cause = None
+        for key, current in unmatched.items():
+            try:
+                _validate_row_correction(snapshot, assembled_candidate, previous, current, pointer, repair_key=True)
+            except SupplementReceiptError as error:
+                cause = error
+            else:
+                matches.append(key)
+        if len(matches) != 1:
+            if not matches and cause is not None:
+                raise cause
+            raise SupplementReceiptError(f"{pointer}/key", "TECHNICAL_CORRECTION_UNIDENTIFIED_ROW")
+        del unmatched[matches[0]]
+    if unmatched.keys() - recoverable_keys:
+        raise SupplementReceiptError("/supplements", "TECHNICAL_CORRECTION_CHANGED_ROW_COUNT")
+
+
+def _validate_row_correction(snapshot, candidate, previous, current, pointer, *, repair_key=False):
+    if not repair_key:
         try:
-            bind_sources(snapshot, assembled_candidate, [previous])
-        except SupplementReceiptError as defect:
-            _validate_row_correction(snapshot, assembled_candidate, previous, current, defect, pointer)
+            bind_sources(snapshot, candidate, [previous])
+        except SupplementReceiptError:
+            pass
         else:
-            if checksum(previous) != checksum(current):
+            if previous != current:
                 raise SupplementReceiptError(pointer, "TECHNICAL_CORRECTION_CHANGED_VALID_ROW")
-
-
-def _validate_row_correction(snapshot, candidate, previous, current, defect, pointer):
-    damaged = defect.path.removeprefix("/supplements/0").split("/")[1:]
-    changing = damaged[0] if damaged else None
-    for key in previous.keys() & (ROW_FIELDS - {changing}):
-        if key not in current or checksum(previous[key]) != checksum(current[key]):
-            raise SupplementReceiptError(f"{pointer}/{key}", "TECHNICAL_CORRECTION_CHANGED_UNRELATED_FIELD")
-    if changing != "source" or not isinstance(old_source := previous.get("source"), dict):
+            return
+    materials = _material_index(candidate)
+    material_id, quote, label = (previous.get(key) for key in ("material_id", "quote", "label"))
+    texts = materials.get(material_id, []) if isinstance(material_id, str) else []
+    stable = {
+        "label": _text(label) and len(label) <= 200,
+        "material_id": len(texts) == 1 and _text(texts[0]),
+        "quote": _text(quote) and len(quote) <= 1500 and "{{participant_position}}" not in quote
+        and len(texts) == 1 and _text(texts[0]) and _supported_quote(texts[0], quote),
+    }
+    for field, valid in stable.items():
+        if valid and previous[field] != current.get(field):
+            raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_CHANGED_UNRELATED_FIELD")
+    if not isinstance(old_source := previous.get("source"), dict):
         return
+    _validate_source_correction(snapshot, candidate, old_source, current, pointer)
+
+
+def _validate_source_correction(snapshot, candidate, previous, current, pointer):
     if not isinstance(source := current.get("source"), dict):
         raise SupplementReceiptError(f"{pointer}/source", "SOURCE_OBJECT_REQUIRED")
     kind = source.get("kind")
     if not isinstance(kind, str):
         raise SupplementReceiptError(f"{pointer}/source/kind", "SOURCE_KIND_INVALID")
-    declared_kind = old_source.get("kind", old_source.get("type"))
-    if (declared_kind in ("participant_answer", "organization_context", "industry_reference", "training_condition")
-            and declared_kind != kind and defect.reason != "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED"):
+    source_fields = {"participant_answer": ("path", "quote"), "organization_context": ("path", "quote"),
+                     "industry_reference": ("ref",), "training_condition": ()}
+    declared_kind = previous.get("kind")
+    if not isinstance(declared_kind, str) or declared_kind not in source_fields:
+        declared_kind = previous.get("type")
+    if not isinstance(declared_kind, str) or declared_kind not in source_fields:
+        return
+    old_binding = {field: previous[field] for field in source_fields[declared_kind] if field in previous}
+    if kind != declared_kind:
+        try:
+            bind_sources(snapshot, candidate, [{**current, "source": {"kind": declared_kind, **old_binding}}])
+        except SupplementReceiptError as error:
+            if error.reason == "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED":
+                return
         raise SupplementReceiptError(f"{pointer}/source/kind", "TECHNICAL_CORRECTION_CHANGED_SOURCE_KIND")
-    if len(damaged) == 2 and defect.reason != "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED":
-        for key in old_source.keys() & (source.keys() - {damaged[1]}):
-            if checksum(old_source[key]) != checksum(source[key]):
-                # The first reported fault can hide a second one in this same source.
-                probe = {**current, "source": {**source, key: old_source[key]}}
-                try:
-                    bind_sources(snapshot, candidate, [probe])
-                except SupplementReceiptError as other:
-                    if other.path == f"/supplements/0/source/{key}":
-                        continue
-                raise SupplementReceiptError(f"{pointer}/source/{key}", "TECHNICAL_CORRECTION_CHANGED_UNRELATED_FIELD")
+    changed = {field for field, value in old_binding.items() if source.get(field) != value}
+    if not changed:
+        return
+    probes = [{**source, **old_binding}, *({**source, field: old_binding[field]} for field in sorted(changed))]
+    for probe in probes:
+        try:
+            bind_sources(snapshot, candidate, [{**current, "source": probe}])
+        except SupplementReceiptError:
+            continue
+        field = min(field for field in changed if probe.get(field) != source.get(field))
+        raise SupplementReceiptError(f"{pointer}/source/{field}", "TECHNICAL_CORRECTION_CHANGED_UNRELATED_FIELD")
+
+
+_FACT_TOKENS = re.compile(r"[+-]?\d+(?:[.,]\d+)*|[^\W\d_]+|[%‰°№+=<>≤≥±/]")
+
+
+def _fact_words(text):
+    # This comparison is solely for detecting a retained fact, including when
+    # typography changed. Binding the submitted receipt always uses literal text.
+    return " " + " ".join(_FACT_TOKENS.findall(text.casefold().replace("−", "-"))) + " "
+
+
+def _receipt_facts(row):
+    quotes = (row["quote"], row["source"].get("quote", ""))
+    return tuple(words for quote in quotes if (words := _fact_words(quote)).strip())
+
+
+def _facts_retained(candidate, previous_rows):
+    texts = [_fact_words(value) for entries in _material_index(candidate).values()
+             for value in entries if isinstance(value, str)]
+    for index, row in enumerate(previous_rows):
+        facts = _receipt_facts(row)
+        if any(fact in text for text in texts for fact in facts):
+            yield index, row["key"], facts
+
+
+def required_repair_supplement_keys(final_candidate, previous_rows, new_rows):
+    """Identify the missing stable keys the technical correction may restore."""
+    present = {row.get("key") for row in new_rows if isinstance(row, dict) and isinstance(row.get("key"), str)}
+    return {key for _, key, _ in _facts_retained(final_candidate, previous_rows) if key not in present}
 
 
 def validate_repair_supplements(snapshot, final_candidate, previous_rows, new_rows):
-    """Keep the receipt and stable key for each previous fact still in the final materials."""
+    """Keep a literally bound receipt and stable key for each retained fact."""
     if not strict_contract(snapshot) or not previous_rows:
         return
     retained = {row["key"]: row for row in new_rows}
-    materials = _material_index(final_candidate)
-    texts = [value for entries in materials.values() for value in entries if isinstance(value, str)]
-    for index, row in enumerate(previous_rows):
-        facts = [row["quote"]]
-        if source_quote := row["source"].get("quote"):
-            facts.append(source_quote)
-        current = retained.get(row["key"])
-        if current is not None and any(_supported_quote(current["quote"], fact) for fact in facts):
+    for index, key, facts in _facts_retained(final_candidate, previous_rows):
+        current = retained.get(key)
+        cited = _fact_words(current["quote"]) if current is not None else ""
+        if any(fact in cited for fact in facts):
             continue
-        if any(_supported_quote(value, fact) for value in texts for fact in facts):
-            reason = "REPAIR_REMOVED_PRESENT_FACT" if current is None else "REPAIR_REASSIGNED_PRESENT_FACT"
-            raise SupplementReceiptError(f"/previous_supplements/{index}/key", reason)
+        reason = "REPAIR_REMOVED_PRESENT_FACT" if current is None else "REPAIR_REASSIGNED_PRESENT_FACT"
+        raise SupplementReceiptError(f"/previous_supplements/{index}/key", reason)
 
 
 def bind_sources(snapshot: dict, candidate: dict, rows: list) -> list:

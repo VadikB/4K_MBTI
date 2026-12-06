@@ -259,6 +259,37 @@ def test_training_condition_must_qualify_the_linked_fact(strict_snapshot, strict
     assert bind_sources(strict_snapshot, strict_candidate, [item]) == [item]
 
 
+@pytest.mark.parametrize(("text", "quote", "reason"), [
+    ("В учебном примере поставщик не переносит дату выдачи.", "поставщик не переносит дату выдачи.", None),
+    ("Для учебного расчёта задают четыре окна, однако график доставки действует постоянно.",
+     "график доставки действует постоянно.", "TRAINING_CONDITION_NOT_LABELLED"),
+    ("Учебное условие: утвердите заявку перед передачей.",
+     "утвердите заявку перед передачей.", "SOURCE_CANNOT_ESTABLISH_PERSONAL_AUTHORITY"),
+    ("Учебное условие: вы передаёте заявку, а руководитель утверждает закупку.",
+     "вы передаёте заявку, а руководитель утверждает закупку.", None),
+])
+def test_training_marker_binds_its_claim_without_granting_decision_rights(strict_snapshot, strict_candidate,
+                                                                         text, quote, reason):
+    strict_candidate["Материалы"][0]["Текст"] = text
+    item = {**row({"kind": "training_condition"}), "quote": quote}
+    if reason is None:
+        assert bind_sources(strict_snapshot, strict_candidate, [item]) == [item]
+    else:
+        with pytest.raises(supplements.SupplementReceiptError, match=reason):
+            bind_sources(strict_snapshot, strict_candidate, [item])
+
+
+def test_strict_source_does_not_transfer_duration_between_two_named_subjects(strict_snapshot, strict_candidate):
+    profile = strict_snapshot["profile"]
+    profile["organization_context"]["business_processes"] = "Для ремонта оборудования установлен контрольный срок 12 месяцев."
+    material = "Для аренды офиса установлен контрольный срок 12 месяцев."
+    strict_candidate["Материалы"][0]["Текст"] = material
+    item = {**row({"kind": "organization_context", "path": "/organization_context/business_processes",
+                   "quote": "контрольный срок 12 месяцев"}), "quote": material}
+    with pytest.raises(supplements.SupplementReceiptError, match="SOURCE_QUOTE_NOT_VERBATIM"):
+        bind_sources(strict_snapshot, strict_candidate, [item])
+
+
 def test_strict_receipt_rejects_ambiguous_material_and_duplicate_key(strict_snapshot, strict_candidate):
     participant = row({"kind": "participant_answer", "path": "/user_context/decision_situations/0",
                        "quote": "горизонт 12 месяцев"})

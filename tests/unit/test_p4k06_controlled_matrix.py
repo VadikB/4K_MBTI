@@ -135,3 +135,18 @@ def test_runtime_replay_rejects_tampered_supplement_with_recomputed_checksum():
     sent["content"] = json.dumps(payload, ensure_ascii=False)
     with pytest.raises(ValueError, match="SITUATION_SUPPLEMENT_DISPATCH_MISMATCH"):
         functional_gate(invalid, operation_id=snapshot["operation_id"])
+
+
+def test_runtime_replay_rechecks_fields_frozen_before_source_correction():
+    gateway = fixture.MatrixGateway(8, fixture.RECONSTRUCTIONS[(8, "source_type")], fixture.correct_reply(8))
+    snapshot = fixture.snapshot(8, gateway, version="1.3")
+    trace = fixture.generation.build_persistence_trace(snapshot, fixture.generation.prepare(snapshot, gateway))
+    functional_gate(trace, operation_id=snapshot["operation_id"])
+
+    rows = trace["situation_supplements"]
+    rows[0]["label"] = "Переименованная запись"
+    digest = fixture.generation.checksum(rows)
+    trace["situation_supplements_checksum"] = digest
+    trace["generation_operation"]["supplement_receipt_checksum"] = digest
+    with pytest.raises(ValueError, match="SITUATION_SUPPLEMENT_DISPATCH_MISMATCH"):
+        functional_gate(trace, operation_id=snapshot["operation_id"])

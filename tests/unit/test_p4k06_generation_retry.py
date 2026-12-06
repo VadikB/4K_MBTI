@@ -117,6 +117,53 @@ def test_wrong_nested_envelope_can_be_corrected_without_losing_its_receipt():
     assert sent["supplements"] == prepared["situation_supplements"] == correct(gateway.raw_candidate)["supplements"]
 
 
+@pytest.mark.parametrize("rewrite", [False, True])
+@pytest.mark.parametrize("defect", ["deep", "duplicate", "row_object"])
+def test_recognizable_as_and_receipt_are_frozen_in_a_malformed_response(rewrite, defect):
+    correct = fixture.correct_reply(1)
+
+    def malformed(candidate):
+        envelope = correct(candidate)
+        if defect == "deep":
+            for _ in range(5):
+                envelope = {"candidate_as": envelope, "supplements": []}
+            return envelope
+        if defect == "duplicate":
+            return json.dumps(envelope, ensure_ascii=False)[:-1] + ', "supplements": []}'
+        return {**envelope, "supplements": envelope["supplements"][0]}
+
+    def corrected(candidate):
+        if rewrite:
+            candidate["Название"] = "Новая задача"
+        return correct(candidate)
+
+    gateway = BudgetGateway(1, malformed, corrected)
+    source = fixture.snapshot(1, gateway, version="1.3")
+    if rewrite:
+        with pytest.raises(SupplementReceiptError, match="TECHNICAL_CORRECTION_CHANGED_AS"):
+            SERVICE.prepare(source, gateway)
+        assert not gateway.calls
+    else:
+        assert SERVICE.prepare(source, gateway)["admitted_for_participant"]
+    correction = gateway.generation_calls[1][2]["technical_correction"]
+    assert correction["candidate_as"] == gateway.raw_candidate
+    assert correction["supplements"] == correct(gateway.raw_candidate)["supplements"]
+
+
+def test_recover_both_material_marker_and_source_key_in_one_attempt():
+    def malformed(candidate):
+        row = fixture.supplement(9, source_key="type", material_quote=f"{fixture.MARKER}\n\n{fixture.FACT_09}")
+        return fixture.package_reply(candidate, row)
+
+    gateway = BudgetGateway(9, malformed, fixture.correct_reply(9))
+    source = fixture.snapshot(9, gateway, version="1.3")
+    prepared = SERVICE.prepare(source, gateway)
+    assert prepared["admitted_for_participant"]
+    assert gateway.dispatched_budgets[0] is gateway.dispatched_budgets[1]
+    assert prepared["situation_supplements"] == fixture.correct_reply(9)(gateway.raw_candidate)["supplements"]
+    assert "независимые нарушения" in gateway.generation_calls[1][2]["technical_correction"]["validation_scope"]
+
+
 def set_material(candidate, material_id, update):
     material = next(row for row in candidate["Материалы"] if row["MaterialID"] == material_id)
     material["Текст"] = update(material["Текст"])
@@ -264,6 +311,7 @@ def test_repair_rebinds_new_quotes_or_applies_existing_admission_to_the_original
                 correction = gateway.generation_calls[2][2]["technical_correction"]
                 assert correction["path"] == "/previous_supplements/1/key"
                 assert SECOND_CONDITION["quote"] in correction["bound_material"]["Текст"]
+                assert correction["restore_missing_keys"] == [SECOND_CONDITION["key"]]
         dispatched = [call[2]["review_dispatch"] for call in gateway.calls if "review_dispatch" in call[2]]
         assert {record["round"] for record in dispatched} == {1}
         if mode == "advisory":

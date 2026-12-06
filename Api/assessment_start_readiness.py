@@ -77,20 +77,61 @@ def plan_gate(content: dict, cycle: dict) -> dict | None:
     return binding
 
 
-def _strict_supplement_request_matches(source: dict, operation: dict, shape: dict) -> bool:
-    from Api.m5_specialist_supplements import rules_for
+def _strict_supplement_dispatch(operation: dict, *, source: dict, shape: dict,
+                                operation_id: str | None, kind: str) -> dict:
+    from Api.m5_functional_generation_service import _message_fingerprint, checksum as candidate_checksum
+    from Api.m5_specialist_supplements import ERROR, rules_for
 
-    if not isinstance(operation, dict):
-        return False
-    sent = (operation.get("sent") or {}).get("messages") or []
+    error = "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH"
+    _require(isinstance(operation, dict) and operation.get("kind") == kind, error)
+    sent = operation.get("sent")
+    _require(isinstance(sent, dict), error)
+    messages = sent.get("messages")
+    calls = operation.get("calls")
+    failures = operation.get("parse_failures")
+    _require(isinstance(messages, list) and bool(messages) and isinstance(calls, list) and len(calls) in {1, 2}
+             and isinstance(failures, list) and len(failures) == len(calls) - 1, error)
+    _require(all(isinstance(call, dict) and call.get("attempt") == index and not call.get("call_error")
+                 for index, call in enumerate(calls, start=1)), error)
+    _require(all(isinstance(message, dict) for message in messages) and messages[-1].get("role") == "user", error)
     try:
-        request = next(message["content"] for message in reversed(sent) if message.get("role") == "user")
-        payload = json.loads(request)
-        requirements = payload.get("requirements", {})
-    except (AttributeError, KeyError, TypeError, ValueError, StopIteration):
-        return False
-    return (payload.get("situation_supplement_contract") == rules_for(source)
-            and isinstance(requirements, dict) and all(requirements.get(key) == value for key, value in shape.items()))
+        payload = json.loads(messages[-1]["content"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("PILOT_PLAN_" + error) from None
+    _require(isinstance(payload, dict), error)
+    rules = rules_for(source)
+    requirements = payload.get("requirements")
+    _require(payload.get("situation_supplement_contract") == rules and isinstance(requirements, dict)
+             and all(requirements.get(key) == value for key, value in shape.items())
+             and payload.get("profile") == source["grounded_profile"], error)
+    initial = messages
+    if failures:
+        failure, = failures
+        correction = payload.get("technical_correction")
+        _require(isinstance(failure, dict) and failure.get("attempt") == 1 and isinstance(correction, dict)
+                 and failure.get("code") == ERROR and all(isinstance(failure.get(key), str) for key in ("reason", "path"))
+                 and all(key in correction and correction[key] == value for key, value in failure.items() if key != "attempt")
+                 and messages[-2:-1] == [{"role": "system", "content": rules["technical_correction_instruction"]}], error)
+        if "candidate_as" in correction or "candidate_as_checksum" in correction:
+            _require(isinstance(correction.get("candidate_as"), dict)
+                     and candidate_checksum(correction["candidate_as"]) == correction.get("candidate_as_checksum"), error)
+        initial_payload = {key: value for key, value in payload.items() if key != "technical_correction"}
+        initial = [*messages[:-2], {"role": "user", "content": json.dumps(initial_payload, ensure_ascii=False)}]
+    else:
+        _require("technical_correction" not in payload, error)
+    dispatches = [(messages, calls[-1])]
+    if failures:
+        dispatches.append((initial, calls[0]))
+    for dispatched, call in dispatches:
+        digest, size = _message_fingerprint(dispatched)
+        _require(call.get("input_checksum") == digest and call.get("message_count") == len(dispatched)
+                 and call.get("messages_utf8_bytes") == size, error)
+    first_digest = calls[0]["input_checksum"]
+    suffix = f":generation:{'repair:' if kind == 'generation_repair' else ''}{first_digest[:12]}"
+    request_id = operation.get("operation_id")
+    _require(operation.get("input_checksum") == first_digest and isinstance(request_id, str)
+             and (request_id == operation_id + suffix if operation_id is not None else request_id.endswith(suffix)), error)
+    return payload
 
 
 def _strict_supplement_shape(source: dict, cycle: dict | None) -> dict:
@@ -104,17 +145,107 @@ def _strict_supplement_shape(source: dict, cycle: dict | None) -> dict:
     return m5_specialist_supplements.response_shape(list(fields))
 
 
-def _strict_original_supplements_match(supplement_input: dict, repair: dict) -> bool:
-    from Api.m5_functional_generation_service import checksum as candidate_checksum
-    from Api.m5_specialist_supplements import bind_sources
+def _strict_author_binding(binding: dict, payload: dict, *, bound_checksum: str) -> None:
+    raw_checksum = (payload.get("technical_correction") or {}).get("candidate_as_checksum")
+    _require(isinstance(binding, dict) and binding.get("bound_candidate_checksum") == bound_checksum
+             and isinstance(binding.get("provider_candidate_checksum"), str)
+             and (raw_checksum is None or binding["provider_candidate_checksum"] == raw_checksum)
+             and binding.get("changed") is (binding["provider_candidate_checksum"] != bound_checksum),
+             "FINAL_CANDIDATE_MISMATCH")
 
-    candidate = repair.get("original_candidate_as")
-    rows = repair.get("original_situation_supplements")
-    operation = repair["original_generation_operation"]
-    return (isinstance(candidate, dict) and isinstance(rows, list)
-            and candidate_checksum(candidate) == repair.get("original_candidate_checksum") == operation.get("candidate_checksum")
-            and candidate_checksum(rows) == operation.get("supplement_receipt_checksum")
-            and bind_sources(supplement_input, candidate, rows) == rows)
+
+def _strict_correction_scope(snapshot: dict, payload: dict, candidate: dict, rows: list) -> None:
+    from Api.m5_specialist_supplements import SupplementReceiptError, validate_technical_correction
+
+    correction = payload.get("technical_correction") or {}
+    if "supplements" not in correction:
+        return
+    proposed = correction.get("candidate_as")
+    try:
+        validate_technical_correction(
+            snapshot, {"candidate_as": proposed, "supplements": correction["supplements"]},
+            {"candidate_as": proposed, "supplements": rows}, assembled_candidate=candidate,
+            previous_supplements=payload.get("previous_supplements"),
+        )
+    except SupplementReceiptError as exc:
+        raise ValueError("PILOT_PLAN_SITUATION_SUPPLEMENT_DISPATCH_MISMATCH") from exc
+
+
+def strict_supplement_receipt_gate(trace: dict, *, shape: dict, operation_id: str | None) -> None:
+    """Check the chosen specialist version and its immutable generation/repair basis."""
+    from Api.m5_functional_generation_service import checksum as candidate_checksum, review_dispatches_match
+    from Api.m5_specialist_supplements import bind_sources
+    from Api.m5_functional_tester import aggregate, aggregate_reviews
+
+    source = trace["source_snapshot"]
+    supplement_input = {**source, "profile": source["grounded_profile"],
+                        "as_contract": {"fields": shape["required_candidate_as_fields_exact"]}}
+    generation = trace["generation_operation"]
+    selected_checksum = trace["candidate_checksum"]
+    rows = trace.get("situation_supplements")
+    receipt_mismatch = "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH"
+    _require(isinstance(generation, dict) and isinstance(rows, list)
+             and candidate_checksum(rows) == trace.get("situation_supplements_checksum")
+             == generation.get("supplement_receipt_checksum")
+             and selected_checksum == generation.get("candidate_checksum")
+             and bind_sources(supplement_input, trace["accepted_as"], rows) == rows, receipt_mismatch)
+    repair = trace.get("repair")
+    round_no = review_policy.review_round(repair)
+    payload = _strict_supplement_dispatch(
+        generation, source=source, shape=shape, operation_id=operation_id,
+        kind="generation_repair" if round_no == 2 else "generation",
+    )
+    binding = trace.get("author_content_binding")
+    _strict_author_binding(binding, payload, bound_checksum=selected_checksum)
+    if round_no == 1:
+        _strict_correction_scope(supplement_input, payload, trace["accepted_as"], rows)
+    if repair is None:
+        return
+
+    _require(isinstance(repair, dict), "FINAL_REPAIR_MISMATCH")
+    original = repair.get("original_generation_operation")
+    original_checksum = repair.get("original_candidate_checksum")
+    original_candidate = repair.get("original_candidate_as")
+    original_rows = repair.get("original_situation_supplements")
+    _require(isinstance(original, dict) and isinstance(original_candidate, dict) and isinstance(original_rows, list)
+             and candidate_checksum(original_candidate) == original_checksum == original.get("candidate_checksum")
+             and candidate_checksum(original_rows) == original.get("supplement_receipt_checksum")
+             and bind_sources(supplement_input, original_candidate, original_rows) == original_rows, receipt_mismatch)
+    original_tester = repair.get("original_tester")
+    original_validation = repair.get("original_deterministic_validation")
+    _require(isinstance(original_tester, dict) and isinstance(original_validation, dict), "FINAL_REPAIR_MISMATCH")
+    original_binding = repair.get("original_author_content_binding")
+    if round_no == 1:
+        _require(original == generation and original_tester == trace["tester"]
+                 and original_binding == binding
+                 and original_validation == trace["deterministic_validation"], "FINAL_REPAIR_MISMATCH")
+        return
+
+    _require(repair.get("repair_generation_operation") == generation and original_checksum != selected_checksum
+             and repair.get("repaired_candidate_checksum") == selected_checksum
+             and repair.get("repaired_deterministic_validation") == trace["deterministic_validation"]
+             and repair.get("outcome") == trace["tester"]["aggregation"]["status"], "FINAL_REPAIR_MISMATCH")
+    _require(repair.get("repaired_situation_supplements") == rows, receipt_mismatch)
+    original_payload = _strict_supplement_dispatch(original, source=source, shape=shape,
+                                                   operation_id=operation_id, kind="generation")
+    _strict_author_binding(original_binding, original_payload, bound_checksum=original_checksum)
+    _strict_correction_scope(supplement_input, original_payload, original_candidate, original_rows)
+    _require(payload.get("previous_supplements") == original_rows
+             and payload.get("rejected_candidate_as") == original_candidate
+             and payload.get("rejected_candidate_checksum") == original_checksum, "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
+    _strict_correction_scope(supplement_input, payload, trace["accepted_as"], rows)
+    _require(original_tester.get("candidate_checksum") == original_checksum, "REVIEW_CANDIDATE_MISMATCH")
+    if original_tester.get("review_skipped"):
+        _require(original_validation.get("status") == "FAIL" and original_tester.get("reviewed_candidate_checksum") is None
+                 and original_tester.get("aggregation") == aggregate(original_validation, [], scoped_findings=True),
+                 "REVIEW_RESULTS_MISMATCH")
+    else:
+        _require(original_tester.get("reviewed_candidate_checksum") == original_checksum
+                 and review_dispatches_match(original_tester, candidate_sha256=original_checksum, review_round=1,
+                                             operation_id=operation_id)
+                 and original_tester.get("aggregation") == aggregate_reviews(
+                     original_validation, original_tester["independent_checks"], original_tester["protocol"]),
+                 "REVIEW_RESULTS_MISMATCH")
 
 
 def functional_gate(trace: dict, *, operation_id: str | None = None,
@@ -166,24 +297,15 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     source = trace.get("source_snapshot") or {}
     refs = source.get("refs") or {}
     if supplement_rules := rules_for(source):
-        stored = trace.get("situation_supplements")
-        _require(isinstance(stored, list) and candidate_checksum(stored) == trace.get("situation_supplements_checksum"),
-                 "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
-        supplement_input = {"refs": refs, "profile": source["grounded_profile"]}
-        _require(bind_sources(supplement_input, candidate, stored) == stored, "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
-        previous = repair.get("original_generation_operation") if repair else generation
         if strict_contract(source):
-            shape = _strict_supplement_shape(source, cycle)
-            _require(all(_strict_supplement_request_matches(source, item, shape)
-                         for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
-            _require(generation.get("candidate_checksum") == trace["candidate_checksum"]
-                     and generation.get("supplement_receipt_checksum") == trace["situation_supplements_checksum"],
-                     "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
-            if repair:
-                _require(_strict_original_supplements_match(supplement_input, repair)
-                         and (round_no != 2 or repair.get("repaired_situation_supplements") == stored),
-                         "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+            strict_supplement_receipt_gate(trace, shape=_strict_supplement_shape(source, cycle), operation_id=operation_id)
         else:
+            stored = trace.get("situation_supplements")
+            _require(isinstance(stored, list) and candidate_checksum(stored) == trace.get("situation_supplements_checksum"),
+                     "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+            supplement_input = {"refs": refs, "profile": source["grounded_profile"]}
+            _require(bind_sources(supplement_input, candidate, stored) == stored, "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+            previous = repair.get("original_generation_operation") if repair else generation
             _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [],
                                          {"situation_supplement_contract": supplement_rules})
                          for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")

@@ -977,6 +977,8 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 failures.append(_candidate_failure(failure, attempt, previous_attempt_id, position=exc.pos))
             except m5_specialist_supplements.SupplementReceiptError as exc:
                 failure = exc
+                if isinstance(exc, _DuplicateCandidateJSON):
+                    raw = exc.recoverable
                 failures.append(_candidate_failure(failure, attempt, previous_attempt_id))
             else:
                 return assembled, response, failures
@@ -1005,17 +1007,42 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
     raise AssertionError("unreachable")
 
 
+class _DuplicateCandidateJSON(m5_specialist_supplements.SupplementReceiptError):
+    def __init__(self, recoverable):
+        super().__init__("", "DUPLICATE_JSON_KEY")
+        self.recoverable = recoverable
+
+
 def _strict_candidate_json(content: str):
+    had_duplicate = False
+
     def unique_keys(pairs):
-        value = dict(pairs)
-        if len(value) != len(pairs):
-            raise m5_specialist_supplements.SupplementReceiptError("", "DUPLICATE_JSON_KEY")
+        nonlocal had_duplicate
+        value = {}
+        for key, item in pairs:
+            if key not in value:
+                value[key] = item
+                continue
+            had_duplicate = True
+            previous = value[key]
+            if key == "supplements":
+                # Preserve recoverable rows from each occurrence without treating a later empty array
+                # as permission to discard earlier evidence.
+                earlier = m5_specialist_supplements.recover_supplement_rows(previous) or []
+                later = m5_specialist_supplements.recover_supplement_rows(item) or []
+                value[key] = m5_specialist_supplements.combine_recoverable_rows(earlier, later)
+            elif checksum(previous) != checksum(item):
+                # There is no unique value to preserve for this member. Independent members remain available.
+                value[key] = None
         return value
 
     def invalid_constant(_value):
         raise m5_specialist_supplements.SupplementReceiptError("", "INVALID_JSON_CONSTANT")
 
-    return json.loads(content, object_pairs_hook=unique_keys, parse_constant=invalid_constant)
+    raw = json.loads(content, object_pairs_hook=unique_keys, parse_constant=invalid_constant)
+    if had_duplicate:
+        raise _DuplicateCandidateJSON(raw)
+    return raw
 
 
 def _candidate_failure(error, attempt, attempt_id, **details):
@@ -1278,6 +1305,7 @@ class _CandidateResponse:
         if original is not None:
             m5_specialist_supplements.validate_technical_correction(
                 self.snapshot, original, raw, assembled_candidate=self.bound_candidate,
+                previous_supplements=self.previous_supplements,
             )
         supplements = m5_specialist_supplements.bind_sources(self.snapshot, self.bound_candidate, rows)
         if self.previous_supplements is not None:
@@ -1289,12 +1317,25 @@ class _CandidateResponse:
     def correction(self, messages, raw, failure):
         instruction = m5_specialist_supplements.rules_for(self.snapshot)["technical_correction_instruction"]
         correction = {key: value for key, value in failure.items() if key != "attempt"}
+        correction["validation_scope"] = (
+            "Указанный сбой может скрывать независимые нарушения той же оболочки или записи. "
+            "При одной коррекции исправь также такие нарушения, проверяемые по объявленной форме "
+            "и дословным привязкам. Сохрани каждое верное поле и все распознанные строки. "
+            "Если исходный список распознан, добавляй только указанные в restore_missing_keys "
+            "отсутствующие строки о сохранившихся сведениях."
+        )
         proposed = m5_specialist_supplements.recoverable_candidate_as(self.snapshot, raw)
         if proposed is not None:
             correction.update(candidate_as=proposed, candidate_as_checksum=checksum(proposed))
         rows = m5_specialist_supplements.recoverable_supplements(raw)
         if rows is not None:
             correction["supplements"] = rows
+            if self.bound_candidate is not None and self.previous_supplements:
+                restore = m5_specialist_supplements.required_repair_supplement_keys(
+                    self.bound_candidate, self.previous_supplements, rows,
+                )
+                if restore:
+                    correction["restore_missing_keys"] = sorted(restore)
         material = self._correction_material(rows, failure["path"])
         if material is not None:
             correction["bound_material"] = material
@@ -2378,11 +2419,6 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any], 
     if rules_for(snapshot) is not None:
         rows = [row for row in prepared["situation_supplements"] if not row.get("removed")]
         supplement_receipt = bind_sources(snapshot, candidate, rows)
-    if m5_specialist_supplements.strict_contract(snapshot):
-        generated = prepared["generation_operation"]
-        if (generated.get("candidate_checksum") != prepared["candidate_checksum"]
-                or generated.get("supplement_receipt_checksum") != checksum(supplement_receipt)):
-            raise ValueError("M5_FUNCTIONAL_SUPPLEMENT_SNAPSHOT_MISMATCH")
     verified_spec02_package = "spec02_records" in snapshot or "work_task" in snapshot
     if verified_spec02_package and not m5_spec02_facts.presentation_matches(
         candidate, (prepared.get("compiled_case") or {}).get("participant_presentation", {}),
@@ -2446,4 +2482,9 @@ def build_persistence_trace(snapshot: dict[str, Any], prepared: dict[str, Any], 
     if isinstance(layers, dict):
         trace["indicator_target_layers"] = layers
         trace["indicator_target_layers_checksum"] = checksum(layers)
+    if m5_specialist_supplements.strict_contract(snapshot):
+        from Api.assessment_start_readiness import strict_supplement_receipt_gate
+
+        shape = m5_specialist_supplements.response_shape(list(snapshot["as_contract"]["fields"]))
+        strict_supplement_receipt_gate(trace, shape=shape, operation_id=snapshot["operation_id"])
     return trace

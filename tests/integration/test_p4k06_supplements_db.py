@@ -18,6 +18,7 @@ from Api.llm import deepseek_gateway
 from Api.m5_functional_generation_service import checksum
 from Api.m5_specialist_supplements import SupplementReceiptError
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
+from tests.context_case_review_fixture import context_reply
 from tests.integration.test_m5_spec02_v010_product_db import (
     candidate_program, confirm_profile, create_assignment, release_db,  # noqa: F401
 )
@@ -110,6 +111,7 @@ class TurnoverGateway(WorkTaskGateway):
                 "M01": DOCUMENTS["M01"].replace(TRAINING_QUOTE, REPAIRED_TRAINING_QUOTE)}
         self.generation_calls = {}
         self.review_calls = {}
+        self.context_stages = []
 
     def chat(self, messages, **kwargs):
         key = kwargs["routing_key"]
@@ -127,6 +129,9 @@ class TurnoverGateway(WorkTaskGateway):
     def chat_with_trace(self, messages, **kwargs):
         key = kwargs["routing_key"]
         request = json.loads(messages[-1]["content"])
+        if ":context-case:" in key:
+            self.context_stages.append(request["stage"])
+            return context_reply(messages, classify=lambda sources, stage: None)
         if ":generation:" in key and key.endswith(":json-retry"):
             assert request["technical_correction"]["path"]
             assert self.bare_first and ":repair:" not in key
@@ -273,14 +278,46 @@ def _check_terminal_operation(release_db, gateway, status):
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _check_receipt_rejection(release_db, client, gateway, status, variant):
+    code = "PILOT_PLAN_FINAL_REPAIR_MISMATCH"
+    assert status["status"] == "failed" and status["retry_allowed"] is False
+    with release_db() as connection:
+        operation = connection.execute("""SELECT attempts, error_message, result_json
+            FROM product_cycle_preparation_operations WHERE operation_id=%s""", (OPERATION,)).fetchone()
+        failure = operation["result_json"]
+        assert operation["attempts"] == 1 and operation["error_message"] == code
+        assert failure["stage"] == "functional_handoff"
+        decision = failure["generated"]["admission_decision"]
+        assert decision["server_failures"] == [{"stage": "functional_handoff", "code": code}]
+        assert decision["actual"] == {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
+        cycle_id = failure["plan"]["cycle_id"]
+        saved = connection.execute("""SELECT count(*) AS count FROM m5_assessment_situations s
+            JOIN m5_cycles c ON c.id=s.cycle_db_id WHERE c.cycle_id=%s""", (cycle_id,)).fetchone()
+        assert saved["count"] == 0
+    start = client.post("/users/assessment/cycles/start", json={
+        "cycle_id": cycle_id, "idempotency_key": "p4k06-analogue-48-start",
+    })
+    assert start.status_code == 409 and start.json()["detail"].startswith("M7_START_NOT_ADMITTED:")
+    assert len(gateway.generation_calls) == 2 and len(gateway.review_calls) == 12
+    if directory := os.getenv("P4K06_EVIDENCE"):
+        file = Path(directory) / f"analogue-48-{variant}.json"
+        file.write_text(json.dumps({"scope": "LOCAL_CONTROLLED_ANALOGUE_48", "cycle_id": cycle_id,
+            "variant": variant, "stage": failure["stage"], "reason": code, "status": status["status"],
+            "start_status": start.status_code, "saved_situations": saved["count"], "context_stages": gateway.context_stages,
+            "generation_calls": len(gateway.generation_calls), "review_calls": len(gateway.review_calls),
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize("variant", ["valid-first-unmarked", "bare-then-correct-marked", "content-repair", "terminal-bare"])
+@pytest.mark.parametrize("variant", ["valid-first-unmarked", "bare-then-correct-marked", "content-repair", "terminal-bare",
+                                      "repair-sha-mismatch", "repair-validation-mismatch"])
 def test_analogue_48_admits_the_same_verified_as_both_reviewers_received(release_db, candidate_program, monkeypatch, caplog,
                                                                        variant):
     organization, admin = candidate_program
     terminal = variant == "terminal-bare"
     bare_first = variant in {"bare-then-correct-marked", "terminal-bare"}
-    content_repair = variant == "content-repair"
+    receipt_fault = variant in {"repair-sha-mismatch", "repair-validation-mismatch"}
+    content_repair = variant == "content-repair" or receipt_fault
     gateway = TurnoverGateway(bare_first=bare_first, bare_on_retry=terminal, content_repair=content_repair,
                               negative_control="unsupported_advantage" if content_repair else None)
     expected_documents = gateway.repaired_documents if content_repair else DOCUMENTS
@@ -293,6 +330,21 @@ def test_analogue_48_admits_the_same_verified_as_both_reviewers_received(release
         return generate(snapshot, supplied_gateway)
 
     monkeypatch.setattr(generation, "generate", capture)
+    if receipt_fault:
+        prepare = generation.prepare
+
+        def faulty_prepare(*args, **kwargs):
+            data = prepare(*args, **kwargs)
+            repair = data["repair"]
+            assert repair["repaired_candidate_checksum"] == data["candidate_checksum"] != repair["original_candidate_checksum"]
+            assert repair["repaired_deterministic_validation"]["status"] == "PASS"
+            if variant == "repair-sha-mismatch":
+                repair["repaired_candidate_checksum"] = repair["original_candidate_checksum"]
+            else:
+                repair["repaired_deterministic_validation"] = {**repair["repaired_deterministic_validation"], "status": "FAIL"}
+            return data
+
+        monkeypatch.setattr(generation, "prepare", faulty_prepare)
     with release_db() as connection:
         participant = connection.execute("INSERT INTO users(email,full_name) VALUES(%s,%s) RETURNING id",
             ("p4k06-hr@example.test", "Синтетический HR-партнёр")).fetchone()["id"]
@@ -326,8 +378,14 @@ def test_analogue_48_admits_the_same_verified_as_both_reviewers_received(release
         assert job["operation_id"] == OPERATION
         worker._process(job)
         status = payload(client.get(f"/users/assessment/cycles/preparation/{OPERATION}"))
+        assert gateway.context_stages == ["selection"] + ["materials"] * (0 if terminal else 2 if content_repair else 1)
+        assert "Context case review failed" not in caplog.text
         if terminal:
             _check_terminal_operation(release_db, gateway, status)
+            assert WORK not in caplog.text and LIMITS not in caplog.text
+            return
+        if receipt_fault:
+            _check_receipt_rejection(release_db, client, gateway, status, variant)
             assert WORK not in caplog.text and LIMITS not in caplog.text
             return
         assert status["status"] == "completed", status
@@ -449,6 +507,7 @@ def test_analogue_48_admits_the_same_verified_as_both_reviewers_received(release
             "preparation_policy_version": refs["specialist_preparation_policy_ref"]["version"],
             "review_policy": refs["situation_review"],
             "generation_calls": len(gateway.generation_calls), "history_readback": readback,
+            "context_stages": gateway.context_stages,
             "candidate_checksum": accepted_checksum, "selection": gateway.selected_ids, "profile_evidence": evidence,
             "review_dispatches": review_dispatches, "original_review_dispatches": original_review_dispatches,
             "review_statuses": trace["tester"]["review_statuses"], "admission": trace["admission_decision"],
