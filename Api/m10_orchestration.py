@@ -122,6 +122,25 @@ def _observe_report_queue(connection):
         ON CONFLICT(source,operation_id,attempt_token) DO NOTHING""")
 
 
+def _make_participant_report(factory, *, cycle_db_id, results, **options):
+    from Api import cycle_review_capture, cycle_review_store
+
+    with factory() as review_connection:
+        run = cycle_review_store.for_cycle(review_connection, cycle_db_id)
+    if not run:
+        return m8_results.create_report_detached(results_revision_id=results["revision_id"], **options)
+    # The detached report builder owns the otherwise independent provider work.
+    with cycle_review_capture.observing(run, factory, phase="report", cycle_id=str(run["cycle_id"]),
+            operation_id=str(results["revision_id"])):
+        cycle_review_capture.record("results_input", {
+            "revision_id": results["revision_id"], "checksum": results.get("checksum"),
+            "c56_ref": results["results"].get("c56_ref"), "coverage": results["results"].get("coverage"),
+        })
+        report = m8_results.create_report_detached(results_revision_id=results["revision_id"], **options)
+        cycle_review_capture.record("report_output", {"report_id": report["id"], "status": report["status"]})
+        return report
+
+
 def _processing_failure(calculation: dict) -> dict | None:
     failed = [decision for decision in calculation["c56"].get("admissions", [])
               if decision.get("processing_status") == "failed"]
@@ -357,7 +376,8 @@ def _finalize_cycle(connection, gateway=None, connection_factory=None) -> bool:
             raise RuntimeError("M10_REPORT_CLAIM_LOST")
         try:
             observation.record(observer, 'report', heartbeat=True)
-            report = m8_results.create_report_detached(results_revision_id=results["revision_id"], audience="assessee",
+            report = _make_participant_report(factory, cycle_db_id=row["id"],
+                results=results, audience="assessee",
                 key="product-report:assessee", target_profile=None, created_by=int(row["created_by"]), gateway=gateway,
                 connection_factory=factory, claim_cycle_db_id=int(row["id"]), claim_token=claim_token)
         except Exception as exc:
@@ -497,7 +517,8 @@ def _process_recovery(connection, gateway=None, connection_factory=None) -> bool
         connection.commit()
         observation.record(observer, 'report', heartbeat=True)
         failure_stage = 'report_failed'
-        report = m8_results.create_report_detached(results_revision_id=results["revision_id"], audience="assessee",
+        report = _make_participant_report(factory, cycle_db_id=row["cycle_db_id"],
+            results=results, audience="assessee",
             key="product-report:assessee" if saved_results else f"processing-recovery-report:{row['id']}",
             target_profile=None, created_by=int(row["created_by"]), gateway=gateway, connection_factory=factory,
             service_recovery=True)
@@ -569,12 +590,18 @@ def _run_browser_test_gateway_once() -> bool:
 
 
 def _loop() -> None:
+    from Api.cycle_review_publication import publish_pending
+
     while not _stop.wait(2):
         try:
             while advance_once() or _run_browser_test_gateway_once():
                 continue
         except Exception:
             logger.exception("Task 10 product orchestration failed")
+        try:
+            publish_pending(get_connection)
+        except Exception as exc:
+            logger.warning("Cycle review scan deferred error=%s", type(exc).__name__)
 
 
 def start() -> None:

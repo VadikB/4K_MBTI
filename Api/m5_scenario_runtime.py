@@ -823,6 +823,8 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
 
+    from Api import cycle_review_capture, cycle_review_store
+
     attempt_token = uuid4()
     operation_ref = f"m5-turn:{assessment_situation_id}:{request_id}:{attempt_token}"
     compact_audience = False
@@ -897,30 +899,35 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
         )
         state = deepcopy(saved["state_json"])
         factual_state = _factual_state(connection, row, state, turn)
+        run = cycle_review_store.for_situation(connection, row["id"])
         connection.commit()
 
+    refs = {key: str(value) for key, value in (run or {}).items() if key != "run_no"}
     try:
-        operations = payload.get("ai_operations") or {}
-        if semantic_adapter is None and not operations.get("semantic_decision"):
-            raise SnapshotIntegrityError(SNAPSHOT_DEPENDENCY_UNAVAILABLE, "Frozen semantic AI configuration is missing.")
-        if character_adapter is None and not operations.get("character_response"):
-            raise SnapshotIntegrityError(SNAPSHOT_DEPENDENCY_UNAVAILABLE, "Frozen character AI configuration is missing.")
-        adapter = semantic_adapter or DeepSeekSemanticAdapter(operation=operations["semantic_decision"])
-        if checkpoints:
-            reader = adapter if isinstance(adapter, DeepSeekSemanticAdapter) else DeepSeekSemanticAdapter(
-                operation=operations["semantic_decision"],
-            )
-            adapter = _ResumeSemanticAdapter(adapter, reader=reader, checkpoints=checkpoints,
-                                             input_revision=attempt["input_revision"])
-        responder = character_adapter or DeepSeekCharacterAdapter(operation=operations["character_response"])
-        addressed_plan = None
-        if is_addressed:
-            addressed_plan = sealed_runtime.plan_turn(
-                payload, factual_state, text=content, turn_id=turn_id, semantic=adapter, character=responder,
-                **({"compact_audience": True} if compact_audience else {}),
-            )
-        else:
-            decisions, replies = _plan_legacy_provider_turn(payload, factual_state, content, turn_id, adapter, responder)
+        with cycle_review_capture.observing(run, connection_factory, **refs, phase="dialogue",
+                operation_id=request_id, operation_attempt=attempt["attempt_no"], turn_id=turn_id):
+            cycle_review_capture.record("dialogue_input", factual_state)
+            operations = payload.get("ai_operations") or {}
+            if semantic_adapter is None and not operations.get("semantic_decision"):
+                raise SnapshotIntegrityError(SNAPSHOT_DEPENDENCY_UNAVAILABLE, "Frozen semantic AI configuration is missing.")
+            if character_adapter is None and not operations.get("character_response"):
+                raise SnapshotIntegrityError(SNAPSHOT_DEPENDENCY_UNAVAILABLE, "Frozen character AI configuration is missing.")
+            adapter = semantic_adapter or DeepSeekSemanticAdapter(operation=operations["semantic_decision"])
+            if checkpoints:
+                reader = adapter if isinstance(adapter, DeepSeekSemanticAdapter) else DeepSeekSemanticAdapter(
+                    operation=operations["semantic_decision"],
+                )
+                adapter = _ResumeSemanticAdapter(adapter, reader=reader, checkpoints=checkpoints,
+                                                 input_revision=attempt["input_revision"])
+            responder = character_adapter or DeepSeekCharacterAdapter(operation=operations["character_response"])
+            addressed_plan = None
+            if is_addressed:
+                addressed_plan = sealed_runtime.plan_turn(
+                    payload, factual_state, text=content, turn_id=turn_id, semantic=adapter, character=responder,
+                    **({"compact_audience": True} if compact_audience else {}),
+                )
+            else:
+                decisions, replies = _plan_legacy_provider_turn(payload, factual_state, content, turn_id, adapter, responder)
     except Exception as exc:
         _fail_detached_turn(connection_factory, row=row, turn=turn, attempt=attempt,
                             operation_ref=operation_ref, error=exc)

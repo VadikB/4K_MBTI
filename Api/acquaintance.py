@@ -445,8 +445,17 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         'current_step': max(int(existing.get('current_step') or 0), 4), 'answers_json': merged,
         'answers_confirmed_at': datetime.now(timezone.utc).replace(tzinfo=None) if confirm else None,
     })
+    confirmation = None
     if confirm:
-        _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness, answers=merged, bind_profile=False)
+        confirmation = _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness,
+                                                answers=merged, bind_profile=False)
+    from Api import cycle_review_store
+
+    run = cycle_review_store.for_assignment(connection, readiness.get("assignment_id"), user_id=user_id)
+    if run:
+        cycle_review_store.append(connection, run["run_no"], "acquaintance", {},
+            {"briefing": readiness["briefing"], "input": normalized, "answers": merged,
+             "confirmed": confirm, "confirmation": confirmation})
     return dict(row)
 
 
@@ -629,7 +638,15 @@ def resolve_confirmed_profile(connection, *, user_id: int) -> dict:
             raise ValueError('W02_CONFIRMATION_REQUIRED')
     else:
         answers = {f'answer_{index}': item['raw_answer'] for index, item in enumerate(items, 1)}
-    return _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness, answers=answers)
+    result = _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness, answers=answers)
+    from Api import cycle_review_store
+
+    run = cycle_review_store.for_assignment(connection, readiness.get("assignment_id"), user_id=user_id)
+    if run:
+        cycle_review_store.append(connection, run["run_no"], "profile_resolved", {},
+            {"confirmation_id": result["id"], "personalized_profile_id": result["personalized_profile_id"],
+             "user_context_version_id": result["user_context_version_id"], "answers_checksum": result["answers_checksum"]})
+    return result
 
 
 def preparation_scope(connection, *, user_id: int, profile_id: int | None = None) -> dict | None:

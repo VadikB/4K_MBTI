@@ -176,6 +176,7 @@ def create_substantive_detached(*, cycle_id: str, key: str, expected_composition
     """Run substantive admission between two short, hash-fenced DB phases."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
+    from Api import cycle_review_capture, cycle_review_store
     from Api.m6_admission import VERSION, decide_prepared, prepare
     with connection_factory() as connection:
         cycle, _, value = _inputs(connection, cycle_id, expected_composition_checksum)
@@ -203,8 +204,18 @@ def create_substantive_detached(*, cycle_id: str, key: str, expected_composition
             if (c56['cycle_id'] != cycle_id or c56['composition_checksum'] != expected_composition_checksum
                     or c56['observations'] != value['observations'] or c56['admission_mechanism'] != VERSION):
                 previous = None
+        run = cycle_review_store.for_cycle(connection, cycle["id"])
         connection.commit()
-    mechanism, decisions, limitations = decide_prepared(prepared, gateway=gateway, previous_calculation=previous)
+    with cycle_review_capture.observing(run, connection_factory, phase="calculation",
+            cycle_id=cycle_id, operation_id=key, composition_checksum=expected_composition_checksum):
+        cycle_review_capture.record("calculation_input", {
+            "input_checksum": frozen_input_hash, "admission_input_checksum": prepared["input_checksum"],
+            "observations": value["observations"], "hierarchy": value["hierarchy"],
+            "algorithm": value["algorithm"], "sources": value["source_versions"],
+        })
+        mechanism, decisions, limitations = decide_prepared(prepared, gateway=gateway, previous_calculation=previous)
+        cycle_review_capture.record("calculation_output", {"mechanism": mechanism, "limitations": limitations,
+            "decisions": [cycle_review_capture.admission_projection(decision) for decision in decisions]})
     with connection_factory() as connection:
         saved = create(
             connection, cycle_id=cycle_id, key=key,

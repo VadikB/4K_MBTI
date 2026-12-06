@@ -184,10 +184,12 @@ def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, o
                 set(user["allowed_evidence_paths"]["object"]) | user["work_object_context"].keys(),
             )
         instruction += "\n\n" + specialist_policy["profile_fit"]["work_task_addendum"]
-    raw = gateway.chat([
+    from Api import cycle_review_capture
+
+    raw = cycle_review_capture.invoke(gateway, [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
-    ], temperature=0.0, routing_key=f"m5-work-task:{operation_id}", response_format={"type": "json_object"})
+    ], role="profile_work_task", temperature=0.0, routing_key=f"m5-work-task:{operation_id}", response_format={"type": "json_object"})
     try:
         result = json.loads(raw)
     except (TypeError, ValueError) as exc:
@@ -251,10 +253,12 @@ def review(profile: dict, designs: list[dict], gateway, *, operation_id: str,
     if len(instructions) != 1:
         raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID")
     user = {"profile": sources, "cases": {key: subject["criteria"] for key, subject in subjects.items()}}
-    raw = gateway.chat([
+    from Api import cycle_review_capture
+
+    raw = cycle_review_capture.invoke(gateway, [
         {"role": "system", "content": instructions.pop()},
         {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
-    ], temperature=0.0, routing_key=f"m5-v06-profile-fit:{operation_id}", response_format={"type": "json_object"})
+    ], role="profile_fit", temperature=0.0, routing_key=f"m5-v06-profile-fit:{operation_id}", response_format={"type": "json_object"})
     try:
         result = json.loads(raw)
     except (TypeError, ValueError) as exc:

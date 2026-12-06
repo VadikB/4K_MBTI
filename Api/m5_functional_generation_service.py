@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from copy import deepcopy
 from datetime import datetime, timezone
 from functools import partial
@@ -866,8 +867,11 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                       record_response: bool = False, allow_invalid_repair: bool = False,
                       review_context: dict[str, Any] | None = None,
                       budget: dict[str, Any] | None = None, clarification: bool = False,
+                      capture_role: str | None = None,
                       ) -> tuple[Any, Any, list[dict[str, Any]]]:
     """Retry one malformed envelope, or use the remaining attempt for a scoped clarification."""
+    from Api import cycle_review_capture
+
     failures: list[dict[str, Any]] = []
     current = list(messages)
     if budget is None:
@@ -885,8 +889,14 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
         } if review_context is not None else None)
         started_at = perf_counter()
         try:
-            response = gateway.chat_with_trace(
-                current, temperature=temperature, timeout_seconds=300, max_tokens=max_tokens,
+            role = capture_role or ("repair" if allow_invalid_repair else "generator")
+            response = cycle_review_capture.invoke(
+                gateway, current, role=role, trace=True,
+                capture_refs={"candidate_checksum": candidate_checksum or (review_context or {}).get("candidate_sha256"),
+                              "call_attempt": attempt,
+                              "retry_of": operation_id if attempt > 1 else None,
+                              "review_dispatch": dispatch},
+                temperature=temperature, timeout_seconds=300, max_tokens=max_tokens,
                 routing_key=routing_key,
                 response_format={"type": "json_object"}, **budget,
             )
@@ -935,6 +945,8 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 )},
             })
         if not binding_matches:
+            cycle_review_capture.record("model_validation", {"code": "REVIEW_DISPATCH_MISMATCH"},
+                                        request_key=routing_key)
             return {"checks": [{
                 "check_id": item["check_id"], "status": "TECHNICAL_ERROR",
                 "reason": "Отправка рецензенту не подтверждена трассой шлюза.",
@@ -943,6 +955,8 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
         try:
             return json.loads(response.content), response, failures
         except json.JSONDecodeError as exc:
+            cycle_review_capture.record("model_validation", {"code": "PROVIDER_JSON_INVALID", "position": exc.pos},
+                                        request_key=routing_key)
             failures.append({"attempt": attempt, "code": "PROVIDER_JSON_INVALID",
                              "position": exc.pos, "response_characters": len(response.content),
                              "finish_reason": response.provider.get("finish_reason")})
@@ -994,7 +1008,7 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
         gateway, messages, operation_id=operation_id, max_tokens=16384, temperature=0,
         retry_instruction=retry_instruction, review_checks=definitions, candidate_checksum=candidate_checksum,
         calls=calls, initial_fingerprint=fingerprint, record_response=True,
-        review_context=context, budget=budget,
+        review_context=context, budget=budget, capture_role=reviewer,
     )
     checks = _bound_batch_checks(
         raw, definitions, candidate_checksum if echo_checksum else None, reviewer=reviewer.capitalize(),
@@ -1020,7 +1034,7 @@ def _review_batch(gateway: Any, messages: list[dict], *, plan: dict, review_basi
         corrected, correction_response, failures = _strict_json_call(
             gateway, scoped_messages, operation_id=operation_id, max_tokens=16384, temperature=0,
             retry_instruction=retry_instruction, review_checks=scope, calls=calls, record_response=True,
-            review_context=scoped_context, budget=budget, clarification=True,
+            review_context=scoped_context, budget=budget, clarification=True, capture_role=reviewer,
         )
     except (LlmGatewayError, TimeoutError, ConnectionError, ValueError) as exc:
         if isinstance(exc, ValueError) and str(exc) not in {"OPERATION_DEADLINE_EXCEEDED", "OPERATION_ATTEMPT_LIMIT"}:
@@ -1222,7 +1236,7 @@ def _run_review_batches(tester_batches, challenger_batches):
         for pair in zip_longest(tester_batches, challenger_batches):
             for reviewer, batch in zip(futures, pair):
                 if batch is not None:
-                    futures[reviewer].append(executor.submit(batch))
+                    futures[reviewer].append(executor.submit(copy_context().run, batch))
 
         reviews = {}
         for reviewer, pending in futures.items():
@@ -1626,6 +1640,7 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
         gateway, messages, operation_id=operation_id, max_tokens=32768, temperature=0.1,
         retry_instruction=_frozen_file(snapshot, "protocol_json_retry").read_text(encoding="utf-8"),
         calls=calls, initial_fingerprint=fingerprint, record_response=True, allow_invalid_repair=True,
+        candidate_checksum=generation["candidate_checksum"],
     )
     operation = {**_trace(response, operation_id=operation_id, kind="generation_repair",
                           input_checksum=input_checksum),
@@ -1685,11 +1700,16 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
         actual_endpoint = f"{str(getattr(gateway, 'base_url', '')).rstrip('/')}/chat/completions"
         if str(getattr(gateway, "model", "")) != provider["model"] or actual_endpoint != provider["endpoint"]:
             raise ValueError("M5_FUNCTIONAL_PROVIDER_IDENTITY_MISMATCH")
-    from Api import preparation_observation as observation
+    from Api import cycle_review_capture, preparation_observation as observation
+
     frozen_rule = admission_rule if admission_rule is not None else review_policy.rule()
     standard_mode = frozen_rule["mode"] == "standard"
     observation.materials()
     generation = generate(snapshot, gateway)
+    cycle_review_capture.record("as_candidate", {
+        "candidate_as": generation["candidate_as"], "candidate_checksum": generation["candidate_checksum"],
+        "deterministic_validation": generation["deterministic_validation"],
+    })
     if observe_candidate is not None:
         observe_candidate(generation)
     original_supplements = generation.get("situation_supplements")
@@ -1704,6 +1724,9 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
                  or tested["aggregation"]["deterministic_failures"])):
         observation.materials()
         repaired = repair_candidate(snapshot, generation, tested, gateway)
+        cycle_review_capture.record("as_repair", {key: repaired[key] for key in ("candidate_as",
+            "candidate_checksum", "invalid_repair_response", "repair_unavailable", "deterministic_validation")
+            if key in repaired}, original_candidate_checksum=generation["candidate_checksum"])
         if observe_supplements is not None and (original_supplements or repaired.get("situation_supplements")):
             observe_supplements(_merged_supplements(original_supplements, repaired.get("situation_supplements")))
         repair = {

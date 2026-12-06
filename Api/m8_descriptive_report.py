@@ -301,7 +301,11 @@ def _validated_response(gateway, *, prompt, body, schema, execution, routing_key
                         corrections: dict[str, str]) -> dict:
     def receive(instruction, route):
         system = _with_output_schema(instruction, schema) if schema is not None else instruction
-        raw = gateway.chat([{"role": "system", "content": system}, {"role": "user", "content": body}],
+        from Api import cycle_review_capture
+
+        raw = cycle_review_capture.invoke(
+            gateway, [{"role": "system", "content": system}, {"role": "user", "content": body}],
+            role=routing_key.split(":", 1)[0],
                            temperature=0, timeout_seconds=execution["timeout_seconds"],
                            max_tokens=execution["max_tokens"], routing_key=route,
                            response_format={"type": "json_object"})

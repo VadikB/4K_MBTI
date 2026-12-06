@@ -34,11 +34,20 @@ def run_request(request_id, *, connection_factory=None, gateway=None):
 
 def process_claimed_request(job, *, connection_factory, gateway=None, claim_trace=None):
     """Evaluate an already committed claim and publish under its lease."""
+    from Api import cycle_review_capture, cycle_review_store
+
+    with connection_factory() as connection:
+        run = cycle_review_store.for_situation(connection, job["as_db_id"])
     trace = {}
     try:
         if definition_checksum(job["input_json"]) != job["input_hash"]:
             raise ValueError("CHECKSUM_MISMATCH")
-        output, trace = evaluate(job["input_json"], job["mechanism_json"], job["mechanism_hash"], gateway=gateway)
+        refs = {key: str(value) for key, value in (run or {}).items() if key != "run_no"}
+        with cycle_review_capture.observing(run, connection_factory, **refs, phase="evidence",
+                operation_id=str(job["id"]), attempt_token=str(job["lease_token"]), mode=job["mode"]):
+            cycle_review_capture.record("evaluation_input", job["input_json"])
+            output, trace = evaluate(job["input_json"], job["mechanism_json"], job["mechanism_hash"], gateway=gateway)
+            cycle_review_capture.record("evaluation_output", output)
     except Exception as exc:
         output = None
         trace = getattr(exc, "ai_trace", {})
@@ -57,7 +66,7 @@ def recover_pending(connection_factory=None, *, gateway=None):
         from Api.database import get_connection
         connection_factory = get_connection
     with connection_factory() as connection:
-        evidence = connection.execute("""SELECT id,mechanism_json->>'ref' AS mechanism_ref
+        evidence = connection.execute("""SELECT id,as_db_id,mechanism_json->>'ref' AS mechanism_ref
             FROM m6_processing_requests WHERE status='queued' OR
             (status='running' AND lease_expires_at<=NOW()) ORDER BY created_at LIMIT 1""").fetchone()
         assessment = connection.execute("""SELECT id,mechanism_json->>'ref' AS mechanism_ref
@@ -65,10 +74,17 @@ def recover_pending(connection_factory=None, *, gateway=None):
             (status='running' AND lease_expires_at<=NOW()) ORDER BY created_at LIMIT 1""").fetchone()
     if evidence:
         if evidence["mechanism_ref"] == "m6_evidence/1.0.0":
-            from Api.m6_worker import run_request as run_evidence
+            from Api import cycle_review_capture, cycle_review_store
+            from Api.m6_worker import run_request as run_legacy
+
+            with connection_factory() as connection:
+                run = cycle_review_store.for_situation(connection, evidence["as_db_id"])
+            refs = {key: str(value) for key, value in (run or {}).items() if key != "run_no"}
+            with cycle_review_capture.observing(run, connection_factory, **refs,
+                    phase="evidence", operation_id=str(evidence["id"])):
+                run_legacy(evidence["id"], connection_factory=connection_factory, gateway=gateway)
         else:
-            run_evidence = run_request
-        run_evidence(evidence["id"], connection_factory=connection_factory, gateway=gateway)
+            run_request(evidence["id"], connection_factory=connection_factory, gateway=gateway)
         return True
     if assessment:
         if assessment["mechanism_ref"] in SUPPORTED_REFS:

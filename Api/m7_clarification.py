@@ -153,20 +153,28 @@ def decide(connection,*,c54_revision_id:str,key:str,created_by:int,gateway=None)
 
 
 def decide_detached(*,c54_revision_id:str,key:str,created_by:int,gateway=None,connection_factory=None):
+    from Api import cycle_review_capture, cycle_review_store
+
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
     with connection_factory() as connection:
         snapshot=_decision_snapshot(connection,c54_revision_id=c54_revision_id,key=key)
         if snapshot.get('prior'):return snapshot['prior']
+        run = cycle_review_store.for_situation(connection, snapshot["as_db"])
         connection.commit()
     status=snapshot['status'];question=None;trace={};explanation=snapshot['explanation']
-    if snapshot['requires_generation']:
-        try:question,trace=generate(snapshot['input_value'],snapshot['mechanism'],gateway=gateway)
-        except Exception as exc:
-            status='WAIT_TECHNICAL';trace=getattr(exc,'ai_trace',{});explanation={'code':'M7_QUESTION_GENERATION_FAILED','error_type':type(exc).__name__}
-        else:
-            if question['admissible']:status='ASK';explanation={'code':'M7_CLARIFICATION_ADMISSIBLE','purpose':question['purpose']}
-            else:status='NO_QUESTION';explanation={'code':'M7_QUESTION_NOT_ADMISSIBLE','reason':question['refusal_reason']}
+    refs = {key: str(value) for key, value in (run or {}).items() if key != "run_no"}
+    with cycle_review_capture.observing(run, connection_factory, **refs, phase="clarification",
+            operation_id=key, c54_revision_id=c54_revision_id):
+        if snapshot['requires_generation']:
+            try:question,trace=generate(snapshot['input_value'],snapshot['mechanism'],gateway=gateway)
+            except Exception as exc:
+                status='WAIT_TECHNICAL';trace=getattr(exc,'ai_trace',{});explanation={'code':'M7_QUESTION_GENERATION_FAILED','error_type':type(exc).__name__}
+            else:
+                if question['admissible']:status='ASK';explanation={'code':'M7_CLARIFICATION_ADMISSIBLE','purpose':question['purpose']}
+                else:status='NO_QUESTION';explanation={'code':'M7_QUESTION_NOT_ADMISSIBLE','reason':question['refusal_reason']}
+        cycle_review_capture.record("clarification", {"input": snapshot["input_value"], "status": status,
+            "mechanism": snapshot["mechanism"], "question": question, "explanation": explanation})
     with connection_factory() as connection:
         result=_save_generated(connection,snapshot=snapshot,c54_revision_id=c54_revision_id,key=key,
             created_by=created_by,status=status,question=question,trace=trace,explanation=explanation)

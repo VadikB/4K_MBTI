@@ -391,6 +391,24 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
                                          json={**assignment_payload, "situation_review_mode": "standard"})
             assert altered.status_code == 409, altered.text
 
+        internal_run = None
+        if review_options.get("internal_run"):
+            from Api import cycle_review_publication, cycle_review_store
+
+            operator = SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL)
+            documents = [
+                {"name": "Организация", "text": "Синтетическое описание организации.", "boundary": None},
+                {"name": "Должность", "text": "Готовит рекомендации по заявкам. <em>Текст источника</em>",
+                 "boundary": "Получен первый раздел"},
+            ]
+            with release_db() as connection:
+                internal_run = cycle_review_store.register(connection, operator, assignment_id=assignment_id,
+                    documents=documents, release=cycle_review_store.app_release())
+                if review_options.get("checkpoint_before_cycle"):
+                    cycle_review_publication.checkpoint(connection, operator, internal_run["run_no"],
+                        step="До знакомства", reason="Запланированная остановка приёмочного сценария")
+            internal_run = dict(internal_run, document_fixture=documents, actor=operator,
+                                administrator_id=administrator_id)
         acquaintance = f"/users/{participant}/acquaintance"
         initial = client.get(acquaintance).json()
         assert initial["readiness"]["status"] == "ready", initial["readiness"]
@@ -438,7 +456,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
             client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
             participant_id=participant, gateway=gateway, publisher=publisher, organization_id=org,
             legacy_cycle=legacy_cycle, program_version=program_version, operation_id=operation_id,
-            operation=operation.json(),
+            operation=operation.json(), internal_run=internal_run,
         )
         assert pilot.operation["status"] == review_options.get("first_status", "completed"), pilot.operation.get("error")
         if pilot.operation["status"] == "failed":
@@ -1497,3 +1515,150 @@ def test_first_and_next_preserve_confirmed_m4_after_profile_edit(release_db, ope
         assert source["grounded_profile"] == before and source["refs"]["profile"]["sources"] == source_ids
         assessment_start_readiness.functional_gate(saved_next, operation_id=operation_id,
                                                    cycle=current_cycle, case_version=source["case_version"])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "advisory"), [
+    ({"internal_run": True, "checkpoint_before_cycle": True, "mode": "advisory",
+      "faults": {"target_case": "CASE.SPEC.03", "review_fault": "missing_requirement_ref"}}, True),
+    ({"internal_run": True, "faults": {"target_case": "CASE.SPEC.03",
+      "review_fault": "missing_requirement_ref"}}, False),
+], indirect=["opened_specialist_pilot"], ids=["advisory-completed", "standard-stopped"])
+def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
+    release_db, opened_specialist_pilot, advisory, tmp_path,
+):
+    import os
+    import subprocess
+    import sys
+
+    from Api import cycle_review_publication as publication, cycle_review_store as store, web_session_service as sessions
+    from Api.m7_cycle_planner import read_plan
+    from Api.preparation_observation import reference
+    from tests.integration.test_m5_battery_scenario_db import submit
+    from tests.integration.test_m10_product_path_db import _drain_product_pipeline, _resolve_interim_for_finish
+
+    pilot = opened_specialist_pilot
+    run_no, actor = pilot.internal_run["run_no"], pilot.internal_run["actor"]
+    with release_db() as connection:
+        plan = read_plan(connection, pilot.cycle_id)["plan"]
+        recorded = store.read_events(connection, run_no)
+        assert any(e["kind"] == "acquaintance" for e in recorded)
+        assert any(e["kind"] == "request_prepared" and e["scope"]["role"] == "generator" for e in recorded)
+        if advisory:
+            partial = publication.export(connection, actor, run_no, version=1)
+            assert "ещё не создан" in bytes(partial["html"]).decode()
+        with pytest.raises(PermissionError):
+            publication.export(connection, None, run_no)
+        with pytest.raises(PermissionError):
+            publication.export(connection, SimpleNamespace(id=pilot.internal_run["administrator_id"],
+                               email="v7-org-admin@example.test"), run_no)
+        with pytest.raises(PermissionError):
+            publication.export(connection, SimpleNamespace(id=pilot.participant_id, email=LOCAL_SUPERADMIN_EMAIL), run_no)
+
+    next_id, result = _prepare_next_after_spec02(release_db, pilot)
+    assert result["status"] == ("completed" if advisory else "failed")
+    disputed_reference = reference("cycle", next_id)
+    runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+    route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+    participant = None
+    if advisory:
+        for index, entry in enumerate(plan["route"][1:], 2):
+            ready = pilot.client.get(runtime_path).json()["next_presentation"]
+            presented = pilot.client.post(route_path + "/present-next", json=ready)
+            assert presented.status_code == 201, presented.text
+            situation = ready["assessment_situation_id"]
+            events, _ = submit(release_db, situation,
+                               "Сопоставляю данные, предлагаю рабочий шаг и оговариваю предел проверки.",
+                               {}, control="STOP" if entry["case_id"] == "CASE.SPEC.03" else "FINAL")
+            assert any(event["event_type"] == "scenario_completed" for event in events)
+            with release_db() as connection:
+                _resolve_interim_for_finish(connection, release_db, situation, user_id=pilot.participant_id)
+            finished = pilot.client.post(route_path + "/finish-situation",
+                                         json={"idempotency_key": f"internal-review-finish:{index}"})
+            assert finished.status_code == 200, finished.text
+            if index < len(plan["route"]):
+                operation = "next:" + situation
+                queued = pilot.client.post(route_path + "/next", json={
+                    "idempotency_key": operation, "after_assessment_situation_id": situation,
+                })
+                assert queued.status_code == 201, queued.text
+                job = pilot.worker._claim()
+                assert job["operation_id"] == operation
+                pilot.worker._process(job)
+        _drain_product_pipeline(release_db)
+        participant = pilot.client.get(f"/users/assessment/m8/cycles/{pilot.cycle_id}/reports/latest")
+        assert participant.status_code == 200, participant.text
+        c67 = participant.json()["c67"]
+        pdf = pilot.client.get(f"/users/assessment/m8/reports/{c67['report_id']}/pdf")
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        assert run_no.encode() not in pdf.content
+
+    assert publication.publish_pending(release_db) == 1
+    assert publication.publish_pending(release_db) == 0
+    with release_db() as connection:
+        saved = publication.export(connection, actor, run_no)
+        history = publication.history(connection, actor, run_no)
+        saved_events = store.read_events(connection, run_no)
+        versions = [row["version"] for row in history["versions"]]
+        assert versions == ([1, 2] if advisory else [1])
+        assert history["cycle_id"] == pilot.cycle_id or str(history["cycle_id"]) == pilot.cycle_id
+        for role in ("generator", "tester", "challenger"):
+            messages = store.messages_for(connection, run_no, saved_events)
+            request = next(event for event in saved_events if event["kind"] == "request_prepared"
+                           and event["scope"]["operation_id"] == next_id and event["scope"]["role"] == role)
+            fixture = next(sent for key, sent, _ in pilot.gateway.calls if key == request["scope"]["request_key"])
+            assert [{**{k: v for k, v in ref.items() if k != "content_sha256"},
+                     "content": messages[ref["content_sha256"]]} for ref in request["scope"]["messages"]] == fixture
+            assert next(event for event in saved_events if event["kind"] == "provider_result"
+                        and event["scope"]["attempt_id"] == request["id"])["body"]["response_content"]
+        built = publication.rebuild(connection, actor, run_no, version=saved["version"])
+        assert bytes(built["html"]) == bytes(saved["html"])
+    html = bytes(saved["html"]).decode()
+    for expected in ("Оценка целиком", "Ситуация и диалог", "Обмен при подготовке", "Что отправлено",
+                     "Что вернулось дословно", "Tester", "Challenger", "SCENARIO_WINDOW_INFEASIBLE",
+                     "FINDING_BASIS_REQUIRED", "INCOMPLETE", disputed_reference, "CASE.SPEC.03",
+                     "&lt;em&gt;Текст источника&lt;/em&gt;"):
+        if expected not in html:
+            pytest.fail(f"В отчёте отсутствует {expected}", pytrace=False)
+    if advisory:
+        assert history["state"]["status"] == "completed"
+        required = ("ADVISORY_REVIEW", "Исходная реплика</a>", c67["report_id"],
+                    participant.json()["results_revision_id"])
+        missing = [value for value in required if value not in html]
+        assert not missing, missing
+        assert all(text not in participant.text for text in (run_no, "request_prepared", "SCENARIO_WINDOW_INFEASIBLE"))
+    else:
+        assert history["state"]["status"] == "stopped"
+        required = ("STANDARD_REVIEW_BLOCKED", "Участнику не предъявлена")
+        missing = [value for value in required if value not in html]
+        assert not missing, missing
+
+    cli_path = tmp_path / "export.html"
+    token = sessions.web_session_service.create_session(actor.id)
+    with release_db() as connection:
+        parameters = connection.info.get_parameters()
+        password = connection.info.password
+    cli_environment = {**os.environ, "AGENT4K_INTERNAL_RUN_SESSION": token, "SUPERADMIN_EMAILS": LOCAL_SUPERADMIN_EMAIL}
+    cli_environment.update({destination: parameters[source] for source, destination in
+        (("host", "DB_HOST"), ("port", "DB_PORT"), ("dbname", "DB_NAME"), ("user", "DB_USER")) if source in parameters})
+    if password:
+        cli_environment["DB_PASSWORD"] = password
+    command = [sys.executable, str(ROOT / "scripts/cycle_review.py"), "export", run_no, "--output", str(cli_path)]
+    process = subprocess.run(command, env=cli_environment, text=True, capture_output=True, timeout=40)
+    assert process.returncode == 0, process.stderr
+    cli_result = json.loads(process.stdout)
+    assert cli_result["html_sha256"] == saved["html_sha256"]
+    assert cli_path.read_bytes() == bytes(saved["html"])
+    assert cli_path.stat().st_mode & 0o777 == 0o600
+    if artifact_dir := os.getenv("P4K_INTERNAL_RUN_ACCEPTANCE_DIR"):
+        folder = ROOT.parent / artifact_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        mode = "advisory" if advisory else "standard"
+        (folder / f"{mode}.html").write_bytes(cli_path.read_bytes())
+        version_info = {"run_no": run_no, "cycle_id": pilot.cycle_id, "assignment_id": pilot.assignment_id,
+                        "disputed_preparation": disputed_reference, "catalog": "specialist-pilot@1.4.5",
+                        "program": "specialist_pilot@2.1", "release": store.app_release(),
+                        "file_version": saved["version"], "sha256": saved["html_sha256"],
+                        "passport_versions": [(item["case_id"], item["case_version"]) for item in plan["route"]],
+                        "fixture": "synthetic", "state": history["state"]}
+        (folder / f"{mode}.json").write_text(json.dumps(version_info, ensure_ascii=False, default=str, indent=2))

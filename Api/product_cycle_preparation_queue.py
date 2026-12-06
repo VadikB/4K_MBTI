@@ -18,6 +18,7 @@ from uuid import uuid4
 from fastapi.encoders import jsonable_encoder
 
 from Api.database import get_connection
+from Api import cycle_review_capture, cycle_review_store
 from Api import m5_context_case_review as context_review
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
@@ -577,7 +578,20 @@ class ProductCyclePreparationQueue:
                     'next' if job['request_json'].get('kind') == 'next' else 'assessment',
                     'unknown', factory=get_connection)
                 with observation.observing(observer):
-                    self._process_current_attempt(job)
+                    request = job["request_json"]
+                    with get_connection() as connection:
+                        run = cycle_review_store.for_assignment(connection, request.get("assignment_id"),
+                            user_id=job["user_id"], cycle_id=request.get("cycle_id"))
+                        if request.get("cycle_id") and run is None:
+                            cycle = connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s AND owner_user_id=%s",
+                                (request["cycle_id"], job["user_id"])).fetchone()
+                            if cycle:
+                                run = cycle_review_store.for_cycle(connection, cycle["id"])
+                    with cycle_review_capture.observing(run, get_connection, phase="preparation",
+                            operation_id=str(job["operation_id"]), operation_attempt=job.get("attempts"),
+                            attempt_token=str(job["attempt_token"])):
+                        cycle_review_capture.record("preparation_request", request)
+                        self._process_current_attempt(job)
             return
         except Exception as exc:
             if str(exc) == "PRODUCT_CYCLE_PREPARATION_ATTEMPT_STALE":
@@ -952,50 +966,55 @@ class ProductCyclePreparationQueue:
                     # Test/injected transports may intentionally expose no constructor options;
                     # their sent identity remains captured in the immutable operation trace.
                     generation_gateway = DeepSeekGateway()
-                context_scope = self._context_review_scope(
-                    job, cycle=frozen_cycle, decision=decision, plan=result["plan"], case_row=frozen_case_row,
-                )
-                candidate_options = {}
-                if context_scope:
-                    check_context, finalize_context = self._context_checker(
-                        job, scope=context_scope, gateway=generation_gateway, refs={
-                            "passport": snapshot["refs"]["case"],
-                            "context": snapshot["refs"]["profile"],
-                            "selection": snapshot["refs"].get("battery_profile_fit_checksum"),
-                        }, sources={
-                            "passport": snapshot["case"]["Паспорт"],
-                            "context": snapshot["profile"],
-                            "selection": {"work_task": snapshot.get("work_task"),
-                                          "grounding": snapshot.get("participant_grounding")},
-                        },
+                with cycle_review_capture.scoped(cycle_id=str(frozen_cycle["cycle_id"]),
+                        case_id=decision["selected_case_id"], case_version=decision["selected_case_version"],
+                        decision_id=str(decision["id"]), position=decision.get("position_no")):
+                    cycle_review_capture.record("as_input", snapshot)
+                    context_scope = self._context_review_scope(
+                        job, cycle=frozen_cycle, decision=decision, plan=result["plan"], case_row=frozen_case_row,
                     )
-                    check_context("selection")
+                    candidate_options = {}
+                    if context_scope:
+                        check_context, finalize_context = self._context_checker(
+                            job, scope=context_scope, gateway=generation_gateway, refs={
+                                "passport": snapshot["refs"]["case"],
+                                "context": snapshot["refs"]["profile"],
+                                "selection": snapshot["refs"].get("battery_profile_fit_checksum"),
+                            }, sources={
+                                "passport": snapshot["case"]["Паспорт"],
+                                "context": snapshot["profile"],
+                                "selection": {"work_task": snapshot.get("work_task"),
+                                              "grounding": snapshot.get("participant_grounding")},
+                            },
+                        )
+                        check_context("selection")
 
-                    def observe_candidate(generation):
-                        check_context("materials", generation["candidate_as"], generation["candidate_checksum"])
+                        def observe_candidate(generation):
+                            check_context("materials", generation["candidate_as"], generation["candidate_checksum"])
 
-                    candidate_options["observe_candidate"] = observe_candidate
+                        candidate_options["observe_candidate"] = observe_candidate
 
-                def schedule_supplements(connection, rows, *, accepted=False, situation_id=None):
-                    gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
-                    if not gaps and not accepted:
-                        return
-                    facts = {**alarm_scope, "case_id": decision["selected_case_id"],
-                             "case_version": decision["selected_case_version"], "decision_id": str(decision["id"]),
-                             "position": decision.get("position_no"), "situation_id": situation_id, "gaps": gaps,
-                             "outcome": "completed" if accepted else "pending"}
-                    preparation_alarms.schedule(connection, operation_id=alarm_scope["operation_id"],
-                        events=[{"kind": "deficit", "facts": facts}])
+                    def schedule_supplements(connection, rows, *, accepted=False, situation_id=None):
+                        gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
+                        if not gaps and not accepted:
+                            return
+                        facts = {**alarm_scope, "case_id": decision["selected_case_id"],
+                                 "case_version": decision["selected_case_version"], "decision_id": str(decision["id"]),
+                                 "position": decision.get("position_no"), "situation_id": situation_id, "gaps": gaps,
+                                 "outcome": "completed" if accepted else "pending"}
+                        preparation_alarms.schedule(connection, operation_id=alarm_scope["operation_id"],
+                            events=[{"kind": "deficit", "facts": facts}])
 
-                def observe_supplements(rows):
-                    with get_connection() as connection:
-                        self._assert_current_attempt(connection, job, lock=True)
-                        schedule_supplements(connection, rows)
+                    def observe_supplements(rows):
+                        with get_connection() as connection:
+                            self._assert_current_attempt(connection, job, lock=True)
+                            schedule_supplements(connection, rows)
 
-                generated = m5_functional_generation_service.prepare(
-                    snapshot, generation_gateway, admission_rule=frozen_rule, **candidate_options,
-                    **({"observe_supplements": observe_supplements} if specialist else {}),
-                )
+                    generated = m5_functional_generation_service.prepare(
+                        snapshot, generation_gateway, admission_rule=frozen_rule, **candidate_options,
+                        **({"observe_supplements": observe_supplements} if specialist else {}),
+                    )
+                    cycle_review_capture.record_preparation(generated)
                 failure_result.update(
                     stage="functional_tester_admission", generated=generated,
                     **({SPEC02_FACT_SNAPSHOT: spec02_facts} if spec02_facts else {}),

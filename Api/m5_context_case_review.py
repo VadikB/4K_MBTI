@@ -118,8 +118,11 @@ def assess(*, rule, operation_id, stage, sources, refs, gateway, candidate_check
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
         step = "provider"
-        response = gateway.chat_with_trace(
-            messages, routing_key=dispatch_id, temperature=0, timeout_seconds=45, max_tokens=4500,
+        from Api import cycle_review_capture
+
+        response = cycle_review_capture.invoke(
+            gateway, messages, role="context_review", trace=True,
+            capture_refs={"candidate_checksum": candidate_checksum, "stage": stage}, routing_key=dispatch_id, temperature=0, timeout_seconds=45, max_tokens=4500,
             response_format={"type": "json_object"},
         )
         step = "response"

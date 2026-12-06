@@ -201,6 +201,10 @@ def create_cycle(
             created_by,
         ),
     ).fetchone()
+    if usage_scope == "assessment" and assignment_id is not None:
+        from Api.cycle_review_store import bind_cycle
+
+        bind_cycle(connection, assignment_id=assignment_id, cycle_id=cycle_id)
     return dict(row)
 
 

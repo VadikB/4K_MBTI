@@ -156,14 +156,18 @@ def _call_with_trace(gateway: Any, messages: list[dict], *, operation: dict, rou
     intended = {key: operation.get(key) for key in ("provider", "endpoint", "model", "parameters", "prompt_ref", "response_format", "thinking", "provider_contract")}
     if response_contract is not None:
         intended["response_contract"] = response_contract
+    from Api import cycle_review_capture
+
+    role = routing_key.split(":", 1)[0]
     try:
         if hasattr(gateway, "chat_with_trace"):
-            response = gateway.chat_with_trace(messages, routing_key=routing_key, **params)
+            response = cycle_review_capture.invoke(gateway, messages, role=role, trace=True,
+                routing_key=routing_key, **params)
             sent = dict(response.sent)
             provider = dict(response.provider)
             content = response.content
         else:
-            content = gateway.chat(messages, routing_key=routing_key, **params)
+            content = cycle_review_capture.invoke(gateway, messages, role=role, routing_key=routing_key, **params)
             sent = {"provider": operation["provider"], "endpoint": operation["endpoint"],
                     "model": operation["model"], "parameters": params, "messages": messages}
             provider = {"request_id": None, "model": None, "revision": None, "finish_reason": None, "usage": None}

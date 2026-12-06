@@ -720,7 +720,7 @@ def list_owned_reports(connection, user_id: int) -> list[dict]:
 
 
 def read_report(connection, report_id) -> dict:
-    row = connection.execute("""SELECT p.*,r.payload_json AS results_payload,x.cycle_db_id,c.cycle_id,c.owner_user_id,
+    row = connection.execute("""SELECT p.*,x.cycle_db_id,c.cycle_id,c.owner_user_id,
         c.collection_closed_at,
         to_jsonb(participant)->>'full_name' AS participant_name
         FROM m8_reports p JOIN m8_result_revisions r ON r.id=p.result_revision_id

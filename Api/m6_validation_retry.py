@@ -278,6 +278,8 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                       retry_instruction: str = "", retry_instruction_code: str | None = None,
                       retry_feedback: Callable[[list[dict]], str] | None = None) -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
+    from Api import cycle_review_capture
+
     attempts: list[dict] = []
     provider_attempts: list[dict] = []
     quote_contract = response_contract is not None
@@ -318,6 +320,8 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     issues = _with_future_context_sequences(issues, candidate, evidence_material)
             attempts.append({"attempt_no": attempt_no, "status": "rejected", **failure,
                              "validation_errors": issues})
+            cycle_review_capture.record("model_validation", attempts[-1],
+                                        request_key=f"{routing_key}:validation:{attempt_no}")
             if attempt_no == max_attempts:
                 exc.ai_trace = {**trace, "provider_attempts": provider_attempts, "validation_attempts": attempts}
                 raise
