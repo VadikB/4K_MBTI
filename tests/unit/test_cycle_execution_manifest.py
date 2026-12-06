@@ -127,7 +127,7 @@ def test_specialist_cycle_resolves_its_pinned_preparation_policy_edition():
     archived = policy.binding_ref(program, catalog, version="1.0")
     current = policy.binding_ref(program, catalog)
     assert archived["checksum"] == "cb69ba087c7841b60333a5f0369ce7e3c6eff74ccc5c806e88778509b370b754"
-    assert current["version"] == "1.2"
+    assert current["version"] == "1.3"
 
     for pinned in (archived, current):
         value, checksum = build_manifest(

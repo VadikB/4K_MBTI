@@ -4,6 +4,8 @@ Coverage status is not admission. PM-03 remains the AS admission authority.
 """
 from __future__ import annotations
 
+import json
+
 from Api.m5_case_runtime import checksum
 from Api import m5_spec02_facts
 from Api import m5_situation_review_policy as review_policy
@@ -75,6 +77,46 @@ def plan_gate(content: dict, cycle: dict) -> dict | None:
     return binding
 
 
+def _strict_supplement_request_matches(source: dict, operation: dict, shape: dict) -> bool:
+    from Api.m5_specialist_supplements import rules_for
+
+    if not isinstance(operation, dict):
+        return False
+    sent = (operation.get("sent") or {}).get("messages") or []
+    try:
+        request = next(message["content"] for message in reversed(sent) if message.get("role") == "user")
+        payload = json.loads(request)
+        requirements = payload.get("requirements", {})
+    except (AttributeError, KeyError, TypeError, ValueError, StopIteration):
+        return False
+    return (payload.get("situation_supplement_contract") == rules_for(source)
+            and isinstance(requirements, dict) and all(requirements.get(key) == value for key, value in shape.items()))
+
+
+def _strict_supplement_shape(source: dict, cycle: dict | None) -> dict:
+    from Api import m5_battery_contract, m5_passport_generation, m5_specialist_supplements
+    from Api.cycle_execution_manifest import ROOT, battery_pilot_review_path, resolve_cycle_dependency
+
+    directory = (resolve_cycle_dependency(cycle, "m5_functional_as") if cycle is not None else
+                 ROOT / battery_pilot_review_path(source["refs"]["protocol_package"]))
+    contract, _, _ = m5_passport_generation.read_as_package(directory)
+    fields = m5_battery_contract.candidate_contract(contract)["fields"]
+    return m5_specialist_supplements.response_shape(list(fields))
+
+
+def _strict_original_supplements_match(supplement_input: dict, repair: dict) -> bool:
+    from Api.m5_functional_generation_service import checksum as candidate_checksum
+    from Api.m5_specialist_supplements import bind_sources
+
+    candidate = repair.get("original_candidate_as")
+    rows = repair.get("original_situation_supplements")
+    operation = repair["original_generation_operation"]
+    return (isinstance(candidate, dict) and isinstance(rows, list)
+            and candidate_checksum(candidate) == repair.get("original_candidate_checksum") == operation.get("candidate_checksum")
+            and candidate_checksum(rows) == operation.get("supplement_receipt_checksum")
+            and bind_sources(supplement_input, candidate, rows) == rows)
+
+
 def functional_gate(trace: dict, *, operation_id: str | None = None,
                     cycle: dict | None = None, case_version: dict | None = None,
                     evidence_scope: dict | None = None) -> None:
@@ -87,7 +129,7 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     from Api.m5_functional_tester import (
         BATTERY_REVIEW_SCOPES, SERVER_BOUND_REVIEW_PACKAGES, aggregate, aggregate_reviews, reviewer_checks,
     )
-    from Api.m5_specialist_supplements import bind_sources, rules_for
+    from Api.m5_specialist_supplements import bind_sources, rules_for, strict_contract
     candidate = trace.get("accepted_as")
     _require(isinstance(candidate, dict) and candidate_checksum(candidate) == trace.get("candidate_checksum"),
              "FINAL_CANDIDATE_MISMATCH")
@@ -130,9 +172,21 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
         supplement_input = {"refs": refs, "profile": source["grounded_profile"]}
         _require(bind_sources(supplement_input, candidate, stored) == stored, "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
         previous = repair.get("original_generation_operation") if repair else generation
-        _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [],
-                                     {"situation_supplement_contract": supplement_rules})
-                     for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
+        if strict_contract(source):
+            shape = _strict_supplement_shape(source, cycle)
+            _require(all(_strict_supplement_request_matches(source, item, shape)
+                         for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
+            _require(generation.get("candidate_checksum") == trace["candidate_checksum"]
+                     and generation.get("supplement_receipt_checksum") == trace["situation_supplements_checksum"],
+                     "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+            if repair:
+                _require(_strict_original_supplements_match(supplement_input, repair)
+                         and (round_no != 2 or repair.get("repaired_situation_supplements") == stored),
+                         "SITUATION_SUPPLEMENT_RECEIPT_MISMATCH")
+        else:
+            _require(all(sent_with_basis(((item or {}).get("sent") or {}).get("messages") or [],
+                                         {"situation_supplement_contract": supplement_rules})
+                         for item in (previous, generation)), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
     package = refs.get("protocol_package") or {}
     protocol = tester.get("protocol") or {}
     battery = (case_version is not None or tester.get("review_source") is not None
