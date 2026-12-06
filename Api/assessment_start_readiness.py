@@ -76,7 +76,8 @@ def plan_gate(content: dict, cycle: dict) -> dict | None:
 
 
 def functional_gate(trace: dict, *, operation_id: str | None = None,
-                    cycle: dict | None = None, case_version: dict | None = None) -> None:
+                    cycle: dict | None = None, case_version: dict | None = None,
+                    evidence_scope: dict | None = None) -> None:
     """Recheck the terminal candidate and the decision made under the frozen rule."""
     from Api.m5_participant_grounding import sent_with_basis
     from Api.m5_functional_generation_service import (
@@ -144,7 +145,7 @@ def functional_gate(trace: dict, *, operation_id: str | None = None,
     deterministic = trace.get("deterministic_validation") or {}
     if battery:
         _require(package and refs.get("battery_scenario"), "REVIEW_SOURCE_MISMATCH")
-        plan = frozen_battery_review_plan(source, cycle=cycle, case_version=case_version)
+        plan = frozen_battery_review_plan(source, cycle=cycle, case_version=case_version, evidence_scope=evidence_scope)
         _require(protocol == plan["protocol"], "REVIEW_PROTOCOL_MISMATCH")
         if records := plan.get("spec02_records"):
             original = repair.get("original_generation_operation") if repair else generation
@@ -327,9 +328,17 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
                 ).fetchone()
                 _require(source_case is not None and checksum(source_case["content_json"]) == source_case["content_checksum"],
                          "REVIEW_CASE_MISMATCH")
-            functional_gate(trace, operation_id=result.get("preparation_operation_id"),
-                            cycle=cycle,
-                            case_version=source_case["content_json"] if source_case else None)
+            fit = plan["content_json"]["route"][0].get("profile_fit")
+            evidence_scope = None
+            if fit and "profile_evidence_scope" in fit:
+                from Api.product_cycle_preparation_queue import profile_evidence_scope_for_cycle
+
+                evidence_scope = profile_evidence_scope_for_cycle(connection, cycle,
+                    policy_ref=plan["content_json"]["specialist_preparation_policy_ref"],
+                    case_id=selected["selected_case_id"], fit=fit)
+            functional_gate(trace, operation_id=result.get("preparation_operation_id"), cycle=cycle,
+                            case_version=source_case["content_json"] if source_case else None,
+                            evidence_scope=evidence_scope)
             if facts := (trace.get("source_snapshot") or {}).get(m5_spec02_facts.SNAPSHOT_KEY):
                 _require(cycle.get("assignment_id") is not None
                          and op["request_json"].get(m5_spec02_facts.SNAPSHOT_KEY) == facts,
@@ -341,7 +350,7 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
                      and str(trace["accepted_as"].get("CaseVersion")) == str(selected["selected_case_version"])
                      and (trace.get("source_snapshot") or {}).get("profile_checksum") == profile["checksum"],
                      "FINAL_CANDIDATE_SCOPE_MISMATCH")
-            if fit := plan["content_json"]["route"][0].get("profile_fit"):
+            if fit:
                 _require(trace["source_snapshot"]["refs"].get("battery_profile_fit_checksum") == checksum(fit),
                          "PROFILE_SCOPE_MISMATCH")
         if binding:

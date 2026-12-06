@@ -30,9 +30,9 @@ def last_attempt_id():
     return _last_attempt.get()
 
 
-def record_processing(body, *, attempt_id):
+def record_processing(body, *, attempt_id, **refs):
     if attempt_id is not None:
-        record("model_validation", body, attempt_id=attempt_id)
+        record("model_validation", body, attempt_id=attempt_id, **refs)
 
 
 @contextmanager

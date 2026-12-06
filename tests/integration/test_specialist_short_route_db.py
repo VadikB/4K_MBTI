@@ -40,13 +40,28 @@ OBSERVED_QUOTE = ("Пробная запись подтверждает, что 
 class ShortRouteGateway(ControlledV06Gateway):
     def chat(self, messages, **kwargs):
         body = json.loads(messages[-1]["content"])
-        assert kwargs["routing_key"].startswith("m5-specialist-profile-evidence:")
-        assert set(body["cases"]) == EXCLUDED
-        return json.dumps({"cases": {
+        routing = kwargs["routing_key"]
+        empty_evidence = {
             case: {key: {**dict.fromkeys(rule["components"], []), "contradiction": []}
                    for key, rule in criteria.items()}
             for case, criteria in body["cases"].items()
-        }})
+        }
+        if routing.startswith("m5-specialist-profile-evidence:"):
+            assert set(body["cases"]) == EXCLUDED
+            self.confirmed_context = {row["path"]: row["text"] for row in body["profile"]}
+            assert set(self.confirmed_context) == {
+                "user_context/regular_tasks", "user_context/decision_situations",
+                "user_context/constraints_and_interactions",
+            }
+            return json.dumps({"cases": empty_evidence})
+
+        assert routing.startswith("m5-specialist-profile-verification:")
+        case, = body["cases"]
+        assert case in EXCLUDED and routing.endswith(f":{case}")
+        assert body["fragment_selection"] == "zero_based_indices"
+        assert body["source_context"] == self.confirmed_context
+        assert body["evidence"] == empty_evidence
+        return json.dumps({"cases": {case: {"same_example": False, "criteria": empty_evidence[case]}}})
 
     def chat_with_trace(self, messages, **kwargs):
         response = super().chat_with_trace(messages, **kwargs)

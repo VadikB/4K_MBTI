@@ -29,7 +29,8 @@ def _profile_role(profile: dict) -> str:
 def _catalog(connection, *, role: str, rules: dict, planned_ids: set[str],
              catalog_db_id: int | None, usage_scope: str, battery_profile: dict | None = None,
              battery_scenario_package: Path | None = None,
-             profile_fit: dict | None = None, specialist_policy: dict | None = None) -> list[dict]:
+             profile_fit: dict | None = None, specialist_policy: dict | None = None,
+             evidence_scope: dict | None = None) -> list[dict]:
     if catalog_db_id is None:
         rows=connection.execute("""SELECT cv.id,cv.case_id,cv.case_version,cv.status,cv.base_role,cv.content_json,
             array_agg(t.indicator_id ORDER BY t.display_order) AS target_ids
@@ -59,7 +60,7 @@ def _catalog(connection, *, role: str, rules: dict, planned_ids: set[str],
                                    pilot=usage_scope == "assessment")
             try:
                 fit = validate_profile(battery_profile, design, (profile_fit or {}).get(row["case_id"]),
-                                       specialist_policy=specialist_policy)
+                                       specialist_policy=specialist_policy, evidence_scope=evidence_scope)
             except ValueError as exc:
                 if "profile_fit" in design:
                     raise
@@ -113,7 +114,8 @@ def ranked_route(catalog: list[dict], targets: list[dict]) -> tuple[list[dict], 
 def create_plan(connection, *, personalized_profile_id: int, selected_skills: list[str], created_by: int,
                 key: str, time_budget_seconds: int|None=None, calendar_window_seconds: int|None=None,
                 usage_scope: str = "qa", profile_fit: dict | None = None,
-                specialist_policy: dict | None = None, assigned_program: dict | None = None) -> dict:
+                specialist_policy: dict | None = None, assigned_program: dict | None = None,
+                evidence_scope: dict | None = None) -> dict:
     if usage_scope not in {"qa", "assessment"}:
         raise ValueError("M7_USAGE_SCOPE_INVALID")
     request={"personalized_profile_id":personalized_profile_id,"selected_skills":sorted(set(selected_skills)),
@@ -171,7 +173,7 @@ def create_plan(connection, *, personalized_profile_id: int, selected_skills: li
                      catalog_db_id=catalog_ref["db_id"],usage_scope=usage_scope,
                      battery_profile=profile["content_json"] if catalog_ref.get("battery_pilot") else None,
                      battery_scenario_package=battery_scenario_package, profile_fit=profile_fit,
-                     specialist_policy=specialist_policy)
+                     specialist_policy=specialist_policy, evidence_scope=evidence_scope)
     route, uncovered = ranked_route(catalog, targets)
     overrides={name:value for name,value in {
         "time_budget_seconds":time_budget_seconds,"calendar_window_seconds":calendar_window_seconds}.items()

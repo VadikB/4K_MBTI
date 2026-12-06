@@ -100,7 +100,8 @@ def _prepare_next(connection, *, plan: dict, user_id: int, key: str, defer_as: b
 def prepare(connection, *, user_id: int, key: str,
             selected_skills: list[str] | None = None, profile_id: int | None = None,
             defer_as: bool = False, exact_profile: bool = False, profile_fit: dict | None = None,
-            specialist_policy: dict | None = None, assigned_program: dict | None = None) -> dict:
+            specialist_policy: dict | None = None, assigned_program: dict | None = None,
+            evidence_scope: dict | None = None) -> dict:
     """Create/reuse one prepared Cycle; never start its Session or calendar window."""
     connection.execute("SELECT pg_advisory_xact_lock(%s)", (int(user_id),))
     organization_id = participant_profile.active_organization(connection, user_id)
@@ -142,7 +143,7 @@ def prepare(connection, *, user_id: int, key: str,
         connection, personalized_profile_id=profile_id,
         selected_skills=selected_skills or ["K1", "K2", "K3", "K4"],
         created_by=user_id, key=f"product-prepare:{key}", usage_scope=usage_scope, profile_fit=profile_fit,
-        specialist_policy=specialist_policy, assigned_program=assigned_program,
+        specialist_policy=specialist_policy, assigned_program=assigned_program, evidence_scope=evidence_scope,
     )
     if plan["plan"]["status"] == "NO_ROUTE" and specialist_policy is None:
         raise ValueError('M7_NO_ADMISSIBLE_CASE: Профиль готов. Ответственный специалист должен подготовить допустимые кейсы для выбранной роли и конфигурации.')

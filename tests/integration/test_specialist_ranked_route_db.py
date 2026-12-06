@@ -34,7 +34,7 @@ class RouteVariantGateway(ShortRouteGateway):
 
     def chat(self, messages, **kwargs):
         routing = kwargs["routing_key"]
-        if routing.startswith("m5-work-task:"):
+        if routing.startswith(("m5-work-task:", "m5-work-task-verification:")):
             return self.spec02.chat(messages, **kwargs)
         request = json.loads(messages[-1]["content"])
         if routing.startswith("m5-specialist-profile-evidence:"):
@@ -58,7 +58,7 @@ class RouteVariantGateway(ShortRouteGateway):
         assert routing.startswith("m5-specialist-profile-verification:")
         return json.dumps({"cases": {
             case: {"same_example": case not in self.excluded,
-                   "criteria": {criterion: {component: bool(fragments) for component, fragments in group.items()}
+                   "criteria": {criterion: {component: list(range(len(fragments))) for component, fragments in group.items()}
                                 for criterion, group in evidence.items()}}
             for case, evidence in request["evidence"].items()
         }})
@@ -119,7 +119,7 @@ def test_published_program_ranks_only_cases_with_new_targets(
         snapshot = plan["pilot_plan_binding"]["admission_snapshot"]
         requirements = snapshot["review"]["payload"]["route_requirements"]
         assert requirements == {"minimum_target_count": 39, "required_target_ids": requirements["required_target_ids"]}
-        assert plan["specialist_preparation_policy_ref"]["version"] == "1.1"
+        assert plan["specialist_preparation_policy_ref"]["version"] == "1.2"
         coverage = plan["route_coverage"]
         expected = set(FULL_ROUTE) if SPEC02 not in excluded else set(FULL_ROUTE) - {SPEC02} | {SPEC09}
         assert set(coverage["selected_case_ids"]) == expected

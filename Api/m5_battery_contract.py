@@ -318,7 +318,7 @@ def _normalized_text(value: str) -> str:
 
 def validate_profile(profile: dict, design: dict, reviewed: dict | None = None, *,
                      has_work_evidence: bool = False,
-                     specialist_policy: dict | None = None) -> dict | None:
+                     specialist_policy: dict | None = None, evidence_scope: dict | None = None) -> dict | None:
     if design.get("student"):
         from Api.m5_battery_profile import validate_student_profile
 
@@ -327,7 +327,7 @@ def validate_profile(profile: dict, design: dict, reviewed: dict | None = None, 
     if "profile_fit" in design:
         from Api.m5_battery_profile import verified_receipt
 
-        return verified_receipt(profile, design, reviewed, policy=specialist_policy)
+        return verified_receipt(profile, design, reviewed, policy=specialist_policy, evidence_scope=evidence_scope)
     context = profile.get("user_context") or {}
     role = profile.get("role_profile") or {}
     if not (has_work_evidence or context.get("regular_tasks") or role.get("card", {}).get("regular_tasks")):

@@ -2,19 +2,23 @@
 
 import json
 import os
+from html import escape
 from pathlib import Path
 from threading import Lock
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from Api import assessment_programs, auth_service, m5_scenario_runtime, routes
+from Api import assessment_programs, auth_service, cycle_review_store, m5_profile_references, m5_scenario_runtime, routes
+from Api import cycle_review_html, cycle_review_publication
 from Api import product_cycle_preparation_queue as preparation
 from Api import web_session_service as sessions
 from Api.llm import deepseek_gateway
 from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
+from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from scripts.release_specialist_pilot import RELEASE_DIR, ROOT, publish_v06_program, publish_v07_program, release
 from tests.integration.test_m5_battery_scenario_db import TurnGateway, matched
 from tests.integration.test_specialist_pilot_release_db import (
@@ -235,13 +239,16 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
         assert review["aggregation"]["status"] == "PASS"
         assert set(review["independent_checks"]) == {"tester", "challenger"}
         if name == "sales":
-            selector, = [call for call in gateway.profile_calls if "work_object_context" in call]
-            assert all("подъёмных платформ" not in answer for answer in selector["profile"].values())
-            assert selector["work_object_context"]["organization_context/activity_description"] == CONTEXTUAL_SALES_ACTIVITY
-            assert "organization_context/activity_description" not in selector["allowed_evidence_paths"]["authority"]
+            selector, = [call for call in gateway.profile_calls if "allowed_evidence" in call]
+            context = selector["source_context"]
+            assert all("подъёмных платформ" not in answer for answer in context["confirmed_answers"].values())
+            assert context["work_object_context"]["organization_context/activity_description"] == CONTEXTUAL_SALES_ACTIVITY
+            assert all("подъёмных платформ" not in proof["quote"] for proof in selector["allowed_evidence"]["authority"].values())
             frozen_task = generation["source_snapshot"]["work_task"]
             assert frozen_task["object"] == CONTEXTUAL_SALES_OBJECT
-            assert frozen_task["evidence"]["object"] == selection["task"]["evidence"]["object"]
+            proof = frozen_task["evidence"]["object"]
+            assert proof["path"] == "user_context/regular_tasks"
+            assert proof["id"] in selector["allowed_evidence"]["object"]
             material = next(item["text"] for item in card["initial_materials"] if item["material_id"] == "M01")
             assert "заявкам на монтаж подъёмных платформ" in material
         support = "/users/admin/support/preparation"
@@ -264,8 +271,192 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
                 "catalog": selected["catalog_ref_json"], "execution_manifest_sha256": selected["execution_manifest_checksum"],
                 "profile_task": selection["task"], "start": runtime, "reopen": reopened, "submission": finish,
                 "problems": problems, "problem_details": details,
-                **({"work_object_context": selector["work_object_context"]} if name == "sales" else {}),
+                **({"work_object_context": selector["source_context"]["work_object_context"]} if name == "sales" else {}),
             }, ensure_ascii=False, default=str, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("history", [False, True], ids=["history-off", "history-on"])
+def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_program, monkeypatch, caplog, history):
+    organization, admin = candidate_program
+    operation = "p4k05-analogue-48"
+    object_quote = "При повторяющихся увольнениях техников в подразделении"
+    work = object_quote + " сопоставляю данные об увольнениях и графики смен, чтобы сравнить наставничество со стабильными сменами."
+    decision = "После сравнения предложил руководителю проверить стабильные смены по графикам за 90 дней."
+    limits = "Могу изучать сводки, предложить пилотную проверку и условия. Решение и бюджет утверждает руководитель."
+    task = {"object": "Повторные увольнения техников", "object_source": "Сводки увольнений и графики смен",
+            "stage": "Выбор меры до изменения графика", "participant_action": "Сравнить наставничество со стабильными сменами",
+            "authority": "Изучить сводки, предложить проверку и предварительные условия",
+            "recipient": "Руководитель подразделения", "result": "Рекомендация с проверкой на горизонте 90 дней",
+            "decision_owners": "Решение и бюджет утверждает руководитель"}
+    selection = {"status": "selected", "task": {**task, "evidence": {
+        "object": {"path": "user_context/regular_tasks", "quote": object_quote},
+        "authority": {"path": "user_context/constraints_and_interactions", "quote": limits},
+    }}}
+
+    class BoundaryGateway(WorkTaskGateway):
+        def __init__(self):
+            super().__init__("hr", selection=selection)
+            self.profile_exchanges = {}
+
+        def chat(self, messages, **kwargs):
+            key = kwargs["routing_key"]
+            if key == f"m5-work-task:{operation}:reference-retry":
+                repair = json.loads(messages[-1]["content"])
+                assert repair["invalid_evidence_fields"] == ["object"]
+                assert repair["task"] == task
+                identifier = next(iter(repair["allowed_evidence"]["object"]))
+                self.selected_ids["object"] = identifier
+                reply = {"evidence": {"object": identifier}}
+            else:
+                reply = json.loads(super().chat(messages, **kwargs))
+            if key.startswith("m5-specialist-profile-evidence:"):
+                for proof in reply["cases"]["CASE.SPEC.02"]["work"]["object"]:
+                    assert object_quote in proof["quote"]
+                    proof["quote"] = object_quote
+            if key == f"m5-work-task:{operation}":
+                self.selected_ids = {**reply["task"]["evidence"]}
+                reply["task"]["evidence"]["object"] = "synthetic-unoffered-id"
+            raw = " \n" + json.dumps(reply, ensure_ascii=False) + "\n"
+            if key.startswith(("m5-specialist-profile-", "m5-work-task:", "m5-work-task-verification:")):
+                self.profile_exchanges[key] = (messages, raw)
+            return raw
+
+        def chat_with_trace(self, messages, **kwargs):
+            if ":generation:" in kwargs["routing_key"]:
+                self.generator_input = json.loads(messages[-1]["content"])["work_task"]
+                raise ValueError("P4K05_GENERATOR_BOUNDARY_REACHED")
+            return super().chat_with_trace(messages, **kwargs)
+
+    gateway = BoundaryGateway()
+    with release_db() as connection:
+        participant = connection.execute("INSERT INTO users(email,full_name) VALUES(%s,%s) RETURNING id",
+            ("p4k05-hr@example.test", "Синтетический HR-партнёр")).fetchone()["id"]
+        connection.execute("""INSERT INTO organization_memberships(organization_id,user_id,role,admission_source)
+            VALUES(%s,%s,'member','admin_add')""", (organization, participant))
+        publisher = connection.execute("SELECT id FROM users WHERE email=%s", (LOCAL_SUPERADMIN_EMAIL,)).fetchone()["id"]
+    for module in (routes, preparation, sessions, auth_service):
+        monkeypatch.setattr(module, "get_connection", release_db)
+    auth_service.auth_service.ensure_schema()
+    sessions.web_session_service.ensure_schema()
+    monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app) as administrator, TestClient(app) as client:
+        administrator.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(admin))
+        client.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(participant))
+        assignment = create_assignment(administrator, organization, participant,
+                                       activity_description="Компания обслуживает производственное оборудование.")
+        run = None
+        if history:
+            with release_db() as connection:
+                run = cycle_review_store.register(connection, SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL),
+                    assignment_id=assignment, documents=[], release=cycle_review_store.app_release())
+        confirm_profile(client, participant, {"answer_1": work, "answer_2": decision, "answer_3": limits})
+        payload(client.post("/users/assessment/cycles/prepare", json={
+            "idempotency_key": operation, "selected_skills": ["K1", "K2", "K3", "K4"],
+        }), 202)
+        worker = preparation.product_cycle_preparation_queue
+        job = worker._claim()
+        assert job["operation_id"] == operation
+        worker._process(job)
+        status = payload(client.get(f"/users/assessment/cycles/preparation/{operation}"))
+    assert status["status"] == "failed"
+    assert object_quote not in caplog.text and "synthetic-unoffered-id" not in caplog.text
+    dispatched = gateway.generator_input
+    assert {key: dispatched[key] for key in task} == task
+    proof = dispatched["evidence"]["object"]
+    offered, = [call for call in gateway.profile_calls if "allowed_evidence" in call]
+    checked, = [call for call in gateway.profile_calls if "verified_fragments" in call]
+    assert checked["task"]["evidence"] == dispatched["evidence"]
+    assert proof["id"] == gateway.selected_ids["object"]
+    assert offered["allowed_evidence"]["object"][proof["id"]]["quote"] == proof["quote"] == object_quote
+    with release_db() as connection:
+        assert bool(cycle_review_store.for_assignment(connection, assignment)) == history
+        cycle = connection.execute("SELECT cycle_id,catalog_ref_json,execution_manifest_json FROM m5_cycles WHERE assignment_id=%s",
+                                   (assignment,)).fetchone()
+        catalog = cycle["catalog_ref_json"]
+        runtime = cycle["execution_manifest_json"]["runtime_refs"]
+        assert (catalog["version"], catalog["package_version"]) == ("1.4.6", "0.10-pilot.1")
+        assert runtime["specialist_preparation_policy_ref"]["version"] == "1.2"
+        assert runtime["situation_review"] == {"mode": "standard", "version": "1"}
+        result = connection.execute("SELECT error_message FROM product_cycle_preparation_operations WHERE id=%s",
+                                    (job["id"],)).fetchone()
+        assert result["error_message"] == "P4K05_GENERATOR_BOUNDARY_REACHED"
+        ref = proof["reference"]
+        saved = connection.execute("SELECT content_json,checksum FROM assessment_personalized_profiles WHERE id=%s",
+                                   (int(ref["source"]["id"].split(":")[1]),)).fetchone()
+        scope = m5_profile_references.preparation_scope(assignment, operation, {"id": ref["source"]["id"],
+            "version": "1", "checksum": saved["checksum"]})
+        assert m5_profile_references.resolve(saved["content_json"], ref, scope) == object_quote
+        event_summary = []
+        history_readback = None
+        if run:
+            events = cycle_review_store.read_events(connection, run["run_no"])
+            messages = cycle_review_store.messages_for(connection, run["run_no"], events)
+            calls = {event["scope"]["request_key"]: event for event in events if event["kind"] == "request_prepared"
+                     and event["scope"]["request_key"] in gateway.profile_exchanges}
+            assert calls.keys() == gateway.profile_exchanges.keys() == {
+                f"m5-specialist-profile-evidence:{operation}",
+                f"m5-specialist-profile-verification:{operation}:CASE.SPEC.02",
+                f"m5-specialist-profile-verification:{operation}:CASE.SPEC.09",
+                f"m5-work-task:{operation}", f"m5-work-task:{operation}:reference-retry",
+                f"m5-work-task-verification:{operation}",
+            }
+            for key, event in calls.items():
+                original_request, original_response = gateway.profile_exchanges[key]
+                assert [{"role": item["role"], "content": messages[item["content_sha256"]]}
+                        for item in event["scope"]["messages"]] == original_request
+                response, = [item for item in events if item["kind"] == "provider_result"
+                             and item["scope"]["attempt_id"] == event["id"]]
+                assert response["body"]["response_content"] == original_response
+            first = calls[f"m5-work-task:{operation}"]
+            repair = calls[f"m5-work-task:{operation}:reference-retry"]
+            assert repair["scope"]["retry_of_attempt_id"] == first["id"]
+            validated = [event for event in events if event["kind"] == "model_validation"
+                         and event["body"]["kind"] == "profile_work_task"]
+            rejected, = [item for item in validated if item["body"].get("code") == "INVALID_EVIDENCE_ID"]
+            assert rejected["scope"]["attempt_id"] == first["id"] and rejected["body"]["field"] == "object"
+            for field, entry in dispatched["evidence"].items():
+                event, = [item for item in validated if item["scope"].get("reference") == entry["reference"]]
+                assert event["scope"]["attempt_id"] == (first if field == "authority" else repair)["id"]
+                assert event["body"]["field"] == field and event["body"]["evidence_id"] == entry["id"]
+                assert m5_profile_references.resolve(saved["content_json"], event["scope"]["reference"], scope) == entry["quote"]
+                event_summary.append({"attempt_id": event["scope"]["attempt_id"], "reference": entry["reference"],
+                                      **event["body"]})
+            actor = SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL)
+            exported = cycle_review_publication.checkpoint(connection, actor, run["run_no"],
+                step="Подготовка", reason="Синтетическая остановка на вызове генератора")
+            file = cycle_review_publication.export(connection, actor, run["run_no"], version=exported["version"])
+            html = file["html"].decode("utf-8")
+            for key in (first["scope"]["request_key"], repair["scope"]["request_key"]):
+                request, response = gateway.profile_exchanges[key]
+                assert escape(request[-1]["content"]) in html
+                assert escape(response) in html
+            assert f'href="#{cycle_review_html.anchor("call", first["id"])}">Предыдущая попытка' in html
+            assert f'href="#{cycle_review_html.anchor("call", repair["id"])}">Следующая попытка' in html
+            rebuilt = cycle_review_publication.rebuild(connection, actor, run["run_no"], version=file["version"])
+            assert rebuilt["html"] == file["html"]
+            with pytest.raises(PermissionError):
+                cycle_review_publication.export(connection, SimpleNamespace(id=participant, email="p4k05-hr@example.test"),
+                                                run["run_no"])
+            history_readback = {"exact_pairs": len(calls), "rejected_object_attempt_id": first["id"],
+                "corrected_object_attempt_id": repair["id"], "export_version": file["version"],
+                "export_sha256": file["html_sha256"], "rebuild_matches": True, "participant_access_denied": True}
+        else:
+            assert connection.execute("SELECT count(*) AS count FROM internal_cycle_review_content").fetchone()["count"] == 0
+    if directory := os.getenv("P4K05_EVIDENCE"):
+        file = Path(directory) / f"analogue-48-history-{'on' if history else 'off'}.json"
+        file.write_text(json.dumps({"scope": "LOCAL_CONTROLLED_ANALOGUE_48", "history": history,
+            "cycle_id": str(cycle["cycle_id"]), "catalog_version": catalog["version"], "bank_version": catalog["package_version"],
+            "preparation_policy": runtime["specialist_preparation_policy_ref"]["version"],
+            "situation_review": runtime["situation_review"],
+            "selected_task": task, "offered_id": offered["allowed_evidence"]["object"][proof["id"]],
+            "model_selection": gateway.selected_ids, "server_reference": proof["reference"], "restored_quote": proof["quote"],
+            "decision": "applicable", "provider_dispatch": dispatched, "history_events": event_summary,
+            "history_readback": history_readback,
+            "after_boundary": "P4K05_GENERATOR_BOUNDARY_REACHED (deliberate synthetic stop)",
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.mark.integration

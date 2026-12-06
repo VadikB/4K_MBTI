@@ -210,7 +210,7 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
                             project_role_prompt: Path | None = None,
                             battery_scenario_package: Path | None = None, battery_pilot: bool = False,
                             battery_profile_fit: dict | None = None,
-                            specialist_policy: dict | None = None) -> dict:
+                            specialist_policy: dict | None = None, evidence_scope: dict | None = None) -> dict:
     from Api import m5_battery_contract, m5_specialist_policy
 
     contract, contract_ref, refs = passport_generation.read_as_package(as_package)
@@ -269,13 +269,15 @@ def build_passport_snapshot(*, case_version: dict, profile: dict, operation_id: 
         fit = m5_battery_contract.validate_profile(
             profile, battery_design, battery_profile_fit,
             has_work_evidence=bool(grounding) and participant_grounding.has_work_evidence(profile_view),
-            specialist_policy=specialist_policy,
+            specialist_policy=specialist_policy, evidence_scope=evidence_scope,
         )
         if fit is not None:
             if fit["status"] != "applicable":
                 stage = fit.get("stage", f"18/{fit['criterion']}")
                 raise ValueError(f"M5_BATTERY_PROFILE_{fit['status'].upper()}:{stage}: {fit['message']}")
             refs["battery_profile_fit_checksum"] = runtime_checksum(fit)
+            if evidence_scope is not None:
+                refs["profile_evidence_scope"] = evidence_scope
             if "work_task" in battery_design:
                 work_task = {"passport_ref": battery_design["work_task"]["passport_ref"],
                              **fit["work_task_review"]["task"]}
@@ -1962,7 +1964,7 @@ def archived_diagnostic_review_matches(refs: dict, protocol: dict) -> bool:
 
 
 def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
-                               case_version: dict | None = None) -> dict:
+                               case_version: dict | None = None, evidence_scope: dict | None = None) -> dict:
     """Rebuild applicability for pre-existing traces using only pinned server inputs."""
     from Api import m5_battery_contract, m5_battery_review, m5_specialist_policy
     from Api.cycle_execution_manifest import (
@@ -2058,7 +2060,14 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         fit = source.get("work_task_profile_fit" if "work_task" in scenario else "specialist_profile_fit")
         if not isinstance(work_profile, dict) or not isinstance(fit, dict):
             raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
-        verified = verified_receipt(work_profile, scenario, fit, policy=specialist_policy)
+        stored_scope = refs.get("profile_evidence_scope")
+        if evidence_scope is not None:
+            from Api.m5_profile_references import validate_scope
+
+            validate_scope(stored_scope)
+        if stored_scope != evidence_scope:
+            raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
+        verified = verified_receipt(work_profile, scenario, fit, policy=specialist_policy, evidence_scope=evidence_scope)
         if (verified["status"] != "applicable" or refs.get("battery_profile_fit_checksum") != runtime_checksum(verified)
                 or (cycle is not None and refs["profile"]["sha256"] != cycle["profile_ref_json"]["checksum"])):
             raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
