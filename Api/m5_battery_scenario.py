@@ -476,6 +476,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                                       CharacterReply("COMPLETED", design["control"]["clarification"], "scenario_contract")))
         return plan
 
+    clarify = False
     if len(roles) > 1:
         names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
                        if name.strip()} for key, role in design["roles"].items()}
@@ -532,9 +533,13 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             raw_fragments = (route.details or {}).get("fragments")
             fragments = _fragment_bounds(_student_audience(raw_fragments) if student else raw_fragments, text, roles)
         private_channels = _private_channel_fragments(text, names, addresses, fragments)
-        addresses = [address for address in addresses if not any(
-            item["start"] <= address[0] < item["end"] for item in private_channels
-        )]
+        # An earlier direct address cannot extend into a separate private channel.
+        addresses = [
+            (start, min((item["start"] for item in private_channels if start < item["start"] < end),
+                        default=end), recipients)
+            for start, end, recipients in addresses
+            if not any(item["start"] <= start < item["end"] for item in private_channels)
+        ]
         clarify = recovery
         if matched:
             verified = [item for item in fragments if all(
@@ -1045,7 +1050,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             plan.deliveries.append(event)
     substantive_finish = design["finish"].get("Содержательное завершение")
     substantive_replies = [reply for reply in plan.replies if reply.speaker != FACILITATOR]
-    if not plan.ending and substantive_finish and substantive_replies:
+    # Keep the scenario open when the facilitator has just asked for an address clarification.
+    if not plan.ending and not clarify and substantive_finish and substantive_replies:
         actual_replies = [
             {"speaker_id": reply.speaker, "recipient_ids": list(reply.recipients),
              "rule_ids": list(reply.rule_ids), "confirmed_rule_ids": list(reply.occurred_rule_ids or ()),

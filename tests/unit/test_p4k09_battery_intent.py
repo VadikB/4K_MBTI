@@ -362,3 +362,22 @@ def test_stud05_addressed_status_leaves_dialogue_open_until_actual_final():
     assert ended.ending == "FINAL"
     prior = adapter.input["SCENARIO_CONTROL"]["factual_context"]["state"]["prior_turns"]
     assert [turn["content_text"] for turn in prior] == [handoff, response]
+
+
+def test_spec08_pending_address_clarification_blocks_automatic_end():
+    first = "Получатель, я обновлю карточку. Возьмёте подготовку черновика без выпуска?"
+    text = first + " Лично автору, подтвердите, что версия верная?"
+    response = "Беру подготовку черновика. Для исполнения по-прежнему нужен внешний допуск."
+    plan, adapter = _plan(_specialist_case(8), text, decisions={
+        "SCENARIO_CONTROL": ("CONTINUE", None),
+        "SCENARIO_AUDIENCE": _audience((first, "R_RECIPIENT")),
+        "E01_HANDOVER": _speakers("R_RECIPIENT"),
+        "E01_HANDOVER:confirmed:R_RECIPIENT": ("MATCH", None),
+        "SCENARIO_CONTROL_AFTER_REPLIES": ("FINAL", None),
+    }, replies={"R_RECIPIENT": response})
+    assert not plan.ending and not plan.ending_after_replies
+    assert "SCENARIO_CONTROL_AFTER_REPLIES" not in adapter.calls
+    assert [item.response.content for item in plan.replies if item.speaker == "R_RECIPIENT"] == [response]
+    assert any(item.speaker == FACILITATOR and item.recipients == ("assessee",) for item in plan.replies)
+    assert set(adapter.character_input) == {"R_RECIPIENT"}
+    assert adapter.character_input["R_RECIPIENT"][0] == first
