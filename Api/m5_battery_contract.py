@@ -18,12 +18,25 @@ from scripts.build_m5_sales_package import _participant_presentation, _ref
 RULE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.6.0"
 FACILITATOR = "FACILITATOR"
 PILOT_CASE_SUFFIX = "-pilot.1"
-_MATERIAL_LINK = re.compile(r"(?<![\w+/=:@.%-])m5-material://[^\s<>\"'`«»“”‘’(){}\[\]]+")
+_URI_TOKEN = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://|\bwww\.|\bm5-material:/|\b(?:about|blob|data|javascript|mailto|news|sms|tel|urn|view-source):)"
+    r"[^\s<>\"'`«»“”‘’]+",
+    re.IGNORECASE,
+)
+_MATERIAL_LINK = re.compile(r"(?<![\w+/=@.%-])m5-material://[^\s<>\"'`«»“”‘’(){}\[\]]+")
+_PROSE_LINK_LABEL = re.compile(r"(?<![\w+/=:@.%-])[^\W\d_][\w-]*[ \t]*:\Z")
+
+
+def uri_tokens(text: str) -> list[tuple[int, str]]:
+    """Scan outer URI spans so a scheme nested inside one is never read separately."""
+    return [(match.start(), match.group().rstrip(".,;:!?")) for match in _URI_TOKEN.finditer(text)]
 
 
 def material_links(text: str) -> list[tuple[int, str]]:
     """Read complete internal link tokens, keeping suffixes inside the address."""
-    return [(match.start(), match.group().rstrip(".,;:!?")) for match in _MATERIAL_LINK.finditer(text)]
+    return [(offset, match.group().rstrip(".,;:!?")) for offset, _ in uri_tokens(text)
+            if (match := _MATERIAL_LINK.match(text, offset))
+            and (offset == 0 or text[offset - 1] != ":" or _PROSE_LINK_LABEL.search(text, 0, offset))]
 
 
 def source_case_version(version: str, *, pilot: bool) -> str:

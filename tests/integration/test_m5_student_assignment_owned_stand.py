@@ -244,12 +244,18 @@ def _check_stud04_report(participant, *, cycle_id, situation_id, user_id, trial)
                 (situation_id,)).fetchone()
         assert case == {'case_id': 'CASE.STUD.04', 'case_version': 'v0.2-pilot.1'}
         if trial:
-            _, response = send('Ника, попробуй отправить Косте в личку тему просьбы и удобное время.',
-                               final=False, recipient='NIKA')
+            request = 'Лично Нике. Попробуй отправить Косте в личку тему просьбы и удобное время.'
+            text = f'{request} Олегу лично, без твоего согласия, я не напишу.'
+            turn, response = send(text, final=False, recipient='NIKA')
             reaction, = [event for event in response['events'] if event['event_type'] == 'character_response'
                          and event['payload_json']['speaker_id'] == 'NIKA']
             assert reaction['payload_json']['recipient_ids'] == ['assessee']
             assert reaction['payload_json']['scenario_event_ids'] == ['R03', 'R04']
+            with get_connection() as db:
+                state = runtime.trace(db, situation_id)['state']['state_json']
+            assert state['battery_fragments'][turn['turn_id']] == [
+                {'start': 0, 'end': len(request), 'recipient_ids': ['NIKA']},
+            ]
         final, _ = send('Костя, окончательно: собираем темы просьб и удобное время в личке. Помощь добровольная.',
                         final=True, recipient='KOSTYA')
 
