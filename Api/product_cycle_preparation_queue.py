@@ -18,6 +18,7 @@ from uuid import uuid4
 from fastapi.encoders import jsonable_encoder
 
 from Api.database import get_connection
+from Api import m5_context_case_review as context_review
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
 from Api.m5_situation_review_policy import unavailable_calls
@@ -36,14 +37,14 @@ def _canonical(value: dict) -> str:
 def semantic_request(request: dict) -> dict:
     """Client retry UUID is transport identity, not a new assessment/profile scope."""
     return {key: value for key, value in request.items()
-            if key not in {"idempotency_key", "preparation_key"}}
+            if key not in {"idempotency_key", "preparation_key", context_review.REQUEST_REF}}
 
 
 def _command_request(request: dict) -> dict:
     # These fields are derived by the server, never transport payload identity.
     return {key: value for key, value in request.items()
             if key not in {"preparation_key", "next_preparation_scope", SPEC02_FACT_SNAPSHOT,
-                           SPECIALIST_POLICY_REF, SPECIALIST_FIT_SNAPSHOT}}
+                           SPECIALIST_POLICY_REF, SPECIALIST_FIT_SNAPSHOT, context_review.REQUEST_REF}}
 
 
 def _owned_profile_snapshot(connection, *, profile_id: int, user_id: int) -> dict | None:
@@ -266,7 +267,7 @@ class ProductCyclePreparationQueue:
                    FROM product_cycle_preparation_operations op
                    WHERE user_id=%s AND status IN ('queued','running','completed','failed')
                      AND ((request_json - 'idempotency_key' - 'preparation_key' - 'spec02_fact_snapshot'
-                                        - 'specialist_preparation_policy_ref' - 'specialist_profile_fit')=%s::jsonb
+                                        - 'specialist_preparation_policy_ref' - 'specialist_profile_fit' - 'context_case_rule')=%s::jsonb
                           OR (request_json->>'kind'='next' AND %s='next'
                               AND request_json->>'cycle_id'=%s
                               AND ((request_json->'next_preparation_scope') - 'plan_revision_id')
@@ -308,6 +309,11 @@ class ProductCyclePreparationQueue:
                 request[SPECIALIST_POLICY_REF] = assigned[SPECIALIST_POLICY_REF]
                 if existing and SPECIALIST_FIT_SNAPSHOT in existing["request_json"]:
                     request[SPECIALIST_FIT_SNAPSHOT] = existing["request_json"][SPECIALIST_FIT_SNAPSHOT]
+            if existing is not None:
+                if context_review.REQUEST_REF in existing["request_json"]:
+                    request[context_review.REQUEST_REF] = existing["request_json"][context_review.REQUEST_REF]
+            else:
+                request[context_review.REQUEST_REF] = context_review.rule_ref()
             request_text = _canonical(request)
             request_checksum = hashlib.sha256(request_text.encode()).hexdigest()
             active = connection.execute("""SELECT id,request_json,created_at
@@ -477,7 +483,7 @@ class ProductCyclePreparationQueue:
                    SET status='running',attempts=attempts+1,worker_id=%s,attempt_token=%s,
                        locked_at=NOW(),updated_at=NOW()
                    WHERE id=%s
-                   RETURNING id,operation_id,user_id,request_json,request_checksum,attempt_token,created_at""",
+                   RETURNING id,operation_id,user_id,request_json,request_checksum,attempt_token,created_at,attempts""",
                 (self._worker_id, attempt_token, row["id"]),
             ).fetchone()
         return dict(claimed)
@@ -641,6 +647,60 @@ class ProductCyclePreparationQueue:
                 "outcome": "excluded"}})
         preparation_alarms.schedule(connection, operation_id=scope["operation_id"], events=events)
         return scope
+
+    @staticmethod
+    def _context_review_scope(job, *, cycle, decision, plan, case_row):
+        if not (job["request_json"].get(context_review.REQUEST_REF) and cycle.get("assignment_id")
+                and cycle["usage_scope"] == "assessment"):
+            return None
+        binding = plan["plan"].get("pilot_plan_binding") or {}
+        request = job["request_json"]
+        revision = (binding.get("assignment_scope") or {}).get(
+            "questionnaire_revision_id", request.get("questionnaire_revision_id"))
+        return {
+            "cycle_id": str(cycle["cycle_id"]), "operation_id": str(job["operation_id"]),
+            "questionnaire_revision_id": revision, "decision_id": str(decision["id"]),
+            "case_id": decision["selected_case_id"], "case_version": decision["selected_case_version"],
+            "versions": {
+                "program": binding.get("program_ref") or {},
+                "battery": {"id": case_row["package_id"], "version": case_row["package_version"]},
+                "catalog": cycle["catalog_ref_json"] or {},
+                "rules": request[context_review.REQUEST_REF],
+            },
+        }
+
+    def _context_checker(self, job, *, scope, sources, refs, gateway):
+        from Api import preparation_alarms
+
+        receipts = {}
+        order = [job["id"], job.get("attempts", 1), 0]
+
+        def save(connection, **event):
+            order[2] += 1
+            preparation_alarms.save_context_review(connection, attempt_token=job["attempt_token"],
+                                                   scope=scope, order=list(order), **event)
+
+        def check(stage, candidate=None, candidate_checksum=None):
+            reference_sources = {**sources, **({"candidate": candidate} if stage == "materials" else {})}
+            previous = [finding for receipt in receipts.values() for finding in receipt.get("findings", [])]
+            receipt = context_review.assess(
+                rule=scope["versions"]["rules"], operation_id=scope["operation_id"], stage=stage,
+                sources=reference_sources, refs=refs, gateway=gateway, candidate_checksum=candidate_checksum,
+                previous=previous,
+            )
+            with get_connection() as connection:
+                self._assert_current_attempt(connection, job, lock=True)
+                save(connection, receipt=receipt)
+            receipts[candidate_checksum] = receipt
+
+        def finalize(connection, *, candidate_checksum, situation_id):
+            receipt = receipts[candidate_checksum]
+            save(connection, selected={"checksum": candidate_checksum,
+                                       "verified": receipt["status"] != "technical_error",
+                                       "cause_keys": [finding["key"] for finding in receipt.get("findings", [])]},
+                 situation_id=situation_id)
+
+        return check, finalize
 
     def _process_current_attempt(self, job: dict) -> None:
         from Api import m10_product_flow, m7_cycle_planner, m5_battery_profile, m5_specialist_policy
@@ -835,9 +895,30 @@ class ProductCyclePreparationQueue:
                             connection, job, request, cycle=frozen_cycle, rules_path=material_rules_path,
                             program_ref=program, case_version=decision["selected_case_version"],
                         )
+                fixed_context = None
+                if (not functional and decision and decision.get("assigned_as_db_id")
+                        and not result.get("resumed") and request.get(context_review.REQUEST_REF)):
+                    row = connection.execute("""
+                        SELECT s.snapshot_json, s.execution_payload_json, s.snapshot_checksum,
+                               cv.content_json, cv.content_checksum, p.package_id, p.package_version
+                        FROM m5_assessment_situations s
+                        JOIN m5_case_versions cv ON cv.id=s.case_version_id
+                        JOIN m5_packages p ON p.id=cv.package_id
+                        WHERE s.id=%s
+                    """, (decision["assigned_as_db_id"],)).fetchone()
+                    cycle = connection.execute("SELECT * FROM m5_cycles WHERE cycle_id=%s",
+                                               (result["plan"]["cycle_id"],)).fetchone()
+                    scope = self._context_review_scope(job, cycle=cycle, decision=decision, plan=result["plan"],
+                                                       case_row=row)
+                    if scope:
+                        frozen_profile = _owned_profile_snapshot(
+                            connection, profile_id=cycle["personalized_profile_id"], user_id=job["user_id"],
+                        )
+                        fixed_context = (scope, row, cycle, frozen_profile)
             if specialist and decision and decision["status"] == "NO_ADMISSIBLE_CASE":
                 raise ValueError(NO_AVAILABLE_SITUATIONS)
             saving_started = perf_counter()
+            context_scope = None
             if needs_generation:
                 with get_connection() as connection:
                     self._assert_current_attempt(connection, job)
@@ -871,6 +952,30 @@ class ProductCyclePreparationQueue:
                     # Test/injected transports may intentionally expose no constructor options;
                     # their sent identity remains captured in the immutable operation trace.
                     generation_gateway = DeepSeekGateway()
+                context_scope = self._context_review_scope(
+                    job, cycle=frozen_cycle, decision=decision, plan=result["plan"], case_row=frozen_case_row,
+                )
+                candidate_options = {}
+                if context_scope:
+                    check_context, finalize_context = self._context_checker(
+                        job, scope=context_scope, gateway=generation_gateway, refs={
+                            "passport": snapshot["refs"]["case"],
+                            "context": snapshot["refs"]["profile"],
+                            "selection": snapshot["refs"].get("battery_profile_fit_checksum"),
+                        }, sources={
+                            "passport": snapshot["case"]["Паспорт"],
+                            "context": snapshot["profile"],
+                            "selection": {"work_task": snapshot.get("work_task"),
+                                          "grounding": snapshot.get("participant_grounding")},
+                        },
+                    )
+                    check_context("selection")
+
+                    def observe_candidate(generation):
+                        check_context("materials", generation["candidate_as"], generation["candidate_checksum"])
+
+                    candidate_options["observe_candidate"] = observe_candidate
+
                 def schedule_supplements(connection, rows, *, accepted=False, situation_id=None):
                     gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
                     if not gaps and not accepted:
@@ -888,7 +993,7 @@ class ProductCyclePreparationQueue:
                         schedule_supplements(connection, rows)
 
                 generated = m5_functional_generation_service.prepare(
-                    snapshot, generation_gateway, admission_rule=frozen_rule,
+                    snapshot, generation_gateway, admission_rule=frozen_rule, **candidate_options,
                     **({"observe_supplements": observe_supplements} if specialist else {}),
                 )
                 failure_result.update(
@@ -913,6 +1018,27 @@ class ProductCyclePreparationQueue:
 
                     functional_gate(trace, operation_id=str(job["operation_id"]), cycle=frozen_cycle,
                                     case_version=frozen_case if generated["tester"].get("review_source") else None)
+            if fixed_context:
+                from Api.m5_passport import allowed_profile
+
+                context_scope, row, cycle, frozen_profile = fixed_context
+                provider = load_provider_contract(resolve_cycle_dependency(cycle, "provider_contract") / "manifest.json")
+                check_context, finalize_context = self._context_checker(
+                    job, scope=context_scope,
+                    gateway=DeepSeekGateway(base_url=provider["endpoint"].removesuffix("/chat/completions"),
+                                            model=provider["model"]),
+                    refs={"passport": {"case_version_checksum": row["content_checksum"]},
+                          "context": cycle["profile_ref_json"]},
+                    sources={"passport": context_review.passport_source(row["content_json"]),
+                             "context": allowed_profile(frozen_profile["content_json"], include_confirmed_work=True),
+                             "selection": decision.get("explanation_json") or {}},
+                )
+                check_context("selection")
+                candidate = context_review.materials_projection({
+                    "participant_payload": row["snapshot_json"]["participant_payload"],
+                    "execution_payload": row["execution_payload_json"],
+                })
+                check_context("materials", candidate, row["snapshot_checksum"])
             with get_connection() as connection:
                 self._assert_current_attempt(connection, job, lock=True)
                 self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
@@ -926,9 +1052,15 @@ class ProductCyclePreparationQueue:
                     )
                     result["decision"] = attached
                     result["plan"] = m7_cycle_planner.read_plan(connection, str(result["plan"]["cycle_id"]))
+                    if context_scope:
+                        finalize_context(connection, candidate_checksum=generated["candidate_checksum"],
+                                         situation_id=str(attached["assessment_situation_id"]))
                     if specialist:
                         schedule_supplements(connection, generated["situation_supplements"], accepted=True,
                                              situation_id=str(attached["assessment_situation_id"]))
+                if fixed_context:
+                    finalize_context(connection, candidate_checksum=row["snapshot_checksum"],
+                                     situation_id=str(decision["assessment_situation_id"]))
                 runtime = m10_product_flow.read_runtime(connection, cycle_id=str(result["plan"]["cycle_id"]))
                 participant_result = {**m10_product_flow.participant_presentation(result), "runtime": runtime}
                 connection.execute(
@@ -944,7 +1076,7 @@ class ProductCyclePreparationQueue:
                     WHERE source='cycle' AND operation_id=%s AND attempt_token=%s""",
                     (round((perf_counter() - saving_started) * 1000, 3),
                      str(job['operation_id']), str(job['attempt_token'])))
-            if specialist:
+            if specialist or context_scope:
                 # The participant result is already committed. A failed support write is retried on support read.
                 try:
                     with get_connection() as connection:

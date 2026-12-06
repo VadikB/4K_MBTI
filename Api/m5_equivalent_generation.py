@@ -234,6 +234,17 @@ def begin_generation(connection, *, cycle_id: str, position_no: int, expected_as
     operation_id = str(uuid4())
     input_snapshot = build_input_snapshot(connection, position=dict(position), old_as=dict(old), contract=contract,
                                           operation_id=operation_id, provider_config=resolved_provider_config)
+    if cycle["usage_scope"] == "assessment":
+        from Api import preparation_alarms
+        from Api.cycle_execution_manifest import resolve_cycle_dependency
+        from Api.llm.provider_contract import load_provider_contract
+
+        binding = preparation_alarms.context_binding_for_position(connection, cycle_id=cycle_id,
+                                                                  position_id=position["id"])
+        if binding:
+            input_snapshot["context_case_rule"] = binding["scope"]["versions"]["rules"]
+            input_snapshot["context_case_provider"] = load_provider_contract(
+                resolve_cycle_dependency(cycle, "provider_contract") / "manifest.json")
     row = connection.execute("""INSERT INTO m5_equivalent_generation_operations
         (id,request_key,request_checksum,cycle_db_id,position_id,expected_as_db_id,requested_by,
          variability_ref_json,input_json,input_checksum,provider_config_json,status)
@@ -380,7 +391,7 @@ def fail_generation(connection, *, operation_id: str, lease_token: str, error_co
 
 
 def complete_generation(connection, *, operation_id: str, lease_token: str, candidate: dict,
-                        policy: dict) -> dict:
+                        policy: dict, context_reviews=()) -> dict:
     operation_ref = connection.execute("SELECT cycle_db_id,position_id FROM m5_equivalent_generation_operations WHERE id=%s",
                                        (UUID(operation_id),)).fetchone()
     if not operation_ref:
@@ -405,6 +416,8 @@ def complete_generation(connection, *, operation_id: str, lease_token: str, cand
                            (json.dumps(candidate), checksum(candidate), operation["id"]))
         return {"status": "rejected_late", "error_code": "M5_EQUIVALENT_OPERATION_EXPIRED"}
     validation = validate_candidate(dict(operation["input_json"]), candidate)
+    if context_reviews:
+        validation["context_case_reviews"] = list(context_reviews)
     if not validation["admitted"]:
         return fail_generation(connection, operation_id=operation_id, lease_token=lease_token,
                                error_code=validation["code"], output=candidate, validation=validation)
@@ -433,9 +446,33 @@ def complete_generation(connection, *, operation_id: str, lease_token: str, cand
         output_checksum=%s,validation_json=%s::jsonb,candidate_as_db_id=%s,completed_at=NOW() WHERE id=%s""",
         (json.dumps(candidate, ensure_ascii=False), checksum(candidate), json.dumps(validation), saved["id"], operation["id"]))
     return {"status": "completed", "operation_id": operation_id, "candidate_as_db_id": int(saved["id"]),
-            "assessment_situation_id": new_id, "validation": validation}
+            "assessment_situation_id": new_id,
+            "validation": {key: value for key, value in validation.items() if key != "context_case_reviews"}}
 
 
 def run_provider(provider: EquivalentGenerationProvider, claimed: dict) -> dict:
     """Сетевой/LLM вызов: намеренно не принимает DB connection."""
     return provider.generate(input_snapshot=deepcopy(claimed["input_json"]))
+
+
+def check_context(claimed, *, candidate=None, previous=()):
+    from Api import m5_context_case_review
+    from Api.llm.deepseek_gateway import DeepSeekGateway
+    from Api.m5_passport import allowed_profile
+
+    snapshot = claimed["input_json"]
+    rule = snapshot.get("context_case_rule")
+    if not rule:
+        return None
+    provider = snapshot["context_case_provider"]
+    sources = {"passport": m5_context_case_review.passport_source(snapshot["case"]),
+               "context": allowed_profile(snapshot["profile_content"], include_confirmed_work=True),
+               "selection": snapshot["variability_contract"]}
+    if candidate is not None:
+        sources["candidate"] = m5_context_case_review.materials_projection(candidate)
+    return m5_context_case_review.assess(
+        rule=rule, operation_id=str(claimed["id"]), stage="selection" if candidate is None else "materials",
+        sources=sources, refs={"passport": snapshot["case_ref"], "context": snapshot["profile_ref"]},
+        gateway=DeepSeekGateway(base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"]),
+        candidate_checksum=checksum(candidate) if candidate is not None else None, previous=previous,
+    )

@@ -27,7 +27,7 @@ _SELECT = f"""
            CASE WHEN jsonb_typeof(op.request_json #> '{{next_preparation_scope,after_position_no}}') = 'number'
                 THEN op.request_json #> '{{next_preparation_scope,after_position_no}}' END AS previous_position,
            seen.stage, seen.started_at,
-           seen.stage_started_at, seen.heartbeat_at,
+           seen.stage_started_at, seen.heartbeat_at, seen.scope_json->'context_case_reviews' AS context_reviews,
            (op.attempt_token::text IS NOT DISTINCT FROM seen.attempt_token) AS same_attempt,
            ready.created_at AS result_at
     FROM product_cycle_preparation_operations op
@@ -47,7 +47,7 @@ _SELECT = f"""
         WHERE source = 'cycle' AND operation_id = op.operation_id ORDER BY id LIMIT 1
     ) initial ON TRUE
     LEFT JOIN LATERAL (
-        SELECT stage, started_at, stage_started_at, heartbeat_at, attempt_token
+        SELECT stage, started_at, stage_started_at, heartbeat_at, attempt_token, scope_json
         FROM preparation_observations
         WHERE source = 'cycle' AND operation_id = op.operation_id
         ORDER BY id DESC LIMIT 1
@@ -69,7 +69,8 @@ _SELECT = f"""
         ORDER BY attached.created_at DESC LIMIT 1
     ) ready ON TRUE
     WHERE ((op.request_json->>'kind' = 'next' AND c.id IS NOT NULL)
-           OR NULLIF(op.request_json->'specialist_preparation_policy_ref', 'null'::jsonb) IS NOT NULL)
+           OR NULLIF(op.request_json->'specialist_preparation_policy_ref', 'null'::jsonb) IS NOT NULL
+           OR seen.scope_json ? 'context_case_reviews')
 """
 
 
@@ -120,12 +121,17 @@ def _project(row):
         "failure_class": failure,
         "result_confirmed_at": result_at,
         "result_source": "m7_route_assignments" if result_at else None,
+        **({"context_review_errors": [
+            {"stage": event["receipt"]["stage"], "step": event["receipt"]["error_step"],
+             "category": event["receipt"]["error_category"]}
+            for event in row["context_reviews"] if event.get("receipt", {}).get("status") == "technical_error"
+        ]} if row.get("context_reviews") else {}),
     }
 
 
-def list_failures(connection, *, before=None, organization_id=None):
+def list_failures(connection, *, before=None, organization_id=None, history=False):
     preparation_alarms.reconcile(connection)
-    failed = connection.execute(
+    failed = [] if history else connection.execute(
         _SELECT + f"""
             AND op.status = 'failed' AND ready.created_at IS NULL
             AND split_part(COALESCE(op.error_message, ''), ':', 1) <> 'SPECIALIST_NO_AVAILABLE_SITUATIONS'
@@ -137,10 +143,10 @@ def list_failures(connection, *, before=None, organization_id=None):
          "organization_id": organization_id, "limit": _PAGE_SIZE + 1},
     ).fetchall()
     alarms = preparation_alarms.list_rows(connection, before=before, organization_id=organization_id,
-                                         limit=_PAGE_SIZE + 1)
+                                         limit=_PAGE_SIZE + 1, history=history)
     rows = sorted([*failed, *alarms], key=lambda row: row["cursor"], reverse=True)
     return {
-        "items": [preparation_alarms.project(row) if row["kind"] in {"route", "deficit"} else _project(row)
+        "items": [preparation_alarms.project(row) if row["kind"] in {"route", "deficit", "context_case"} else _project(row)
                   for row in rows[:_PAGE_SIZE]],
         "next_before": rows[_PAGE_SIZE - 1]["cursor"] if len(rows) > _PAGE_SIZE else None,
     }
@@ -164,7 +170,8 @@ def handoff(problem, *, origin, mode, version):
                                                   "org": str(problem["organization_id"])}, mode=mode)
     if problem.get("status") == "alarm":
         return "\n".join([
-            "Расхождение маршрута оценки" if problem["kind"] == "route" else "Дефицит данных ситуации",
+            {"route": "Расхождение маршрута оценки", "deficit": "Дефицит данных ситуации",
+             "context_case": "Расхождение контекста и ситуации"}[problem["kind"]],
             f"Контур: {mode} · {origin}",
             f"Версия продукта при чтении: {version}",
             f"Организация: #{problem['organization_id']} · {organization_url}",

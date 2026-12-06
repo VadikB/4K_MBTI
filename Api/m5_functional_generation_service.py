@@ -1679,7 +1679,7 @@ def _unsubstantiated_period_relabel(original: dict, previous_review: dict, final
 
 def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path = PACKAGE,
             runtime_package: Path = RUNTIME_PACKAGE, observe_supplements=None,
-            admission_rule: dict | None = None) -> dict[str, Any]:
+            observe_candidate=None, admission_rule: dict | None = None) -> dict[str, Any]:
     provider = (snapshot.get("refs") or {}).get("provider_contract")
     if provider and hasattr(gateway, "model") and hasattr(gateway, "base_url"):
         actual_endpoint = f"{str(getattr(gateway, 'base_url', '')).rstrip('/')}/chat/completions"
@@ -1690,6 +1690,8 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
     standard_mode = frozen_rule["mode"] == "standard"
     observation.materials()
     generation = generate(snapshot, gateway)
+    if observe_candidate is not None:
+        observe_candidate(generation)
     original_supplements = generation.get("situation_supplements")
     if observe_supplements is not None and original_supplements:
         observe_supplements(original_supplements)
@@ -1723,6 +1725,8 @@ def prepare(snapshot: dict[str, Any], gateway: Any, *, functional_package: Path 
             repair["outcome"] = "UNCHANGED_CANDIDATE"
         else:
             observation.progress('checking')
+            if observe_candidate is not None:
+                observe_candidate(repaired)
             generation, tested = repaired, test_candidate(snapshot, repaired, gateway, review_round=2)
             if (battery_review
                     and _unsubstantiated_period_relabel(repair["original_candidate_as"], repair["original_tester"], tested)):

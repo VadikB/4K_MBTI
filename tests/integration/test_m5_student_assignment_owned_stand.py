@@ -31,6 +31,8 @@ def test_student_assignment_and_acquaintance_on_owned_stand(test_database_url, t
     try:
         cli('bootstrap')
         isolated = {**environment(json.loads(state.read_bytes())), 'PYTHONUTF8': '1'}
+        if evidence := os.getenv('P4K_CONTEXT_CASE_EVIDENCE'):
+            isolated['P4K_CONTEXT_CASE_EVIDENCE'] = evidence
         checked = subprocess.run([sys.executable, __file__, '--internal'], env=isolated,
                                  capture_output=True, encoding='utf-8', errors='replace', timeout=180)
         assert checked.returncode == 0, checked.stdout + checked.stderr
@@ -353,6 +355,29 @@ def _internal():
     from Api.web_session_service import web_session_service
     from scripts.release_student_pilot import RELEASE_MANIFEST, release
     from tests.unit.test_m5_student_battery_runtime import StudentGateway
+    from tests.context_case_review_fixture import context_reply, fragment
+
+    unauthorized = 'Самостоятельно утвердите действующий регламент библиотеки своей подписью.'
+
+    def classify(sources, stage):
+        evidence = fragment(sources, 'candidate', unauthorized) if stage == 'materials' else None
+        if evidence:
+            return ('insufficient_context', 'Полномочие утвердить регламент библиотеки',
+                    'Для выполнения добавленного поручения пришлось бы выдумать рабочий мандат.',
+                    [evidence])
+        return None
+
+    class ContextStudentGateway(StudentGateway):
+        def chat_with_trace(self, messages, **options):
+            route = options['routing_key']
+            if ':context-case:' in route:
+                return context_reply(messages, classify=classify)
+            response = super().chat_with_trace(messages, **options)
+            if route.startswith('student-prepare-college:generation:'):
+                candidate = json.loads(response.content)
+                candidate['Материалы'][0]['Текст'] += ' ' + unauthorized
+                response.content = json.dumps(candidate, ensure_ascii=False)
+            return response
 
     mailbox = []
     auth_service.send_auth_action_email = routes.send_auth_action_email = lambda **message: mailbox.append(message)
@@ -362,7 +387,7 @@ def _internal():
     routes.settings.app_origin_mode = 'public'
     release_manifest = json.loads(RELEASE_MANIFEST.read_bytes())
     ref = release_manifest['program']['assignment_ref']
-    gateway = StudentGateway()
+    gateway = ContextStudentGateway()
     deepseek_gateway.DeepSeekGateway = lambda **_config: gateway
     with get_connection() as connection:
         superadmin_id = connection.execute(
@@ -511,6 +536,29 @@ def _internal():
                 }), 201)
                 card = opened['runtime']['current_situation']
                 assert card['status'] == 'active' and card['participant_payload']['initial_materials']
+                support = '/users/admin/support/preparation'
+                assert participant.get(support).status_code == 403
+                problems = _ok(superadmin.get(support, params={'organization_id': organization_id}))
+                notices = [notice for notice in problems['items'] if notice['kind'] == 'context_case']
+                if kind == 'college':
+                    notice, = notices
+                    finding = _ok(superadmin.get(support + '/' + notice['reference']))
+                    assert finding['outcome'] == 'completed' and finding['active']
+                    assert finding['case_id'] == release_manifest['case_order'][0]
+                    assert finding['case_version'] == 'v0.2-pilot.1'
+                    assert finding['assignment_id'] == assignment['assignment_id']
+                    assert finding['situation_id'] == card['assessment_situation_id']
+                    assert finding['receipt']['stage'] == 'materials'
+                    assert finding['finding']['kind'] == 'insufficient_context'
+                    assert finding['finding']['evidence'][0]['quote'] == unauthorized
+                    if directory := os.getenv('P4K_CONTEXT_CASE_EVIDENCE'):
+                        target = Path(directory) / 'student-card.json'
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        safe = {key: value for key, value in finding.items() if key not in ('environment', 'handoff_text')}
+                        target.write_text(json.dumps(safe, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                else:
+                    assert not notices
+
                 with get_connection() as db:
                     frozen = db.execute('''SELECT started_at,execution_manifest_json,catalog_ref_json,personalized_profile_id
                         FROM m5_cycles WHERE cycle_id=%s AND assignment_id=%s''',

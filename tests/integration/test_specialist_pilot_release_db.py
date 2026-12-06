@@ -335,6 +335,16 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
             return manifest, cycle_execution_manifest.checksum(manifest)
 
         monkeypatch.setattr(m5_cycle_runtime, "build_manifest", build_legacy_manifest)
+    from tests.context_case_review_fixture import context_reply
+
+    chat = gateway.chat_with_trace
+
+    def controlled_chat(messages, **options):
+        if ":context-case:" in options["routing_key"]:
+            return context_reply(messages, classify=lambda sources, stage: None)
+        return chat(messages, **options)
+
+    monkeypatch.setattr(gateway, "chat_with_trace", controlled_chat)
     monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
     if review_options.get("broken_compiler"):
         def cannot_compile(*args, **kwargs):
@@ -587,6 +597,11 @@ def test_advisory_bad_repair_reuses_only_an_admissible_original(
     pilot = opened_specialist_pilot
     with release_db() as connection:
         receipt = lookup(connection, reference("cycle", pilot.operation_id))[-1]["functional_preparation"]
+        context_reviews = connection.execute("""
+            SELECT scope_json->'context_case_reviews' AS reviews FROM preparation_observations
+            WHERE source='cycle' AND operation_id=%s AND scope_json ? 'context_case_reviews'
+            ORDER BY id DESC LIMIT 1
+        """, (pilot.operation_id,)).fetchone()["reviews"]
     repair = receipt["repair"]
     assert repair["original_candidate_checksum"] == receipt["candidate_checksum"] == receipt["decision"]["checked_version"]["checksum"]
     assert receipt["recheck"] is None and repair["original_role_results"] == receipt["role_results"]
@@ -597,10 +612,18 @@ def test_advisory_bad_repair_reuses_only_an_admissible_original(
     else:
         assert repair["outcome"] == "REPAIR_CALL_UNAVAILABLE"
         assert repair["calls"][0]["call_error"] == "PROVIDER_CALL_UNAVAILABLE"
+    checks = [event["receipt"] for event in context_reviews if "receipt" in event]
+    assert [row["stage"] for row in checks] == ["selection", "materials"]
+    assert checks[-1]["candidate_checksum"] == receipt["candidate_checksum"]
+    selections = [event for event in context_reviews if "selected" in event]
     if presented:
+        selection, = selections
+        assert selection["selected"]["checksum"] == receipt["presented_version"]["candidate_checksum"]
+        assert selection["selected"]["verified"] is True
         assert receipt["presented_version"]["candidate_checksum"] == receipt["candidate_checksum"]
         assert receipt["decision"]["actual"] == {"admitted": True, "reason": "ADVISORY_REVIEW"}
     else:
+        assert not selections
         assert receipt["decision"]["actual"] == {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
         assert {"stage": "validation", "code": "SPEC02_EXTRA_CLAIM"} in receipt["decision"]["server_failures"]
         assert any(row["code"] == "SPEC02_EXTRA_CLAIM" and row["path"] == "candidate_as/Материалы/M03/Текст"
