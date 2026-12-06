@@ -81,6 +81,7 @@ def test_spec08_initial_titles_are_guarded(product_db, v04, title, repair):
 
 
 @pytest.mark.parametrize("sent,selected,passes", [
+    ("m5-material://M02/3", "m5-material://M02/3", False),
     ("m5-material://M02/40", "m5-material://M02/40", False),
     ("m5-material://M02/40", SPEC08_LINK, False),
     (SPEC08_LINK, SPEC08_LINK, True),
@@ -92,6 +93,7 @@ def test_spec08_uses_the_complete_address_in_the_addressed_turn(product_db, v04,
     before = recipient_turn(product_db, as_id)
     text = f"Получатель, направляю «{sent}», посмотрите."
     events, delivered_to = submit(product_db, as_id, text, {
+        "E04_CLARIFY": matched(speaker_ids=[RECIPIENT]),
         "E01_RECEIPT": matched(recipient_ids=[RECIPIENT], text=selected), "@confirmed:E01_RECEIPT": matched(),
         "@opened:E01_RECEIPT": matched(text=OPENING),
     }, recipients=(RECIPIENT,), responses={RECIPIENT: OPENING if sent != FRAGMENT else "Получил этот текст."}, replay=True)
@@ -104,8 +106,21 @@ def test_spec08_uses_the_complete_address_in_the_addressed_turn(product_db, v04,
            "delivery_request": delivered_to, "after": after, "state": got["state"]["state_json"]})
     assert not knows_fragment(before) and received is passes
     assert len(ids(events, "information_transferred")) == int(passes)
-    if passes and sent == SPEC08_LINK:
+    request, = delivered_to
+    constraints = request["character"]["disclosure_constraints"]
+    assert "сведений для подготовки" in constraints and "внешнего разрешения" in constraints
+    assert request["context"]["opened_materials"] == []
+    if sent == SPEC08_LINK:
+        assert request["context"]["addressed_link_status"] == {sent: "delivered"}
+        assert after["context"]["addressed_link_status"] == {sent: "opened"}
         assert after["context"]["opened_materials"][0]["source"]["version"] == "4"
+    elif sent == FRAGMENT:
+        assert request["context"]["addressed_link_status"] == {}
+    else:
+        assert request["context"]["addressed_link_status"] == {sent: "unavailable"}
+        assert not request["context"].get("addressed_readable_links")
+        assert not after["context"]["opened_materials"]
+        assert not any(event["payload_json"].get("opened_source") for event in events)
 
 
 @pytest.mark.parametrize("mode", ["late", "resumed", "unknown", "undelivered", "promise", "other", "wrong_version"])

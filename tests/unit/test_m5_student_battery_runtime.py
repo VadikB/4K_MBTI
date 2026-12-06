@@ -238,6 +238,7 @@ def test_case03_distinguishes_a_partial_answer_from_a_delivered_document():
     delivered, _ = turn(3, text, {
         "SCENARIO_AUDIENCE": ("MATCH", {"fragments": [{"text": text, "recipient_ids": ["ARTEM", "DASHA"]}]}),
         "R03": ("MATCH", {"recipient_ids": ["assessee", "DASHA"]}),
+        "R03:delivery_audience": ("MATCH", None),
     })
     assert [(rule["delivery_id"], rule["recipient_ids"]) for rule in delivered.deliveries] == [
         ("M06", ["assessee", "DASHA"]),
