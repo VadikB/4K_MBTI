@@ -13,11 +13,21 @@ class ProfileReferenceError(ValueError):
 def preparation_scope(assignment_id: int, operation_id: str, profile_ref: dict) -> dict:
     source = {"kind": "profile", "id": profile_ref.get("id"), "version": profile_ref.get("version"),
               "sha256": profile_ref.get("checksum")}
-    if (type(assignment_id) is not int or assignment_id < 1 or not isinstance(operation_id, str) or not operation_id
-            or not all(isinstance(value, str) and value for value in source.values())
+    scope = {"assignment_id": assignment_id, "operation_id": operation_id, "source": source}
+    validate_scope(scope)
+    return scope
+
+
+def validate_scope(scope, *, operation_id: str | None = None) -> None:
+    if not isinstance(scope, dict) or scope.keys() != {"assignment_id", "operation_id", "source"}:
+        raise ProfileReferenceError()
+    assignment_id, origin, source = scope["assignment_id"], scope["operation_id"], scope["source"]
+    if (type(assignment_id) is not int or assignment_id < 1 or not isinstance(origin, str) or not origin
+            or (operation_id is not None and origin != operation_id)
+            or not isinstance(source, dict) or source.keys() != {"kind", "id", "version", "sha256"}
+            or source["kind"] != "profile" or not all(isinstance(value, str) and value for value in source.values())
             or not re.fullmatch(r"[0-9a-f]{64}", source["sha256"])):
         raise ProfileReferenceError()
-    return {"assignment_id": assignment_id, "operation_id": operation_id, "source": source}
 
 
 def span(text: str, quote: str, occurrence: int | None = None) -> tuple[int, int]:
@@ -40,6 +50,7 @@ def span(text: str, quote: str, occurrence: int | None = None) -> tuple[int, int
 
 
 def resolve(profile: dict, reference: dict, scope: dict) -> str:
+    validate_scope(scope)
     if (not isinstance(reference, dict) or reference.keys() != scope.keys() | {"schema_version", "kind", "fragment"}
             or type(reference["schema_version"]) is not int or reference["schema_version"] != 1
             or reference["kind"] != "preparation" or type(reference["assignment_id"]) is not int
@@ -66,7 +77,28 @@ def resolve(profile: dict, reference: dict, scope: dict) -> str:
     return text[start:end]
 
 
+def validate_receipt_references(profile: dict, receipt: dict, scope: dict) -> None:
+    validate_scope(scope)
+    stored_scope = receipt.get("profile_evidence_scope")
+    validate_scope(stored_scope)
+    if stored_scope != scope:
+        raise ProfileReferenceError()
+    registered = receipt.get("profile_evidence")
+    if not isinstance(registered, dict):
+        raise ProfileReferenceError()
+    for entry in registered.values():
+        resolve(profile, entry.get("reference") if isinstance(entry, dict) else None, scope)
+    work_review = receipt.get("work_task_review")
+    if isinstance(work_review, dict) and isinstance(task := work_review.get("task"), dict):
+        evidence = task.get("evidence")
+        if not isinstance(evidence, dict):
+            raise ProfileReferenceError()
+        for proof in evidence.values():
+            resolve(profile, proof.get("reference") if isinstance(proof, dict) else None, scope)
+
+
 def issue(subject: dict, sources: dict, candidates: dict, verdicts: dict, scope: dict) -> dict:
+    validate_scope(scope)
     result = {}
     for criterion, groups in candidates.items():
         for component, fragments in groups.items():

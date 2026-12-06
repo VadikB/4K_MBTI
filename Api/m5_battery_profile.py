@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from Api import m5_specialist_profile, m5_work_task_selection
+from Api import m5_profile_references, m5_specialist_profile, m5_work_task_selection
 from Api.m5_case_runtime import checksum
 from Api.m5_participant_grounding import SOURCES
 from Api.m5_passport import allowed_profile
@@ -226,6 +226,8 @@ def verified_receipt(profile: dict, design: dict, reviewed: dict | None, *, poli
     if not isinstance(reviewed, dict):
         raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID")
     if policy:
+        if "work_task_protocol" in policy:
+            m5_profile_references.validate_receipt_references(profile, reviewed, evidence_scope)
         actual = m5_specialist_profile.receipt(
             subject, sources, reviewed.get("candidate_evidence"), reviewed.get("semantic_review"),
             policy, reviewed.get("provider_ref"), evidence_scope,
@@ -249,6 +251,10 @@ def review(profile: dict, designs: list[dict], gateway, *, operation_id: str,
     if not designs:
         return {}
     if policy:
+        if "work_task_protocol" in policy:
+            if not isinstance(operation_id, str):
+                raise m5_profile_references.ProfileReferenceError()
+            m5_profile_references.validate_scope(evidence_scope, operation_id=operation_id)
         subjects = {_subject(design)["case_id"]: _subject(design) for design in designs}
         provider = ({key: provider_ref[key] for key in ("version", "checksum", "model")}
                     if provider_ref is not None else None)

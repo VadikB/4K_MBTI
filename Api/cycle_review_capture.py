@@ -94,7 +94,7 @@ def record_exchange(kind, messages, details, **refs):
         return store.append(connection, scope.run_no, kind, scope_refs, details)
 
 
-def invoke(gateway, messages, *, role, trace=False, capture_refs=None, capture_content=True, **options):
+def invoke(gateway, messages, *, role, trace=False, capture_refs=None, **options):
     call = gateway.chat_with_trace if trace else gateway.chat
     if _scope.get() is None:
         return call(messages, **options)
@@ -102,11 +102,10 @@ def invoke(gateway, messages, *, role, trace=False, capture_refs=None, capture_c
     refs = {**(capture_refs or {}), "role": role, "request_key": request_key}
     parameters = {key: options[key] for key in ("temperature", "timeout_seconds", "max_tokens", "response_format",
                                                "thinking") if key in options}
-    attempt_id = record_exchange("request_prepared", messages if capture_content else None,
+    attempt_id = record_exchange("request_prepared", messages,
                                   {"model": getattr(gateway, "model", None), "parameters": parameters}, **refs)
     _last_attempt.set(attempt_id)
-    token = _attempt.set({"attempt_id": attempt_id, "role": role, "request_key": request_key,
-                          "capture_content": capture_content})
+    token = _attempt.set({"attempt_id": attempt_id, "role": role, "request_key": request_key})
     try:
         result = call(messages, **options)
     except Exception as exc:
@@ -126,23 +125,19 @@ def invoke(gateway, messages, *, role, trace=False, capture_refs=None, capture_c
 def _response(sent, provider, content, status):
     sent = sent or {}
     provider = provider or {}
-    refs = dict(_attempt.get())
-    capture_content = refs.pop("capture_content")
-    record_exchange("provider_result", sent.get("messages") if capture_content else None, {
-        **({"response_content": content} if capture_content else {}),
+    record_exchange("provider_result", sent.get("messages"), {
+        "response_content": content,
         "status": status,
         "model": sent.get("model"),
         "provider": {key: provider[key] for key in ("model", "request_id", "revision", "finish_reason",
                      "usage", "queue_wait_ms", "transport_attempts") if key in provider},
-    }, **refs)
+    }, **_attempt.get())
 
 
 def transport_started(number, sent, timeout):
     refs = _attempt.get()
     if refs is not None:
-        refs = dict(refs)
-        capture_content = refs.pop("capture_content")
-        record_exchange("transport_started", sent.get("messages") if capture_content else None, {
+        record_exchange("transport_started", sent.get("messages"), {
             "provider": sent.get("provider"), "model": sent.get("model"),
             "gateway_version": sent.get("gateway_version"), "contract": sent.get("contract"),
             "parameters": {**sent.get("parameters", {}), "effective_timeout_seconds": timeout},
@@ -152,10 +147,7 @@ def transport_started(number, sent, timeout):
 def transport_finished(number, outcome, content=None, **details):
     refs = _attempt.get()
     if refs is not None:
-        refs = dict(refs)
-        capture_content = refs.pop("capture_content")
-        record("transport_finished", {"outcome": outcome, **({"response_content": content, **details}
-               if capture_content else {})},
+        record("transport_finished", {"outcome": outcome, "response_content": content, **details},
                transport_attempt=number, **refs)
 
 def _review_results(tester):

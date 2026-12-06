@@ -20,7 +20,7 @@ from fastapi.encoders import jsonable_encoder
 from Api.database import get_connection
 from Api import cycle_review_capture, cycle_review_store
 from Api import m5_context_case_review as context_review
-from Api.m5_profile_references import preparation_scope
+from Api.m5_profile_references import preparation_scope, ProfileReferenceError
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
 from Api.m5_situation_review_policy import unavailable_calls
@@ -69,6 +69,42 @@ def _owned_profile_snapshot(connection, *, profile_id: int, user_id: int) -> dic
            FROM assessment_personalized_profiles WHERE id=%s AND user_id=%s""",
         (profile_id, user_id),
     ).fetchone()
+
+
+def _profile_fit_origin(connection, *, user_id, preparation_key, assignment_id, profile_id,
+                        profile_checksum, policy_ref, through_id=None):
+    # Earlier technical attempts can have no review. Later requests may copy a review
+    # verbatim, so the first persisted snapshot in this chain identifies its producer.
+    row = connection.execute("""SELECT operation_id,request_json,request_checksum
+        FROM product_cycle_preparation_operations
+        WHERE user_id=%s AND request_json->>'kind' IS DISTINCT FROM 'next'
+          AND request_json->>'preparation_key'=%s AND request_json->>'assignment_id'=%s
+          AND request_json->>'personalized_profile_id'=%s AND request_json->>'profile_checksum'=%s
+          AND request_json->'specialist_preparation_policy_ref'=%s::jsonb
+          AND jsonb_typeof(request_json->'specialist_profile_fit')='object'
+          AND request_json->'specialist_profile_fit'<>'{}'::jsonb
+          AND (%s::bigint IS NULL OR id<=%s)
+        ORDER BY id LIMIT 1""", (user_id, preparation_key, str(assignment_id), str(profile_id),
+        profile_checksum, _canonical(policy_ref), through_id, through_id)).fetchone()
+    if not row or hashlib.sha256(_canonical(row["request_json"]).encode()).hexdigest() != row["request_checksum"]:
+        raise ProfileReferenceError()
+    return row
+
+
+def profile_evidence_scope_for_cycle(connection, cycle, *, policy_ref, case_id, fit):
+    plan_key = connection.execute("""SELECT k.key FROM m7_plan_request_keys k
+        JOIN m7_cycle_plans p ON p.id=k.plan_id
+        WHERE p.cycle_db_id=%s AND k.created_by=%s AND starts_with(k.key,'product-prepare:')""",
+        (cycle["id"], cycle["owner_user_id"])).fetchone()
+    if not plan_key:
+        raise ProfileReferenceError()
+    profile_ref = cycle["profile_ref_json"]
+    origin = _profile_fit_origin(connection, user_id=cycle["owner_user_id"],
+        preparation_key=plan_key["key"].removeprefix("product-prepare:"), assignment_id=cycle["assignment_id"],
+        profile_id=cycle["personalized_profile_id"], profile_checksum=profile_ref["checksum"], policy_ref=policy_ref)
+    if origin["request_json"][SPECIALIST_FIT_SNAPSHOT].get(case_id) != fit:
+        raise ProfileReferenceError()
+    return preparation_scope(cycle["assignment_id"], origin["operation_id"], profile_ref)
 
 
 def latest_scope_operation(connection, *, user_id: int, profile_id: int, assignment_ref: str,
@@ -856,7 +892,16 @@ class ProductCyclePreparationQueue:
                         pilot_plan_binding.validate_case_sources(connection, admission, source["catalog_version_id"])
                         failure_result = {"stage": "18/profile_fit"}
                     if specialist and "work_task_protocol" in specialist:
-                        evidence_scope = preparation_scope(request["assignment_id"], str(job["operation_id"]), {
+                        fit_operation = str(job["operation_id"])
+                        if fit_review:
+                            origin = _profile_fit_origin(connection, user_id=job["user_id"],
+                                preparation_key=preparation_key, assignment_id=request["assignment_id"],
+                                profile_id=profile_id, profile_checksum=profile["checksum"], policy_ref=specialist["ref"],
+                                through_id=job["id"])
+                            if origin["request_json"][SPECIALIST_FIT_SNAPSHOT] != fit_review:
+                                raise ProfileReferenceError()
+                            fit_operation = origin["operation_id"]
+                        evidence_scope = preparation_scope(request["assignment_id"], fit_operation, {
                             "id": f"assessment_personalized_profiles:{profile_id}", "version": "1",
                             "checksum": profile["checksum"],
                         })
@@ -993,12 +1038,9 @@ class ProductCyclePreparationQueue:
             if needs_generation:
                 with get_connection() as connection:
                     self._assert_current_attempt(connection, job)
-                evidence_scope = None
-                if profile_fit and specialist and "work_task_protocol" in specialist:
-                    fit_operation = (profile_fit["profile_evidence_scope"]["operation_id"] if next_cycle_id
-                                     else str(job["operation_id"]))
-                    evidence_scope = preparation_scope(frozen_cycle["assignment_id"], fit_operation,
-                                                       frozen_cycle["profile_ref_json"])
+                    evidence_scope = (profile_evidence_scope_for_cycle(connection, frozen_cycle,
+                        policy_ref=specialist["ref"], case_id=decision["selected_case_id"], fit=profile_fit)
+                        if profile_fit and specialist and "work_task_protocol" in specialist else None)
                 snapshot = m5_functional_generation_service.build_passport_snapshot(
                     case_version=frozen_case, profile=frozen_profile,
                     operation_id=str(job["operation_id"]), synthetic=False,
@@ -1104,7 +1146,8 @@ class ProductCyclePreparationQueue:
                     from Api.assessment_start_readiness import functional_gate
 
                     functional_gate(trace, operation_id=str(job["operation_id"]), cycle=frozen_cycle,
-                                    case_version=frozen_case if generated["tester"].get("review_source") else None)
+                                    case_version=frozen_case if generated["tester"].get("review_source") else None,
+                                    evidence_scope=evidence_scope)
             if fixed_context:
                 from Api.m5_passport import allowed_profile
 

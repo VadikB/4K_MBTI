@@ -2,6 +2,7 @@
 
 import json
 import os
+from html import escape
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from Api import assessment_programs, auth_service, cycle_review_store, m5_profile_references, m5_scenario_runtime, routes
+from Api import cycle_review_html, cycle_review_publication
 from Api import product_cycle_preparation_queue as preparation
 from Api import web_session_service as sessions
 from Api.llm import deepseek_gateway
@@ -275,7 +277,7 @@ def test_v010_assignment_opens_all_documents(release_db, candidate_program, monk
 
 @pytest.mark.integration
 @pytest.mark.parametrize("history", [False, True], ids=["history-off", "history-on"])
-def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_program, monkeypatch, history):
+def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_program, monkeypatch, caplog, history):
     organization, admin = candidate_program
     operation = "p4k05-analogue-48"
     object_quote = "При повторяющихся увольнениях техников в подразделении"
@@ -293,17 +295,32 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
     }}}
 
     class BoundaryGateway(WorkTaskGateway):
+        def __init__(self):
+            super().__init__("hr", selection=selection)
+            self.profile_exchanges = {}
+
         def chat(self, messages, **kwargs):
-            response = super().chat(messages, **kwargs)
             key = kwargs["routing_key"]
-            reply = json.loads(response)
+            if key == f"m5-work-task:{operation}:reference-retry":
+                repair = json.loads(messages[-1]["content"])
+                assert repair["invalid_evidence_fields"] == ["object"]
+                assert repair["task"] == task
+                identifier = next(iter(repair["allowed_evidence"]["object"]))
+                self.selected_ids["object"] = identifier
+                reply = {"evidence": {"object": identifier}}
+            else:
+                reply = json.loads(super().chat(messages, **kwargs))
             if key.startswith("m5-specialist-profile-evidence:"):
                 for proof in reply["cases"]["CASE.SPEC.02"]["work"]["object"]:
                     assert object_quote in proof["quote"]
                     proof["quote"] = object_quote
             if key == f"m5-work-task:{operation}":
-                self.selected_ids = reply["task"]["evidence"]
-            return json.dumps(reply, ensure_ascii=False)
+                self.selected_ids = {**reply["task"]["evidence"]}
+                reply["task"]["evidence"]["object"] = "synthetic-unoffered-id"
+            raw = " \n" + json.dumps(reply, ensure_ascii=False) + "\n"
+            if key.startswith(("m5-specialist-profile-", "m5-work-task:", "m5-work-task-verification:")):
+                self.profile_exchanges[key] = (messages, raw)
+            return raw
 
         def chat_with_trace(self, messages, **kwargs):
             if ":generation:" in kwargs["routing_key"]:
@@ -311,7 +328,7 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
                 raise ValueError("P4K05_GENERATOR_BOUNDARY_REACHED")
             return super().chat_with_trace(messages, **kwargs)
 
-    gateway = BoundaryGateway("hr", selection=selection)
+    gateway = BoundaryGateway()
     with release_db() as connection:
         participant = connection.execute("INSERT INTO users(email,full_name) VALUES(%s,%s) RETURNING id",
             ("p4k05-hr@example.test", "Синтетический HR-партнёр")).fetchone()["id"]
@@ -345,6 +362,7 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
         worker._process(job)
         status = payload(client.get(f"/users/assessment/cycles/preparation/{operation}"))
     assert status["status"] == "failed"
+    assert object_quote not in caplog.text and "synthetic-unoffered-id" not in caplog.text
     dispatched = gateway.generator_input
     assert {key: dispatched[key] for key in task} == task
     proof = dispatched["evidence"]["object"]
@@ -372,20 +390,61 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
             "version": "1", "checksum": saved["checksum"]})
         assert m5_profile_references.resolve(saved["content_json"], ref, scope) == object_quote
         event_summary = []
+        history_readback = None
         if run:
             events = cycle_review_store.read_events(connection, run["run_no"])
+            messages = cycle_review_store.messages_for(connection, run["run_no"], events)
+            calls = {event["scope"]["request_key"]: event for event in events if event["kind"] == "request_prepared"
+                     and event["scope"]["request_key"] in gateway.profile_exchanges}
+            assert calls.keys() == gateway.profile_exchanges.keys() == {
+                f"m5-specialist-profile-evidence:{operation}",
+                f"m5-specialist-profile-verification:{operation}:CASE.SPEC.02",
+                f"m5-specialist-profile-verification:{operation}:CASE.SPEC.09",
+                f"m5-work-task:{operation}", f"m5-work-task:{operation}:reference-retry",
+                f"m5-work-task-verification:{operation}",
+            }
+            for key, event in calls.items():
+                original_request, original_response = gateway.profile_exchanges[key]
+                assert [{"role": item["role"], "content": messages[item["content_sha256"]]}
+                        for item in event["scope"]["messages"]] == original_request
+                response, = [item for item in events if item["kind"] == "provider_result"
+                             and item["scope"]["attempt_id"] == event["id"]]
+                assert response["body"]["response_content"] == original_response
+            first = calls[f"m5-work-task:{operation}"]
+            repair = calls[f"m5-work-task:{operation}:reference-retry"]
+            assert repair["scope"]["retry_of_attempt_id"] == first["id"]
             validated = [event for event in events if event["kind"] == "model_validation"
                          and event["body"]["kind"] == "profile_work_task"]
-            for entry in dispatched["evidence"].values():
+            rejected, = [item for item in validated if item["body"].get("code") == "INVALID_EVIDENCE_ID"]
+            assert rejected["scope"]["attempt_id"] == first["id"] and rejected["body"]["field"] == "object"
+            for field, entry in dispatched["evidence"].items():
                 event, = [item for item in validated if item["scope"].get("reference") == entry["reference"]]
+                assert event["scope"]["attempt_id"] == (first if field == "authority" else repair)["id"]
+                assert event["body"]["field"] == field and event["body"]["evidence_id"] == entry["id"]
                 assert m5_profile_references.resolve(saved["content_json"], event["scope"]["reference"], scope) == entry["quote"]
                 event_summary.append({"attempt_id": event["scope"]["attempt_id"], "reference": entry["reference"],
-                                      "status": event["body"]["status"]})
-            stages = {"m5-specialist-profile-evidence", "m5-specialist-profile-verification",
-                      "profile_work_task", "profile_work_task_verification"}
-            exchanges = [item for item in events if item["scope"].get("role") in stages]
-            assert exchanges and all("messages" not in item["scope"] and "response_content" not in item["body"]
-                                     for item in exchanges)
+                                      **event["body"]})
+            actor = SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL)
+            exported = cycle_review_publication.checkpoint(connection, actor, run["run_no"],
+                step="Подготовка", reason="Синтетическая остановка на вызове генератора")
+            file = cycle_review_publication.export(connection, actor, run["run_no"], version=exported["version"])
+            html = file["html"].decode("utf-8")
+            for key in (first["scope"]["request_key"], repair["scope"]["request_key"]):
+                request, response = gateway.profile_exchanges[key]
+                assert escape(request[-1]["content"]) in html
+                assert escape(response) in html
+            assert f'href="#{cycle_review_html.anchor("call", first["id"])}">Предыдущая попытка' in html
+            assert f'href="#{cycle_review_html.anchor("call", repair["id"])}">Следующая попытка' in html
+            rebuilt = cycle_review_publication.rebuild(connection, actor, run["run_no"], version=file["version"])
+            assert rebuilt["html"] == file["html"]
+            with pytest.raises(PermissionError):
+                cycle_review_publication.export(connection, SimpleNamespace(id=participant, email="p4k05-hr@example.test"),
+                                                run["run_no"])
+            history_readback = {"exact_pairs": len(calls), "rejected_object_attempt_id": first["id"],
+                "corrected_object_attempt_id": repair["id"], "export_version": file["version"],
+                "export_sha256": file["html_sha256"], "rebuild_matches": True, "participant_access_denied": True}
+        else:
+            assert connection.execute("SELECT count(*) AS count FROM internal_cycle_review_content").fetchone()["count"] == 0
     if directory := os.getenv("P4K05_EVIDENCE"):
         file = Path(directory) / f"analogue-48-history-{'on' if history else 'off'}.json"
         file.write_text(json.dumps({"scope": "LOCAL_CONTROLLED_ANALOGUE_48", "history": history,
@@ -395,6 +454,7 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
             "selected_task": task, "offered_id": offered["allowed_evidence"]["object"][proof["id"]],
             "model_selection": gateway.selected_ids, "server_reference": proof["reference"], "restored_quote": proof["quote"],
             "decision": "applicable", "provider_dispatch": dispatched, "history_events": event_summary,
+            "history_readback": history_readback,
             "after_boundary": "P4K05_GENERATOR_BOUNDARY_REACHED (deliberate synthetic stop)",
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

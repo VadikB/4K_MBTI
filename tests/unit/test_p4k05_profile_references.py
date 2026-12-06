@@ -165,6 +165,31 @@ def test_same_text_inside_one_field_requires_an_explicit_occurrence():
     assert references.span(text, "abc", 1) == (7, 10)
 
 
+def test_initial_review_rejects_another_operation_before_any_model_call():
+    gate = Gateway()
+    with pytest.raises(references.ProfileReferenceError):
+        battery.review(PROFILE, [case_design()], gate, operation_id="another-operation", policy=load_policy(),
+                       evidence_scope=SCOPE)
+    assert gate.calls == []
+
+
+@pytest.mark.parametrize("where", ["registry", "task"])
+@pytest.mark.parametrize("malformed", ["schema_bool", "offset_float", "assignment_bool"])
+def test_replay_validates_original_references_before_dictionary_comparison(where, malformed):
+    fit = review()
+    proof = (next(iter(fit["profile_evidence"].values())) if where == "registry"
+             else fit["work_task_review"]["task"]["evidence"]["object"])
+    reference = proof["reference"]
+    if malformed == "schema_bool":
+        reference["schema_version"] = True
+    elif malformed == "offset_float":
+        reference["fragment"]["start"] = float(reference["fragment"]["start"])
+    else:
+        reference["assignment_id"] = True
+    with pytest.raises(references.ProfileReferenceError):
+        battery.verified_receipt(PROFILE, case_design(), fit, policy=load_policy(), evidence_scope=SCOPE)
+
+
 def test_wrong_id_repairs_only_the_reference_under_the_same_budget():
     gateway = Gateway(invalid_first=True)
     fit = review(gateway)

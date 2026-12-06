@@ -54,27 +54,31 @@ def _check_candidates(rules: dict, sources: dict, candidates: object, *, address
         if not _matches(groups, _component_keys(rules[criterion])):
             raise ValueError(REVIEW_ERROR)
         for fragments in groups.values():
-            if not isinstance(fragments, list):
-                raise ValueError(REVIEW_ERROR)
-            for proof in fragments:
-                keys = {"field", "path", "quote"}
-                if not (_matches(proof, keys) or (addressed and _matches(proof, keys | {"occurrence"}))):
-                    raise ValueError(EVIDENCE_ERROR)
-                field, path, quote = proof["field"], proof["path"], proof["quote"]
-                if not (isinstance(field, str) and field in rules[criterion]["fields"]
-                        and isinstance(path, str) and path in sources and sources[path]["field"] == field
-                        and isinstance(quote, str) and quote.strip() and quote in sources[path]["text"]):
-                    raise ValueError(EVIDENCE_ERROR)
-                if addressed:
-                    try:
-                        m5_profile_references.span(sources[path]["text"], quote, proof.get("occurrence"))
-                    except m5_profile_references.ProfileReferenceError as exc:
-                        raise ValueError(EVIDENCE_ERROR) from exc
+            _check_fragments(sources, rules[criterion]["fields"], fragments, addressed=addressed)
 
 
-def _verification_context(answers: dict, candidates: dict) -> dict:
-    fields = {proof["field"] for groups in candidates.values()
-              for fragments in groups.values() for proof in fragments}
+def _check_fragments(sources, allowed_fields, fragments, *, addressed):
+    if not isinstance(fragments, list):
+        raise ValueError(REVIEW_ERROR)
+    for proof in fragments:
+        keys = {"field", "path", "quote"}
+        if not (_matches(proof, keys) or (addressed and _matches(proof, keys | {"occurrence"}))):
+            raise ValueError(EVIDENCE_ERROR)
+        field, path, quote = proof["field"], proof["path"], proof["quote"]
+        if not (isinstance(field, str) and field in allowed_fields
+                and isinstance(path, str) and path in sources and sources[path]["field"] == field
+                and isinstance(quote, str) and quote.strip() and quote in sources[path]["text"]):
+            raise ValueError(EVIDENCE_ERROR)
+        if addressed:
+            try:
+                m5_profile_references.span(sources[path]["text"], quote, proof.get("occurrence"))
+            except m5_profile_references.ProfileReferenceError as exc:
+                raise ValueError(EVIDENCE_ERROR) from exc
+
+
+def _verification_context(answers: dict, candidates: dict, *, allowed_fields=None) -> dict:
+    fields = (answers.keys() & set(allowed_fields) if allowed_fields is not None else
+              {proof["field"] for groups in candidates.values() for fragments in groups.values() for proof in fragments})
     return {f"user_context/{field}": answers[field] for field in sorted(fields)}
 
 
@@ -86,8 +90,9 @@ def _empty_verdicts(rules: dict, *, addressed: bool = False) -> dict:
     }
 
 
-def _check_verdicts(rules: dict, candidates: dict, verdicts: object, *, addressed: bool = False) -> None:
-    if (not _matches(verdicts, {"same_example", "criteria"})
+def _check_verdicts(rules: dict, sources: dict, candidates: dict, verdicts: object, *, addressed: bool = False) -> dict:
+    keys = {"same_example", "criteria"}
+    if (not (_matches(verdicts, keys) or (addressed and _matches(verdicts, keys | {"context_contradictions"})))
             or type(verdicts["same_example"]) is not bool
             or not _matches(verdicts["criteria"], rules.keys())):
         raise ValueError(REVIEW_ERROR)
@@ -103,6 +108,25 @@ def _check_verdicts(rules: dict, candidates: dict, verdicts: object, *, addresse
             elif type(value) is not bool or (value and not proposed):
                 raise ValueError(REVIEW_ERROR)
 
+    context_contradictions = verdicts.get("context_contradictions", {})
+    if not isinstance(context_contradictions, dict) or not context_contradictions.keys() <= rules.keys():
+        raise ValueError(REVIEW_ERROR)
+    for criterion, fragments in context_contradictions.items():
+        if not fragments:
+            raise ValueError(REVIEW_ERROR)
+        _check_fragments(sources, rules[criterion]["fields"], fragments, addressed=True)
+    return context_contradictions
+
+
+def _issue_evidence(subject, sources, candidates, verdicts, context_contradictions, scope):
+    evidence = m5_profile_references.issue(subject, sources, candidates, verdicts, scope)
+    # Context can establish an explicit contradiction. It cannot supply any positive ID.
+    contextual_candidates = {key: {CONTRADICTION: fragments} for key, fragments in context_contradictions.items()}
+    contextual_verdicts = {"criteria": {key: {CONTRADICTION: range(len(fragments))}
+                       for key, fragments in context_contradictions.items()}}
+    evidence.update(m5_profile_references.issue(subject, sources, contextual_candidates, contextual_verdicts, scope))
+    return evidence
+
 
 def receipt(subject: dict, answers: dict, candidates: dict, verdicts: dict, policy: dict,
             provider_ref: dict | None, evidence_scope: dict | None = None) -> dict:
@@ -112,11 +136,13 @@ def receipt(subject: dict, answers: dict, candidates: dict, verdicts: dict, poli
     if addressed and evidence_scope is None:
         raise m5_profile_references.ProfileReferenceError()
     _check_candidates(rules, sources, candidates, addressed=addressed)
-    _check_verdicts(rules, candidates, verdicts, addressed=addressed)
+    context_contradictions = _check_verdicts(rules, sources, candidates, verdicts, addressed=addressed)
     checks = {}
     issues = []
     for criterion, rule in rules.items():
         opinions = {key: bool(value) for key, value in verdicts["criteria"][criterion].items()}
+        if criterion in context_contradictions:
+            opinions[CONTRADICTION] = True
         if opinions[CONTRADICTION]:
             state = "contradicted"
         elif all(opinions[key] for key in rule["components"]):
@@ -141,7 +167,8 @@ def receipt(subject: dict, answers: dict, candidates: dict, verdicts: dict, poli
         "provider_ref": provider_ref,
         "candidate_evidence": candidates,
         **({"profile_evidence_scope": evidence_scope,
-            "profile_evidence": m5_profile_references.issue(subject, sources, candidates, verdicts, evidence_scope)}
+            "profile_evidence": _issue_evidence(subject, sources, candidates, verdicts, context_contradictions,
+                                                evidence_scope)}
            if addressed else {}),
         "semantic_review": verdicts,
         "evidence": checks,
@@ -157,14 +184,14 @@ def annotate_error(exc: Exception, stage: str) -> None:
     exc.m5_preparation_stage = stage
 
 
-def _ask(gateway, instruction: str, payload: dict, *, routing_key: str, capture_content: bool = True) -> dict:
+def _ask(gateway, instruction: str, payload: dict, *, routing_key: str) -> dict:
     from Api import cycle_review_capture
 
     raw = cycle_review_capture.invoke(gateway, [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ], role=routing_key.split(":", 1)[0], capture_content=capture_content,
-        temperature=0.0, routing_key=routing_key, response_format={"type": "json_object"})
+    ], role=routing_key.split(":", 1)[0], temperature=0.0, routing_key=routing_key,
+        response_format={"type": "json_object"})
     try:
         response = json.loads(raw)
     except (TypeError, ValueError) as exc:
@@ -186,7 +213,7 @@ def review(subjects: dict, answers: dict, gateway, *, policy: dict, provider_ref
         if sources:
             profile_input = [{"path": path, **source} for path, source in sources.items()]
             candidates = _ask(gateway, policy_fit["extract_instruction"], {"profile": profile_input, "cases": specs},
-                              routing_key=f"m5-specialist-profile-evidence:{operation_id}", capture_content=not addressed)
+                              routing_key=f"m5-specialist-profile-evidence:{operation_id}")
         else:
             candidates = {key: {criterion: {part: [] for part in _component_keys(rule)}
                                 for criterion, rule in rules.items()} for key, rules in specs.items()}
@@ -194,16 +221,17 @@ def review(subjects: dict, answers: dict, gateway, *, policy: dict, provider_ref
             _check_candidates(rules, sources, candidates[key], addressed=addressed)
         receipts = {}
         for key, case in candidates.items():
-            if any(parts for groups in case.values() for parts in groups.values()):
+            if (addressed and sources) or any(parts for groups in case.values() for parts in groups.values()):
                 verification = {"evidence": {key: case}, "cases": {key: specs[key]}}
                 if addressed:
                     verification["fragment_selection"] = "zero_based_indices"
                 if policy_fit.get("verification_source_context"):
-                    verification["source_context"] = _verification_context(answers, case)
+                    verification["source_context"] = _verification_context(
+                        answers, case, allowed_fields=policy_fit["fields"] if addressed else None,
+                    )
                 verdicts = _ask(
                     gateway, policy_fit["verify_instruction"], verification,
                     routing_key=f"m5-specialist-profile-verification:{operation_id}:{key}",
-                    capture_content=not addressed,
                 )[key]
                 attempt_id = capture.last_attempt_id()
             else:

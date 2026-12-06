@@ -1964,7 +1964,7 @@ def archived_diagnostic_review_matches(refs: dict, protocol: dict) -> bool:
 
 
 def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
-                               case_version: dict | None = None) -> dict:
+                               case_version: dict | None = None, evidence_scope: dict | None = None) -> dict:
     """Rebuild applicability for pre-existing traces using only pinned server inputs."""
     from Api import m5_battery_contract, m5_battery_review, m5_specialist_policy
     from Api.cycle_execution_manifest import (
@@ -2060,13 +2060,13 @@ def frozen_battery_review_plan(source: dict, *, cycle: dict | None = None,
         fit = source.get("work_task_profile_fit" if "work_task" in scenario else "specialist_profile_fit")
         if not isinstance(work_profile, dict) or not isinstance(fit, dict):
             raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
-        evidence_scope = refs.get("profile_evidence_scope")
-        if evidence_scope and cycle is not None:
-            from Api.m5_profile_references import preparation_scope
+        stored_scope = refs.get("profile_evidence_scope")
+        if evidence_scope is not None:
+            from Api.m5_profile_references import validate_scope
 
-            if evidence_scope != preparation_scope(cycle["assignment_id"], evidence_scope["operation_id"],
-                                                  cycle["profile_ref_json"]):
-                raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
+            validate_scope(stored_scope)
+        if stored_scope != evidence_scope:
+            raise ValueError("PILOT_PLAN_WORK_TASK_MISMATCH")
         verified = verified_receipt(work_profile, scenario, fit, policy=specialist_policy, evidence_scope=evidence_scope)
         if (verified["status"] != "applicable" or refs.get("battery_profile_fit_checksum") != runtime_checksum(verified)
                 or (cycle is not None and refs["profile"]["sha256"] != cycle["profile_ref_json"]["checksum"])):

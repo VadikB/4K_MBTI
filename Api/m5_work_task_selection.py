@@ -102,12 +102,13 @@ def replay(subject, fit, reviewed, profile, context, policy, task_fields):
     return _receipt(fit, selection, payload, reviewed.get("work_task_semantic_review"), policy)
 
 
-def _ask(gateway, instruction, payload, *, routing_key, role, budget=None):
+def _ask(gateway, instruction, payload, *, routing_key, role, budget=None, retry_of=None):
     options = {"operation_budget": budget} if budget is not None else {}
     response = capture.invoke(gateway, [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ], role=role, trace=budget is not None, capture_content=False, temperature=0.0,
+    ], role=role, trace=budget is not None, temperature=0.0,
+        capture_refs={"retry_of_attempt_id": retry_of, "call_attempt": 2} if retry_of is not None else None,
         routing_key=routing_key, response_format={"type": "json_object"}, **options)
     try:
         return json.loads(response.content if budget is not None else response)
@@ -115,9 +116,20 @@ def _ask(gateway, instruction, payload, *, routing_key, role, budget=None):
         raise ValueError(REVIEW_ERROR) from exc
 
 
-def _record(kind, status, *, attempt_id=None, code=None, reference=None):
-    capture.record_processing({"kind": kind, "status": status, **({"code": code} if code else {})},
+def _record(kind, status, *, attempt_id=None, code=None, reference=None, **details):
+    capture.record_processing({"kind": kind, "status": status, **({"code": code} if code else {}), **details},
                               attempt_id=attempt_id, **({"reference": reference} if reference else {}))
+
+
+def _record_bindings(identifiers, available, attempt_id):
+    invalid = _invalid(identifiers, available)
+    for field in invalid:
+        _record("profile_work_task", "rejected", attempt_id=attempt_id, code="INVALID_EVIDENCE_ID", field=field)
+    for field, identifier in identifiers.items():
+        if field not in invalid:
+            _record("profile_work_task", "accepted", attempt_id=attempt_id,
+                    reference=available[field][identifier]["reference"], field=field, evidence_id=identifier)
+    return invalid
 
 
 def _permitted_options(available):
@@ -132,40 +144,42 @@ def select(subject, fit, profile, context, gateway, *, policy, operation_id, tas
     permitted = _permitted_options(available)
     base = f"m5-work-task:{operation_id}"
     budget = gateway.operation_budget(base) if hasattr(gateway, "operation_budget") else None
+    role = "profile_work_task"
     try:
         selection = _selection(_ask(gateway, protocol["selection_instruction"], {
             "passport_ref": subject["work_task"]["passport_ref"], "requirement": subject["work_task"]["requirement"],
             "source_context": context, "required_task_fields": sorted(task_fields), "allowed_evidence": permitted,
-        }, routing_key=base, role="profile_work_task", budget=budget), task_fields)
+        }, routing_key=base, role=role, budget=budget), task_fields)
+        attempt = capture.last_attempt_id()
         task = selection["task"]
         if task is None:
-            _record("profile_work_task", "accepted", attempt_id=capture.last_attempt_id(), code="clarification_required")
+            _record(role, "accepted", attempt_id=attempt, code="clarification_required")
             return _receipt(fit, selection, None, None, policy)
 
-        if bad := _invalid(task["evidence"], available):
-            _record("profile_work_task", "rejected", attempt_id=capture.last_attempt_id(), code="INVALID_EVIDENCE_ID")
+        if bad := _record_bindings(task["evidence"], available, attempt):
             correction = _ask(gateway, protocol["repair_instruction"], {
                 "task": {key: task[key] for key in sorted(task_fields)}, "invalid_evidence_fields": bad,
                 "allowed_evidence": {key: permitted[key] for key in bad},
-            }, routing_key=base + ":reference-retry", role="profile_work_task", budget=budget)
+            }, routing_key=base + ":reference-retry", role=role, budget=budget, retry_of=attempt)
             if (not isinstance(correction, dict) or correction.keys() != {"evidence"}
                     or not isinstance(correction["evidence"], dict) or correction["evidence"].keys() != set(bad)):
+                raise ProfileReferenceError()
+            if _record_bindings(correction["evidence"], available, capture.last_attempt_id()):
                 raise ProfileReferenceError()
             selection = {"status": "selected", "task": {**task, "evidence": {**task["evidence"], **correction["evidence"]}}}
 
         payload = _semantic_input(subject, fit, selection, profile, context, protocol)
-        for proof in payload["task"]["evidence"].values():
-            _record("profile_work_task", "accepted", attempt_id=capture.last_attempt_id(), reference=proof["reference"])
+        role = "profile_work_task_verification"
         semantic = _ask(gateway, protocol["verify_instruction"], payload,
-                        routing_key=f"m5-work-task-verification:{operation_id}", role="profile_work_task_verification")
+                        routing_key=f"m5-work-task-verification:{operation_id}", role=role)
         result = _receipt(fit, selection, payload, {"input_checksum": checksum(payload),
             "checks": _verdict(semantic, protocol["criteria"])}, policy)
-        _record("profile_work_task_verification", "accepted", attempt_id=capture.last_attempt_id(), code=result["status"])
+        _record(role, "accepted", attempt_id=capture.last_attempt_id(), code=result["status"])
         return result
     except ValueError as exc:
         code = str(exc)
         if code not in {REVIEW_ERROR, "M5_BATTERY_WORK_TASK_EVIDENCE_INVALID", "OPERATION_ATTEMPT_LIMIT",
                         "OPERATION_DEADLINE_EXCEEDED"}:
             code = REVIEW_ERROR
-        _record("profile_work_task", "rejected", attempt_id=capture.last_attempt_id(), code=code)
+        _record(role, "rejected", attempt_id=capture.last_attempt_id(), code=code)
         raise
