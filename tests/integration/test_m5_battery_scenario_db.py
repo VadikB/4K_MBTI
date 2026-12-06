@@ -116,8 +116,12 @@ class TurnGateway:
                 {"text": data["message"], "recipient_ids": list(self.recipients)}
             ]}
             result = {"code": "MATCH", "details": details}
+        elif "actual_replies" in data["factual_context"]["data"]:
+            result = self.rules.get("@after_replies", {"code": "CONTINUE"})
         elif "finish" in condition:
             result = {"code": self.control}
+        elif "participant_trigger" in condition:
+            result = self.rules.get("E01_UPDATE", {"code": "NO_MATCH"})
         elif "follow_up" in condition:
             result = self.rules.get("@follow_up:" + condition["event_id"], {"code": "NO_MATCH"})
         elif "reply_evidence" in condition:

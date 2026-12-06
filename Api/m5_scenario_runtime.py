@@ -811,9 +811,13 @@ class _ResumeSemanticAdapter:
         checkpoint = self.checkpoints.get(rule["rule_id"])
         if checkpoint is None:
             return self.adapter.decide(rule=rule, text=text, turn_id=turn_id, context=context)
-        if checkpoint["input_checksum"] != checksum({
-            "rule": rule, "turn_id": turn_id, "state_revision": self.input_revision,
-        }):
+        request = {"rule": rule, "turn_id": turn_id, "state_revision": self.input_revision}
+        if checkpoint["input_checksum"] != checksum(request) and rule["rule_id"] == "SCENARIO_CONTROL":
+            # Resume the previously verified request if this turn predates the intent guidance.
+            condition = {key: rule["condition"][key] for key in ("rule", "finish")}
+            rule = {**rule, "condition": condition}
+            request["rule"] = rule
+        if checkpoint["input_checksum"] != checksum(request):
             raise ValueError(SAVED_DECISION_MISMATCH)
         return self.reader.restore_decision(rule=rule, text=text, turn_id=turn_id,
                                             context=context, checkpoint=checkpoint)
@@ -1239,14 +1243,17 @@ def _submit_addressed_turn(connection, *, row: dict, saved: dict, state: dict, t
     if plan.ending:
         battery = m5_battery_scenario.scenario_contract(payload)
         events = []
-        if battery and battery.get("student") and plan.replies:
+        after_replies = battery and plan.ending_after_replies
+        if battery and (after_replies or (battery.get("student") and plan.replies)):
             events = _apply_battery_plan(connection, row, saved, state, turn, plan, decisions)
             if state != saved["state_json"]:
                 _save_state(connection, saved, state)
+        reason = "participant_final_submission" if plan.ending == "FINAL" else "participant_ended_scenario"
+        if after_replies:
+            reason = "scenario_completed_after_replies"
         result = transition(
             connection, assessment_situation_id=str(row["assessment_situation_id"]), action="scenario_end",
-            reason="participant_final_submission" if plan.ending == "FINAL" else "participant_ended_scenario",
-            request_id=f"turn:{turn_id}",
+            reason=reason, request_id=f"turn:{turn_id}",
             scenario_event_id=(battery["finish"].get("ID", "SCENARIO_COMPLETION")
                                if battery and plan.ending == "FINAL" else None),
         )
