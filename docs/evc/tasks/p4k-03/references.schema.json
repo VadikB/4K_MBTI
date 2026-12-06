@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "4К. Общие ссылки подготовки и исполнения v1",
+  "oneOf": [
+    {"$ref": "#/$defs/preparation"},
+    {"$ref": "#/$defs/assessment"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "pointer": {"type": "string", "pattern": "^(?:/(?:[^~/]|~[01])*)+$"},
+    "fragment": {
+      "type": "object",
+      "required": ["field", "start", "end"],
+      "properties": {
+        "field": {"$ref": "#/$defs/pointer"},
+        "start": {"type": "integer", "minimum": 0},
+        "end": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind", "id", "version", "sha256"],
+      "properties": {
+        "kind": {"enum": ["passport", "profile", "assignment_input", "role", "strategy"]},
+        "id": {"$ref": "#/$defs/id"},
+        "version": {"$ref": "#/$defs/id"},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      },
+      "additionalProperties": false
+    },
+    "preparation": {
+      "type": "object",
+      "required": ["schema_version", "kind", "operation_id", "assignment_id", "source", "fragment"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "preparation"},
+        "operation_id": {"$ref": "#/$defs/id"},
+        "assignment_id": {"type": "integer", "minimum": 1},
+        "cycle_id": {"$ref": "#/$defs/uuid"},
+        "source": {"$ref": "#/$defs/source"},
+        "fragment": {"$ref": "#/$defs/fragment"}
+      },
+      "additionalProperties": false
+    },
+    "material": {
+      "type": "object",
+      "required": ["kind", "id", "fragment"],
+      "properties": {
+        "kind": {"const": "as_material"},
+        "id": {"$ref": "#/$defs/id"},
+        "fragment": {"$ref": "#/$defs/fragment"}
+      },
+      "additionalProperties": false
+    },
+    "actor": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {"enum": ["participant", "character", "server", "agent"]},
+        "id": {"$ref": "#/$defs/id"}
+      },
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "required": ["key", "sequence_no"],
+      "properties": {
+        "key": {"$ref": "#/$defs/id"},
+        "sequence_no": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "proposal": {
+      "type": "object",
+      "required": ["subject_id", "proposal_id", "proposal_version"],
+      "properties": {
+        "subject_id": {"$ref": "#/$defs/id"},
+        "proposal_id": {"$ref": "#/$defs/id"},
+        "proposal_version": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "attempt": {
+      "type": "object",
+      "required": ["id", "number"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "number": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "required": ["status", "code"],
+      "properties": {
+        "status": {"enum": ["applied", "rejected", "failed", "skipped", "no_effect"]},
+        "code": {"$ref": "#/$defs/id"}
+      },
+      "additionalProperties": false
+    },
+    "assessment": {
+      "type": "object",
+      "required": ["schema_version", "kind", "cycle_id", "as_id", "as_version", "material", "turn_id",
+                   "event", "actor", "recipients", "proposal", "attempt", "result"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "assessment"},
+        "cycle_id": {"$ref": "#/$defs/uuid"},
+        "as_id": {"$ref": "#/$defs/uuid"},
+        "as_version": {"$ref": "#/$defs/sha256"},
+        "material": {"anyOf": [{"$ref": "#/$defs/material"}, {"type": "null"}]},
+        "turn_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "event": {"anyOf": [{"$ref": "#/$defs/event"}, {"type": "null"}]},
+        "actor": {"$ref": "#/$defs/actor"},
+        "recipients": {"type": "array", "items": {"$ref": "#/$defs/actor"}, "uniqueItems": true},
+        "proposal": {"anyOf": [{"$ref": "#/$defs/proposal"}, {"type": "null"}]},
+        "attempt": {"anyOf": [{"$ref": "#/$defs/attempt"}, {"type": "null"}]},
+        "result": {"$ref": "#/$defs/result"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

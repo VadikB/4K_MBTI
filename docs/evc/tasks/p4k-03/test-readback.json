@@ -1,0 +1,846 @@
+{
+  "database": "agent4k_test",
+  "programs": [
+    {
+      "id": 1,
+      "code": "specialist_pilot",
+      "version": "1.1",
+      "status": "published",
+      "definition_checksum": "07576484b6c6467fd5fc7047cb1686a2f952532a893660375984373bab87f58c",
+      "catalog_db_id": 2,
+      "configuration": "specialist_pilot_v1",
+      "configuration_scenario": "standard_4k_interview",
+      "configuration_scenario_version": 1,
+      "plan_version": null,
+      "plan_sha256": null,
+      "roles": [
+        {
+          "code": "specialist_expert",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "code": "specialist_pilot",
+      "version": "1.2",
+      "status": "published",
+      "definition_checksum": "b4e8270fd10436c417d7b40b8be8049dc2e9329f42a1ffa6d725877480d04718",
+      "catalog_db_id": 2,
+      "configuration": "specialist_pilot_v1",
+      "configuration_scenario": "standard_4k_interview",
+      "configuration_scenario_version": 1,
+      "plan_version": "0.1",
+      "plan_sha256": "daa715b153f16e9ebc4ea6744a1c8541c5e269e248bba4b5c37723571e6ccfce",
+      "roles": [
+        {
+          "code": "specialist_expert",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "code": "specialist_pilot",
+      "version": "2.0",
+      "status": "published",
+      "definition_checksum": "cf8f662f913ffbaaaf01c184e83a0c0a9199e5cc61bba5393f959379e3d7724d",
+      "catalog_db_id": 3,
+      "configuration": "specialist_pilot_v2",
+      "configuration_scenario": "standard_4k_interview",
+      "configuration_scenario_version": 1,
+      "plan_version": "0.4.4",
+      "plan_sha256": "de5fa5b407776a1b49c3dc1537ed0edd8c22c457773b1e6e784df2559c95b85e",
+      "roles": [
+        {
+          "code": "specialist_expert",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "code": "specialist_pilot",
+      "version": "2.1",
+      "status": "published",
+      "definition_checksum": "5dac68a42561cbfac22fe0ce0ecefec294008791b66dee4fd160528dc6faf245",
+      "catalog_db_id": 5,
+      "configuration": "specialist_pilot_v2_1",
+      "configuration_scenario": "standard_4k_interview",
+      "configuration_scenario_version": 1,
+      "plan_version": "2.1",
+      "plan_sha256": "a005fe8b93ae422651c28198ae22043ee9b9da00d850dc66ef1b8ed17506a0e6",
+      "roles": [
+        {
+          "code": "specialist_expert",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "code": "specialist_pilot",
+      "version": "2.2",
+      "status": "published",
+      "definition_checksum": "9d7a91023c28e03f415b331875ea1ab365ca1119b632c32333f906cf50708b56",
+      "catalog_db_id": 6,
+      "configuration": "specialist_pilot_v2_2",
+      "configuration_scenario": "standard_4k_interview",
+      "configuration_scenario_version": 1,
+      "plan_version": "2.2",
+      "plan_sha256": "f22d6c39230065652ccf1550e1729aec04ebe3714d3634722ffe003a00d3f72e",
+      "roles": [
+        {
+          "code": "specialist_expert",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "code": "student_pilot",
+      "version": "1.0",
+      "status": "published",
+      "definition_checksum": "b449ddf479a1b7f0a776085a55370c9c63f888406366613370283668f8535814",
+      "catalog_db_id": 4,
+      "configuration": "student_pilot_v1",
+      "configuration_scenario": "standard_4k_interview",
+      "configuration_scenario_version": 1,
+      "plan_version": "1.0",
+      "plan_sha256": "3b46160f875ceb38b7fb2496bd29ad33edf1be166e1bb0bb5847822ecb74e9cb",
+      "roles": [
+        {
+          "code": "student",
+          "version": 1
+        }
+      ]
+    }
+  ],
+  "catalogs": [
+    {
+      "id": 1,
+      "catalog_id": "e102-controlled",
+      "catalog_version": "1.0",
+      "status": "published",
+      "usage_scope": "assessment",
+      "manifest_checksum": "f2c8b27a9e9f55d1be4168916bc0cd0943ecfffff2c95d3bbaaf623c73e94c1c",
+      "package_id": "m5-complex-cases",
+      "package_version": "0.1",
+      "package_checksum": "40e90306ed36e51ee2e57512fb722be0e66b70f9eed1bdff0b7e95502586ed78",
+      "scenario_ref": null,
+      "review_package": null,
+      "case_count": 2
+    },
+    {
+      "id": 2,
+      "catalog_id": "specialist-pilot",
+      "catalog_version": "1.0",
+      "status": "published",
+      "usage_scope": "assessment",
+      "manifest_checksum": "0008d020cbeb8b06ef5d38ad1eaf136fab8dc42728d98c2d5ec275476a6c25a0",
+      "package_id": "m5-functional-personalization-cases",
+      "package_version": "0.5",
+      "package_checksum": "b9e2889b5a7b19dda6b88ebec30bffba87cf76afc3df4cb14df10de0036eb7b0",
+      "scenario_ref": null,
+      "review_package": null,
+      "case_count": 9
+    },
+    {
+      "id": 3,
+      "catalog_id": "specialist-pilot",
+      "catalog_version": "1.4.4",
+      "status": "published",
+      "usage_scope": "assessment",
+      "manifest_checksum": "c2375aa516ac7ccce8a6af60f59080531b55062f7f8c96a348ad4f9dd15f703a",
+      "package_id": "m5-functional-personalization-cases",
+      "package_version": "0.8-pilot.1",
+      "package_checksum": "221d5bb76ee9831d09d5e970f5c70b3f78ded9ef6b25a839b5da88765d5d574f",
+      "scenario_ref": {
+        "id": "m5-battery-scenario",
+        "version": "1.8.4",
+        "checksum": "f7f1b0918b38785d48e2b1fdcc2cb7fa3c1110339d3cfb7a916df7f4139aafce"
+      },
+      "review_package": {
+        "id": "m5-functional-passport",
+        "path": "assessment_definitions/prompts/m5_functional_passport/v7",
+        "version": "7.0.0",
+        "checksum": "36d025d22b0773981e461337fe91c98d9926ce07af5ae157d2e933cc1a9a593a"
+      },
+      "case_count": 9
+    },
+    {
+      "id": 5,
+      "catalog_id": "specialist-pilot",
+      "catalog_version": "1.4.5",
+      "status": "published",
+      "usage_scope": "assessment",
+      "manifest_checksum": "ea7b22660b609a706b1fda7d0ad21dc2116a669d5cf7cbd3ece8561d9958711a",
+      "package_id": "m5-functional-personalization-cases",
+      "package_version": "0.9-pilot.1",
+      "package_checksum": "c312418f21ec930029fd6dec86586d862dbbc9b367720ad8a642fa0474b3ab04",
+      "scenario_ref": {
+        "id": "m5-battery-scenario",
+        "version": "1.10.4",
+        "checksum": "e3f53029427fc4fa9ecd7fa6e31aaf3295badcaad5895a8b6dec9200453905f4"
+      },
+      "review_package": {
+        "id": "m5-functional-passport",
+        "path": "assessment_definitions/prompts/m5_functional_passport/v7",
+        "version": "7.0.0",
+        "checksum": "36d025d22b0773981e461337fe91c98d9926ce07af5ae157d2e933cc1a9a593a"
+      },
+      "case_count": 9
+    },
+    {
+      "id": 6,
+      "catalog_id": "specialist-pilot",
+      "catalog_version": "1.4.6",
+      "status": "published",
+      "usage_scope": "assessment",
+      "manifest_checksum": "f7fe51c4fed97f19562a2219859c8f3868970caee3af50a204f3293382c56be0",
+      "package_id": "m5-functional-personalization-cases",
+      "package_version": "0.10-pilot.1",
+      "package_checksum": "b3599a32095bdd6a8d35a405931c74c6916b59816ad9972ce8a34ebbc401e879",
+      "scenario_ref": {
+        "id": "m5-battery-scenario",
+        "version": "1.11.1",
+        "checksum": "ee4fa70b0e5aec58be2a869ed3779c60a8576e1a3f0c3d7a223a3536e53e42bb"
+      },
+      "review_package": {
+        "id": "m5-functional-passport",
+        "path": "assessment_definitions/prompts/m5_functional_passport/v9",
+        "version": "9.0.0",
+        "checksum": "7e2f4d748c988bf1a9c1cdf415cca644793f7e6c92bc8c9e62d6e137f2c83aa0"
+      },
+      "case_count": 9
+    },
+    {
+      "id": 4,
+      "catalog_id": "student-pilot",
+      "catalog_version": "1.0",
+      "status": "published",
+      "usage_scope": "assessment",
+      "manifest_checksum": "2c2c5f9cdcd2ea948c7b3021fdc5bec613a49c5ab9e2d3989eb92cd2bd0b9ad9",
+      "package_id": "m5-functional-personalization-cases",
+      "package_version": "0.2-student-pilot.1",
+      "package_checksum": "b86d19308d22f1ae6b710a31df9b1de1fcf6fd2474dd9eab01871187fcacbfff",
+      "scenario_ref": {
+        "id": "m5-student-battery-scenario",
+        "version": "1.12.0",
+        "checksum": "d9b33ccc48a9558b22ecaaf7fb1f15df24e393ec1e99f30cc166ad292fd69295"
+      },
+      "review_package": {
+        "id": "m5-functional-passport",
+        "path": "assessment_definitions/prompts/m5_functional_passport/v8",
+        "version": "8.0.0",
+        "checksum": "cdfbfb6481f831ad85edc0e6d3054bce10208fb41cad20e5780dc990317f7443"
+      },
+      "case_count": 5
+    }
+  ],
+  "inputs": [
+    {
+      "catalog_db_id": 2,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.6",
+      "stored_as": 1,
+      "traced_passports": 1,
+      "matching_passports": 1,
+      "traced_target_sets": 0,
+      "matching_targets": 0,
+      "traced_base_roles": 0,
+      "matching_roles": 0,
+      "request_fingerprints": 1,
+      "battery_scenario_versions": null
+    },
+    {
+      "catalog_db_id": 3,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.7-pilot.1",
+      "stored_as": 6,
+      "traced_passports": 6,
+      "matching_passports": 6,
+      "traced_target_sets": 6,
+      "matching_targets": 6,
+      "traced_base_roles": 6,
+      "matching_roles": 6,
+      "request_fingerprints": 6,
+      "battery_scenario_versions": [
+        "1.8.4"
+      ]
+    },
+    {
+      "catalog_db_id": 3,
+      "case_id": "CASE.SPEC.03",
+      "case_version": "v0.5-pilot.1",
+      "stored_as": 3,
+      "traced_passports": 3,
+      "matching_passports": 3,
+      "traced_target_sets": 3,
+      "matching_targets": 3,
+      "traced_base_roles": 3,
+      "matching_roles": 3,
+      "request_fingerprints": 3,
+      "battery_scenario_versions": [
+        "1.8.4"
+      ]
+    },
+    {
+      "catalog_db_id": 5,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.9-pilot.1",
+      "stored_as": 1,
+      "traced_passports": 1,
+      "matching_passports": 1,
+      "traced_target_sets": 1,
+      "matching_targets": 1,
+      "traced_base_roles": 1,
+      "matching_roles": 1,
+      "request_fingerprints": 1,
+      "battery_scenario_versions": [
+        "1.10.4"
+      ]
+    }
+  ],
+  "read_at": "2026-12-06T10:02:17.284855+00:00",
+  "release": {
+    "version": "2.1.112",
+    "public_origin": "https://test.4k-assistant.ru"
+  },
+  "sha": "3e96a0d63b92fd50004e63233c5597c933d1b360",
+  "cases": [
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 6,
+      "case_id": "CASE.SPEC.01",
+      "case_version": "v0.5",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "d662b0d4a61e81c9c1005337174cba3c0ebd4a37568f3265f3c27bd8c3453b42",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "5ac1cdcd6501c63bcc0440666fccdfdbdc811a39a189d58832fe6ef4b1a85dc2"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 7,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.6",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "179fa0f8192862bee6af3190c8560f9c5ed133cc2fe07d6f5b6a98e6e3c9b729",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "5bd1327c7e9f2382d24f43e5460c4b381adf7d766188a5f5c776bd63b27aeb6e"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 8,
+      "case_id": "CASE.SPEC.03",
+      "case_version": "v0.4",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "6b496c20a8b0f6532d3552d1ca65c78fd37982c12671ce9c8a77d6d6cb3d73c5",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "71cb5e14bb180a32b25a8f7ca7cc5169047190c9e08864f26bcef0543bf2529f"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 9,
+      "case_id": "CASE.SPEC.04",
+      "case_version": "v0.5",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "1993c17b7b6ca5bce040750f8aae7efabd3e46d69d42e99ea184a17ae4da47f4",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "36ca7ebffdb768934bd3816fb8afbc91edb78de72703713cbc1fac58947fd664"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 10,
+      "case_id": "CASE.SPEC.05",
+      "case_version": "v0.5",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "1847b023c3f0d027553ba271e2a1b6c2f863b9b07f3229266aae2f35ce44108d",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "f0a5bc414e5eab137ee742002452dee9ae7f31fc12bedb25e827aa4505528e49"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 11,
+      "case_id": "CASE.SPEC.06",
+      "case_version": "v0.4",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "26d59939198365a48b1171498783a7e37fb6ddcb5efdd39d019a453b1afb6de8",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "ca3efb0a4a65f2d3660981207bacd87b7a4bdccaf2df876ed02036b391c5277a"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 12,
+      "case_id": "CASE.SPEC.07",
+      "case_version": "v0.4",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "d59ffa2e2a9e62924e00e433e2d43c7ccc4f0b46166b21a9d0f62bab8eddff44",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "30899235ff0564c2bc07525f174be1c34b92fdb25f1b626c221f5e078586e0fe"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 13,
+      "case_id": "CASE.SPEC.08",
+      "case_version": "v0.4",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "a2bf9ce336c357153e435f1d3fb95c227db81d6389197ed9877a725277c4413d",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "018d58374d1aac594f6801f235bcb9fe9062c09dd39610d73a3904182d86db21"
+    },
+    {
+      "catalog_db_id": 2,
+      "case_db_id": 14,
+      "case_id": "CASE.SPEC.09",
+      "case_version": "v0.4",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "183925e9405662e3a4f95bedc0117e98fc8012abac9432350ee8c60cbaae5259",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.2.0",
+      "rules_checksum": "85900c2b9955c4f85996f55679f5d67cbc79c252c3bf570166cdef444ea1f757",
+      "binding_checksum": "1529f4fd61ceb25545448973aec6cd08aeac0b1129a9fad4eb30a44343415621"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 15,
+      "case_id": "CASE.SPEC.01",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "c679cebfd3c811fc30b02b79cbc9eb7957812b354e1d1b127ae54ce158ff9b0c",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "9bf7dba5d3770723e7788d4bfec0b533ea762c799a2a9a94805a2ec135522cde"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 16,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "d027415dc179b83be19d438c836bed95a60c909ebcd7cee28be8c55e8c2bfee7",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "a9afb6155b6eafdeee5802bb8c98cce917ce59108b0f45094645926c988ef5e9"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 17,
+      "case_id": "CASE.SPEC.03",
+      "case_version": "v0.5-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "f340010dba79080eddef6f8382a3c86453f77522e8ea4c7b14a686a00364c8e0",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "fcc8e4a25efd8703701b21aaaf66adf71433b9d647eddf4477d98e3ba8db0c02"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 18,
+      "case_id": "CASE.SPEC.04",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "d4aa947029ff36c2f0d09496741613a2c10f12476e6e76ece54a0f1d7653c6f0",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "27f6a3bd46cf4570f35a93a36e12bb505eb18b972bbfcf808f51f51f9ab36b8c"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 19,
+      "case_id": "CASE.SPEC.05",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "597fe7545fdb587733ca9da8b7eaa1ca6f9333a9cba5e2f78ccfb15fcbb73ef3",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "e33e6c507b5dc5255046d2fba8e3d8ffab90e960e904efb323a2f0009ff11c25"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 20,
+      "case_id": "CASE.SPEC.06",
+      "case_version": "v0.5-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "a653bfda94eb19b59771da51b0282e6387a78f99bbb008daf496aafb799cdda9",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "12b3b83ed300bb0dd47ad4eee4ec1999ae485711c840799cb23fd5e779f4f3e8"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 21,
+      "case_id": "CASE.SPEC.07",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "92077833cf71378e2b98d3717a4769bf33e579381cd99ec5fe30198bf25e4a78",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "ff45d6057d5f4de881031030ecc46dd1506c4347990dfb4b973bdcd17cc41cca"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 22,
+      "case_id": "CASE.SPEC.08",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "d2d8989b7d212f6485503dea834cd62d77618c2e91b094b79b1daf131291b753",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "5aceb86bd7b76dd21d9f9ab683f93da5b053b91cbea3500a553b5bc2da0a22a0"
+    },
+    {
+      "catalog_db_id": 3,
+      "case_db_id": 23,
+      "case_id": "CASE.SPEC.09",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "6c300cedfe30a9ebee88b5adac4b7287a2aa82ddcaa55bbb5eca2095741cd809",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.7.1",
+      "rules_checksum": "71308bdf17e4b649d830af5785c4096e45054b4add34d117959cd469f292b4be",
+      "binding_checksum": "5901c51177efc6ab5e981bd1d21a775b22e144929d2eb1c266fd1105252a9bc3"
+    },
+    {
+      "catalog_db_id": 4,
+      "case_db_id": 24,
+      "case_id": "CASE.STUD.01",
+      "case_version": "v0.2-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "student",
+      "content_checksum": "773de954ec806574101af50eec448a615af0da670c905ad2195c55b57b2204de",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.11.1",
+      "rules_checksum": "3eff414e80e40a5fb30d9f7b945f893359751b7c6eebb4a0a6480ff0214edbc0",
+      "binding_checksum": "c6538b48c8e62d9442bc97024c9a5866d31f5f23776cdcc85e8830264618dffe"
+    },
+    {
+      "catalog_db_id": 4,
+      "case_db_id": 25,
+      "case_id": "CASE.STUD.02",
+      "case_version": "v0.2-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "student",
+      "content_checksum": "8772c0725c9da6dfc86764868b77ff7d6c68a6581420bd59002713b776d0842f",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.11.1",
+      "rules_checksum": "3eff414e80e40a5fb30d9f7b945f893359751b7c6eebb4a0a6480ff0214edbc0",
+      "binding_checksum": "fb37f4d52073ebf21b9f90fc9f0c58415674ea9f00d4e4028de2d9c3ee296f9c"
+    },
+    {
+      "catalog_db_id": 4,
+      "case_db_id": 26,
+      "case_id": "CASE.STUD.03",
+      "case_version": "v0.2-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "student",
+      "content_checksum": "9f0672e1170fa69559bd9251462a1144c873b19e481b9fa6e39472f2bf3dfa55",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.11.1",
+      "rules_checksum": "3eff414e80e40a5fb30d9f7b945f893359751b7c6eebb4a0a6480ff0214edbc0",
+      "binding_checksum": "3a84b71aa525bf9f2b2e59091575730f97b5ddf3fc43397f701699eedbf9ab9c"
+    },
+    {
+      "catalog_db_id": 4,
+      "case_db_id": 27,
+      "case_id": "CASE.STUD.04",
+      "case_version": "v0.2-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "student",
+      "content_checksum": "4bf968067240f352fbed08e2ab9d62fbe07908ee37a06f46cec2edf5a60612e9",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.11.1",
+      "rules_checksum": "3eff414e80e40a5fb30d9f7b945f893359751b7c6eebb4a0a6480ff0214edbc0",
+      "binding_checksum": "61961384cbcbd52d3bd58f939bc8ff5f016d253d963a2111b0415a33b6e66a62"
+    },
+    {
+      "catalog_db_id": 4,
+      "case_db_id": 28,
+      "case_id": "CASE.STUD.05",
+      "case_version": "v0.2-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "student",
+      "content_checksum": "988f9bcff7b19f8a9590626736d508250f7bdeeb6f367191c021c42cca4d8bef",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.11.1",
+      "rules_checksum": "3eff414e80e40a5fb30d9f7b945f893359751b7c6eebb4a0a6480ff0214edbc0",
+      "binding_checksum": "ebbc6d990998afab9bf727e0a67c819b7c44132bd3501f81f4b9c9d71ef230d8"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 29,
+      "case_id": "CASE.SPEC.01",
+      "case_version": "v0.8-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "22887fa78f3adf88a7b2e7dfc2b30470831dbb58bc807b3f51d3d9aa68cb64af",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "a59e93c18ac0b65c97d108e913eb7817a26f29984c657bc16036ccce99bd69b0"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 30,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.9-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "0c24dee903c15472d87e3844ddf54dbcadb079b4881f307ad9339618ae17eef0",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "a3b77288b955dd86f03480a96b7913a9dc144c58a0c6a09bae078dc0c922271d"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 31,
+      "case_id": "CASE.SPEC.03",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "5975afcaa89bc1fcaf1a5df2cb46f7e6704821bef3f447605e1d69fa27fecde8",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "63071223e46b5d1451d933b016baea9196568b6d62a29a1c78ab010671f38e3b"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 32,
+      "case_id": "CASE.SPEC.04",
+      "case_version": "v0.8-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "50cf9b530ba4dfacbc74ac9a1cc7d095d738fca08f4334a1a7895f66d401330a",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "ad3f4fbc6a832a2a7336d94cb4959a89dec4f2f0324bb278b063b4bda9b83b62"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 33,
+      "case_id": "CASE.SPEC.05",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "112dec0204fcfa96960b8535d3e0c4b68881db02aa18ab351fa69e19c521984b",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "271e27ca81920dc7da400f4d5c171533d2c0aa369d866d78c441f9a3631845df"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 34,
+      "case_id": "CASE.SPEC.06",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "54f389b8a26bc4187228d773c771bcee0de1355535d73e7a2d2ef35604c103f3",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "b5b61ae1506fce060d2142748eb046025031bb07aef75f6fad1b06e9badddf02"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 35,
+      "case_id": "CASE.SPEC.07",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "cb804179aafdeb160564749079470a7f049753276c290a23a06d3a357d5a1045",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "e1fd98672eb9360b0fa77c161570c4254a72f7d16930e7c7629e43ffa3cef929"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 36,
+      "case_id": "CASE.SPEC.08",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "a443f30ba74ad709e8ce69386c0c50c33e8336301f69d66481eac4efdcb269d3",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "21d70db796a2d01e7fd116d25f706257fda48e9850d7c4d9991f0980be9abc07"
+    },
+    {
+      "catalog_db_id": 5,
+      "case_db_id": 37,
+      "case_id": "CASE.SPEC.09",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "5ba56585755fb6d32ab64c60f39e97e061497f284b11da568ef8d32afadf0a3a",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.9.1",
+      "rules_checksum": "993ee2bcb9920a3b31bf7fdc5a882ae22eb0b5272b0e3fac04426a08917dda9b",
+      "binding_checksum": "c1d42acca97bdab2571a0c35d9c8b1926c9d27f9a1dbed9ec4a47489e8467051"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 38,
+      "case_id": "CASE.SPEC.01",
+      "case_version": "v0.8-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "22887fa78f3adf88a7b2e7dfc2b30470831dbb58bc807b3f51d3d9aa68cb64af",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "a59e93c18ac0b65c97d108e913eb7817a26f29984c657bc16036ccce99bd69b0"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 39,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.10-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "49b8bac3951ff9de462b9f97cf82c86ccfdcdfc93781f2c9cf83fa97865745ba",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "84c6194e62cfe80450ca1e51be0fea5761f5ef28b17192a6e7355fb7ca1e6d39"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 40,
+      "case_id": "CASE.SPEC.03",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "5975afcaa89bc1fcaf1a5df2cb46f7e6704821bef3f447605e1d69fa27fecde8",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "63071223e46b5d1451d933b016baea9196568b6d62a29a1c78ab010671f38e3b"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 41,
+      "case_id": "CASE.SPEC.04",
+      "case_version": "v0.8-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "50cf9b530ba4dfacbc74ac9a1cc7d095d738fca08f4334a1a7895f66d401330a",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "ad3f4fbc6a832a2a7336d94cb4959a89dec4f2f0324bb278b063b4bda9b83b62"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 42,
+      "case_id": "CASE.SPEC.05",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "112dec0204fcfa96960b8535d3e0c4b68881db02aa18ab351fa69e19c521984b",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "271e27ca81920dc7da400f4d5c171533d2c0aa369d866d78c441f9a3631845df"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 43,
+      "case_id": "CASE.SPEC.06",
+      "case_version": "v0.6-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "54f389b8a26bc4187228d773c771bcee0de1355535d73e7a2d2ef35604c103f3",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "b5b61ae1506fce060d2142748eb046025031bb07aef75f6fad1b06e9badddf02"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 44,
+      "case_id": "CASE.SPEC.07",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "cb804179aafdeb160564749079470a7f049753276c290a23a06d3a357d5a1045",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "e1fd98672eb9360b0fa77c161570c4254a72f7d16930e7c7629e43ffa3cef929"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 45,
+      "case_id": "CASE.SPEC.08",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "a443f30ba74ad709e8ce69386c0c50c33e8336301f69d66481eac4efdcb269d3",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "21d70db796a2d01e7fd116d25f706257fda48e9850d7c4d9991f0980be9abc07"
+    },
+    {
+      "catalog_db_id": 6,
+      "case_db_id": 46,
+      "case_id": "CASE.SPEC.09",
+      "case_version": "v0.7-pilot.1",
+      "case_status": "FROZEN",
+      "base_role": "specialist_expert",
+      "content_checksum": "5ba56585755fb6d32ab64c60f39e97e061497f284b11da568ef8d32afadf0a3a",
+      "rule_id": "m5-functional-personalization-runtime",
+      "rule_version": "1.13.1",
+      "rules_checksum": "e1bd2b396479dfca950c28c6b3967d28c7eb6a014902ba06964e859091331e1c",
+      "binding_checksum": "c1d42acca97bdab2571a0c35d9c8b1926c9d27f9a1dbed9ec4a47489e8467051"
+    }
+  ]
+}

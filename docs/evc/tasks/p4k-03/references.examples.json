@@ -1,0 +1,299 @@
+{
+  "preparation": {
+    "assignment_id": 302,
+    "operation_id": "p4k03-demo-spec02",
+    "source": {
+      "kind": "profile",
+      "id": "F01",
+      "version": "profile-snapshot-1",
+      "sha256": "1b630812e33542dc1c6eaf8e312ed65231238c3b890fc62acb2abaa7ad71aded"
+    },
+    "document": {
+      "user_context": {
+        "regular_tasks": "Сопоставляю проектные предложения."
+      }
+    }
+  },
+  "assessments": {
+    "spec02": {
+      "as_version": "4b0c66456d5097b03579d92440cbadbf162b1aa2ace98c57c5c03529791cec18",
+      "saved": {
+        "cycle_id": "30000000-0000-4000-8000-000000000001",
+        "as_id": "31000000-0000-4000-8000-000000000001",
+        "case_id": "CASE.SPEC.02",
+        "work_passport_version": "v0.10",
+        "revision": 1,
+        "materials": {
+          "M04": {
+            "text": "Вариант B доступен в пятницу."
+          }
+        }
+      }
+    },
+    "spec06": {
+      "as_version": "70d725a00e884a4409e24f4db6ca47592972aa3023b52b86d25eeae8b09b81dd",
+      "saved": {
+        "cycle_id": "30000000-0000-4000-8000-000000000002",
+        "as_id": "31000000-0000-4000-8000-000000000002",
+        "case_id": "CASE.SPEC.06",
+        "work_passport_version": "v0.6",
+        "revision": 1,
+        "materials": {
+          "M01": {
+            "text": "Подготовка к 10:00."
+          }
+        }
+      }
+    },
+    "stud03": {
+      "as_version": "5bd5e523d87f27c6c88d4bd22d0b256cffcb30ebef404017515c758621bb2b44",
+      "saved": {
+        "cycle_id": "30000000-0000-4000-8000-000000000003",
+        "as_id": "31000000-0000-4000-8000-000000000003",
+        "case_id": "CASE.STUD.03",
+        "work_passport_version": "v0.3",
+        "revision": 1,
+        "materials": {
+          "M04": {
+            "text": "Личное сообщение о черновике."
+          },
+          "M06": {
+            "text": "Исправленная учебная сводка."
+          }
+        }
+      }
+    },
+    "spec01": {
+      "as_version": "eac2ce61905765b1dda2a75b026cb8a0a58bd67ac2c8693c181293c1fe431afa",
+      "saved": {
+        "cycle_id": "30000000-0000-4000-8000-000000000004",
+        "as_id": "31000000-0000-4000-8000-000000000004",
+        "case_id": "CASE.SPEC.01",
+        "work_passport_version": "v0.8",
+        "revision": 1,
+        "materials": {
+          "F01": {
+            "text": "Заказчику нужен промежуточный ответ."
+          }
+        }
+      }
+    }
+  },
+  "references": {
+    "spec02_profile": {
+      "schema_version": 1,
+      "kind": "preparation",
+      "assignment_id": 302,
+      "operation_id": "p4k03-demo-spec02",
+      "source": {
+        "kind": "profile",
+        "id": "F01",
+        "version": "profile-snapshot-1",
+        "sha256": "1b630812e33542dc1c6eaf8e312ed65231238c3b890fc62acb2abaa7ad71aded"
+      },
+      "fragment": {
+        "field": "/user_context/regular_tasks",
+        "start": 0,
+        "end": 34
+      }
+    },
+    "spec02_source_m04": {
+      "schema_version": 1,
+      "kind": "assessment",
+      "cycle_id": "30000000-0000-4000-8000-000000000001",
+      "as_id": "31000000-0000-4000-8000-000000000001",
+      "as_version": "4b0c66456d5097b03579d92440cbadbf162b1aa2ace98c57c5c03529791cec18",
+      "material": {
+        "kind": "as_material",
+        "id": "M04",
+        "fragment": {
+          "field": "/text",
+          "start": 0,
+          "end": 29
+        }
+      },
+      "turn_id": "spec02-turn-1",
+      "event": {
+        "key": "spec02-turn-1:clarification",
+        "sequence_no": 8
+      },
+      "actor": {
+        "kind": "agent",
+        "id": "FACILITATOR"
+      },
+      "recipients": [
+        {
+          "kind": "participant",
+          "id": "participant"
+        }
+      ],
+      "proposal": null,
+      "attempt": {
+        "id": "spec02-attempt-1",
+        "number": 1
+      },
+      "result": {
+        "status": "applied",
+        "code": "E01_FACT"
+      }
+    },
+    "spec02_partial_submission": {
+      "schema_version": 1,
+      "kind": "assessment",
+      "cycle_id": "30000000-0000-4000-8000-000000000001",
+      "as_id": "31000000-0000-4000-8000-000000000001",
+      "as_version": "4b0c66456d5097b03579d92440cbadbf162b1aa2ace98c57c5c03529791cec18",
+      "material": null,
+      "turn_id": "spec02-turn-2",
+      "event": {
+        "key": "spec02-turn-2:submission",
+        "sequence_no": 10
+      },
+      "actor": {
+        "kind": "participant",
+        "id": "participant"
+      },
+      "recipients": [
+        {
+          "kind": "server",
+          "id": "scenario_runtime"
+        }
+      ],
+      "proposal": null,
+      "attempt": null,
+      "result": {
+        "status": "applied",
+        "code": "E02_SUBMISSION"
+      }
+    },
+    "spec06_accept_original": {
+      "schema_version": 1,
+      "kind": "assessment",
+      "cycle_id": "30000000-0000-4000-8000-000000000002",
+      "as_id": "31000000-0000-4000-8000-000000000002",
+      "as_version": "70d725a00e884a4409e24f4db6ca47592972aa3023b52b86d25eeae8b09b81dd",
+      "material": {
+        "kind": "as_material",
+        "id": "M01",
+        "fragment": {
+          "field": "/text",
+          "start": 0,
+          "end": 19
+        }
+      },
+      "turn_id": "spec06-turn-2",
+      "event": {
+        "key": "spec06-turn-2:c1-accept",
+        "sequence_no": 7
+      },
+      "actor": {
+        "kind": "character",
+        "id": "C1"
+      },
+      "recipients": [
+        {
+          "kind": "participant",
+          "id": "participant"
+        },
+        {
+          "kind": "character",
+          "id": "C2"
+        },
+        {
+          "kind": "character",
+          "id": "C3"
+        }
+      ],
+      "proposal": {
+        "subject_id": "pilot-preparation",
+        "proposal_id": "prepare-pilot",
+        "proposal_version": 1
+      },
+      "attempt": {
+        "id": "spec06-attempt-2",
+        "number": 1
+      },
+      "result": {
+        "status": "applied",
+        "code": "E01_ACCEPT"
+      }
+    },
+    "stud03_private_m06": {
+      "schema_version": 1,
+      "kind": "assessment",
+      "cycle_id": "30000000-0000-4000-8000-000000000003",
+      "as_id": "31000000-0000-4000-8000-000000000003",
+      "as_version": "5bd5e523d87f27c6c88d4bd22d0b256cffcb30ebef404017515c758621bb2b44",
+      "material": {
+        "kind": "as_material",
+        "id": "M06",
+        "fragment": {
+          "field": "/text",
+          "start": 0,
+          "end": 28
+        }
+      },
+      "turn_id": "stud03-turn-4",
+      "event": {
+        "key": "stud03-turn-4:private-m06",
+        "sequence_no": 12
+      },
+      "actor": {
+        "kind": "character",
+        "id": "ARTEM"
+      },
+      "recipients": [
+        {
+          "kind": "participant",
+          "id": "participant"
+        }
+      ],
+      "proposal": null,
+      "attempt": {
+        "id": "stud03-attempt-4",
+        "number": 1
+      },
+      "result": {
+        "status": "applied",
+        "code": "R03"
+      }
+    },
+    "spec01_private_fact": {
+      "schema_version": 1,
+      "kind": "assessment",
+      "cycle_id": "30000000-0000-4000-8000-000000000004",
+      "as_id": "31000000-0000-4000-8000-000000000004",
+      "as_version": "eac2ce61905765b1dda2a75b026cb8a0a58bd67ac2c8693c181293c1fe431afa",
+      "material": {
+        "kind": "as_material",
+        "id": "F01",
+        "fragment": {
+          "field": "/text",
+          "start": 0,
+          "end": 36
+        }
+      },
+      "turn_id": "spec01-turn-2",
+      "event": {
+        "key": "spec01-turn-2:fact",
+        "sequence_no": 8
+      },
+      "actor": {
+        "kind": "character",
+        "id": "CUSTOMER"
+      },
+      "recipients": [
+        {
+          "kind": "participant",
+          "id": "participant"
+        }
+      ],
+      "proposal": null,
+      "attempt": null,
+      "result": {
+        "status": "applied",
+        "code": "fact_disclosed"
+      }
+    }
+  }
+}
