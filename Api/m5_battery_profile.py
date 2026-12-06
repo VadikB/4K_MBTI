@@ -190,11 +190,25 @@ def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, o
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
     ], role="profile_work_task", temperature=0.0, routing_key=f"m5-work-task:{operation_id}", response_format={"type": "json_object"})
+    call_id = cycle_review_capture.last_attempt_id()
     try:
-        result = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("M5_BATTERY_WORK_TASK_REVIEW_INVALID") from exc
-    return _bind_work_task(receipt, policy, profile, result, specialist_policy=specialist_policy)
+        try:
+            result = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("M5_BATTERY_WORK_TASK_REVIEW_INVALID") from exc
+        reviewed = _bind_work_task(receipt, policy, profile, result, specialist_policy=specialist_policy)
+    except ValueError as exc:
+        cycle_review_capture.record_processing(
+            {"kind": "profile_work_task", "status": "rejected", "code": str(exc)}, attempt_id=call_id,
+        )
+        raise
+    fields = ("status", "criterion", "message")
+    cycle_review_capture.record_processing(
+        {"kind": "profile_work_task", "status": "accepted", "assessments": [
+            {"case_id": subject["case_id"], **{key: reviewed[key] for key in fields if key in reviewed}},
+        ]}, attempt_id=call_id,
+    )
+    return reviewed
 
 
 def verified_receipt(profile: dict, design: dict, reviewed: dict | None, *, policy: dict | None = None) -> dict:
@@ -259,14 +273,28 @@ def review(profile: dict, designs: list[dict], gateway, *, operation_id: str,
         {"role": "system", "content": instructions.pop()},
         {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
     ], role="profile_fit", temperature=0.0, routing_key=f"m5-v06-profile-fit:{operation_id}", response_format={"type": "json_object"})
+    call_id = cycle_review_capture.last_attempt_id()
     try:
-        result = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID") from exc
-    if (not isinstance(result, dict) or result.keys() != {"cases"}
-            or not isinstance(result["cases"], dict) or result["cases"].keys() != subjects.keys()):
-        raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID")
-    receipts = {key: _receipt(subject, sources, result["cases"][key]) for key, subject in subjects.items()}
+        try:
+            result = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID") from exc
+        if (not isinstance(result, dict) or result.keys() != {"cases"}
+                or not isinstance(result["cases"], dict) or result["cases"].keys() != subjects.keys()):
+            raise ValueError("M5_BATTERY_PROFILE_REVIEW_INVALID")
+        receipts = {key: _receipt(subject, sources, result["cases"][key]) for key, subject in subjects.items()}
+    except ValueError as exc:
+        cycle_review_capture.record_processing(
+            {"kind": "profile_fit", "status": "rejected", "code": str(exc)}, attempt_id=call_id,
+        )
+        raise
+    fields = ("status", "criterion", "message")
+    cycle_review_capture.record_processing(
+        {"kind": "profile_fit", "status": "accepted", "assessments": [
+            {"case_id": case_id, **{key: item[key] for key in fields if key in item}}
+            for case_id, item in receipts.items()
+        ]}, attempt_id=call_id,
+    )
     for key, subject in subjects.items():
         if "work_task" in subject and receipts[key]["status"] == "applicable":
             receipts[key] = _select_work_task(profile, subject, receipts[key], gateway, operation_id=operation_id)

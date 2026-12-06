@@ -170,6 +170,10 @@ def rebuild(connection, actor, run_no, *, version):
         from Api import cycle_review_html_v1
 
         template = cycle_review_html_v1
+    elif file["template_version"] == "2":
+        from Api import cycle_review_html_v2
+
+        template = cycle_review_html_v2
     if file["template_version"] != template.VERSION:
         raise ValueError("INTERNAL_RUN_TEMPLATE_UNAVAILABLE")
     snapshot = store.unpack(file["body"])

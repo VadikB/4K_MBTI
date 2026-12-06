@@ -322,7 +322,8 @@ def _validated_response(gateway, *, prompt, body, schema, execution, routing_key
             )
             raise
         cycle_review_capture.record_processing(
-            {"status": result.get("status", "accepted"), "kind": "m8_validation"}, attempt_id=call_id,
+            {"status": result.get("status", "accepted"), "kind": "m8_validation",
+             **{key: result[key] for key in ("claim_decisions", "summary_decisions") if key in result}}, attempt_id=call_id,
         )
         return result
 

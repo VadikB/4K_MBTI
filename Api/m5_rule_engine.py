@@ -461,22 +461,33 @@ class DeepSeekSemanticAdapter:
             return Decision(RuleOutcome.UNKNOWN, "SEMANTIC_ADAPTER_UNAVAILABLE", "AI gateway unavailable",
                             (turn_id,), adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref)
         messages, prompt = self._request(rule, text, context)
+        from Api import cycle_review_capture
+
         ai_trace = None
-        try:
-            raw, ai_trace = _call_with_trace(
-                self.gateway, messages,
-                operation=self.operation, response_contract=prompt.get("response_contract"),
-                routing_key="m5-semantic:" + hashlib.sha256(json.dumps(prompt, sort_keys=True).encode()).hexdigest(),
-            )
-            if ai_trace["identity_status"] == "sent_mismatch":
-                return Decision(RuleOutcome.ERROR, "M5_AI_SENT_CONFIG_MISMATCH", "sent config differs from snapshot",
-                                (turn_id,), adapter="deepseek", model=self.operation["model"],
-                                prompt_ref=self.prompt_ref, ai_trace=ai_trace)
-            return self._read_decision(rule, turn_id, raw, ai_trace)
-        except Exception as exc:
-            return Decision(RuleOutcome.ERROR, "SEMANTIC_ADAPTER_ERROR", type(exc).__name__,
-                            (turn_id,), adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref,
-                            ai_trace=getattr(exc, "ai_trace", None) or ai_trace)
+        rule_id = rule.get("rule_id")
+        with cycle_review_capture.scoped(rule_id=rule_id, call_attempt=1):
+            try:
+                raw, ai_trace = _call_with_trace(
+                    self.gateway, messages,
+                    operation=self.operation, response_contract=prompt.get("response_contract"),
+                    routing_key="m5-semantic:" + hashlib.sha256(json.dumps(prompt, sort_keys=True).encode()).hexdigest(),
+                )
+                if ai_trace["identity_status"] == "sent_mismatch":
+                    decision = Decision(RuleOutcome.ERROR, "M5_AI_SENT_CONFIG_MISMATCH", "sent config differs from snapshot",
+                                        (turn_id,), adapter="deepseek", model=self.operation["model"],
+                                        prompt_ref=self.prompt_ref, ai_trace=ai_trace)
+                else:
+                    decision = self._read_decision(rule, turn_id, raw, ai_trace)
+            except Exception as exc:
+                decision = Decision(RuleOutcome.ERROR, "SEMANTIC_ADAPTER_ERROR", type(exc).__name__,
+                                    (turn_id,), adapter="deepseek", model=self.operation["model"], prompt_ref=self.prompt_ref,
+                                    ai_trace=getattr(exc, "ai_trace", None) or ai_trace)
+            cycle_review_capture.record_processing({
+                "kind": "dialogue_decision", "status": "rejected" if decision.outcome == RuleOutcome.ERROR else "accepted",
+                "code": decision.code, "basis": decision.basis, "outcome": decision.outcome.value,
+                "rule_id": rule_id, "handler_version": decision.handler_version,
+            }, attempt_id=cycle_review_capture.last_attempt_id())
+        return decision
 
 
 def _combine(kind: str, children: list[Decision]) -> Decision:

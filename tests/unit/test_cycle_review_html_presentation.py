@@ -128,3 +128,72 @@ def test_participant_report_and_radar_keep_each_evidence_path():
     for skill_id in ("s1", "s2", "s3", "s4"):
         assert html.anchor("skill", skill_id) in graph.references
         assert html.anchor("turn", f"turn-{skill_id}") in graph.references
+
+
+def test_completed_dialogue_shows_refusal_and_exact_retry_on_the_participant_turn():
+    snapshot = snapshot_fixture()
+    scope = {"phase": "dialogue", "assessment_situation_id": "situation", "operation_id": "dialogue-request",
+             "turn_id": "turn-s1", "operation_attempt": 1, "attempt_token": "failed-attempt"}
+    retry = {**scope, "operation_attempt": 2, "previous_attempt_token": scope["attempt_token"],
+             "attempt_token": "retried-attempt"}
+    call = {"role": "m5-semantic", "rule_id": "SCENARIO_CONTROL", "call_attempt": 1}
+
+    def event(ident, kind, body, **refs):
+        return {"id": ident, "kind": kind, "body": body, "scope": refs, "recorded_at": "fixture"}
+
+    snapshot["events"] += [
+        event(12, "request_prepared", {}, **scope, **call),
+        event(13, "provider_result", {"status": "received", "response_content": "{"}, attempt_id=12),
+        event(14, "model_validation", {"kind": "dialogue_decision", "status": "rejected",
+              "code": "SEMANTIC_OUTPUT_INVALID", "rule_id": "SCENARIO_CONTROL", "basis": "Ошибка разбора ответа."},
+              attempt_id=12),
+        event(15, "dialogue_attempt_outcome", {"status": "failed", "code": "SEMANTIC_OUTPUT_INVALID",
+              "rule_id": "SCENARIO_CONTROL", "basis": "Ошибка разбора ответа.", "sequence_no": 0}, **scope),
+        event(16, "request_prepared", {}, **retry, **call),
+        event(17, "provider_result", {"status": "received", "response_content": '{"code":"FINAL"}'}, attempt_id=16),
+        event(18, "model_validation", {"kind": "dialogue_decision", "status": "accepted",
+              "code": "FINAL", "rule_id": "SCENARIO_CONTROL", "basis": "Вызов проверен."}, attempt_id=16),
+        event(19, "dialogue_attempt_outcome", {"status": "applied", "sequence_no": 0}, **retry),
+    ]
+    markup = html.render(snapshot, version=3).decode()
+    graph = Anchors(markup)
+    assert graph.references <= graph.ids.keys()
+    assert graph.ids.most_common(1)[0][1] == 1
+    thread = markup.split('class="dialogue-attempts"', 1)[1].split('Реплика s2', 1)[0]
+    assert 'data-status="failed"' in thread and 'data-status="applied"' in thread
+    assert "SEMANTIC_OUTPUT_INVALID" in thread and "Ошибка разбора ответа." in thread
+    assert "<blockquote>{</blockquote>" in thread and "<code>FINAL</code>" in thread
+    assert "Следующая попытка хода" in thread and "Предыдущая попытка хода" in thread
+    assert "Реплика, с которой продолжился диалог" in thread
+    assert "попытка хода 2 · вызов модели 1" in thread
+    assert 'Предыдущая попытка</a>' in markup and 'Следующая попытка</a>' in markup
+
+
+def test_processing_notes_show_exact_checks_before_technical_receipts():
+    role = {"scope": {"role": "m8-description"}}
+    refusal = html._processing_notes(role, [{"status": "rejected", "code": "M8_DESCRIPTION_SUMMARY_INVALID"}],
+                                      relations=[(3, "Следующая попытка")])
+    plain = refusal.split("<details", 1)[0]
+    assert "Ответ отклонён" in plain and "M8_DESCRIPTION_SUMMARY_INVALID" in plain
+    assert "Сводка не прошла проверку" in plain and "Открыть следующую попытку обработки" in plain
+    corrected = html._processing_notes(role, [{"status": "accepted", "kind": "m8_validation"}],
+                                        relations=[(1, "Предыдущая попытка")])
+    assert "Исправленное описание прошло проверку." in corrected.split("<details", 1)[0]
+
+    for mode, label in (("interim", "Промежуточное"), ("final", "Итоговое")):
+        assessment = html._processing_notes({"scope": {"role": "m6-assessment"}}, [
+            {"kind": "indicator_assessment", "status": "stored", "mode": mode, "result_event_id": 25,
+             "targets": [{"indicator_id": "K2.I07", "status": "INTERIM" if mode == "interim" else "ASSESSED",
+                          "rationale": "Сохранённое основание оценивания."}]},
+        ])
+        plain = assessment.split("<details", 1)[0]
+        assert f"{label} оценивание · Сохранён результат C-54" in plain
+        assert "K2.I07" in plain and "Сохранённое основание оценивания." in plain
+        assert html.anchor("event", 25) in plain
+
+    profile = html._processing_notes({"scope": {"role": "profile_fit"}}, [
+        {"kind": "profile_fit", "status": "accepted", "assessments": [{"case_id": "CASE.SPEC.02",
+         "status": "clarification_required", "message": "Что входит в ваши полномочия?"}]},
+    ])
+    assert "Что входит в ваши полномочия?" in profile.split("<details", 1)[0]
+    assert "итог проверки установить нельзя" in html._processing_notes(role, [])

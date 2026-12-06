@@ -151,10 +151,25 @@ def claim(connection, request_id):
     return {**dict(row),"lease_token":token,"attempt_id":attempt}
 
 
-def finish(connection, job, output, trace, error=None):
+def _record_result(connection, row, call_id, status, **result):
+    if call_id is not None:
+        from Api import cycle_review_capture
+
+        cycle_review_capture.record_in(
+            connection, "model_validation",
+            {"kind": "indicator_assessment", "status": status, "mode": row["mode"], **result},
+            attempt_id=call_id,
+        )
+
+
+def finish(connection, job, output, trace, error=None, *, review_call_id=None, review_error=None):
     row = connection.execute("SELECT * FROM m6_assessment_requests WHERE id=%s FOR UPDATE", (job["id"],)).fetchone()
-    if row["lease_token"] != job["lease_token"] or row["status"] != "running": return False
-    if connection.execute("SELECT %s <= NOW() AS expired", (row["lease_expires_at"],)).fetchone()["expired"]: return False
+    if row["lease_token"] != job["lease_token"] or row["status"] != "running":
+        _record_result(connection, row, review_call_id, "not_applied", code="M6_ASSESSMENT_ATTEMPT_SUPERSEDED")
+        return False
+    if connection.execute("SELECT %s <= NOW() AS expired", (row["lease_expires_at"],)).fetchone()["expired"]:
+        _record_result(connection, row, review_call_id, "not_applied", code="M6_ASSESSMENT_ATTEMPT_EXPIRED")
+        return False
     if output is not None:
         output = validate_assessment(
             output, row["input_json"],
@@ -204,6 +219,18 @@ def finish(connection, job, output, trace, error=None):
                 (row["as_db_id"],UUID(c54["handoff_id"]),uuid4(),row["mode"],item["indicator_id"],item["m2_version"],
                  c54["boundary_sequence"],receipt_status,json.dumps(receiver_payload,ensure_ascii=False),
                  json.dumps(validation,ensure_ascii=False)))
+        if review_call_id is not None:
+            from Api import cycle_review_capture
+
+            result_event_id = cycle_review_capture.record_in(connection, "evaluation_output", output,
+                                                             attempt_id=review_call_id)
+            keys = ("indicator_id", "status", "outcome", "rationale", "uncertainty", "stop_reason")
+            targets = [{key: item[key] for key in keys if item.get(key) is not None} for item in output["targets"]]
+            _record_result(connection, row, review_call_id, "stored", assessment_revision_id=str(revision),
+                           c54_revision_id=str(c54id), result_event_id=result_event_id, targets=targets,
+                           boundary_sequence=c54["boundary_sequence"], result_status=c54["status"])
+    else:
+        _record_result(connection, row, review_call_id, "failed", **(review_error or {"code": error}))
     status = "succeeded" if output is not None else "failed"
     connection.execute("UPDATE m6_assessment_attempts SET status=%s,trace_json=%s::jsonb,error_code=%s WHERE id=%s",
                        (status,json.dumps(trace,ensure_ascii=False),error,job["attempt_id"]))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from Api import cycle_review_capture, cycle_review_store as store, m8_results
 from Api.preparation_observation import reference
+from Api.product_cycle_preparation_queue import ASSIGNMENT_SCOPE_CHANGED
 
 
 _PREPARATION_SCOPE = """(request_json->>'cycle_id'=%s OR
@@ -13,12 +14,13 @@ _PREPARATION_SCOPE = """(request_json->>'cycle_id'=%s OR
 
 def _operations(connection, run, *, latest_only=False):
     cycle_id = str(run["cycle_id"]) if run["cycle_id"] else None
-    return connection.execute("""SELECT id,operation_id,status,attempts,created_at,completed_at,error_code,
+    return connection.execute("""SELECT id,operation_id,status,attempts,created_at,completed_at,
+        CASE WHEN error_message=%s THEN error_message ELSE error_code END AS error_code,
         request_json,result_json#>>'{stage}' AS failure_stage,
         result_json#>'{generated,admission_decision}' AS failure_decision
         FROM product_cycle_preparation_operations WHERE """ + _PREPARATION_SCOPE +
         (" ORDER BY id DESC LIMIT 1" if latest_only else " ORDER BY id"),
-        (cycle_id, str(run["assignment_id"]), cycle_id, cycle_id)).fetchall()
+        (ASSIGNMENT_SCOPE_CHANGED, cycle_id, str(run["assignment_id"]), cycle_id, cycle_id)).fetchall()
 
 
 def cycle_details(connection, run):
@@ -39,13 +41,18 @@ def cycle_details(connection, run):
 
 def preparation_failure(operation):
     decision = operation["failure_decision"] or {}
-    return {
+    reason = (decision.get("actual") or {}).get("reason") or operation["error_code"]
+    state = {
         "key": f"preparation:{operation['id']}:{operation['attempts']}",
         "status": "stopped", "step": operation["failure_stage"] or "preparation",
-        "reason": (decision.get("actual") or {}).get("reason") or operation["error_code"],
+        "reason": reason,
         "preparation_reference": reference("cycle", operation["operation_id"]),
         "operation_id": operation["operation_id"], "operation_attempt": operation["attempts"],
     }
+    if reason == ASSIGNMENT_SCOPE_CHANGED:
+        state["explanation"] = ("Прежнее назначение отменено или условия его подготовки изменились. "
+                                "Подготовка по прежним данным остановлена.")
+    return state
 
 
 def dialogue_failure(operation):

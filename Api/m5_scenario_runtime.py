@@ -634,6 +634,43 @@ def _record_addressed_attempts(connection, *, row: dict, turn: dict, attempt: di
         )
 
 
+def _dialogue_review_refs(run, attempt, *, previous=None):
+    return {
+        **{key: str(value) for key, value in (run or {}).items() if key != "run_no"},
+        "phase": "dialogue", "operation_id": attempt["request_id"], "turn_id": str(attempt["turn_id"]),
+        "operation_attempt": attempt["attempt_no"], "attempt_token": str(attempt["attempt_token"]),
+        **({"previous_attempt_token": str(previous["attempt_token"])} if previous else {}),
+    }
+
+
+def _record_dialogue_attempt(connection, run, refs, turn, attempt, *, status, code=None, decision=None):
+    if not run:
+        return
+    from Api import cycle_review_store
+
+    rule_id, failure = decision or (None, None)
+    cycle_review_store.append(connection, run["run_no"], "dialogue_attempt_outcome", refs, {
+        "status": status, "code": code, "sequence_no": turn["sequence_no"], "input_revision": attempt["input_revision"],
+        **({"rule_id": rule_id, "basis": failure.basis} if failure else {}),
+    })
+
+
+def _record_replaced_turn_attempt(connection, run, turn, previous):
+    if not run or not previous:
+        return
+    refs = _dialogue_review_refs(run, previous)
+    if previous["status"] == "pending":
+        _record_dialogue_attempt(connection, run, refs, turn, previous, status="superseded",
+                                 code="M5_TURN_ATTEMPT_SUPERSEDED")
+    elif previous["status"] == "failed":
+        # A retry can still consume an operation recorded before immutable receipts were available.
+        saved = connection.execute("""SELECT 1 FROM internal_cycle_review_events
+            WHERE run_no=%s AND kind='dialogue_attempt_outcome' AND scope->>'attempt_token'=%s LIMIT 1""",
+            (run["run_no"], refs["attempt_token"])).fetchone()
+        if not saved:
+            _record_dialogue_attempt(connection, run, refs, turn, previous, status="failed", code=previous["error_code"])
+
+
 def _queue_failed_turn_review(connection, run, operation):
     if run:
         from Api import cycle_review_publication, cycle_review_snapshot
@@ -642,16 +679,19 @@ def _queue_failed_turn_review(connection, run, operation):
 
 
 def _fail_detached_turn(connection_factory, *, row: dict, turn: dict, attempt: dict,
-                        operation_ref: str, error: Exception, review_run=None) -> None:
+                        operation_ref: str, error: Exception, review_run=None, review_refs=None) -> None:
     with connection_factory() as connection:
         connection.execute("SELECT id FROM m5_cycles WHERE id=%s FOR UPDATE", (row["cycle_db_id"],))
         current = connection.execute(
             "SELECT * FROM m5_turn_operations WHERE assessment_situation_db_id=%s AND request_id=%s FOR UPDATE",
             (row["id"], turn["request_id"]),
         ).fetchone()
+        failure = None
         if isinstance(error, m5_addressed_scenario.SemanticTurnError):
             _record_addressed_attempts(connection, row=row, turn=turn, attempt=attempt, decisions=error.decisions)
             code = str(error)
+            failure = next(((rule_id, decision) for rule_id, (_, decision) in error.decisions.items()
+                            if decision.outcome == RuleOutcome.ERROR and decision.code == code), None)
         elif isinstance(error, ValueError) and str(error) == SAVED_DECISION_MISMATCH:
             code = SAVED_DECISION_MISMATCH
         else:
@@ -667,6 +707,8 @@ def _fail_detached_turn(connection_factory, *, row: dict, turn: dict, attempt: d
             "UPDATE m5_turn_operations SET status='failed',error_code=%s,completed_at=NOW() WHERE id=%s RETURNING *",
             (code[:200], current["id"]),
         ).fetchone()
+        _record_dialogue_attempt(connection, review_run, review_refs, turn, attempt, status="failed",
+                                 code=stopped["error_code"], decision=failure)
         _queue_failed_turn_review(connection, review_run, stopped)
         connection.commit()
 
@@ -908,12 +950,12 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
         state = deepcopy(saved["state_json"])
         factual_state = _factual_state(connection, row, state, turn)
         run = cycle_review_store.for_situation(connection, row["id"])
+        _record_replaced_turn_attempt(connection, run, turn, existing_operation)
         connection.commit()
 
-    refs = {key: str(value) for key, value in (run or {}).items() if key != "run_no"}
+    refs = _dialogue_review_refs(run, attempt, previous=existing_operation)
     try:
-        with cycle_review_capture.observing(run, connection_factory, **refs, phase="dialogue",
-                operation_id=request_id, operation_attempt=attempt["attempt_no"], turn_id=turn_id):
+        with cycle_review_capture.observing(run, connection_factory, **refs):
             cycle_review_capture.record("dialogue_input", factual_state)
             operations = payload.get("ai_operations") or {}
             if semantic_adapter is None and not operations.get("semantic_decision"):
@@ -938,7 +980,7 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
                 decisions, replies = _plan_legacy_provider_turn(payload, factual_state, content, turn_id, adapter, responder)
     except Exception as exc:
         _fail_detached_turn(connection_factory, row=row, turn=turn, attempt=attempt,
-                            operation_ref=operation_ref, error=exc, review_run=run)
+                            operation_ref=operation_ref, error=exc, review_run=run, review_refs=refs)
         raise
 
     with connection_factory() as connection:
@@ -976,6 +1018,7 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
                 "UPDATE m5_turn_operations SET status=%s,error_code=%s,completed_at=NOW() WHERE id=%s RETURNING *",
                 (status, code, operation["id"]),
             ).fetchone()
+            _record_dialogue_attempt(connection, run, refs, turn, attempt, status=status, code=stopped["error_code"])
             if status == "failed":
                 _queue_failed_turn_review(connection, run, stopped)
             connection.commit()
@@ -986,6 +1029,7 @@ def submit_turn_detached(*, assessment_situation_id: str, request_id: str, turn_
             "UPDATE m5_turn_operations SET status='applied',result_json=%s::jsonb,completed_at=NOW() WHERE id=%s",
             (json.dumps(result, ensure_ascii=False, default=str), operation["id"]),
         )
+        _record_dialogue_attempt(connection, run, refs, turn, attempt, status="applied")
         connection.commit()
         return result
 

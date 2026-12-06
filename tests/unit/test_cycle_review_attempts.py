@@ -7,6 +7,7 @@ import pytest
 from Api import cycle_review_capture as capture
 from Api.cycle_review_html import _model_calls, _verified_messages
 from Api.llm.contracts import LlmResponse
+from Api.m5_rule_engine import DeepSeekSemanticAdapter
 from Api.m6_validation_retry import call_and_validate
 from Api.m8_descriptive_report import _validated_response
 
@@ -16,8 +17,9 @@ def journal(monkeypatch):
     events = []
 
     def append(kind, body, **scope):
+        active = capture._scope.get()
         ident = len(events) + 1
-        events.append({"id": ident, "kind": kind, "body": body, "scope": scope})
+        events.append({"id": ident, "kind": kind, "body": body, "scope": {**(active.refs if active else {}), **scope}})
         return ident
 
     def exchange(kind, messages, details, **scope):
@@ -92,3 +94,32 @@ def test_m6_validation_retry_binds_rejected_and_accepted_attempts(journal, monke
     assert second[0]["scope"]["retry_of_attempt_id"] == first[0]["id"]
     assert first[2][0]["status"] == "rejected"
     assert second[2] == [{"attempt_no": 2, "status": "accepted"}]
+
+
+
+def test_semantic_correction_keeps_exact_failed_and_accepted_turn_attempts(journal):
+    responses = iter(("{", '{"code":"FINAL","basis":"Участник завершил ход."}'))
+    adapter = DeepSeekSemanticAdapter(SimpleNamespace(enabled=True, chat=lambda *args, **kwargs: next(responses)))
+    rule = {"rule_id": "SCENARIO_CONTROL", "allowed_codes": ["CONTINUE", "FINAL"], "true_codes": ["CONTINUE"]}
+    decisions = []
+    for attempt in (1, 2):
+        with capture.observing({"run_no": "run"}, None, phase="dialogue", operation_id="request", turn_id="turn",
+                               operation_attempt=attempt, attempt_token=f"attempt-{attempt}"):
+            decisions.append(adapter.decide(rule=rule, text="Завершаю.", turn_id="turn", context={}))
+
+    first, second = _model_calls({"events": journal})
+    assert first[0]["scope"]["request_key"] == second[0]["scope"]["request_key"]
+    for row, decision, attempt, status in (
+        (first, decisions[0], 1, "rejected"), (second, decisions[1], 2, "accepted"),
+    ):
+        prepared, exchanges, validations = row
+        assert prepared["scope"]["operation_attempt"] == attempt
+        assert prepared["scope"]["call_attempt"] == 1
+        assert prepared["scope"]["rule_id"] == rule["rule_id"]
+        result, = exchanges
+        assert result["scope"]["attempt_id"] == prepared["id"]
+        receipt, = validations
+        assert receipt["status"] == status
+        assert receipt["code"] == decision.code
+        assert receipt["basis"] == decision.basis
+    assert (decisions[0].code, decisions[1].code) == ("SEMANTIC_OUTPUT_INVALID", "FINAL")

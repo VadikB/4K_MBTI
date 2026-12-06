@@ -14,11 +14,12 @@ from Api import cycle_review_provenance as provenance
 from Api.cycle_review_store import digest
 from Api.m5_functional_tester import SERVER_BOUND_REVIEW_PACKAGES, _locate_candidate_path, candidate_path_value
 
-VERSION = "2"
+VERSION = "3"
 MISSING = "Исходный текст не сохранён."
 ROLE = {
     "generator": "Генератор", "tester": "Tester", "challenger": "Challenger",
     "repair": "Генератор · исправление", "context_review": "Проверка соответствия контексту",
+    "m5-semantic": "Правило диалога M5",
     "profile_work_task": "Разбор рабочей задачи", "profile_fit": "Сопоставление профиля и паспортов",
     "m5-specialist-profile-evidence": "Отбор сведений профиля",
     "m5-specialist-profile-verification": "Проверка сведений профиля",
@@ -37,7 +38,8 @@ EVENT = {
     "as_candidate": "Сгенерированная версия AS", "as_repair": "Результат попытки исправления",
     "context_review_selection": "Выбор версии после проверки контекста",
     "preparation_request": "Запрос подготовки и замороженные параметры",
-    "dialogue_input": "Контекст хода диалога", "evaluation_input": "Вход оценивания",
+    "dialogue_input": "Контекст хода диалога", "dialogue_attempt_outcome": "Итог попытки хода",
+    "evaluation_input": "Вход оценивания",
     "evaluation_output": "Результат оценивания", "calculation_input": "Вход расчёта",
     "calculation_output": "Решения по вкладам", "results_input": "Вход подготовки M8",
     "report_output": "Результат подготовки M8", "acquaintance": "Ввод участника",
@@ -97,9 +99,10 @@ def pre(value):
     return f"<pre>{h(text)}</pre>"
 
 
-def detail(title, body, *, ident=None, opened=False, css=None):
+def detail(title, body, *, ident=None, opened=False, css=None, status=None):
     attrs = (f' id="{h(ident)}"' if ident else "") + (" open" if opened else "")
     attrs += f' class="{h(css)}"' if css else ""
+    attrs += f' data-status="{h(status)}"' if status else ""
     return f"<details{attrs}><summary>{h(title)}</summary><div>{body}</div></details>"
 
 
@@ -179,6 +182,40 @@ def _messages(message_refs):
         for ref in message_refs) + "</ol>"
 
 
+def _dialogue_identity(scope, token=None):
+    if scope.get("phase") != "dialogue" or not all(scope.get(key) for key in
+                                                     ("assessment_situation_id", "turn_id", "operation_id")):
+        return None
+    token = token or scope.get("attempt_token")
+    if token is not None:
+        return (scope.get("assessment_situation_id"), scope["operation_id"], scope["turn_id"], token)
+    return None
+
+
+def _call_connections(calls):
+    ids = {event["id"] for event, _, _ in calls}
+    by_rule = defaultdict(list)
+    for event, _, _ in calls:
+        scope = event["scope"]
+        identity = _dialogue_identity(scope)
+        if identity and scope.get("rule_id"):
+            by_rule[(identity, scope["role"], scope["rule_id"])].append(event["id"])
+    connections = defaultdict(list)
+    for event, _, _ in calls:
+        scope = event["scope"]
+        current = event["id"]
+        previous = scope.get("retry_of_attempt_id")
+        if previous is None and scope.get("previous_attempt_token"):
+            identity = _dialogue_identity(scope, scope["previous_attempt_token"])
+            candidates = by_rule[(identity, scope.get("role"), scope.get("rule_id"))]
+            if len(candidates) == 1:
+                previous = candidates[0]
+        if previous in ids and previous < current:
+            connections[current].append((previous, "Предыдущая попытка"))
+            connections[previous].append((current, "Следующая попытка"))
+    return connections
+
+
 def _call_caption(event, exchanges):
     scope = event["scope"]
     role = ROLE.get(scope["role"], scope["role"])
@@ -187,10 +224,17 @@ def _call_caption(event, exchanges):
     status = result.get("status", "Ответ не зафиксирован")
     if status == "received":
         status = "Ответ получен"
-    return f'{role} · попытка {scope.get("call_attempt") or 1} · {model or "модель не указана"} · {status}'
+    model_attempt = scope.get("call_attempt") or 1
+    attempt = f"попытка {model_attempt}"
+    if _dialogue_identity(scope) and scope.get("operation_attempt") is not None:
+        attempt = f'попытка хода {scope["operation_attempt"]} · вызов модели {model_attempt}'
+    qualification = {"interim": "промежуточное", "final": "итоговое"}.get(scope.get("mode"))
+    if scope.get("phase") == "assessment" and qualification:
+        role = f"{role} ({qualification})"
+    return f'{role} · {attempt} · {model or "модель не указана"} · {status}'
 
 
-def _call_card(event, exchanges, validations, call_ids, preparation_links=()):
+def _call_card(event, exchanges, validations, connections, preparation_links=()):
     scope = event["scope"]
     transports, result = _receipts(exchanges)
     transport_markup = []
@@ -218,12 +262,13 @@ def _call_card(event, exchanges, validations, call_ids, preparation_links=()):
         original = "<p>Исход вызова не установлен.</p>"
     else:
         original = "<p>Текст ответа не получен или недоступен. Исход записан ниже.</p>"
-    retry = scope.get("retry_of_attempt_id")
-    relation = f'<p>{link(anchor("call", retry), "Предыдущая попытка")}</p>' if retry in call_ids else ""
+    relations = connections.get(event["id"], ())
+    relation = ("<p>" + " · ".join(link(anchor("call", call_id), label) for call_id, label in relations) + "</p>"
+                if relations else "")
     metadata = {key: value for key, value in scope.items() if key != "messages"}
     if result:
         metadata["provider_result"] = {key: value for key, value in result["body"].items() if key != "response_content"}
-    notes = _processing_notes(event, validations, preparation_links)
+    notes = _processing_notes(event, validations, preparation_links, relations=relations)
     links = ("<p>" + " · ".join(link(target, label) for target, label in preparation_links) + "</p>"
              if preparation_links else "")
     version = scope.get("candidate_checksum") or scope.get("case_version") or "Нет ссылки в записи"
@@ -232,7 +277,7 @@ def _call_card(event, exchanges, validations, call_ids, preparation_links=()):
                + links + _call_provenance(event, exchanges)
                + detail("Что отправлено", links + sent_markup + built, ident=anchor("call-input", event["id"]))
                + detail("Что вернулось дословно", original)
-               + detail("Как обработано", notes + pre(metadata)))
+               + detail("Как обработано", notes + detail("Реквизиты вызова", pre(metadata)), css="call-processing"))
     return detail(_call_caption(event, exchanges), content, ident=anchor("call", event["id"]))
 
 
@@ -509,7 +554,68 @@ def _material(value, label=None):
     return (f'<h4>{h(title)}</h4>' if title else "") + content
 
 
-def _dialogue(situation):
+_DIALOGUE_STATUS = {
+    "failed": "Ход остановлен",
+    "applied": "Ход применён",
+    "rejected_late": "Ход отклонён",
+    "superseded": "Попытка замещена",
+}
+
+
+def _dialogue_history(snapshot, calls):
+    by_attempt = defaultdict(list)
+    for event, exchanges, validations in calls:
+        if identity := _dialogue_identity(event["scope"]):
+            by_attempt[identity].append((event, exchanges, validations))
+    outcomes = {identity: event for event in snapshot["events"] if event["kind"] == "dialogue_attempt_outcome"
+                if (identity := _dialogue_identity(event["scope"])) is not None}
+    following = defaultdict(list)
+    for identity, event in outcomes.items():
+        scope = event["scope"]
+        if scope.get("previous_attempt_token"):
+            following[_dialogue_identity(scope, scope["previous_attempt_token"])].append(identity)
+
+    turn_ids = {str(turn["turn_id"]) for situation in snapshot["situations"] for turn in situation["turns"]}
+    turns = defaultdict(lambda: defaultdict(list))
+    for identity, event in outcomes.items():
+        scope, result = event["scope"], event["body"]
+        status = result["status"]
+        number = scope.get("operation_attempt")
+        if status == "applied" and not scope.get("previous_attempt_token") and not following.get(identity):
+            continue
+        step = f' в позиции {result["sequence_no"]}' if result.get("sequence_no") is not None else ""
+        headline = _DIALOGUE_STATUS.get(status, status)
+        body = f'<p><strong>Попытка {h(number)} · {h(headline)}</strong>{h(step)}.</p>'
+        body += _reason_markup(result)
+        attempt_calls = by_attempt.get(identity, [])
+        for call, exchanges, validations in attempt_calls:
+            rule = call["scope"].get("rule_id")
+            semantic = [receipt for receipt in validations if receipt.get("kind") == "dialogue_decision"]
+            if status != "applied" and rule and rule == result.get("rule_id"):
+                _, provider = _receipts(exchanges)
+                raw = provider["body"].get("response_content") if provider else None
+                if isinstance(raw, str) and raw:
+                    short = raw[:240] + ("…" if len(raw) > 240 else "")
+                    body += f'<p>Полученный ответ модели</p><blockquote>{h(short)}</blockquote>'
+            if status == "applied":
+                body += "".join(_reason_markup(receipt) for receipt in semantic)
+            body += f'<p>{link(anchor("call", call["id"]), _call_caption(call, exchanges))}</p>'
+        previous = (_dialogue_identity(scope, scope["previous_attempt_token"])
+                    if scope.get("previous_attempt_token") else None)
+        if previous in outcomes:
+            body += f'<p>{link(anchor("dialogue-attempt", previous), "Предыдущая попытка хода")}</p>'
+        for successor in following.get(identity, []):
+            body += f'<p>{link(anchor("dialogue-attempt", successor), "Следующая попытка хода")}</p>'
+        turn_id = str(scope["turn_id"])
+        if status == "applied" and previous in outcomes and turn_id in turn_ids:
+            body += f'<p>{link(anchor("turn", turn_id), "Реплика, с которой продолжился диалог")}</p>'
+        title = f"Попытка хода {number} · {headline}"
+        markup = detail(title, body, ident=anchor("dialogue-attempt", identity), opened=True, status=status)
+        turns[str(scope.get("assessment_situation_id"))][turn_id].append(markup)
+    return turns
+
+
+def _dialogue(situation, attempts=None):
     if not situation or not situation.get("presented_at"):
         return f'<p>{STATE["not_presented"] if not situation else STATE["unconfirmed"]}.</p>'
     payload = situation["participant_payload"] or {}
@@ -531,6 +637,7 @@ def _dialogue(situation):
                for r in situation["characters"] or [] if r.get("character_id")}
     authors.update(assessee="Участник", assessment="Оценка")
     visible = []
+    attempts = dict(attempts or {})
     audiences = situation["audiences"] or {}
     for turn in situation["turns"]:
         ident = str(turn["turn_id"])
@@ -539,8 +646,10 @@ def _dialogue(situation):
             continue
         author = authors.get(turn["speaker_id"], turn["speaker_id"])
         recipient = " · " + ", ".join(authors.get(key, key) for key in recipients) if recipients else ""
+        rows = attempts.pop(ident, [])
+        history = f'<div class="dialogue-attempts">{"".join(rows)}</div>' if rows else ""
         visible.append((turn["sequence_no"], f'<div class="reading" id="{anchor("turn", ident)}">'
-                        f'<p><strong>{h(author)}</strong>{h(recipient)}</p>{_prose(turn["content_text"])}</div>'))
+                        f'<p><strong>{h(author)}</strong>{h(recipient)}</p>{_prose(turn["content_text"])}{history}</div>'))
     for event in situation["events"]:
         if event["event_type"] not in {"material_disclosed", "mandatory_update"}:
             continue
@@ -551,9 +660,12 @@ def _dialogue(situation):
         visible.append((event["sequence_no"], f'<div class="reading" id="{anchor("material", event["event_id"])}">'
                         f'{_material(content["content"], event["material_id"])}</div>'))
     opening_markup = "".join(opening)
+    unplaced = "".join("".join(rows) for rows in attempts.values())
+    if unplaced:
+        unplaced = f'<div class="dialogue-attempts"><h4>Попытки без сохранённой реплики</h4>{unplaced}</div>'
     return (f'<p class="meta" id="{anchor("presented", situation["assessment_situation_id"])}">'
             f'Открыта {h(situation["presented_at"])} · AS {h(situation["assessment_situation_id"])}</p>'
-            f'{opening_markup}' + "".join(row[1] for row in sorted(visible)) +
+            f'{opening_markup}' + "".join(row[1] for row in sorted(visible)) + unplaced +
             detail("Сохранённая карточка участника", pre(payload)))
 
 
@@ -689,7 +801,141 @@ def _context_receipt(receipt):
     return markup + detail("Сохранённая квитанция", pre(receipt))
 
 
-def _processing_notes(event, validations, preparation_links=()):
+_PROCESS_REASON = {
+    "PROVIDER_JSON_INVALID": "Ответ модели не разобран как JSON.",
+    "SEMANTIC_OUTPUT_INVALID": "Ответ модели не прошёл разбор по формату решения правила диалога.",
+    "M8_DESCRIPTION_SUMMARY_INVALID": (
+        "Сводка не прошла проверку формата или опоры на сохранённые выводы."
+    ),
+    "M8_DESCRIPTION_FORMAT_INVALID": "Форма описания M8 не соответствует контракту.",
+    "M8_DESCRIPTION_OUTPUT_INVALID": "Ответ не содержит требуемую структуру описания M8.",
+    "M8_DESCRIPTION_LIMITATIONS_INVALID": "Ограничения в ответе не совпадают с доступными основаниями.",
+    "M8_DESCRIPTION_PROVIDER_LENGTH": "Ответ оборвался из-за ограничения длины.",
+    "M8_DESCRIPTION_PROVIDER_EMPTY_RESPONSE": "Провайдер вернул пустой ответ.",
+    "M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID": "Проверка охватила не все выводы из описания.",
+    "M6_SCHEMA_VALIDATION": "Ответ не соответствует схеме оценивания.",
+    "M6_INVALID_JSON": "Ответ оценивания не разобран как JSON.",
+    "M6_AI_IDENTITY_MISMATCH": "Записанный вызов расходится с закреплёнными настройками модели.",
+    "M6_ASSESSMENT_ATTEMPT_SUPERSEDED": "Запрос уже обработан другой попыткой.",
+    "M6_ASSESSMENT_ATTEMPT_EXPIRED": "Срок обработки этой попытки истёк.",
+    "M5_BATTERY_PROFILE_REVIEW_INVALID": "Ответ о применимости ситуаций не соответствует контракту.",
+    "M5_BATTERY_WORK_TASK_REVIEW_INVALID": "Ответ о рабочей задаче не соответствует контракту.",
+    "M5_BATTERY_WORK_TASK_EVIDENCE_INVALID": "Подтверждение рабочей задачи не найдено по указанной ссылке.",
+}
+
+
+def _reason_markup(record):
+    code = record.get("code") or record.get("error_code") or record.get("reason_code")
+    rule = record.get("rule_id")
+    fields = [f'<code>{h(code)}</code>'] if code else []
+    if rule:
+        fields.append(f'Правило <code>{h(rule)}</code>')
+    reason = record.get("basis") or record.get("message") or _PROCESS_REASON.get(code)
+    return (("<p>" + " · ".join(fields) + "</p>") if fields else "") + (_prose(reason) if reason else "")
+
+
+def _validation_issues(record):
+    items = []
+    for issue in record.get("validation_errors") or []:
+        if not isinstance(issue, dict):
+            continue
+        path = issue.get("path")
+        if isinstance(path, list):
+            path = "/".join(map(str, path))
+        target = issue.get("indicator_id")
+        code = issue.get("code")
+        items.append(f'<li><code>{h(code)}</code>' + (f' · поле <code>{h(path)}</code>' if path else "")
+                     + (f' · индикатор {h(target)}' if target else "") + "</li>")
+    return "<ul>" + "".join(items) + "</ul>" if items else ""
+
+
+def _assessment_processing(record):
+    interim = record["mode"] == "interim"
+    label = "Промежуточное оценивание" if interim else "Итоговое оценивание"
+    status = record.get("status")
+    if status != "stored":
+        action = "Результат не применён" if status == "not_applied" else "Результат не сохранён"
+        return f'<p><strong>{label} · {action}</strong></p>' + _reason_markup(record) + _validation_issues(record)
+
+    boundary = record.get("boundary_sequence")
+    caption = "Сохранён частичный результат C-54" if record.get("result_status") == "partial_failure" else "Сохранён результат C-54"
+    body = f'<p><strong>{label} · {caption}</strong></p>'
+    if boundary is not None:
+        body += f'<p>Оценивались материалы по позицию {h(boundary)} включительно.</p>'
+    outcomes = {"INTERIM": "Промежуточный разбор", "ASSESSED": "Оценён", "NO_ASSESSMENT": "Оценка отсутствует",
+                "TECHNICAL_FAILURE": "Технический сбой"}
+    for row in record.get("targets") or []:
+        status = outcomes.get(row["status"], row["status"])
+        level = row.get("outcome")
+        outcome = ("Недостаточно свидетельств · INSUFFICIENT_EVIDENCE"
+                   if level == "INSUFFICIENT_EVIDENCE" else level)
+        level = f' · {h(outcome)}' if outcome is not None else ""
+        body += f'<p><strong>{h(row["indicator_id"])} · {h(status)}{level}</strong></p>'
+        body += _prose(row["rationale"]) if row.get("rationale") else ""
+        uncertainty = row.get("uncertainty") or {}
+        for label, key in (("Какого признака не хватает", "missing_or_conflicting_feature"),
+                           ("Влияние на оценку", "impact"), ("Нужное уточнение", "clarification_needed")):
+            if uncertainty.get(key):
+                body += f'<p>{label} · {h(uncertainty[key])}</p>'
+        if row.get("stop_reason"):
+            body += f'<p>Причина остановки · {h(row["stop_reason"])}</p>'
+    if interim:
+        body += "<p>Квитанция передаёт основания для решения об уточнении на этапе диалога.</p>"
+    else:
+        body += "<p>Сохранены итоговые основания для проверки допуска вкладов в расчёт.</p>"
+    result_id = record.get("result_event_id")
+    if result_id is not None:
+        body += f'<p>{link(anchor("event", result_id), "Сохранённая версия оценивания")}</p>'
+    return body
+
+
+def _profile_processing(record):
+    if record.get("status") != "accepted":
+        return "<p><strong>Ответ по профилю отклонён.</strong></p>" + _reason_markup(record)
+    titles = {"applicable": "Условия применимости подтверждены", "incompatible": "Выявлено несовпадение",
+              "clarification_required": "Требуется уточнение"}
+    body = []
+    for item in record.get("assessments") or []:
+        status = item.get("status")
+        label = ("Рабочая задача подтверждена" if status == "applicable" and record["kind"] == "profile_work_task"
+                 else titles.get(status, status))
+        criteria = f'<p>Проверенное условие <code>{h(item["criterion"])}</code></p>' if item.get("criterion") else ""
+        body.append(f'<p><strong>{h(item.get("case_id"))} · {h(label)}</strong></p>' + criteria + _reason_markup(item))
+    return "".join(body)
+
+
+def _general_processing(event, record, relations):
+    role = event["scope"].get("role")
+    status = record.get("status")
+    known = {"accepted": "Ответ прошёл проверку", "rejected": "Ответ отклонён",
+             "technical_failure": "Технический сбой при обработке"}
+    label = known.get(status)
+    if status == "accepted" and role == "m8-description-validation":
+        label = "Смысловая проверка M8 принята"
+    elif status == "rejected" and role == "m8-description-validation" and record.get("kind") == "m8_validation":
+        label = "Смысловая проверка M8 отклонила описание"
+    if not label and (record.get("code") or record.get("error_code")):
+        label = "Сохранена ошибка обработки"
+    text = f'<p><strong>{h(label or "Итог обработки в квитанции отсутствует")}</strong></p>'
+    if record.get("outcome") is not None:
+        text += f'<p>Результат правила · <code>{h(record["outcome"])}</code></p>'
+    text += _reason_markup(record) + _validation_issues(record)
+    for title, field in (("Вывод", "claim_decisions"), ("Фраза сводки", "summary_decisions")):
+        for item in record.get(field) or []:
+            if item.get("decision") != "supported":
+                text += (f'<p>{title} {item["index"] + 1} · <code>{h(item["decision"])}</code></p>'
+                         + _reason_markup(item))
+    if status in {"rejected", "technical_failure"}:
+        text += "".join(f'<p>{link(anchor("call", call_id), "Открыть следующую попытку обработки")}</p>'
+                        for call_id, action in relations if action == "Следующая попытка")
+    elif status == "accepted" and role == "m8-description":
+        repeated = any(action == "Предыдущая попытка" for _, action in relations)
+        readiness = ("Исправленное описание прошло проверку." if repeated else "Описание прошло проверку.")
+        text += f'<p>{readiness} Смысловая проверка записывается отдельным вызовом.</p>'
+    return text
+
+
+def _processing_notes(event, validations, preparation_links=(), *, relations=()):
     rows = []
     for validation in validations:
         kind = validation.get("kind")
@@ -706,9 +952,17 @@ def _processing_notes(event, validations, preparation_links=()):
             rows.append(f'<p>Результат сборки <code>{h(validation.get("candidate_checksum"))}</code></p>'
                         + detail("Квитанция обработки", pre(validation)))
         else:
-            rows.append(detail("Квитанция обработки", pre(validation)))
+            if kind == "indicator_assessment":
+                outcome = _assessment_processing(validation)
+            elif kind in {"profile_fit", "profile_work_task"}:
+                outcome = _profile_processing(validation)
+            else:
+                outcome = _general_processing(event, validation, relations)
+            rows.append(f'<div class="processing-outcome">{outcome}</div>'
+                        + detail("Квитанция обработки", pre(validation)))
     if not rows:
-        rows.append("<p>Отдельная квитанция обработки для этого вызова отсутствует.</p>")
+        rows.append("<p>Отдельная квитанция обработки для этого вызова отсутствует. "
+                    "По сведениям о получении ответа итог проверки установить нельзя.</p>")
     if preparation_links:
         rows.append("<p>" + " · ".join(link(target, label) for target, label in preparation_links) + "</p>")
     return "".join(rows)
@@ -1278,7 +1532,8 @@ def _result(snapshot, route):
 
 def render(snapshot, *, version):
     calls = _model_calls(snapshot)
-    call_ids = {event["id"] for event, _, _ in calls}
+    connections = _call_connections(calls)
+    dialogue = _dialogue_history(snapshot, calls)
     route = _route(snapshot)
     preparation_links = _preparation_links(snapshot, route, calls)
     summary_rows = []
@@ -1309,12 +1564,13 @@ def render(snapshot, *, version):
         original = _event_log([e for e in snapshot["events"]
                                if e["kind"] in {"as_input", "as_candidate", "as_repair"}
                                and _case_event_matches(e, (case["case_id"], case["case_version"]), situation)])
-        original += "".join(_call_card(*call, call_ids, preparation_links.get(call[0]["id"], ())) for call in case_calls)
+        original += "".join(_call_card(*call, connections, preparation_links.get(call[0]["id"], ())) for call in case_calls)
         if situation:
             original += _other_turns(situation)
             original += detail("Порядок событий и правила выполнения", pre(situation["events"]) + pre(situation["decisions"]))
+        attempts = dialogue.get(str(situation["assessment_situation_id"])) if situation else None
         case_rows.append(detail(f"{label} · {status}",
-            detail("Ситуация и диалог", _dialogue(situation), opened=True)
+            detail("Ситуация и диалог", _dialogue(situation, attempts), opened=True)
             + detail("Обмен при подготовке", _preparation(snapshot, case, case_calls))
             + detail("Исходные данные", original or "<p>Исходные записи отсутствуют.</p>"),
             ident=ident, css="case"))
@@ -1340,6 +1596,8 @@ def render(snapshot, *, version):
         anchors += [("results", "Радар"), ("radar-basis", "Основания расчёта"), ("m8", "Отчёт участника")]
     nav = '<nav aria-label="Оглавление">' + "".join(link(key, label) for key, label in anchors) + "</nav>"
     last = f'<p>Последняя сохранённая стадия · {h(state["step"])}. {h(state.get("reason"))}</p>'
+    if state.get("explanation"):
+        last += _prose(state["explanation"])
     completed = next((case for case in reversed(route) if case["status"] == "closed"), None)
     if completed:
         last += f'<p>Последняя завершённая ситуация · {link(completed["ident"], completed["title"])}</p>'
@@ -1356,7 +1614,7 @@ def render(snapshot, *, version):
              '<th>Действие сервера</th><th>Номер подготовки</th></tr></thead><tbody>'
              + "".join(summary_rows) + "</tbody></table></div>") if route else "<p>Маршрут пока не сохранён.</p>"
     comparison = "<ul>" + "".join(review_rows) + "</ul>" if review_rows else "<p>Сопоставимых проверок пока нет.</p>"
-    service = "".join(_call_card(*call, call_ids, preparation_links.get(call[0]["id"], ())) for call in calls if call[0]["id"] not in shown_calls)
+    service = "".join(_call_card(*call, connections, preparation_links.get(call[0]["id"], ())) for call in calls if call[0]["id"] not in shown_calls)
     case_refs = "".join(f'<li>{link(anchor("call", e["id"]), _call_caption(e, exchanges))}</li>'
                         for e, exchanges, _ in calls if e["id"] in shown_calls)
     data = service + (detail("Карточки вызовов по ситуациям", f"<ul>{case_refs}</ul>") if case_refs else "")
