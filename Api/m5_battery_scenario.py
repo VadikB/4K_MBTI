@@ -36,7 +36,7 @@ _AUDIENCE_CLARIFICATION = (
 )
 _HSPACE = r"[^\S\r\n]"
 _NUMBERED_ADDRESS = re.compile(r" +(?:№ *)?(?=\d+$)")
-_ADDRESS_START = rf"(?:^|(?<=[.!?…;\r\n])){_HSPACE}*"
+_ADDRESS_START = rf"(?:^|(?<=[.!?…;\r\n])|(?P<after_quote>(?<=[»“”\"]))){_HSPACE}*"
 _PUBLIC_ADDRESS = rf"всем|коллеги|в{_HSPACE}+общий{_HSPACE}+чат"
 _ADDRESS_PUNCTUATION = ",:!—–-"
 _ADDRESS_DELIMITER = rf"{_HSPACE}*[,:!—–]|{_HSPACE}+-{_HSPACE}+"
@@ -48,7 +48,7 @@ _CHANNEL_HEADING = re.compile(
     rf"(?={_HSPACE}*\.|{_ADDRESS_DELIMITER})",
     re.IGNORECASE,
 )
-_QUOTED_TEXT = re.compile(r'«[^»]*(?:»|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)')
+_QUOTED_TEXT = re.compile(r'«[^»]*(?:»|$)|„[^“”]*(?:[“”]|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)')
 _PRIVATE_ADDRESS_MARKER = re.compile(
     rf"[^\r\n,:!—–]+?(?:{_ADDRESS_DELIMITER}){_HSPACE}*"
     rf"(?:только{_HSPACE}+для{_HSPACE}+(?:тебя|вас)|(?:сообщаю|говорю|передаю){_HSPACE}+лично|лично{_HSPACE}+(?:тебе|вам))\b",
@@ -143,8 +143,10 @@ def _audience_response_truncated(route: Decision) -> bool:
 
 def _unquoted_headings(heading: re.Pattern, text: str) -> list[re.Match]:
     quoted = [match.span() for match in _QUOTED_TEXT.finditer(text)]
+    quote_ends = {end for _, end in quoted}
     return [match for match in heading.finditer(text)
-            if all(not start <= match.start() < end for start, end in quoted)]
+            if all(not start <= match.start() < end for start, end in quoted)
+            and (match["after_quote"] is None or match.start() in quote_ends)]
 
 
 def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str] | None]]:
@@ -206,26 +208,35 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]],
             for variant in variants:
                 aliases.setdefault(variant, set()).add(role)
 
-    headings = []
-    for match in matches:
-        start = match.start("channel")
-        if match["public"]:
-            headings.append((start, None))
-            continue
-        name = match["private_name"] or match["for_name"] or match["suffix_name"]
-        owners = aliases.get(_address_name(name).replace("ё", "е"), set())
-        # A leading private marker is a boundary even when the recipient is unresolved.
-        if owners or match["private_name"]:
-            headings.append((start, owners))
-
     by_start = {}
     for item in proposed:
         # Compare the first substantive character without changing the saved source offsets.
         excerpt = text[item["start"]:item["end"]]
         by_start[item["end"] - len(excerpt.lstrip())] = item
+
+    headings = []
+    for match in matches:
+        start = match.start("channel")
+        if match["public"]:
+            headings.append((start, None, None))
+            continue
+        name = match["private_name"] or match["for_name"] or match["suffix_name"]
+        owners = aliases.get(_address_name(name).replace("ё", "е"), set())
+        # A leading private marker is a boundary even when the recipient is unresolved.
+        if owners or match["private_name"]:
+            confirmed = None
+            # A comma or a closing quote may be followed by a mention within the current address.
+            if match["after_quote"] is not None or text[match.end("channel"):].lstrip().startswith(","):
+                confirmed = by_start.get(start)
+                if (confirmed is None or len(owners) != 1 or set(confirmed["recipient_ids"]) != owners
+                        or not re.search(r"\w", text[match.end("channel"):confirmed["end"]])):
+                    confirmed = None
+                    owners = set()
+            headings.append((confirmed["start"] if confirmed else start, owners, confirmed))
+
     quoted = [match.span() for match in _QUOTED_TEXT.finditer(text)]
     fragments = []
-    for (start, owners), end in zip(headings, [*(start for start, _ in headings[1:]), len(text)]):
+    for (start, owners, confirmed), end in zip(headings, [*(start for start, _, _ in headings[1:]), len(text)]):
         if owners is None:
             continue
         for boundary, limit, recipients in addresses:
@@ -248,6 +259,13 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]],
             # A separate, conflicting model span is a reason to withhold, not a grant to either role.
             fragments.append({"start": disputed, "end": end, "recipient_ids": []})
             end = disputed
+        if confirmed is not None:
+            if confirmed["end"] <= end:
+                if text[confirmed["end"]:end].strip():
+                    fragments.append({"start": confirmed["end"], "end": end, "recipient_ids": []})
+                fragments.append(confirmed)
+                continue
+            owners = set()
         end = start + len(text[start:end].rstrip())
         fragments.append({"start": start, "end": end, "recipient_ids": sorted(owners) if len(owners) == 1 else []})
     return fragments
