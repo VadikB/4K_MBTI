@@ -138,10 +138,12 @@ def annotate_error(exc: Exception, stage: str) -> None:
 
 
 def _ask(gateway, instruction: str, payload: dict, *, routing_key: str) -> dict:
-    raw = gateway.chat([
+    from Api import cycle_review_capture
+
+    raw = cycle_review_capture.invoke(gateway, [
         {"role": "system", "content": instruction},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ], temperature=0.0, routing_key=routing_key, response_format={"type": "json_object"})
+    ], role=routing_key.split(":", 1)[0], temperature=0.0, routing_key=routing_key, response_format={"type": "json_object"})
     try:
         response = json.loads(raw)
     except (TypeError, ValueError) as exc:

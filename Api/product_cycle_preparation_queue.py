@@ -18,6 +18,7 @@ from uuid import uuid4
 from fastapi.encoders import jsonable_encoder
 
 from Api.database import get_connection
+from Api import cycle_review_capture, cycle_review_store
 from Api import m5_context_case_review as context_review
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
@@ -28,6 +29,7 @@ logger = logging.getLogger("agent4k.product_cycle_preparation")
 HEARTBEAT_INTERVAL_SECONDS = 30.0
 SPECIALIST_FIT_SNAPSHOT = "specialist_profile_fit"
 NO_AVAILABLE_SITUATIONS = "SPECIALIST_NO_AVAILABLE_SITUATIONS"
+ASSIGNMENT_SCOPE_CHANGED = "PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED"
 
 
 def _canonical(value: dict) -> str:
@@ -45,6 +47,18 @@ def _command_request(request: dict) -> dict:
     return {key: value for key, value in request.items()
             if key not in {"preparation_key", "next_preparation_scope", SPEC02_FACT_SNAPSHOT,
                            SPECIALIST_POLICY_REF, SPECIALIST_FIT_SNAPSHOT, context_review.REQUEST_REF}}
+
+
+def _marked_review_run(connection, request, user_id):
+    cycle_id = request.get("cycle_id")
+    run = cycle_review_store.for_assignment(connection, request.get("assignment_id"),
+                                           user_id=user_id, cycle_id=cycle_id)
+    if run is None and cycle_id:
+        cycle = connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s AND owner_user_id=%s",
+                                   (cycle_id, user_id)).fetchone()
+        if cycle:
+            run = cycle_review_store.for_cycle(connection, cycle["id"])
+    return run
 
 
 def _owned_profile_snapshot(connection, *, profile_id: int, user_id: int) -> dict | None:
@@ -316,7 +330,7 @@ class ProductCyclePreparationQueue:
                 request[context_review.REQUEST_REF] = context_review.rule_ref()
             request_text = _canonical(request)
             request_checksum = hashlib.sha256(request_text.encode()).hexdigest()
-            active = connection.execute("""SELECT id,request_json,created_at
+            active = connection.execute("""SELECT id,request_json,created_at,attempt_token
                 FROM product_cycle_preparation_operations
                 WHERE user_id=%s AND status IN ('queued','running')
                 FOR UPDATE""", (user_id,)).fetchall()
@@ -327,11 +341,7 @@ class ProductCyclePreparationQueue:
                 except ValueError:
                     # The persisted one-active-user index is retained. A revoked
                     # generation's queued/running command cannot block its successor.
-                    connection.execute("""UPDATE product_cycle_preparation_operations
-                        SET status='failed',error_code='ValueError',
-                            error_message='PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED',
-                            completed_at=NOW(),updated_at=NOW(),locked_at=NULL,attempt_token=NULL
-                        WHERE id=%s AND status IN ('queued','running')""", (pending['id'],))
+                    self._stop_replaced_preparation(connection, pending, user_id=user_id)
                 else:
                     raise ValueError('PRODUCT_CYCLE_PREPARATION_SCOPE_BUSY')
             row = connection.execute(
@@ -349,6 +359,26 @@ class ProductCyclePreparationQueue:
         self._wake.set()
         with get_connection() as connection:
             return observation.attach(connection, dict(row))
+
+    @staticmethod
+    def _stop_replaced_preparation(connection, pending, *, user_id):
+        stopped = connection.execute("""UPDATE product_cycle_preparation_operations
+            SET status='failed',error_code=%s,error_message=%s,
+                completed_at=NOW(),updated_at=NOW(),locked_at=NULL,attempt_token=NULL
+            WHERE id=%s AND status IN ('queued','running')
+            RETURNING id,operation_id,attempts,error_code,result_json->>'stage' AS failure_stage,
+                result_json#>'{generated,admission_decision}' AS failure_decision""",
+            (ASSIGNMENT_SCOPE_CHANGED, ASSIGNMENT_SCOPE_CHANGED, pending["id"])).fetchone()
+        if not stopped:
+            return
+        run = _marked_review_run(connection, pending["request_json"], user_id)
+        if run:
+            from Api import cycle_review_publication, cycle_review_snapshot
+
+            state = cycle_review_snapshot.preparation_failure(stopped)
+            if pending["attempt_token"]:
+                state["attempt_token"] = str(pending["attempt_token"])
+            cycle_review_publication.queue_terminal(connection, run, state=state)
 
     def get_status(self, operation_id: str) -> dict | None:
         with get_connection() as connection:
@@ -399,7 +429,7 @@ class ProductCyclePreparationQueue:
                 if current_scope is None or any(request.get(name) != current_scope.get(name)
                         for name in ('organization_id', 'assignment_ref', 'questionnaire_revision_id',
                                      'personalized_profile_id', 'profile_checksum', 'assignment_id')):
-                    raise ValueError('PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED')
+                    raise ValueError(ASSIGNMENT_SCOPE_CHANGED)
             # Stable domain key also finds a terminal first Cycle, which must not
             # be replaced by a new Cycle when a technical failure is retried.
             key = request.get("preparation_key", request["idempotency_key"])
@@ -571,34 +601,64 @@ class ProductCyclePreparationQueue:
             thread.join(timeout=1.0)
 
     def _process(self, job: dict) -> None:
+        run = None
         try:
             with self._lease_heartbeat(job):
                 observer = observation.begin('cycle', job['operation_id'], job['attempt_token'],
                     'next' if job['request_json'].get('kind') == 'next' else 'assessment',
                     'unknown', factory=get_connection)
                 with observation.observing(observer):
-                    self._process_current_attempt(job)
+                    request = job["request_json"]
+                    with get_connection() as connection:
+                        run = _marked_review_run(connection, request, job["user_id"])
+                    with cycle_review_capture.observing(run, get_connection, phase="preparation",
+                            operation_id=str(job["operation_id"]), operation_attempt=job.get("attempts"),
+                            attempt_token=str(job["attempt_token"])):
+                        cycle_review_capture.record("preparation_request", request)
+                        self._process_current_attempt(job)
             return
         except Exception as exc:
             if str(exc) == "PRODUCT_CYCLE_PREPARATION_ATTEMPT_STALE":
                 logger.info("Discarded stale Product Cycle preparation attempt operation_id=%s", job["operation_id"])
                 return
             logger.exception("Product Cycle preparation failed operation_id=%s", job["operation_id"])
+            error_message = str(exc)[:2000]
+            error_code = ASSIGNMENT_SCOPE_CHANGED if error_message == ASSIGNMENT_SCOPE_CHANGED else type(exc).__name__
             with get_connection() as connection:
-                connection.execute(
+                if run and error_message in {"W02_ASSIGNMENT_SOURCES_REQUIRED", "W02_PROFILE_ASSIGNMENT_SCOPE_MISMATCH"}:
+                    # Revocation uses UTC while the queue timestamp uses the session time zone.
+                    revoked = connection.execute(
+                        """SELECT 1 FROM internal_cycle_review_runs r
+                           JOIN organization_assessment_assignments a ON a.id=r.assignment_id
+                           WHERE r.run_no=%s AND a.id=%s AND a.recipient_user_id=%s AND a.status='revoked'
+                             AND a.revoked_at >= (%s::timestamp AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'UTC')""",
+                        (run["run_no"], job["request_json"].get("assignment_id"), job["user_id"], job.get("created_at")),
+                    ).fetchone()
+                    if revoked:
+                        error_code = ASSIGNMENT_SCOPE_CHANGED
+                stopped = connection.execute(
                     """UPDATE product_cycle_preparation_operations
                        SET status='failed',result_json=%s::jsonb,error_code=%s,error_message=%s,
                            completed_at=NOW(),updated_at=NOW(),locked_at=NULL,attempt_token=NULL
-                       WHERE id=%s AND status='running' AND attempt_token=%s""",
+                       WHERE id=%s AND status='running' AND attempt_token=%s
+                       RETURNING id,operation_id,attempts,error_code,result_json->>'stage' AS failure_stage,
+                           result_json#>'{generated,admission_decision}' AS failure_decision""",
                     (json.dumps(jsonable_encoder(getattr(exc, "failure_result", None)), ensure_ascii=False)
                      if getattr(exc, "failure_result", None) else None,
-                     type(exc).__name__, str(exc)[:2000], job["id"], job["attempt_token"]),
-                )
+                     error_code, error_message, job["id"], job["attempt_token"]),
+                ).fetchone()
                 connection.execute('''UPDATE preparation_observations SET
                     status=CASE WHEN status='lease_expired' THEN status ELSE 'failed' END,
                     error_category=COALESCE(error_category,%s)
                     WHERE source='cycle' AND operation_id=%s AND attempt_token=%s''',
                     (type(exc).__name__,str(job['operation_id']),str(job['attempt_token'])))
+
+                if run and stopped:
+                    from Api import cycle_review_publication, cycle_review_snapshot
+
+                    state = cycle_review_snapshot.preparation_failure(stopped)
+                    state["attempt_token"] = str(job["attempt_token"])
+                    cycle_review_publication.queue_terminal(connection, run, state=state)
 
     @staticmethod
     def _schedule_specialist_route(connection, *, job: dict, result: dict, specialist: dict, first: bool) -> dict:
@@ -695,10 +755,11 @@ class ProductCyclePreparationQueue:
 
         def finalize(connection, *, candidate_checksum, situation_id):
             receipt = receipts[candidate_checksum]
-            save(connection, selected={"checksum": candidate_checksum,
-                                       "verified": receipt["status"] != "technical_error",
-                                       "cause_keys": [finding["key"] for finding in receipt.get("findings", [])]},
-                 situation_id=situation_id)
+            selected = {"checksum": candidate_checksum, "verified": receipt["status"] != "technical_error",
+                        "cause_keys": [finding["key"] for finding in receipt.get("findings", [])]}
+            save(connection, selected=selected, situation_id=situation_id)
+            cycle_review_capture.record_in(connection, "context_review_selection",
+                {**selected, "situation_id": situation_id}, **scope)
 
         return check, finalize
 
@@ -796,12 +857,13 @@ class ProductCyclePreparationQueue:
                         provider = load_provider_contract()
                         connection.rollback()
                         observation.progress("plan")
-                        fit_review = m5_battery_profile.review(
-                            profile["content_json"], designs, DeepSeekGateway(
-                                base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"],
-                            ), operation_id=str(job["operation_id"]),
-                            **({"policy": specialist, "provider_ref": provider} if specialist else {}),
-                        )
+                        with cycle_review_capture.scoped(frozen_profile_id=profile_id):
+                            fit_review = m5_battery_profile.review(
+                                profile["content_json"], designs, DeepSeekGateway(
+                                    base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"],
+                                ), operation_id=str(job["operation_id"]),
+                                **({"policy": specialist, "provider_ref": provider} if specialist else {}),
+                            )
                         self._assert_current_attempt(connection, job, lock=True)
                         self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
                         current_profile = _owned_profile_snapshot(connection, profile_id=profile_id, user_id=job["user_id"])
@@ -952,50 +1014,56 @@ class ProductCyclePreparationQueue:
                     # Test/injected transports may intentionally expose no constructor options;
                     # their sent identity remains captured in the immutable operation trace.
                     generation_gateway = DeepSeekGateway()
-                context_scope = self._context_review_scope(
-                    job, cycle=frozen_cycle, decision=decision, plan=result["plan"], case_row=frozen_case_row,
-                )
-                candidate_options = {}
-                if context_scope:
-                    check_context, finalize_context = self._context_checker(
-                        job, scope=context_scope, gateway=generation_gateway, refs={
-                            "passport": snapshot["refs"]["case"],
-                            "context": snapshot["refs"]["profile"],
-                            "selection": snapshot["refs"].get("battery_profile_fit_checksum"),
-                        }, sources={
-                            "passport": snapshot["case"]["Паспорт"],
-                            "context": snapshot["profile"],
-                            "selection": {"work_task": snapshot.get("work_task"),
-                                          "grounding": snapshot.get("participant_grounding")},
-                        },
+                with cycle_review_capture.scoped(cycle_id=str(frozen_cycle["cycle_id"]),
+                        frozen_profile_id=frozen_cycle["personalized_profile_id"],
+                        case_id=decision["selected_case_id"], case_version=decision["selected_case_version"],
+                        decision_id=str(decision["id"]), position=decision.get("position_no")):
+                    cycle_review_capture.record("as_input", snapshot)
+                    context_scope = self._context_review_scope(
+                        job, cycle=frozen_cycle, decision=decision, plan=result["plan"], case_row=frozen_case_row,
                     )
-                    check_context("selection")
+                    candidate_options = {}
+                    if context_scope:
+                        check_context, finalize_context = self._context_checker(
+                            job, scope=context_scope, gateway=generation_gateway, refs={
+                                "passport": snapshot["refs"]["case"],
+                                "context": snapshot["refs"]["profile"],
+                                "selection": snapshot["refs"].get("battery_profile_fit_checksum"),
+                            }, sources={
+                                "passport": snapshot["case"]["Паспорт"],
+                                "context": snapshot["profile"],
+                                "selection": {"work_task": snapshot.get("work_task"),
+                                              "grounding": snapshot.get("participant_grounding")},
+                            },
+                        )
+                        check_context("selection")
 
-                    def observe_candidate(generation):
-                        check_context("materials", generation["candidate_as"], generation["candidate_checksum"])
+                        def observe_candidate(generation):
+                            check_context("materials", generation["candidate_as"], generation["candidate_checksum"])
 
-                    candidate_options["observe_candidate"] = observe_candidate
+                        candidate_options["observe_candidate"] = observe_candidate
 
-                def schedule_supplements(connection, rows, *, accepted=False, situation_id=None):
-                    gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
-                    if not gaps and not accepted:
-                        return
-                    facts = {**alarm_scope, "case_id": decision["selected_case_id"],
-                             "case_version": decision["selected_case_version"], "decision_id": str(decision["id"]),
-                             "position": decision.get("position_no"), "situation_id": situation_id, "gaps": gaps,
-                             "outcome": "completed" if accepted else "pending"}
-                    preparation_alarms.schedule(connection, operation_id=alarm_scope["operation_id"],
-                        events=[{"kind": "deficit", "facts": facts}])
+                    def schedule_supplements(connection, rows, *, accepted=False, situation_id=None):
+                        gaps = m5_specialist_supplements.alarm_gaps(rows, snapshot=snapshot, accepted=accepted)
+                        if not gaps and not accepted:
+                            return
+                        facts = {**alarm_scope, "case_id": decision["selected_case_id"],
+                                 "case_version": decision["selected_case_version"], "decision_id": str(decision["id"]),
+                                 "position": decision.get("position_no"), "situation_id": situation_id, "gaps": gaps,
+                                 "outcome": "completed" if accepted else "pending"}
+                        preparation_alarms.schedule(connection, operation_id=alarm_scope["operation_id"],
+                            events=[{"kind": "deficit", "facts": facts}])
 
-                def observe_supplements(rows):
-                    with get_connection() as connection:
-                        self._assert_current_attempt(connection, job, lock=True)
-                        schedule_supplements(connection, rows)
+                    def observe_supplements(rows):
+                        with get_connection() as connection:
+                            self._assert_current_attempt(connection, job, lock=True)
+                            schedule_supplements(connection, rows)
 
-                generated = m5_functional_generation_service.prepare(
-                    snapshot, generation_gateway, admission_rule=frozen_rule, **candidate_options,
-                    **({"observe_supplements": observe_supplements} if specialist else {}),
-                )
+                    generated = m5_functional_generation_service.prepare(
+                        snapshot, generation_gateway, admission_rule=frozen_rule, **candidate_options,
+                        **({"observe_supplements": observe_supplements} if specialist else {}),
+                    )
+                    cycle_review_capture.record_preparation(generated)
                 failure_result.update(
                     stage="functional_tester_admission", generated=generated,
                     **({SPEC02_FACT_SNAPSHOT: spec02_facts} if spec02_facts else {}),

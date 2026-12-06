@@ -10,6 +10,7 @@ import zlib
 from http.client import IncompleteRead
 from urllib import error, request
 
+from Api import cycle_review_capture
 from Api.config import settings
 from Api.database import pause_thread_connections_for_external_io
 from Api.llm.contracts import LlmCapacityError, LlmGatewayError, LlmMessage, LlmResponse
@@ -220,6 +221,8 @@ class DeepSeekGateway:
                     effective_timeout = timeout_seconds
                     if operation_budget is not None:
                         effective_timeout = min(timeout_seconds, operation_budget.reserve())
+                    attempt_no = len(transport_attempts) + 1
+                    cycle_review_capture.transport_started(attempt_no, sent, effective_timeout)
                     with request.urlopen(req, timeout=effective_timeout) as response:
                         body, choice = _read_completion(
                             response, sent=sent, transport_attempts=transport_attempts, started_at=attempt_started_at,
@@ -252,6 +255,8 @@ class DeepSeekGateway:
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                         "outcome": "completed",
                         "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
+                    cycle_review_capture.transport_finished(attempt_no, "completed", str(content),
+                        request_id=body.get("id"), model=body.get("model"), finish_reason=choice.get("finish_reason"))
                     return LlmResponse(
                         content=str(content),
                         sent=sent,
@@ -263,16 +268,24 @@ class DeepSeekGateway:
                             "transport_attempts": transport_attempts,
                         },
                     )
+                except LlmGatewayError as exc:
+                    cycle_review_capture.transport_finished(
+                        attempt_no, transport_attempts[-1]["outcome"], exc.response_content,
+                    )
+                    raise
                 except TimeoutError:
+                    cycle_review_capture.transport_finished(attempt_no, "timeout")
                     last_error = RuntimeError("DeepSeek request timed out")
                     transport_attempts.append({"attempt": len(transport_attempts) + 1, "outcome": "timeout",
                                                "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                 except error.HTTPError as exc:
+                    cycle_review_capture.transport_finished(attempt_no, "http_error", status=exc.code)
                     last_error = RuntimeError(f"DeepSeek request failed with HTTP {exc.code}")
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                                                "outcome": "http_error", "status": exc.code,
                                                "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                 except error.URLError as exc:
+                    cycle_review_capture.transport_finished(attempt_no, "network_error")
                     last_error = RuntimeError(f"DeepSeek request failed: {exc}")
                     transport_attempts.append({"attempt": len(transport_attempts) + 1, "outcome": "network_error",
                                                "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})

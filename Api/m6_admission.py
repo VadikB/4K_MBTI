@@ -96,30 +96,50 @@ def evaluate(stage, contexts, mechanism, *, gateway=None):
     ]
     input_checksum = definition_checksum(value)
     routing_key = 'm6-admission:' + input_checksum
-    raw, trace = _call_with_trace(resolved, messages, operation=mechanism['operation'], routing_key=routing_key)
-    if trace['identity_status'] != 'sent_matches_snapshot':
-        raise ValueError('M6_ADMISSION_AI_IDENTITY_MISMATCH')
+    from Api import cycle_review_capture
+
+    def request(current, *, attempt, previous=None):
+        raw, trace = _call_with_trace(resolved, current, operation=mechanism['operation'], routing_key=routing_key,
+                                     capture_refs={"call_attempt": attempt, "retry_of_attempt_id": previous})
+        if trace['identity_status'] != 'sent_matches_snapshot':
+            cycle_review_capture.record_processing(
+                {"status": "rejected", "code": "M6_ADMISSION_AI_IDENTITY_MISMATCH"},
+                attempt_id=cycle_review_capture.last_attempt_id(),
+            )
+            raise ValueError('M6_ADMISSION_AI_IDENTITY_MISMATCH')
+        return raw, trace
+
+    raw, trace = request(messages, attempt=1)
+    first_attempt = cycle_review_capture.last_attempt_id()
     schema = Individual if stage == 'individual' else Joint
     try:
-        candidate = schema.model_validate_json(raw)
-    except ValidationError as exc:
-        errors = _schema_errors(exc)
-        repair = {'role': 'system', 'content': messages[0]['content'] +
-                  '\nПервая попытка не соответствовала схеме ответа. Повтори проверку тех же данных. '
-                  'Верни только экземпляр JSON по схеме, без ключей схемы и настроек формата запроса. '
-                  'Ошибки формы первой попытки: ' + json.dumps(errors)}
-        raw, retry_trace = _call_with_trace(resolved, [repair, messages[1]], operation=mechanism['operation'],
-                                           routing_key=routing_key)
-        if retry_trace['identity_status'] != 'sent_matches_snapshot':
-            raise ValueError('M6_ADMISSION_AI_IDENTITY_MISMATCH')
-        candidate = schema.model_validate_json(raw)
-        trace = {**retry_trace, 'first_schema_failure': {'errors': errors, 'provider': trace['provider'],
-                                                       'response_checksum': trace['response']['checksum']}}
-    output = validate_refs(candidate.model_dump(), contexts)
-    ids = [x['revision_id'] for x in contexts]
-    actual = [output['revision_id']] if stage == 'individual' else output['considered_revision_ids']
-    if sorted(actual) != sorted(ids):
-        raise ValueError('M6_ADMISSION_COMPOSITION_MISMATCH')
+        try:
+            candidate = schema.model_validate_json(raw)
+        except ValidationError as exc:
+            errors = _schema_errors(exc)
+            cycle_review_capture.record_processing({"status": "rejected", "validation_errors": errors},
+                                                   attempt_id=first_attempt)
+            repair = {'role': 'system', 'content': messages[0]['content'] +
+                      '\nПервая попытка не соответствовала схеме ответа. Повтори проверку тех же данных. '
+                      'Верни только экземпляр JSON по схеме, без ключей схемы и настроек формата запроса. '
+                      'Ошибки формы первой попытки: ' + json.dumps(errors)}
+            raw, retry_trace = request([repair, messages[1]], attempt=2, previous=first_attempt)
+            candidate = schema.model_validate_json(raw)
+            trace = {**retry_trace, 'first_schema_failure': {'errors': errors, 'provider': trace['provider'],
+                                                           'response_checksum': trace['response']['checksum']}}
+        output = validate_refs(candidate.model_dump(), contexts)
+        ids = [x['revision_id'] for x in contexts]
+        actual = [output['revision_id']] if stage == 'individual' else output['considered_revision_ids']
+        if sorted(actual) != sorted(ids):
+            raise ValueError('M6_ADMISSION_COMPOSITION_MISMATCH')
+    except (ValueError, KeyError, TypeError) as exc:
+        details = {"validation_errors": _schema_errors(exc)} if isinstance(exc, ValidationError) else {}
+        if _failure(exc) != 'M6_ADMISSION_AI_IDENTITY_MISMATCH':
+            cycle_review_capture.record_processing({"status": "rejected", "code": _failure(exc), **details},
+                                                   attempt_id=cycle_review_capture.last_attempt_id())
+        raise
+    cycle_review_capture.record_processing({"status": "accepted", "decision": output},
+                                           attempt_id=cycle_review_capture.last_attempt_id())
     return {**output, 'ai_trace': trace, 'input_checksum': input_checksum}
 
 

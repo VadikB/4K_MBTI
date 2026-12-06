@@ -260,6 +260,27 @@ class Pilot21ReviewGateway(ControlledV06Gateway):
         return super().review_response(routing, payload, checks)
 
 
+def _confirm_specialist_profile(client, participant_id, *, answer_suffix=""):
+    acquaintance = f"/users/{participant_id}/acquaintance"
+    initial = client.get(acquaintance).json()
+    assert initial["readiness"]["status"] == "ready", initial["readiness"]
+    assert initial["prepared_plan"] is None
+    consent = client.post(acquaintance + "/consent", json={
+        "version": initial["readiness"]["briefing"]["consent_version"],
+    })
+    assert consent.status_code == 200, consent.text
+    answers = client.put(acquaintance + "/answers", json={"confirm": True, "answers": {
+        "answer_1": "Сверяю рабочие предложения с требованиями и обсуждаю решения с коллегами." + answer_suffix,
+        "answer_2": "Готовлю рекомендации, решение согласовывает руководитель.",
+        "answer_3": "Использую карточки задач и материалы проверок.",
+    }})
+    assert answers.status_code == 200, answers.text
+    resolved = client.post(acquaintance + "/resolve-profile")
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["late_readiness"]["status"] == "ready_to_prepare"
+    return acquaintance
+
+
 @pytest.fixture
 def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
     from fastapi import FastAPI
@@ -391,23 +412,32 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
                                          json={**assignment_payload, "situation_review_mode": "standard"})
             assert altered.status_code == 409, altered.text
 
-        acquaintance = f"/users/{participant}/acquaintance"
-        initial = client.get(acquaintance).json()
-        assert initial["readiness"]["status"] == "ready", initial["readiness"]
-        assert initial["prepared_plan"] is None
-        consent = client.post(acquaintance + "/consent", json={
-            "version": initial["readiness"]["briefing"]["consent_version"],
-        })
-        assert consent.status_code == 200, consent.text
-        answers = client.put(acquaintance + "/answers", json={"confirm": True, "answers": {
-            "answer_1": "Сверяю рабочие предложения с требованиями и обсуждаю решения с коллегами.",
-            "answer_2": "Готовлю рекомендации, решение согласовывает руководитель.",
-            "answer_3": "Использую карточки задач и материалы проверок.",
-        }})
-        assert answers.status_code == 200, answers.text
-        resolved = client.post(acquaintance + "/resolve-profile")
-        assert resolved.status_code == 200, resolved.text
-        assert resolved.json()["late_readiness"]["status"] == "ready_to_prepare"
+        internal_run = None
+        if review_options.get("internal_run"):
+            from Api import cycle_review_publication, cycle_review_store
+
+            operator = SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL)
+            documents = [
+                {"name": "Организация", "text": "Синтетическое описание организации.", "boundary": None},
+                {"name": "Должность", "text": "Готовит рекомендации по заявкам. <em>Текст источника</em>",
+                 "boundary": "Получен первый раздел"},
+            ]
+            with release_db() as connection:
+                internal_run = cycle_review_store.register(connection, operator, assignment_id=assignment_id,
+                    documents=documents, release=cycle_review_store.app_release())
+                if review_options.get("checkpoint_before_cycle"):
+                    from Api import cycle_review_html_v1, cycle_review_html_v2
+
+                    for template in (cycle_review_html_v1, cycle_review_html_v2):
+                        with monkeypatch.context() as legacy:
+                            legacy.setattr(cycle_review_publication, "cycle_review_html", template)
+                            cycle_review_publication.checkpoint(
+                                connection, operator, internal_run["run_no"], step="До знакомства",
+                                reason=f"Проверка пересборки формы {template.VERSION}",
+                            )
+            internal_run = dict(internal_run, document_fixture=documents, actor=operator,
+                                administrator_id=administrator_id)
+        acquaintance = _confirm_specialist_profile(client, participant)
 
         operation_id = "v7-start-preparation"
         queued = client.post("/users/assessment/cycles/prepare", json={
@@ -415,6 +445,13 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
         })
         assert queued.status_code == 202, queued.text
         worker = preparation.product_cycle_preparation_queue
+        if review_options.get("stop_before_claim"):
+            yield SimpleNamespace(
+                client=client, administrator=administrator, worker=worker, assignment_id=assignment_id,
+                participant_id=participant, admin_path=admin_path, assignment_payload=assignment_payload,
+                operation_id=operation_id, internal_run=internal_run,
+            )
+            return
         job = worker._claim()
         assert job["operation_id"] == operation_id
         worker._process(job)
@@ -438,7 +475,7 @@ def opened_specialist_pilot(release_db, monkeypatch, request, tmp_path):
             client=client, worker=worker, assignment_id=assignment_id, cycle_id=cycle_id, cycle_db_id=before["id"],
             participant_id=participant, gateway=gateway, publisher=publisher, organization_id=org,
             legacy_cycle=legacy_cycle, program_version=program_version, operation_id=operation_id,
-            operation=operation.json(),
+            operation=operation.json(), internal_run=internal_run,
         )
         assert pilot.operation["status"] == review_options.get("first_status", "completed"), pilot.operation.get("error")
         if pilot.operation["status"] == "failed":
@@ -664,13 +701,14 @@ def test_standard_verdict_keeps_transport_priority_when_the_other_role_requests_
         assert pilot.operation["retry_allowed"] is True and receipt["presented_version"] is None
 
 
-def _prepare_next_after_spec02(release_db, pilot):
+def _prepare_next_after_spec02(release_db, pilot, *, first_submitted=False):
     from tests.integration.test_m5_battery_scenario_db import submit
     from tests.integration.test_m10_product_path_db import _resolve_interim_for_finish
 
     route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
     first_as = pilot.first["assessment_situation_id"]
-    submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
+    if not first_submitted:
+        submit(release_db, first_as, "Сопоставляю данные и формулирую рекомендацию.", {}, control="FINAL")
     with release_db() as connection:
         _resolve_interim_for_finish(connection, release_db, first_as, user_id=pilot.participant_id)
     response = pilot.client.post(route_path + "/finish-situation", json={"idempotency_key": "finish-spec02"})
@@ -1497,3 +1535,416 @@ def test_first_and_next_preserve_confirmed_m4_after_profile_edit(release_db, ope
         assert source["grounded_profile"] == before and source["refs"]["profile"]["sources"] == source_ids
         assessment_start_readiness.functional_gate(saved_next, operation_id=operation_id,
                                                    cycle=current_cycle, case_version=source["case_version"])
+
+
+def _fail_and_retry_first_turn(release_db, pilot):
+    from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
+    from Api.m5_scenario_runtime import submit_turn_detached
+    from tests.integration.test_m5_battery_scenario_db import TurnGateway
+
+    class InvalidFirstResponse(TurnGateway):
+        def chat(self, messages, **kwargs):
+            if not self.failed:
+                self.failed = True
+                return "{"
+            return super().chat(messages, **kwargs)
+
+    first_as = pilot.first["assessment_situation_id"]
+    with release_db() as connection:
+        operations = connection.execute(
+            "SELECT execution_payload_json->'ai_operations' AS operations FROM m5_assessment_situations"
+            " WHERE assessment_situation_id=%s", (first_as,),
+        ).fetchone()["operations"]
+    gateway = InvalidFirstResponse({}, control="FINAL")
+    gateway.failed = False
+    request_id, turn_id = str(uuid4()), str(uuid4())
+    args = {
+        "assessment_situation_id": first_as, "request_id": request_id, "turn_id": turn_id,
+        "content": "Сопоставляю данные и формулирую рекомендацию.", "connection_factory": release_db,
+        "semantic_adapter": DeepSeekSemanticAdapter(gateway, operation=operations["semantic_decision"]),
+        "character_adapter": DeepSeekCharacterAdapter(gateway, operation=operations["character_response"]),
+    }
+    with pytest.raises(ValueError, match="SEMANTIC_OUTPUT_INVALID"):
+        submit_turn_detached(**args)
+    result = submit_turn_detached(**args)
+    assert any(event["event_type"] == "scenario_completed" for event in result["events"])
+    with release_db() as connection:
+        attempt = connection.execute(
+            "SELECT status,attempt_no,attempt_token FROM m5_turn_operations WHERE request_id=%s", (request_id,),
+        ).fetchone()
+        assert attempt["status"] == "applied" and attempt["attempt_no"] == 2
+    return request_id, turn_id, str(attempt["attempt_token"])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "advisory"), [
+    ({"internal_run": True, "checkpoint_before_cycle": True, "mode": "advisory",
+      "faults": {"target_case": "CASE.SPEC.03", "review_fault": "missing_requirement_ref"}}, True),
+    ({"internal_run": True, "faults": {"target_case": "CASE.SPEC.03",
+      "review_fault": "missing_requirement_ref"}}, False),
+], indirect=["opened_specialist_pilot"], ids=["advisory-completed", "standard-stopped"])
+def test_internal_cycle_review_uses_the_same_preparation_and_m8_revision(
+    release_db, opened_specialist_pilot, advisory, tmp_path, monkeypatch,
+):
+    import os
+    import subprocess
+    import sys
+
+    from Api import cycle_review_publication as publication, cycle_review_store as store, web_session_service as sessions
+    from Api.m7_cycle_planner import read_plan
+    from Api.preparation_observation import reference
+    from tests.integration.test_m5_battery_scenario_db import submit
+    from tests.integration.test_m10_product_path_db import _drain_product_pipeline, _resolve_interim_for_finish
+
+    pilot = opened_specialist_pilot
+    run_no, actor = pilot.internal_run["run_no"], pilot.internal_run["actor"]
+    with release_db() as connection:
+        plan = read_plan(connection, pilot.cycle_id)["plan"]
+        recorded = store.read_events(connection, run_no)
+        assert any(e["kind"] == "acquaintance" for e in recorded)
+        assert any(e["kind"] == "request_prepared" and e["scope"]["role"] == "generator" for e in recorded)
+        if advisory:
+            for legacy_version in (1, 2):
+                partial = publication.export(connection, actor, run_no, version=legacy_version)
+                assert "ещё не создан" in bytes(partial["html"]).decode()
+                assert partial["template_version"] == str(legacy_version)
+                rebuilt_partial = publication.rebuild(connection, actor, run_no, version=legacy_version)
+                assert rebuilt_partial["html"] == partial["html"]
+        with pytest.raises(PermissionError):
+            publication.export(connection, None, run_no)
+        with pytest.raises(PermissionError):
+            publication.export(connection, SimpleNamespace(id=pilot.internal_run["administrator_id"],
+                               email="v7-org-admin@example.test"), run_no)
+        with pytest.raises(PermissionError):
+            publication.export(connection, SimpleNamespace(id=pilot.participant_id, email=LOCAL_SUPERADMIN_EMAIL), run_no)
+
+    if advisory:
+        failed_request, failed_turn, retry_token = _fail_and_retry_first_turn(release_db, pilot)
+    next_id, result = _prepare_next_after_spec02(release_db, pilot, first_submitted=advisory)
+    assert result["status"] == ("completed" if advisory else "failed")
+    disputed_reference = reference("cycle", next_id)
+    runtime_path = f"/users/assessment/cycles/{pilot.cycle_id}/runtime"
+    route_path = f"/users/assessment/m7/cycles/{pilot.cycle_id}"
+    participant = None
+    if advisory:
+        from Api import m8_descriptive_report
+        from Api.llm.contracts import LlmResponse
+
+        validate_m8 = m8_descriptive_report._validated_response
+
+        def with_receipt(gateway, **kwargs):
+            class RecordedM8Transport:
+                def chat_with_trace(self, messages, *, routing_key, **options):
+                    content = ('{"summary":null,"claims":[]}' if kwargs["schema"] is not None
+                               and routing_key.startswith("m8-description:") and not routing_key.endswith(":technical-correction")
+                               else gateway.chat(messages, routing_key=routing_key, **options))
+                    return LlmResponse(content, {"request_id": routing_key},
+                                       {"model": "controlled-m8", "messages": messages})
+
+            return validate_m8(RecordedM8Transport(), **kwargs)
+
+        monkeypatch.setattr(m8_descriptive_report, "_validated_response", with_receipt)
+        for index, entry in enumerate(plan["route"][1:], 2):
+            ready = pilot.client.get(runtime_path).json()["next_presentation"]
+            presented = pilot.client.post(route_path + "/present-next", json=ready)
+            assert presented.status_code == 201, presented.text
+            situation = ready["assessment_situation_id"]
+            events, _ = submit(release_db, situation,
+                               "Сопоставляю данные, предлагаю рабочий шаг и оговариваю предел проверки.",
+                               {}, control="STOP" if entry["case_id"] == "CASE.SPEC.03" else "FINAL")
+            assert any(event["event_type"] == "scenario_completed" for event in events)
+            with release_db() as connection:
+                _resolve_interim_for_finish(connection, release_db, situation, user_id=pilot.participant_id)
+            finished = pilot.client.post(route_path + "/finish-situation",
+                                         json={"idempotency_key": f"internal-review-finish:{index}"})
+            assert finished.status_code == 200, finished.text
+            if index < len(plan["route"]):
+                operation = "next:" + situation
+                queued = pilot.client.post(route_path + "/next", json={
+                    "idempotency_key": operation, "after_assessment_situation_id": situation,
+                })
+                assert queued.status_code == 201, queued.text
+                job = pilot.worker._claim()
+                assert job["operation_id"] == operation
+                pilot.worker._process(job)
+        _drain_product_pipeline(release_db)
+        participant = pilot.client.get(f"/users/assessment/m8/cycles/{pilot.cycle_id}/reports/latest")
+        assert participant.status_code == 200, participant.text
+        c67 = participant.json()["c67"]
+        pdf = pilot.client.get(f"/users/assessment/m8/reports/{c67['report_id']}/pdf")
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        assert run_no.encode() not in pdf.content
+
+    assert publication.publish_pending(release_db) == (2 if advisory else 1)
+
+    idle_connections = []
+
+    def idle_factory():
+        idle_connections.append(True)
+        return release_db()
+
+    assert publication.publish_pending(idle_factory) == 0
+    assert len(idle_connections) == 1
+    with release_db() as connection:
+        saved = publication.export(connection, actor, run_no)
+        history = publication.history(connection, actor, run_no)
+        saved_events = store.read_events(connection, run_no)
+        versions = [row["version"] for row in history["versions"]]
+        assert versions == ([1, 2, 3, 4] if advisory else [1])
+        assert saved["template_version"] == "3"
+        if advisory:
+            stopped_version = versions[-2]
+            stopped = publication.export(connection, actor, run_no, version=stopped_version)
+            stop_snapshot = connection.execute("""
+                SELECT c.body FROM internal_cycle_review_files f JOIN internal_cycle_review_content c
+                  ON c.run_no=f.run_no AND c.sha256=f.snapshot_sha256
+                WHERE f.run_no=%s AND f.version=%s
+            """, (run_no, stopped_version)).fetchone()
+            snapshot = json.loads(store.unpack(stop_snapshot["body"]))
+            state = snapshot["state"]
+            assert state["status"] == "stopped" and state["reason"] == "SEMANTIC_OUTPUT_INVALID"
+            assert state["operation_id"] == failed_request and state["turn_id"] == failed_turn
+            assert state["operation_attempt"] == 1 and state["attempt_token"] != retry_token
+            assert "late_source_read" not in state and snapshot["report"] is None
+            assert [e["scope"]["operation_attempt"] for e in snapshot["events"]
+                    if e["scope"].get("operation_id") == failed_request and e["kind"] == "dialogue_input"] == [1]
+            assert state["reason"].encode() in stopped["html"]
+            assert failed_request.encode() in stopped["html"]
+            rebuilt_stop = publication.rebuild(connection, actor, run_no, version=stopped_version)
+            assert rebuilt_stop["html"] == stopped["html"]
+            assert stopped["html_sha256"] == store.digest(stopped["html"])
+        assert history["cycle_id"] == pilot.cycle_id or str(history["cycle_id"]) == pilot.cycle_id
+        for role in ("generator", "tester", "challenger"):
+            messages = store.messages_for(connection, run_no, saved_events)
+            request = next(event for event in saved_events if event["kind"] == "request_prepared"
+                           and event["scope"]["operation_id"] == next_id and event["scope"]["role"] == role)
+            fixture = next(sent for key, sent, _ in pilot.gateway.calls if key == request["scope"]["request_key"])
+            assert [{**{k: v for k, v in ref.items() if k != "content_sha256"},
+                     "content": messages[ref["content_sha256"]]} for ref in request["scope"]["messages"]] == fixture
+            assert next(event for event in saved_events if event["kind"] == "provider_result"
+                        and event["scope"]["attempt_id"] == request["id"])["body"]["response_content"]
+        from Api.cycle_review_html import _model_calls, _verified_messages
+        calls = _model_calls({"events": saved_events})
+        proof = [item for item in calls if item[0]["scope"]["role"] == "context_review"]
+        assert len(proof) == (16 if advisory else 4)
+        assert all(any(v.get("kind") == "context_review" for v in validations) for _, _, validations in proof)
+        fit_calls = [validations for event, _, validations in calls if event["scope"]["role"] == "profile_fit"]
+        assert len(fit_calls) == 1
+        assert any(v.get("kind") == "profile_fit" and v["status"] == "accepted" for v in fit_calls[0])
+        if advisory:
+            outcomes = [event for event in saved_events if event["kind"] == "dialogue_attempt_outcome"
+                        and event["scope"].get("operation_id") == failed_request]
+            assert [event["scope"]["operation_attempt"] for event in outcomes] == [1, 2]
+            stopped_attempt, resumed_attempt = outcomes
+            assert stopped_attempt["body"]["status"] == "failed"
+            assert stopped_attempt["body"]["code"] == "SEMANTIC_OUTPUT_INVALID"
+            assert resumed_attempt["body"]["status"] == "applied"
+            assert resumed_attempt["scope"]["attempt_token"] == retry_token
+            semantic_calls = [item for item in calls if item[0]["scope"].get("operation_id") == failed_request
+                              and item[0]["scope"]["role"] == "m5-semantic"]
+            rejected, applied = semantic_calls
+            assert [item[0]["scope"]["operation_attempt"] for item in semantic_calls] == [1, 2]
+            assert applied[0]["scope"]["previous_attempt_token"] == rejected[0]["scope"]["attempt_token"]
+            assert any(row["kind"] == "dialogue_decision" and row["status"] == "rejected"
+                       and row["code"] == "SEMANTIC_OUTPUT_INVALID" for row in rejected[2])
+            assert any(row["kind"] == "dialogue_decision" and row["status"] == "accepted" for row in applied[2])
+            indicator_receipts = [row for _, _, validations in calls for row in validations
+                                  if row.get("kind") == "indicator_assessment" and row.get("status") == "stored"]
+            assert [sum(row["mode"] == mode for row in indicator_receipts) for mode in ("interim", "final")] == [8, 8]
+            assert all(row["assessment_revision_id"] and row["c54_revision_id"] for row in indicator_receipts)
+            first, corrected = [item for item in calls if item[0]["scope"]["role"] == "m8-description"]
+            assert corrected[0]["scope"]["call_attempt"] == 2
+            assert corrected[0]["scope"]["retry_of_attempt_id"] == first[0]["id"]
+            assert first[2][0]["status"] == "rejected"
+            assert first[2][0]["code"] == "M8_DESCRIPTION_SUMMARY_INVALID"
+            assert any(row["status"] == "accepted" for row in corrected[2])
+            assert _verified_messages(corrected[1])
+            assert any(item[0]["scope"]["phase"] == "evidence" and _verified_messages(item[1]) is None
+                       for item in calls)
+        built = publication.rebuild(connection, actor, run_no, version=saved["version"])
+        assert bytes(built["html"]) == bytes(saved["html"])
+    html = bytes(saved["html"]).decode()
+    for expected in ("Оценка целиком", "Ситуация и диалог", "Обмен при подготовке", "Что отправлено",
+                     "Что вернулось дословно", "Tester", "Challenger", "SCENARIO_WINDOW_INFEASIBLE",
+                     "FINDING_BASIS_REQUIRED", "INCOMPLETE", disputed_reference, "CASE.SPEC.03",
+                     "&lt;em&gt;Текст источника&lt;/em&gt;"):
+        if expected not in html:
+            pytest.fail(f"В отчёте отсутствует {expected}", pytrace=False)
+    if advisory:
+        assert history["state"]["status"] == "completed"
+        required = ("ADVISORY_REVIEW", "Исходная реплика</a>", c67["report_id"],
+                    participant.json()["results_revision_id"], "SEMANTIC_OUTPUT_INVALID",
+                    "M8_DESCRIPTION_SUMMARY_INVALID")
+        missing = [value for value in required if value not in html]
+        assert not missing, missing
+        assert all(text not in participant.text for text in (run_no, "request_prepared", "SCENARIO_WINDOW_INFEASIBLE"))
+    else:
+        assert history["state"]["status"] == "stopped"
+        required = ("STANDARD_REVIEW_BLOCKED", "Участнику не предъявлена")
+        missing = [value for value in required if value not in html]
+        assert not missing, missing
+
+    cli_path = tmp_path / "export.html"
+    token = sessions.web_session_service.create_session(actor.id)
+    with release_db() as connection:
+        parameters = connection.info.get_parameters()
+        password = connection.info.password
+    cli_environment = {**os.environ, "AGENT4K_INTERNAL_RUN_SESSION": token, "SUPERADMIN_EMAILS": LOCAL_SUPERADMIN_EMAIL}
+    cli_environment.update({destination: parameters[source] for source, destination in
+        (("host", "DB_HOST"), ("port", "DB_PORT"), ("dbname", "DB_NAME"), ("user", "DB_USER")) if source in parameters})
+    if password:
+        cli_environment["DB_PASSWORD"] = password
+    command = [sys.executable, str(ROOT / "scripts/cycle_review.py"), "export", run_no, "--output", str(cli_path)]
+    process = subprocess.run(command, env=cli_environment, text=True, capture_output=True, timeout=40)
+    assert process.returncode == 0, process.stderr
+    cli_result = json.loads(process.stdout)
+    assert cli_result["html_sha256"] == saved["html_sha256"]
+    assert cli_path.read_bytes() == bytes(saved["html"])
+    assert cli_path.stat().st_mode & 0o777 == 0o600
+    if advisory:
+        cli_stopped = tmp_path / "export-stopped.html"
+        stopped_command = command[:-2] + ["--version", str(stopped_version), "--output", str(cli_stopped)]
+        reexport = subprocess.run(stopped_command, env=cli_environment, text=True, capture_output=True, timeout=40)
+        assert reexport.returncode == 0, reexport.stderr
+        assert json.loads(reexport.stdout)["html_sha256"] == stopped["html_sha256"]
+        assert cli_stopped.read_bytes() == stopped["html"]
+    if artifact_dir := os.getenv("P4K_INTERNAL_RUN_ACCEPTANCE_DIR"):
+        folder = ROOT.parent / artifact_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        mode = "advisory" if advisory else "standard"
+        (folder / f"{mode}.html").write_bytes(cli_path.read_bytes())
+        version_info = {"run_no": run_no, "cycle_id": pilot.cycle_id, "assignment_id": pilot.assignment_id,
+                        "disputed_preparation": disputed_reference, "catalog": "specialist-pilot@1.4.5",
+                        "program": "specialist_pilot@2.1", "release": store.app_release(),
+                        "file_version": saved["version"], "template_version": saved["template_version"],
+                        "sha256": saved["html_sha256"],
+                        "passport_versions": [(item["case_id"], item["case_version"]) for item in plan["route"]],
+                        "fixture": "synthetic", "state": history["state"]}
+        (folder / f"{mode}.json").write_text(json.dumps(version_info, ensure_ascii=False, default=str, indent=2))
+        if advisory:
+            proof_dir = folder / "Остановка и продолжение"
+            proof_dir.mkdir(exist_ok=True)
+            (proof_dir / "advisory-stopped.html").write_bytes(cli_stopped.read_bytes())
+            proof = {
+                "run_no": run_no, "cycle_id": pilot.cycle_id, "assignment_id": pilot.assignment_id,
+                "case_id": plan["route"][0]["case_id"], "case_version": plan["route"][0]["case_version"],
+                "file_version": stopped["version"], "sha256": stopped["html_sha256"],
+                "template_version": stopped["template_version"], "state": state,
+                "retry": {"request_id": failed_request, "turn_id": failed_turn, "attempt": 2,
+                          "attempt_token": retry_token, "status": "applied"},
+                "completed_version": saved["version"], "completed_sha256": saved["html_sha256"],
+                "rebuilt_matches": rebuilt_stop["html"] == stopped["html"],
+                "reexport_matches": cli_stopped.read_bytes() == stopped["html"], "fixture": "synthetic",
+            }
+            (proof_dir / "advisory-stopped.json").write_text(
+                json.dumps(proof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+            )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("opened_specialist_pilot", "old_state"), [
+    ({"mode": "advisory", "internal_run": True, "stop_before_claim": True}, "queued"),
+    ({"mode": "advisory", "internal_run": True, "stop_before_claim": True}, "running"),
+    ({"mode": "advisory", "stop_before_claim": True}, "queued"),
+], indirect=["opened_specialist_pilot"], ids=["marked-queued", "marked-running", "unmarked-queued"])
+def test_internal_cycle_review_replaced_assignment_publishes_only_old_run(release_db, opened_specialist_pilot, old_state):
+    import os
+
+    from Api import cycle_review_publication as publication, cycle_review_store as store
+    from Api.product_cycle_preparation_queue import ASSIGNMENT_SCOPE_CHANGED
+
+    pilot = opened_specialist_pilot
+    old_operation = pilot.operation_id
+    old_path = f"/users/assessment/cycles/preparation/{old_operation}"
+    old_job = pilot.worker._claim() if old_state == "running" else None
+    if old_job:
+        assert old_job["operation_id"] == old_operation
+    assert pilot.client.get(old_path).json()["status"] == old_state
+    cancelled = pilot.administrator.post(
+        f"{pilot.admin_path}/assessment-assignments/{pilot.assignment_id}/cancel",
+        json={"operation_id": "cancel-first-specialist-assignment"},
+    )
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "revoked", cancelled.text
+    assigned = pilot.administrator.post(pilot.admin_path + "/assessment-assignments", json={
+        **pilot.assignment_payload, "operation_id": "assign-replacement-specialist",
+    })
+    assert assigned.status_code == 200, assigned.text
+    replacement = assigned.json()["items"][0]
+    assert replacement["status"] == "assigned" and replacement["assignment_id"] != pilot.assignment_id
+    successor_marker = "Данные нового назначения в старый отчёт не входят."
+    acquaintance = _confirm_specialist_profile(pilot.client, pilot.participant_id, answer_suffix=" " + successor_marker)
+    new_operation = "prepare-replacement-specialist"
+    requested = pilot.client.post("/users/assessment/cycles/prepare", json={
+        "idempotency_key": new_operation, "selected_skills": ["K1", "K2", "K3", "K4"],
+    })
+    assert requested.status_code == 202, requested.text
+    stopped = pilot.client.get(old_path)
+    assert stopped.status_code == 409 and stopped.json()["detail"] == "W02_PREPARATION_ASSIGNMENT_SCOPE_MISMATCH"
+    assert pilot.client.get(f"/users/assessment/cycles/preparation/{new_operation}").json()["status"] == "queued"
+    with release_db() as connection:
+        old = connection.execute("""SELECT status,error_code,error_message,attempts
+            FROM product_cycle_preparation_operations WHERE operation_id=%s""", (old_operation,)).fetchone()
+        assert old == {"status": "failed", "error_code": ASSIGNMENT_SCOPE_CHANGED,
+                       "error_message": ASSIGNMENT_SCOPE_CHANGED, "attempts": int(old_job is not None)}
+        pending = connection.execute("SELECT run_no,snapshot_sha256,state FROM internal_cycle_review_pending").fetchall()
+        assert len(pending) == int(pilot.internal_run is not None)
+        if pilot.internal_run:
+            assert pending[0]["run_no"] == pilot.internal_run["run_no"] and pending[0]["snapshot_sha256"]
+            assert pending[0]["state"]["reason"] == ASSIGNMENT_SCOPE_CHANGED
+            if old_job:
+                assert pending[0]["state"]["attempt_token"] == str(old_job["attempt_token"])
+
+    if old_job:
+        pilot.worker._process(old_job)
+    new_job = pilot.worker._claim()
+    assert new_job["operation_id"] == new_operation
+    pilot.worker._process(new_job)
+    completed = pilot.client.get(f"/users/assessment/cycles/preparation/{new_operation}")
+    assert completed.status_code == 200 and completed.json()["status"] == "completed", completed.text
+    visit = pilot.client.get(acquaintance).json()
+    assert visit["assignment_id"] == replacement["assignment_id"]
+    started = pilot.client.post("/users/assessment/cycles/start", json={
+        "cycle_id": visit["prepared_plan"]["cycle_id"], "idempotency_key": "start-replacement-specialist",
+    })
+    assert started.status_code == 201 and started.json()["runtime"]["current_situation"]["status"] == "active", started.text
+
+    assert publication.publish_pending(release_db) == int(pilot.internal_run is not None)
+    assert publication.publish_pending(release_db) == 0
+    with release_db() as connection:
+        records = connection.execute("SELECT run_no FROM internal_cycle_review_files").fetchall()
+        if not pilot.internal_run:
+            assert records == []
+            return
+        run_no, actor = pilot.internal_run["run_no"], pilot.internal_run["actor"]
+        assert records == [{"run_no": run_no}]
+        status = publication.history(connection, actor, run_no)
+        assert status["assignment_id"] == pilot.assignment_id and status["cycle_id"] is None
+        state = status["state"]
+        assert state["status"] == "stopped" and state["reason"] == ASSIGNMENT_SCOPE_CHANGED
+        assert state["operation_id"] == old_operation and state["operation_attempt"] == int(old_job is not None)
+        assert [version["version"] for version in status["versions"]] == [1]
+        saved = publication.export(connection, actor, run_no, version=1)
+        assert publication.rebuild(connection, actor, run_no, version=1)["html"] == saved["html"]
+        file_snapshot = connection.execute("""SELECT c.body FROM internal_cycle_review_files f
+            JOIN internal_cycle_review_content c ON c.run_no=f.run_no AND c.sha256=f.snapshot_sha256
+            WHERE f.run_no=%s AND f.version=1""", (run_no,)).fetchone()
+    snapshot = json.loads(store.unpack(file_snapshot["body"]))
+    assert snapshot["state"]["reason"] == ASSIGNMENT_SCOPE_CHANGED and "late_source_read" not in snapshot["state"]
+    assert snapshot["registration"]["assignment"]["id"] == pilot.assignment_id
+    assert snapshot["report"] is None and snapshot["cycle"] is None
+    assert [operation["operation_id"] for operation in snapshot["operations"]] == [old_operation]
+    html = saved["html"].decode()
+    assert ASSIGNMENT_SCOPE_CHANGED in html and state["explanation"] in html
+    assert successor_marker not in html and new_operation not in html and visit["prepared_plan"]["cycle_id"] not in html
+
+    if old_state == "queued" and (artifact_dir := os.getenv("P4K_INTERNAL_RUN_ACCEPTANCE_DIR")):
+        folder = ROOT.parent / artifact_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "replacement.html").write_bytes(saved["html"])
+        (folder / "replacement.json").write_text(json.dumps({
+            "run_no": run_no, "assignment_id": status["assignment_id"], "cycle_id": None,
+            "state": state, "file_version": saved["version"], "template_version": saved["template_version"],
+            "sha256": saved["html_sha256"], "fixture": "synthetic", "old_operation_status": old_state,
+            "new_operation_id": new_operation, "new_assignment_id": replacement["assignment_id"],
+            "replacement_started": True, "rebuilt_matches": True,
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

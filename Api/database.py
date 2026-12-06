@@ -4175,7 +4175,7 @@ def ensure_core_schema() -> None:
             SELECT role.id, permission.id
             FROM platform_roles role
             CROSS JOIN platform_permissions permission
-            WHERE role.code = 'assessment_publisher'
+            WHERE role.code = 'assessment_publisher' AND permission.code <> 'assessment.internal_run'
             ON CONFLICT DO NOTHING
             """
         )
@@ -4930,6 +4930,8 @@ def ensure_core_schema() -> None:
         ensure_m5_runtime_schema(connection)
         from Api.assessment_assignment_sources import ensure_schema as ensure_assignment_source_schema
         ensure_assignment_source_schema(connection)
+        from Api.cycle_review_store import ensure_schema as ensure_cycle_review_schema
+        ensure_cycle_review_schema(connection)
         from Api.assessment_programs import ensure_schema as ensure_assessment_program_schema
         ensure_assessment_program_schema(connection)
         from Api.deletion_ledger import ensure_receipt_schema

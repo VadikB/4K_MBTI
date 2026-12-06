@@ -201,6 +201,10 @@ def create_cycle(
             created_by,
         ),
     ).fetchone()
+    if usage_scope == "assessment" and assignment_id is not None:
+        from Api.cycle_review_store import bind_cycle
+
+        bind_cycle(connection, assignment_id=assignment_id, cycle_id=cycle_id)
     return dict(row)
 
 
@@ -418,6 +422,11 @@ def transition_session(connection, *, session_id: str, action: str, reason: str)
         "close_reason=%s,updated_at=NOW() WHERE id=%s",
         (cycle_status, cycle_status, reason, session["cycle_db_id"]),
     )
+    if cycle_status == "interrupted":
+        from Api import cycle_review_publication, cycle_review_store
+
+        marked_run = cycle_review_store.for_cycle(connection, session["cycle_db_id"])
+        cycle_review_publication.queue_terminal(connection, marked_run, interrupted=True)
     return dict(row)
 
 

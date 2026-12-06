@@ -278,24 +278,30 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                       retry_instruction: str = "", retry_instruction_code: str | None = None,
                       retry_feedback: Callable[[list[dict]], str] | None = None) -> tuple[dict, dict]:
     """Retry only rejected provider output; never partially accept it."""
+    from Api import cycle_review_capture
+
     attempts: list[dict] = []
     provider_attempts: list[dict] = []
     quote_contract = response_contract is not None
     current_messages = list(messages)
+    previous_attempt = None
     for attempt_no in range(1, max_attempts + 1):
         try:
             raw, trace = _call_with_trace(
                 gateway, current_messages, operation=operation,
                 routing_key=f"{routing_key}:validation:{attempt_no}",
                 response_contract=response_contract,
+                capture_refs={"call_attempt": attempt_no, "retry_of_attempt_id": previous_attempt},
             )
         except Exception as exc:
             trace = getattr(exc, "ai_trace", {})
             provider_attempts.append({"attempt_no": attempt_no, "trace": trace})
             attempts.append({"attempt_no": attempt_no, "status": "technical_failure",
                              "error_code": type(exc).__name__})
+            cycle_review_capture.record_processing(attempts[-1], attempt_id=cycle_review_capture.last_attempt_id())
             exc.ai_trace = {**trace, "provider_attempts": provider_attempts, "validation_attempts": attempts}
             raise
+        previous_attempt = cycle_review_capture.last_attempt_id()
         provider_attempts.append({"attempt_no": attempt_no, "trace": trace})
         candidate = None
         try:
@@ -318,6 +324,7 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
                     issues = _with_future_context_sequences(issues, candidate, evidence_material)
             attempts.append({"attempt_no": attempt_no, "status": "rejected", **failure,
                              "validation_errors": issues})
+            cycle_review_capture.record_processing(attempts[-1], attempt_id=previous_attempt)
             if attempt_no == max_attempts:
                 exc.ai_trace = {**trace, "provider_attempts": provider_attempts, "validation_attempts": attempts}
                 raise
@@ -416,5 +423,6 @@ def call_and_validate(*, gateway, messages: list[dict], operation: dict, routing
             ]
             continue
         attempts.append({"attempt_no": attempt_no, "status": "accepted"})
+        cycle_review_capture.record_processing(attempts[-1], attempt_id=previous_attempt)
         return output, {**trace, "provider_attempts": provider_attempts, "validation_attempts": attempts}
     raise ValueError("M6_VALIDATION_BUDGET_INVALID")
