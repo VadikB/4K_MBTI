@@ -5,7 +5,7 @@
 - [Реестр 17.1–17.4 с исходными ссылками и проверкой входов](passport-rules.json)
 - [Формат ссылок и стыковка с №02](references.md), [JSON Schema](references.schema.json), [примеры SPEC.02, SPEC.06 и STUD.03](references.examples.json)
 - [Карта решений сервера и вопросы методологу](execution-map.md)
-- [Квитанция чтения TEST](test-readback.json), [исходный снимок для воспроизведения](<../../../../../Исходный снимок TEST.json.gz>)
+- [Квитанция чтения TEST](test-readback.json). Входы для воспроизведения находятся в `inputs/` архива `P4K_03_acceptance_411c76d.zip`
 
 ## Опубликованные версии TEST
 
@@ -55,6 +55,8 @@ SHA-256 девяти исходных файлов SPEC совпал с опуб
 
 `execution_overlay` фиксирует серверную проекцию старта, доступности, реакции и финала из закреплённого сценарного пакета. Текст условия реакции взят из паспорта. Наличие записи в реестре подтверждает привязку правила и способ его вызова. Семантическое распознавание в открытом диалоге требует отдельного прогона №04. Версия справочника ссылок для №02, №04–06 и №08–11 находится в рабочей ветке вместе с примерами. [Формат ссылок](references.md), [карта решений](execution-map.md)
 
+Порядок реакций в запросе генератора отличается от порядка 17.3 у SPEC.01, SPEC.03, SPEC.04, SPEC.05, SPEC.06, SPEC.08 и SPEC.09. Набор ID совпадает. В SPEC.06 первый ID паспорта `E01_DISCUSS`, а список сценария начинается с `E02_LIMIT`. При сверке №04 связывайте правила по CaseID, версии, разделу и исходному ID. Причину расхождений определяют по фактическому ходу и последствиям. [Реестр](passport-rules.json)
+
 ## Проверки
 
 | Контур | Фактический результат |
@@ -68,24 +70,36 @@ SHA-256 девяти исходных файлов SPEC совпал с опуб
 | Реальная LLM | **NOT_RUN.** Качество распознавания, генерации и реплик на живой модели остаётся предметом №04 |
 | Браузер | **NOT_RUN.** Приёмка этой ветки подтверждает данные, схему и штатный HTTP-ответ старого цикла |
 
-### Команды воспроизведения
+### Воспроизведение из архива приёмки
 
-Запуск из корня репозитория через Python 3.12 с установленными зависимостями проекта. Для валидации формата используется `jsonschema==4.25.1`.
+Запуск из корня репозитория через Python 3.12 с установленными зависимостями проекта. Для валидации формата используется `jsonschema==4.25.1`. Переменная `acceptance_archive` указывает на `P4K_03_acceptance_411c76d.zip`.
 
 ```bash
 task_dir=docs/evc/tasks/p4k-03
+acceptance_root=P4K_03_acceptance_411c76d
 check_dir=$(mktemp -d)
-# task_archive задаёт путь к P4K_03_12_Codex.zip
-unzip -p "$task_archive" examples/P4K_SPEC_STUD_replay.zip > "$check_dir/replay.zip"
+unzip -p "$acceptance_archive" "$acceptance_root/inputs/P4K_SPEC_STUD_replay.zip" > "$check_dir/replay.zip"
+unzip -p "$acceptance_archive" "$acceptance_root/inputs/test-cases.sanitized.json.gz" > "$check_dir/test.json.gz"
 unzip -q "$check_dir/replay.zip" -d "$check_dir/replay"
 (cd "$check_dir/replay" && python -B run.py && python -B build.py)
-gzip -dc '../Исходный снимок TEST.json.gz' > "$check_dir/test.json"
+gzip -dc "$check_dir/test.json.gz" > "$check_dir/test.json"
 DB_POOL_MIN_SIZE=0 PYTHONHASHSEED=0 PYTHONPATH=. python -B "$task_dir/build_audit.py" \
-  "$task_archive" "$check_dir/test.json" "$check_dir/verified"
-cmp "$task_dir/passport-rules.json" "$check_dir/verified/passport-rules.json"
-cmp "$task_dir/test-readback.json" "$check_dir/verified/test-readback.json"
+  "$check_dir/replay.zip" "$check_dir/test.json" "$check_dir/verified"
+python -B - "$task_dir/passport-rules.json" "$check_dir/verified/passport-rules.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+original, replayed = [json.loads(Path(path).read_bytes()) for path in sys.argv[1:]]
+for key in ("schema_version", "test_release", "local_generator_capture", "cases"):
+    assert original[key] == replayed[key], key
+assert original["archive"]["replay_sha256"] == replayed["archive"]["sha256"]
+print("PASS · 14 CaseVersion")
+PY
 python -B "$task_dir/verify_contract.py"
 ```
+
+В актуальном комплекте постановок рабочий replay находится в `control/P4K_SPEC_STUD_replay.zip`. Его SHA-256 совпадает с `inputs/P4K_SPEC_STUD_replay.zip` из архива приёмки. Для повтора с комплектом постановок извлеките внутренний ZIP по пути `control/` и передайте его в `build_audit.py`. Поле `archive` фиксирует непосредственно открытый ZIP. Обезличенный снимок из `inputs/` включает 14 выбранных CaseVersion. Квитанция `test-readback.json` дополнительно содержит метаданные исторических членств каталогов.
 
 Для обновления квитанции `read_test.py` запускается в checkout TEST через настроенный доступ. Скрипт проверяет источник версии и имя БД, читает опубликованные определения и агрегаты входов в read-only транзакции. Команда для нового снимка записывает только методические данные и счётчики.
 
