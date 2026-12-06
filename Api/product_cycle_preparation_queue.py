@@ -21,6 +21,7 @@ from Api.database import get_connection
 from Api import m5_context_case_review as context_review
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
+from Api.m5_situation_review_policy import unavailable_calls
 from Api.m5_spec02_facts import SNAPSHOT_KEY as SPEC02_FACT_SNAPSHOT
 
 logger = logging.getLogger("agent4k.product_cycle_preparation")
@@ -149,6 +150,11 @@ def retry_allowed(operation: dict) -> bool:
             and operation.get("error_code") in RETRYABLE_TECHNICAL_ERRORS
             and not any(str(operation.get("error_message") or "").startswith(prefix)
                         for prefix in PUBLIC_FAILURES_BY_PREFIX))
+
+
+def _review_transport_retryable(prepared: dict) -> bool:
+    return any(call.get("error_category") in RETRYABLE_TECHNICAL_ERRORS
+               for call in unavailable_calls(prepared["tester"], prepared.get("repair")))
 
 
 def public_operation(operation: dict) -> dict:
@@ -698,7 +704,9 @@ class ProductCyclePreparationQueue:
 
     def _process_current_attempt(self, job: dict) -> None:
         from Api import m10_product_flow, m7_cycle_planner, m5_battery_profile, m5_specialist_policy
+        from Api import m5_situation_review_policy as review_policy
         from Api import m5_specialist_supplements, preparation_alarms
+        from Api.llm.contracts import LlmGatewayError
         from Api.llm.deepseek_gateway import DeepSeekGateway
         from Api.llm.provider_contract import load_provider_contract
         from Api import m5_functional_generation_service
@@ -834,6 +842,9 @@ class ProductCyclePreparationQueue:
                     frozen_cycle = connection.execute(
                         "SELECT * FROM m5_cycles WHERE cycle_id=%s", (str(result["plan"]["cycle_id"]),)
                     ).fetchone()
+                    frozen_rule = review_policy.cycle_rule(frozen_cycle)
+                    failure_result = {"stage": "functional_materials", "review_rule": frozen_rule,
+                                      "plan": {"cycle_id": str(frozen_cycle["cycle_id"])}}
                     if frozen_cycle["personalized_profile_id"] != profile_id:
                         profile = _owned_profile_snapshot(
                             connection, profile_id=frozen_cycle["personalized_profile_id"], user_id=job["user_id"],
@@ -909,8 +920,6 @@ class ProductCyclePreparationQueue:
             saving_started = perf_counter()
             context_scope = None
             if needs_generation:
-                if specialist:
-                    failure_result = {"stage": "functional_materials", "plan": {"cycle_id": alarm_scope["cycle_id"]}}
                 with get_connection() as connection:
                     self._assert_current_attempt(connection, job)
                 snapshot = m5_functional_generation_service.build_passport_snapshot(
@@ -984,47 +993,31 @@ class ProductCyclePreparationQueue:
                         schedule_supplements(connection, rows)
 
                 generated = m5_functional_generation_service.prepare(
-                    snapshot, generation_gateway, **candidate_options,
+                    snapshot, generation_gateway, admission_rule=frozen_rule, **candidate_options,
                     **({"observe_supplements": observe_supplements} if specialist else {}),
                 )
+                failure_result.update(
+                    stage="functional_tester_admission", generated=generated,
+                    **({SPEC02_FACT_SNAPSHOT: spec02_facts} if spec02_facts else {}),
+                )
                 if not generated["admitted_for_participant"]:
-                    failure_result = {
-                        "stage": "functional_tester_admission",
-                        "plan": {"cycle_id": str(result["plan"]["cycle_id"])},
-                        "generated": generated,
-                        **({SPEC02_FACT_SNAPSHOT: spec02_facts} if spec02_facts else {}),
-                    }
+                    if (not generated["admission_decision"]["server_failures"] and
+                            _review_transport_retryable(generated)):
+                        raise LlmGatewayError("M5_FUNCTIONAL_REVIEW_CALL_UNAVAILABLE", sent={})
                     outcome = generated["tester"]["aggregation"]["status"]
                     failure_code = ("M5_FUNCTIONAL_VERIFICATION_INCOMPLETE" if outcome == "INCOMPLETE"
                                     else "M5_FUNCTIONAL_AS_NOT_ADMITTED")
                     raise ValueError(failure_code + ":" + outcome)
                 saving_started = perf_counter()
-                if specialist:
-                    failure_result["stage"] = "functional_handoff"
-                trace = m5_functional_generation_service.build_persistence_trace(snapshot, generated)
-                if "review_response" in snapshot["refs"]:
+                failure_result["stage"] = "functional_handoff"
+                trace = m5_functional_generation_service.build_persistence_trace(
+                    snapshot, generated, cycle_id=str(frozen_cycle["cycle_id"]),
+                )
+                if "review_response" in snapshot["refs"] or frozen_rule["mode"] == "advisory":
                     from Api.assessment_start_readiness import functional_gate
 
                     functional_gate(trace, operation_id=str(job["operation_id"]), cycle=frozen_cycle,
-                                    case_version=frozen_case)
-                with get_connection() as connection:
-                    self._assert_current_attempt(connection, job, lock=True)
-                    self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
-                    m10_product_flow.require_preparation_cycle(connection,
-                        cycle_id=str(result["plan"]["cycle_id"]), user_id=int(job["user_id"]))
-                    attached = m7_cycle_planner.attach_functional_generated_as(
-                        connection, decision_id=str(decision["id"]), prepared_result=generated,
-                        generation_trace=trace, created_by=int(job["user_id"]),
-                        policy=m10_product_flow._policy(connection, cycle_id=str(result["plan"]["cycle_id"])),
-                    )
-                    result["decision"] = attached
-                    result["plan"] = m7_cycle_planner.read_plan(connection, str(result["plan"]["cycle_id"]))
-                    if context_scope:
-                        finalize_context(connection, candidate_checksum=generated["candidate_checksum"],
-                                         situation_id=str(attached["assessment_situation_id"]))
-                    if specialist:
-                        schedule_supplements(connection, generated["situation_supplements"], accepted=True,
-                                             situation_id=str(attached["assessment_situation_id"]))
+                                    case_version=frozen_case if generated["tester"].get("review_source") else None)
             if fixed_context:
                 from Api.m5_passport import allowed_profile
 
@@ -1049,6 +1042,22 @@ class ProductCyclePreparationQueue:
             with get_connection() as connection:
                 self._assert_current_attempt(connection, job, lock=True)
                 self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
+                if needs_generation:
+                    m10_product_flow.require_preparation_cycle(connection,
+                        cycle_id=str(result["plan"]["cycle_id"]), user_id=int(job["user_id"]))
+                    attached = m7_cycle_planner.attach_functional_generated_as(
+                        connection, decision_id=str(decision["id"]), prepared_result=generated,
+                        generation_trace=trace, created_by=int(job["user_id"]),
+                        policy=m10_product_flow._policy(connection, cycle_id=str(result["plan"]["cycle_id"])),
+                    )
+                    result["decision"] = attached
+                    result["plan"] = m7_cycle_planner.read_plan(connection, str(result["plan"]["cycle_id"]))
+                    if context_scope:
+                        finalize_context(connection, candidate_checksum=generated["candidate_checksum"],
+                                         situation_id=str(attached["assessment_situation_id"]))
+                    if specialist:
+                        schedule_supplements(connection, generated["situation_supplements"], accepted=True,
+                                             situation_id=str(attached["assessment_situation_id"]))
                 if fixed_context:
                     finalize_context(connection, candidate_checksum=row["snapshot_checksum"],
                                      situation_id=str(decision["assessment_situation_id"]))
@@ -1079,6 +1088,16 @@ class ProductCyclePreparationQueue:
             if failure_result is not None:
                 if stage := getattr(exc, "m5_preparation_stage", None):
                     failure_result["stage"] = stage
+                generated = failure_result.get("generated")
+                if generated and generated["admitted_for_participant"]:
+                    admission = generated["admission_decision"]
+                    code = str(exc).split(":", 1)[0]
+                    admission["server_failures"].append({
+                        "stage": failure_result["stage"], "code": code if code.isidentifier() else type(exc).__name__,
+                    })
+                    admission["standard"]["admitted"] = False
+                    admission["actual"] = {"admitted": False, "reason": "SERVER_CHECK_FAILED"}
+                    generated["admitted_for_participant"] = False
                 setattr(exc, "failure_result", failure_result)
             raise
 

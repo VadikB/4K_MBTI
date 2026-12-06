@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from Api import invitation_outcomes
 from Api import assessment_assignment_operations
+from Api.m5_situation_review_policy import ReviewMode
 from Api.admin_assignment_projection import ADMIN_ASSIGNMENT_STAGES_SQL
 from Api.assessment_processing_status import (
     PARTICIPANT_MESSAGES, failure_stage, read_interim_failed_turn_id, read_processing_status,
@@ -4630,7 +4631,8 @@ def assign_organization_assessment(
     recipient_ids = sorted(set(int(value) for value in payload.user_ids))
     command = assessment_assignment_operations.command_request(assignment_ref=assignment_ref,
         user_ids=recipient_ids, role_profile_version_id=payload.role_profile_version_id,
-        assessment_configuration_id=payload.assessment_configuration_id)
+        assessment_configuration_id=payload.assessment_configuration_id,
+        situation_review_mode=payload.situation_review_mode)
     fingerprint = assessment_assignment_operations.fingerprint(command, legacy=True)
     results: list[AssessmentAssignmentResultItem] = []
     with get_connection() as connection:
@@ -4756,6 +4758,16 @@ def assign_organization_assessment(
                 ).fetchone()
                 if row is None:
                     raise HTTPException(409, detail='ASSIGNMENT_STATE_STALE')
+                if payload.situation_review_mode is not None and (
+                    assessment_assignment_operations.situation_review_mode(connection, assignment_id=int(row["id"]))
+                    != payload.situation_review_mode
+                ):
+                    results.append(AssessmentAssignmentResultItem(
+                        user_id=user_id, status="blocked", assignment_id=int(row["id"]),
+                        reason_code="ASSIGNMENT_REVIEW_MODE_FROZEN",
+                        error="Режим действующего назначения уже зафиксирован.",
+                    ))
+                    continue
                 results.append(AssessmentAssignmentResultItem(
                     user_id=user_id, status="already_assigned",
                     assignment_id=int(row["id"]),
@@ -4795,6 +4807,7 @@ def read_organization_assessment_assignment_operation(
     request: Request,
     role_profile_version_id: int | None = None,
     assessment_configuration_id: int | None = None,
+    situation_review_mode: ReviewMode | None = None,
 ) -> AssessmentAssignmentBatchResponse:
     """Confirm the exact committed assignment command, never a coincidental stale assignment."""
     current_user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
@@ -4806,7 +4819,8 @@ def read_organization_assessment_assignment_operation(
         raise HTTPException(status_code=400, detail="ASSIGNMENT_READBACK_RECIPIENTS_REQUIRED")
     command = assessment_assignment_operations.command_request(assignment_ref=assignment_ref,
         user_ids=recipients, role_profile_version_id=role_profile_version_id,
-        assessment_configuration_id=assessment_configuration_id)
+        assessment_configuration_id=assessment_configuration_id,
+        situation_review_mode=situation_review_mode)
     with get_connection() as connection:
         _require_organization_admin(connection, current_user, organization_id)
         try:

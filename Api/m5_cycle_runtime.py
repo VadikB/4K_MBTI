@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from Api.m5_case_runtime import checksum
 from Api.cycle_execution_manifest import build_manifest
+from Api import assessment_assignment_operations, m5_situation_review_policy
 from Api.m5_catalog_integrity import resolve_configuration_catalog, resolve_profile_base_role
 
 
@@ -143,6 +144,8 @@ def create_cycle(
         from Api.telegram_channel import project_role_for_cycle
 
         project_role = project_role_for_cycle(connection, assignment_id=role_assignment_id, profile=profile)
+    review_mode = (assessment_assignment_operations.situation_review_mode(connection, assignment_id=assignment_id)
+                   if assignment_id is not None else "standard")
     execution_manifest, execution_manifest_checksum = build_manifest(
         profile_ref=profile_ref,
         selected_role_ref=selected_role_ref,
@@ -152,6 +155,7 @@ def create_cycle(
         program_ref=program_ref if assignment_id is not None else None,
         specialist_policy_ref=specialist_policy_ref,
         project_role=project_role,
+        situation_review=m5_situation_review_policy.rule(review_mode),
     )
     value = {
         "cycle_id": str(cycle_id),

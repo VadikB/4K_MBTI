@@ -639,18 +639,19 @@ def normalize_results(plan: dict[str, Any], raw_checks: Any, *, candidate_as: di
     return normalized
 
 
-def aggregate(deterministic_validation: dict[str, Any], checks: list[dict[str, Any]], *,
+def aggregate(deterministic_validation: dict[str, Any] | None, checks: list[dict[str, Any]], *,
               scoped_findings: bool = False) -> dict[str, Any]:
-    deterministic_checks = deterministic_validation.get("checks")
+    deterministic_checks = (deterministic_validation or {}).get("checks")
     deterministic_protocol_errors = []
     if not isinstance(deterministic_checks, list) or not deterministic_checks:
-        deterministic_protocol_errors.append({
-            "code": "DETERMINISTIC_PROTOCOL_EMPTY",
-            "reason": "Обязательный детерминированный протокол отсутствует или пуст.",
-        })
+        if deterministic_validation is not None:
+            deterministic_protocol_errors.append({
+                "code": "DETERMINISTIC_PROTOCOL_EMPTY",
+                "reason": "Обязательный детерминированный протокол отсутствует или пуст.",
+            })
         deterministic_checks = []
     deterministic_failures = [item for item in deterministic_checks if item.get("result") != "PASS"]
-    if deterministic_validation.get("status") == "FAIL" and not deterministic_failures:
+    if (deterministic_validation or {}).get("status") == "FAIL" and not deterministic_failures:
         deterministic_failures.append({
             "code": "DETERMINISTIC_STATUS_FAIL",
             "result": "FAIL",
