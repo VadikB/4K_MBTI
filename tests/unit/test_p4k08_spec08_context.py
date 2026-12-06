@@ -18,12 +18,23 @@ CURRENT_LINK = "m5-material://M02/v3"
 FRAGMENT = "Проверена только первая партия. Можно подготовить черновик. Выпуск после ответа владельца."
 
 
-@pytest.mark.parametrize(("reply", "opened"), [
-    ("Да, открыл и прочитал.", False),
-    ("Открыл и прочитал ранее доставленную версию v3.", True),
-    (f"Открыл и прочитал ранее доставленный документ {CURRENT_LINK}.", True),
+@pytest.mark.parametrize(("selection", "routed_question", "reply", "evidence", "opened"), [
+    pytest.param(OLD_LINK, None, "Да, открыл и прочитал.", None, False, id="old-link"),
+    pytest.param("M02/v2", None, "Да, открыл и прочитал.", None, False, id="clipped-transfer-address"),
+    pytest.param(OLD_LINK, "Получатель, вы открыли m5-material:", "Да, открыл и прочитал.", None, False,
+                 id="clipped-question-address"),
+    pytest.param(OLD_LINK, None, "Открыл и прочитал v30.", "Открыл и прочитал v3", False, id="version-digit"),
+    pytest.param(OLD_LINK, None, "Открыл и прочитал v3.1.", "Открыл и прочитал v3", False, id="version-dot"),
+    pytest.param(OLD_LINK, None, "Открыл и прочитал v3-rc.", "Открыл и прочитал v3", False, id="version-hyphen"),
+    pytest.param(OLD_LINK, None, "Открыл и прочитал v3_1.", "Открыл и прочитал v3", False, id="version-underscore"),
+    pytest.param(None, None, "Открыл и прочитал v30.", "Открыл и прочитал v3", False, id="current-link-clipped-version"),
+    pytest.param(OLD_LINK, None, "Открыл и прочитал ранее доставленную версию v3.", None, True, id="exact-version"),
+    pytest.param(OLD_LINK, None, f"Открыл и прочитал ранее доставленный документ {CURRENT_LINK}.", None, True,
+                 id="exact-address"),
 ])
-def test_old_link_requires_independent_confirmation_of_previously_delivered_current_version(reply, opened):
+def test_read_confirmation_uses_complete_source_and_evidence(
+    selection, routed_question, reply, evidence, opened,
+):
     bank = json.loads((BATTERY_V07_PACKAGE / "case-package.json").read_bytes())
     case = next(item for item in bank["cases"] if item["case_id"] == CASE)
     design = load_scenario(case, ROOT / BATTERY_V07_SCENARIO_PACKAGE)
@@ -37,16 +48,21 @@ def test_old_link_requires_independent_confirmation_of_previously_delivered_curr
     payload = {"case_id": CASE, "runtime_rules": {"battery_scenario": design}, "characters": [
         {"character_id": key, "closed_card": {"Имя": role["public_label"]}} for key, role in design["roles"].items()
     ]}
-    question = f"Получатель, вы открыли {OLD_LINK}?"
+    question = f"Получатель, вы открыли {CURRENT_LINK if selection is None else OLD_LINK}?"
     answers = {
         "SCENARIO_CONTROL": ("CONTINUE", None),
-        "SCENARIO_AUDIENCE": ("MATCH", {"fragments": [{"text": question, "recipient_ids": [RECIPIENT]}]}),
-        "E01_RECEIPT": ("MATCH", {"text": OLD_LINK, "recipient_ids": [RECIPIENT]}),
+        "SCENARIO_AUDIENCE": ("MATCH", {
+            "fragments": [{"text": routed_question or question, "recipient_ids": [RECIPIENT]}],
+        }),
+        "E01_RECEIPT": (("NO_MATCH", None) if selection is None
+                        else ("MATCH", {"text": selection, "recipient_ids": [RECIPIENT]})),
         "E04_CLARIFY": ("MATCH", {"speaker_ids": [RECIPIENT]}),
-        f"E01_RECEIPT:opened:{RECIPIENT}": ("MATCH", {"text": reply}),
+        f"E01_RECEIPT:opened:{RECIPIENT}": ("MATCH", {"text": evidence or reply}),
     }
 
     class CheckedAdapter:
+        link_status = None
+
         def decide(self, *, rule, text, turn_id, context):
             if rule["rule_id"] in {"E04_CLARIFY", f"E01_RECEIPT:opened:{RECIPIENT}"}:
                 assert context["data"] == {}
@@ -63,7 +79,7 @@ def test_old_link_requires_independent_confirmation_of_previously_delivered_curr
         def respond(self, *, material, character, text, turn_id, context):
             assert character["character_id"] == RECIPIENT
             assert card in character["known_facts"] and documents["M02"] not in character["known_facts"]
-            assert context["addressed_link_status"] == {OLD_LINK: "unavailable", CURRENT_LINK: "delivered"}
+            self.link_status = context["addressed_link_status"]
             assert context["opened_materials"] == []
             return CharacterReply("COMPLETED", reply, "controlled")
 
@@ -82,3 +98,6 @@ def test_old_link_requires_independent_confirmation_of_previously_delivered_curr
                                             "delivery_turn_id": "previous-turn"}
     else:
         assert reaction.opened_material is None
+    assert adapter.link_status[CURRENT_LINK] == "delivered"
+    if selection is not None and routed_question is None:
+        assert adapter.link_status[OLD_LINK] == "unavailable"

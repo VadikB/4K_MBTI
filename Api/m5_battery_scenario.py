@@ -12,6 +12,7 @@ from Api.m5_rule_engine import CharacterReply, Decision, RuleOutcome, evaluate_r
 
 _LINK_MARKER = re.compile(r"[a-z][a-z0-9+.-]*://|\bwww\.", re.I)
 _OPENING_LINK_MARKER = re.compile(_LINK_MARKER.pattern + r"|\bm5-material:/", re.I)
+_VERSION_TOKEN = re.compile(r"\w+(?:[.-]+\w+)*")
 _AUDIENCE_FRAGMENT_INSTRUCTION = (
     " В details.fragments укажи дословно весь текст, адресованный указанным получателям, включая все вопросы,"
     " условия и сроки до следующего обращения. Не ограничивай цитату именем или приветствием."
@@ -28,14 +29,21 @@ _AUDIENCE_CLARIFICATION = (
     "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
 )
 _NUMBERED_ADDRESS = re.compile(r"[ \t]+(?:№[ \t]*)?(?=\d+$)")
-_COLLECTIVE_ADDRESSES = ("коллеги", "всем")
-_ADDRESS_PUNCTUATION = ",:!"
+_ADDRESS_START = r"(?:^|(?<=[.!?…;\n]))[ \t]*"
+_PUBLIC_ADDRESS = r"всем|коллеги|в[ \t]+общий[ \t]+чат"
+_ADDRESS_PUNCTUATION = ",:!—–-"
+_ADDRESS_DELIMITER = r"[ \t]*[,:!—–]|[ \t]+-[ \t]+"
 _CHANNEL_HEADING = re.compile(
-    r"(?:^|(?<=[.!?…;\n]))[ \t]*(?:лично[ \t]+(?P<name>[\w-]+(?:[ \t]+[\w-]+){0,2})"
-    r"[ \t]*(?=[.,:!])|(?P<public>всем|коллеги)[ \t]*(?=[.,:!]))",
+    rf"{_ADDRESS_START}(?P<channel>лично[ \t]+(?P<name>[\w-]+(?:[ \t]+[\w-]+){{0,2}})|{_PUBLIC_ADDRESS})"
+    rf"(?=[ \t]*\.|{_ADDRESS_DELIMITER})",
     re.IGNORECASE,
 )
 _QUOTED_TEXT = re.compile(r'«[^»]*»|“[^”]*”|"[^"]*"')
+_PRIVATE_ADDRESS_MARKER = re.compile(
+    rf"[^\n,:!—–]+?(?:{_ADDRESS_DELIMITER})[ \t]*"
+    r"(?:только[ \t]+для[ \t]+(?:тебя|вас)|(?:сообщаю|говорю|передаю)[ \t]+лично|лично[ \t]+(?:тебе|вам))\b",
+    re.IGNORECASE,
+)
 
 
 def scenario_contract(payload: dict) -> dict | None:
@@ -123,6 +131,12 @@ def _audience_response_truncated(route: Decision) -> bool:
             and (route.ai_trace or {}).get("provider", {}).get("finish_reason") == "length")
 
 
+def _unquoted_headings(heading: re.Pattern, text: str) -> list[re.Match]:
+    quoted = [match.span() for match in _QUOTED_TEXT.finditer(text)]
+    return [match for match in heading.finditer(text)
+            if all(not start <= match.start() < end for start, end in quoted)]
+
+
 def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int, int, set[str] | None]]:
     owners: dict[str, set[str]] = {}
     for role, labels in names.items():
@@ -140,24 +154,25 @@ def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int
         return []
     name = rf"(?:{'|'.join(variants)})(?!\w)"
     joined = rf"{name}(?:(?:[ \t]*,[ \t]*|[ \t]+и[ \t]+){name})*"
-    collective = "|".join(_COLLECTIVE_ADDRESSES)
-    heading = re.compile(rf"(?:^|(?<=[.!?…;\n]))[ \t]*({joined}|{collective})[ \t]*(?=[{_ADDRESS_PUNCTUATION}])",
-                         re.IGNORECASE)
+    heading = re.compile(
+        rf"{_ADDRESS_START}(?P<address>{joined}|(?P<public>{_PUBLIC_ADDRESS}))(?={_ADDRESS_DELIMITER})",
+        re.IGNORECASE,
+    )
     starts = []
-    for match in heading.finditer(text):
-        if match[1].casefold() in _COLLECTIVE_ADDRESSES:
-            starts.append((match.start(1), None))
+    for match in _unquoted_headings(heading, text):
+        if match["public"]:
+            starts.append((match.start("address"), None))
             continue
-        found = [owners.get(_address_name(label), set()) for label in re.findall(name, match[1], re.I)]
+        found = [owners.get(_address_name(label), set()) for label in re.findall(name, match["address"], re.I)]
         if all(found):
-            starts.append((match.start(1), set().union(*found)))
+            starts.append((match.start("address"), set().union(*found)))
     return [(start, end, recipients) for (start, recipients), (end, _) in zip(starts, [*starts[1:], (len(text), None)])]
 
 
-def _private_channel_fragments(text: str, names: dict[str, set[str]]) -> list[dict]:
-    quoted = [match.span() for match in _QUOTED_TEXT.finditer(text)]
-    headings = [match for match in _CHANNEL_HEADING.finditer(text)
-                if all(not start <= match.start() < end for start, end in quoted)]
+def _private_channel_fragments(text: str, names: dict[str, set[str]],
+                               addresses: list[tuple[int, int, set[str] | None]],
+                               proposed: list[dict]) -> list[dict]:
+    headings = _unquoted_headings(_CHANNEL_HEADING, text)
     if not any(match["name"] for match in headings):
         return []
 
@@ -176,13 +191,27 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]]) -> list[di
             for variant in variants:
                 aliases.setdefault(variant, set()).add(role)
 
+    by_start = {item["start"]: item for item in proposed}
     fragments = []
-    for match, end in zip(headings, [*(match.start() for match in headings[1:]), len(text)]):
-        if match["public"]:
+    for match, end in zip(headings, [*(match.start("channel") for match in headings[1:]), len(text)]):
+        if not match["name"]:
             continue
+        start = match.start("channel")
         name = _address_name(match["name"]).replace("ё", "е")
         owners = aliases.get(name, set())
-        fragments.append({"start": match.start(), "end": end, "recipient_ids": sorted(owners) if len(owners) == 1 else []})
+        for boundary, limit, recipients in addresses:
+            if not start < boundary < end or not recipients or recipients == owners:
+                continue
+            item = by_start.get(boundary)
+            verified_switch = (item is not None and item["end"] <= min(end, limit)
+                               and set(item["recipient_ids"]) == recipients)
+            explicit_switch = _PRIVATE_ADDRESS_MARKER.match(text, boundary, limit)
+            if verified_switch or explicit_switch or not proposed:
+                # Bound the private fragment even when the following recipient was not classified.
+                end = boundary
+                break
+        end = start + len(text[start:end].rstrip())
+        fragments.append({"start": start, "end": end, "recipient_ids": sorted(owners) if len(owners) == 1 else []})
     return fragments
 
 
@@ -251,27 +280,46 @@ def _restrict_quote(fragments: list[dict], text: str, quote: str, recipients: li
     return None
 
 
-def _opening_quote_matches(reply: str, quote: str | None, link: str, question: str, *, allow_plain: bool) -> bool:
+def _addressed_question_links(links: list[tuple[int, str]], fragments: list[dict], speaker: str) -> list[str | None]:
+    visible = [fragment for fragment in fragments if speaker in fragment["recipient_ids"]]
+    addressed = []
+    for start, link in links:
+        end = start + len(link)
+        if any(fragment["start"] <= start and end <= fragment["end"] for fragment in visible):
+            addressed.append(link)
+        elif any(fragment["start"] < end and start < fragment["end"] for fragment in visible):
+            addressed.append(None)  # A cut address requires independent confirmation without exposing its hidden part.
+    return addressed
+
+
+def _opening_quote_matches(reply: str, quote: str | None, link: str, question_links: list[str | None],
+                           *, allow_plain: bool) -> bool:
     if not quote:
         return False
     start = _unique_start(reply, quote)
     if start < 0:
         return False
+    end = start + len(quote)
+    quoted_tokens = set()
+    for token in _VERSION_TOKEN.finditer(reply):
+        if token.end() <= start or end <= token.start():
+            continue
+        if token.start() < start or end < token.end():
+            return False
+        quoted_tokens.add(token.group())
     links = material_links(reply)
     if not allow_plain and not links:
-        return all(token == link for _, token in material_links(question))
-    end = start + len(quote)
+        return all(token == link for token in question_links)
     quoted_links = [(offset, token) for offset, token in links if offset < end and offset + len(token) > start]
     if any(token != link or offset < start or offset + len(token) > end for offset, token in quoted_links):
         return False
     # MATCH ties a plain quote to the delivered version. Any explicit address in it must be a complete source token.
     if not allow_plain:
         return bool(quoted_links)
-    question_links = {token for _, token in material_links(question)}
     if question_links and link not in question_links and not quoted_links:
-        # A reply to a different address must name the delivered version independently.
+        # A reply to a different address must name the complete delivered version in its evidence.
         version = link.rsplit("/", 1)[-1]
-        if version not in re.findall(r"\w+(?:[.-]\w+)*", quote):
+        if version not in quoted_tokens:
             return False
     return all(any(offset <= start + marker.start() < offset + len(token) for offset, token in quoted_links)
                for marker in _OPENING_LINK_MARKER.finditer(quote))
@@ -305,14 +353,14 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         context["prior_rule_occurrences"] = state.get("student_rule_occurrences", [])
 
     def decide(key, condition, *, input_text=text, codes=("MATCH", "NO_MATCH", "UNKNOWN"),
-               true=("MATCH",), shape=None, allow_error=False, recipient_contexts=None):
+               true=("MATCH",), shape=None, allow_error=False, recipient_contexts=None, check_source=False):
         rule = {"rule_id": key, "version": design["ref"]["version"], "type": "semantic_decision",
                 "condition": condition, "allowed_codes": list(codes), "true_codes": list(true), "details_by_code": shape or {}}
         rule_context = context
         rule_data = {"public_materials": public_documents}
         if recipient_contexts is not None:
             rule_context = {"roles": context["roles"], "recipient_contexts": recipient_contexts}
-            rule_data = {}
+            rule_data = {"participant_sources": public_documents} if check_source else {}
         value = evaluate_rule(rule, state=rule_context, data=rule_data,
                               text=input_text, turn_id=turn_id, semantic_adapter=semantic)
         plan.decisions[key] = rule, value
@@ -335,10 +383,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
     if len(roles) > 1:
         names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
                        if name.strip()} for key, role in design["roles"].items()}
-        private_channels = _private_channel_fragments(text, names)
-        addresses = [address for address in _explicit_addresses(text, names) if not any(
-            item["start"] <= address[0] < item["end"] for item in private_channels
-        )]
+        addresses = _explicit_addresses(text, names)
         audience_rule = "SCENARIO_AUDIENCE"
         audience_condition = design["instructions"]["audience"] + _AUDIENCE_FRAGMENT_INSTRUCTION
         if student:
@@ -385,10 +430,17 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         elif route.outcome == RuleOutcome.ERROR:
             raise SemanticTurnError(route.code, plan.decisions)
 
-        clarify = recovery
-        if (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE):
+        matched = (route.code, route.outcome) == ("MATCH", RuleOutcome.TRUE)
+        fragments = []
+        if matched:
             raw_fragments = (route.details or {}).get("fragments")
             fragments = _fragment_bounds(_student_audience(raw_fragments) if student else raw_fragments, text, roles)
+        private_channels = _private_channel_fragments(text, names, addresses, fragments)
+        addresses = [address for address in addresses if not any(
+            item["start"] <= address[0] < item["end"] for item in private_channels
+        )]
+        clarify = recovery
+        if matched:
             verified = [item for item in fragments if all(
                 recipients is None or item["end"] <= start or end <= item["start"] or set(item["recipient_ids"]) == recipients
                 for start, end, recipients in addresses
@@ -407,10 +459,12 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 clarify = incomplete or len(verified) != len(fragments)
                 if incomplete:
                     audience_rule = "SCENARIO_AUDIENCE_COMPLETION"
-        elif not recovery and payload.get("case_id") == "CASE.SPEC.03" and not private_channels and len(addresses) == 1:
+        elif not recovery and payload.get("case_id") == "CASE.SPEC.03" and not private_channels and addresses:
             start, end, recipients = addresses[0]
             if recipients and not text[:start].strip():
-                plan.fragments = [{"start": start, "end": end, "recipient_ids": sorted(recipients)}]
+                plan.fragments = [{"start": start, "end": start + len(text[start:end].rstrip()),
+                                   "recipient_ids": sorted(recipients)}]
+                clarify = len(addresses) > 1
         if private_channels:
             # A named private channel controls visibility even if the request names other recipients.
             fragments = [item for item in plan.fragments if all(
@@ -427,6 +481,11 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
     mapping = {speaker: _character_text(text, plan.fragments, speaker) for speaker in sorted(speakers)}
     if student:
         mapping[FACILITATOR] = text
+
+    # Read addresses at their original offsets before transfer rules split visible fragments.
+    source_links = material_links(text) if material_source else []
+    question_links = {speaker: _addressed_question_links(source_links, plan.fragments, speaker)
+                      for speaker in speakers} if material_source else {}
 
     materials_with_author = {event["delivery_id"]: event["speaker_ids"][0]
                              for event in design["events"] if event["delivery_id"]}
@@ -547,13 +606,19 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 " проверь его наличие. " + condition["instruction"]
             )
         scoped_contexts = None
-        if ((student or material_source) and kind == "reply") or (student and addressed_delivery):
+        check_source = bool(student and kind == "transfer_reply")
+        if ((student or material_source) and kind == "reply") or (student and addressed_delivery) or check_source:
             scoped_contexts = {speaker: {**recipient_contexts[speaker], "current_message": mapping[speaker]}
                                for speaker in sorted(selected)}
             condition["instruction"] += (
                 " Проверяй реакцию каждого адресата по его current_message, prior_turns и known_materials"
                 " в recipient_contexts. Сведения из контекста одного адресата другим недоступны."
             )
+            if check_source:
+                condition["instruction"] += (
+                    " participant_sources — материалы оцениваемого для служебной сверки происхождения цитаты."
+                    " Для получателя новым сведением может стать только фактически переданный ему отрывок сообщения."
+                )
             if material_source:
                 condition["instruction"] += (
                     " addressed_readable_links подтверждает доставку читаемого адреса. Только opened_materials"
@@ -562,7 +627,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             if len(selected) == 1:
                 decision_text = mapping[next(iter(selected))]
         result = decide(rule_id, condition, input_text=decision_text, shape=shape, codes=codes, true=true,
-                        recipient_contexts=scoped_contexts)
+                        recipient_contexts=scoped_contexts, check_source=check_source)
         if result.outcome != RuleOutcome.TRUE:
             continue
         details = result.details or {}
@@ -613,14 +678,18 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             recipients, quote = details.get("recipient_ids"), details.get("text")
             if not _ids(recipients, selected) or not isinstance(quote, str) or not quote.strip():
                 continue
-            link_submission = rule_id == receipt_id and _LINK_MARKER.search(quote)
+            link_submission = rule_id == receipt_id and _OPENING_LINK_MARKER.search(quote)
             if link_submission and follow_up:
                 scopes = [_restrict_quote(plan.fragments, text, quote, recipients, start=start)
-                          for start, token in material_links(text) if token == quote]
+                          for start, token in source_links if token == quote]
                 addressed_scopes = [scope for scope in scopes if scope is not None]
                 scoped = addressed_scopes[0] if len(addressed_scopes) == 1 else None
             else:
-                scoped = _restrict_quote(plan.fragments, text, quote, recipients)
+                start = _unique_start(text, quote)
+                if rule_id == receipt_id and not link_submission and any(
+                        offset < start + len(quote) and start < offset + len(token) for offset, token in source_links):
+                    continue
+                scoped = _restrict_quote(plan.fragments, text, quote, recipients, start=start)
             if scoped is not None:
                 if kind == "transfer":
                     # The verified message fragment establishes who received the quoted facts.
@@ -630,6 +699,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                     scoped = plan.fragments
                 if link_submission:
                     if (not linked_material or quote != linked_material["source"]["link"]
+                            or not any(token == quote for _, token in source_links)
                             or not set(recipients) <= set(material_source["reader_ids"])
                             or material_source["material_id"] not in disclosed):
                         continue
@@ -674,7 +744,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             if delivery["source"] != linked_material["source"] or not mapping.get(speaker):
                 continue
             selected_rules = pending_replies.get(speaker, ())
-            addresses = {link for _, link in material_links(mapping[speaker])}
+            addresses = set(question_links[speaker])
             delivered_link = delivery["source"]["link"]
             if opening_evidence:
                 if selected_rules:
@@ -735,7 +805,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 openable.append(prior_link["source"])
             if openable:
                 speaker_context["addressed_readable_links"] = openable
-            link_status = dict.fromkeys((link for _, link in material_links(mapping[speaker])), "unavailable")
+            link_status = dict.fromkeys((link for link in question_links[speaker] if link is not None), "unavailable")
             link_status.update((source["link"], "delivered")
                                for source in recipient_contexts[speaker]["addressed_readable_links"])
             link_status.update((source["link"], "delivered") for source in openable)
@@ -809,7 +879,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                     recipient_contexts=source_recipient_context(speaker))
                 if ((confirmation.code, confirmation.outcome) == ("MATCH", RuleOutcome.TRUE)
                         and _opening_quote_matches(reply.content, (confirmation.details or {}).get("text"),
-                                                   source["link"], mapping[speaker], allow_plain=allow_plain)):
+                                                   source["link"], question_links[speaker], allow_plain=allow_plain)):
                     if receipt_id not in occurred:
                         occurred.append(receipt_id)
                     opened_material = {"source": source, "text": link["text"], "recipient_id": speaker,

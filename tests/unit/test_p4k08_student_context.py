@@ -12,7 +12,7 @@ from Api.cycle_execution_manifest import (
     STUDENT_BATTERY_SCENARIO_PACKAGE,
 )
 from Api.m5_battery_scenario import delivery_content, plan_turn
-from Api.m5_rule_engine import CharacterReply
+from Api.m5_rule_engine import CharacterReply, DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
 from scripts.student_pilot_test_bundle import load_test_release
 from tests.unit.test_m5_student_battery_runtime import ScenarioAdapter, StudentGateway
 
@@ -139,6 +139,58 @@ def _record_for_replanning(state, turn_id, text, plan):
 
 def _documents(adapter, speaker):
     return {fact["MaterialID"]: fact["Текст"] for fact in adapter.cards[speaker]["known_facts"]}
+
+
+def test_stud03_r05_source_check_does_not_supply_dasha_with_private_m06(stud03):
+    payload, state, materials = stud03
+    private, _ = _plan(stud03, "4", PRIVATE_SUMMARY, ["ARTEM"], {
+        "R03": ("MATCH", {"recipient_ids": ["assessee"]}),
+    })
+    _record_for_replanning(state, "4", PRIVATE_SUMMARY, private)
+    requests = {}
+
+    class ControlledGateway:
+        enabled = True
+
+        def chat(self, messages, **options):
+            request = json.loads(messages[-1]["content"])
+            if "character" in request:
+                requests["character"] = request
+                return json.dumps({"response": "Вижу 50%. Как рассчитали?"})
+            condition = request["condition"]
+            answer = {"code": "NO_MATCH", "basis": "Управляемая проверка"}
+            if isinstance(condition, str):
+                answer.update(code="MATCH", details={"fragments": [{"text": FIGURE_ONLY, "recipient_ids": ["DASHA"]}]})
+            elif "finish" in condition:
+                answer["code"] = "CONTINUE"
+            elif condition.get("passport_rule", {}).get("ID") == "R05":
+                requests["source_check"] = request["factual_context"]
+                answer.update(code="MATCH", details={"text": "Теперь 50%.", "recipient_ids": ["DASHA"]})
+            return json.dumps(answer)
+
+    gateway = ControlledGateway()
+    plan = plan_turn(payload, state, text=FIGURE_ONLY, turn_id="5", semantic=DeepSeekSemanticAdapter(gateway),
+                     character=DeepSeekCharacterAdapter(gateway))
+    assert [reply.speaker for reply in plan.replies] == ["DASHA"]
+    assert [(transfer.recipient_ids, transfer.text) for _, transfer in plan.transfers] == [(("DASHA",), "Теперь 50%.")]
+    source_check = requests["source_check"]
+    assert source_check["data"]["participant_sources"]["M06"] == materials["M06"]
+    dasha_scope = source_check["state"]["recipient_contexts"]["DASHA"]
+    assert dasha_scope["prior_turns"] == []
+    assert all(material["MaterialID"] != "M06" for material in dasha_scope["known_materials"])
+    character_request = requests["character"]
+    assert " ".join(character_request["assessee_turn"]["content"].split()) == FIGURE_ONLY
+    assert character_request["context"]["dialogue_history"] == []
+    serialized = json.dumps(character_request, ensure_ascii=False)
+    for private_text in (materials["M06"]["Текст"], PRIVATE_SUMMARY, "четверг 17:40", "8 из 16"):
+        assert private_text not in serialized
+    print(json.dumps({
+        "rule": "R05", "source_check_has_m06": "M06" in source_check["data"]["participant_sources"],
+        "recipient": character_request["character"]["character_id"],
+        "recipient_message": character_request["assessee_turn"]["content"],
+        "recipient_materials": [fact["MaterialID"] for fact in character_request["character"]["known_facts"]],
+        "recipient_prior_turns": character_request["context"]["dialogue_history"],
+    }, ensure_ascii=False))
 
 
 def test_stud03_private_delivery_and_partial_figures_change_only_the_addressee_context(stud03):
