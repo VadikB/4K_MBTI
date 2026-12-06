@@ -20,6 +20,7 @@ from fastapi.encoders import jsonable_encoder
 from Api.database import get_connection
 from Api import cycle_review_capture, cycle_review_store
 from Api import m5_context_case_review as context_review
+from Api.m5_profile_references import preparation_scope
 from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
 from Api.m5_situation_review_policy import unavailable_calls
@@ -841,6 +842,7 @@ class ProductCyclePreparationQueue:
                             OR cv.content_json->>'schema_version'='4') LIMIT 1""",
                         (profile["assessment_configuration_id"],)).fetchone())
                 fit_review = request.get(SPECIALIST_FIT_SNAPSHOT) or {}
+                evidence_scope = None
                 if functional and not existing_cycle and profile:
                     designs = m5_battery_profile.configuration_designs(
                         connection, configuration_id=profile["assessment_configuration_id"],
@@ -853,6 +855,11 @@ class ProductCyclePreparationQueue:
                         admission = pilot_plan_binding.validate_published_program(connection, source)
                         pilot_plan_binding.validate_case_sources(connection, admission, source["catalog_version_id"])
                         failure_result = {"stage": "18/profile_fit"}
+                    if specialist and "work_task_protocol" in specialist:
+                        evidence_scope = preparation_scope(request["assignment_id"], str(job["operation_id"]), {
+                            "id": f"assessment_personalized_profiles:{profile_id}", "version": "1",
+                            "checksum": profile["checksum"],
+                        })
                     if designs and not fit_review:
                         provider = load_provider_contract()
                         connection.rollback()
@@ -863,6 +870,7 @@ class ProductCyclePreparationQueue:
                                     base_url=provider["endpoint"].removesuffix("/chat/completions"), model=provider["model"],
                                 ), operation_id=str(job["operation_id"]),
                                 **({"policy": specialist, "provider_ref": provider} if specialist else {}),
+                                **({"evidence_scope": evidence_scope} if evidence_scope else {}),
                             )
                         self._assert_current_attempt(connection, job, lock=True)
                         self._guard_request(connection, request, user_id=int(job["user_id"]), created_at=job.get("created_at"))
@@ -888,6 +896,7 @@ class ProductCyclePreparationQueue:
                         profile_fit=fit_review,
                         **({"specialist_policy": specialist, "assigned_program": assigned["program_ref"]}
                            if specialist else {}),
+                        **({"evidence_scope": evidence_scope} if evidence_scope else {}),
                     )
                 decision = result["decision"]
                 alarm_scope = None
@@ -984,6 +993,12 @@ class ProductCyclePreparationQueue:
             if needs_generation:
                 with get_connection() as connection:
                     self._assert_current_attempt(connection, job)
+                evidence_scope = None
+                if profile_fit and specialist and "work_task_protocol" in specialist:
+                    fit_operation = (profile_fit["profile_evidence_scope"]["operation_id"] if next_cycle_id
+                                     else str(job["operation_id"]))
+                    evidence_scope = preparation_scope(frozen_cycle["assignment_id"], fit_operation,
+                                                       frozen_cycle["profile_ref_json"])
                 snapshot = m5_functional_generation_service.build_passport_snapshot(
                     case_version=frozen_case, profile=frozen_profile,
                     operation_id=str(job["operation_id"]), synthetic=False,
@@ -1003,6 +1018,7 @@ class ProductCyclePreparationQueue:
                     battery_scenario_package=(resolve_cycle_dependency(dict(frozen_cycle), "m5_battery_scenario")
                                               if "m5_battery_scenario" in dependencies else None),
                     **({"specialist_policy": specialist} if specialist else {}),
+                    **({"evidence_scope": evidence_scope} if evidence_scope else {}),
                 )
                 provider = snapshot["refs"]["provider_contract"]
                 try:
@@ -1018,7 +1034,10 @@ class ProductCyclePreparationQueue:
                         frozen_profile_id=frozen_cycle["personalized_profile_id"],
                         case_id=decision["selected_case_id"], case_version=decision["selected_case_version"],
                         decision_id=str(decision["id"]), position=decision.get("position_no")):
-                    cycle_review_capture.record("as_input", snapshot)
+                    saved_input = ({key: value for key, value in snapshot.items() if key not in {
+                        "profile", "work_task_profile_fit", "specialist_profile_fit", "participant_grounding",
+                    }} if specialist and "work_task_protocol" in specialist else snapshot)
+                    cycle_review_capture.record("as_input", saved_input)
                     context_scope = self._context_review_scope(
                         job, cycle=frozen_cycle, decision=decision, plan=result["plan"], case_row=frozen_case_row,
                     )

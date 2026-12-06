@@ -44,7 +44,7 @@ def case_design(case_id=CASE_ID):
 
 @pytest.fixture
 def policy():
-    return m5_specialist_policy.load(m5_specialist_policy.binding_ref(PROGRAM, CATALOG))
+    return m5_specialist_policy.load(m5_specialist_policy.binding_ref(PROGRAM, CATALOG, version="1.1"))
 
 
 def candidates(*, comparison=COMPARE, comparison_path="user_context/decision_situations/0", contradiction=False,

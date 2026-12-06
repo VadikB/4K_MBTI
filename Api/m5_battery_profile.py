@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from Api import m5_specialist_profile
+from Api import m5_specialist_profile, m5_work_task_selection
 from Api.m5_case_runtime import checksum
 from Api.m5_participant_grounding import SOURCES
 from Api.m5_passport import allowed_profile
@@ -164,6 +164,11 @@ def _confirmed_task_sources(profile: dict) -> dict:
             m5_specialist_profile.source_index(_sources(profile, allow_lists=True)).items()}
 
 
+def _addressed_task_context(profile: dict) -> dict:
+    return {"confirmed_answers": _confirmed_task_sources(profile),
+            "work_object_context": _work_object_context(_work_task_sources(profile))}
+
+
 def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, operation_id: str,
                       specialist_policy: dict | None = None) -> dict:
     policy = subject["work_task"]
@@ -211,7 +216,8 @@ def _select_work_task(profile: dict, subject: dict, receipt: dict, gateway, *, o
     return reviewed
 
 
-def verified_receipt(profile: dict, design: dict, reviewed: dict | None, *, policy: dict | None = None) -> dict:
+def verified_receipt(profile: dict, design: dict, reviewed: dict | None, *, policy: dict | None = None,
+                     evidence_scope: dict | None = None) -> dict:
     subject = _subject(design)
     sources = _sources(profile, allow_lists=design["ref"]["version"] not in STRING_ONLY_RULES)
     if reviewed is None and policy is None:
@@ -222,20 +228,24 @@ def verified_receipt(profile: dict, design: dict, reviewed: dict | None, *, poli
     if policy:
         actual = m5_specialist_profile.receipt(
             subject, sources, reviewed.get("candidate_evidence"), reviewed.get("semantic_review"),
-            policy, reviewed.get("provider_ref"),
+            policy, reviewed.get("provider_ref"), evidence_scope,
         )
     else:
         actual = _receipt(subject, sources, reviewed.get("evidence"))
     if "work_task" in subject and actual["status"] == "applicable":
-        actual = _bind_work_task(actual, subject["work_task"], profile, reviewed.get("work_task_review"),
-                                 specialist_policy=policy)
+        if policy and "work_task_protocol" in policy:
+            actual = m5_work_task_selection.replay(subject, actual, reviewed, profile,
+                _addressed_task_context(profile), policy, WORK_TASK_FIELDS)
+        else:
+            actual = _bind_work_task(actual, subject["work_task"], profile, reviewed.get("work_task_review"),
+                                     specialist_policy=policy)
     if actual != reviewed:
         raise ValueError("M5_BATTERY_PROFILE_REVIEW_SOURCE_MISMATCH")
     return actual
 
 
 def review(profile: dict, designs: list[dict], gateway, *, operation_id: str,
-           policy: dict | None = None, provider_ref: dict | None = None) -> dict:
+           policy: dict | None = None, provider_ref: dict | None = None, evidence_scope: dict | None = None) -> dict:
     if not designs:
         return {}
     if policy:
@@ -244,14 +254,19 @@ def review(profile: dict, designs: list[dict], gateway, *, operation_id: str,
                     if provider_ref is not None else None)
         receipts = m5_specialist_profile.review(
             subjects, _sources(profile, allow_lists=True), gateway, policy=policy,
-            provider_ref=provider, operation_id=operation_id,
+            provider_ref=provider, operation_id=operation_id, evidence_scope=evidence_scope,
         )
         for key, subject in subjects.items():
             if "work_task" in subject and receipts[key]["status"] == "applicable":
                 try:
-                    receipts[key] = _select_work_task(
-                        profile, subject, receipts[key], gateway, operation_id=operation_id, specialist_policy=policy,
-                    )
+                    if "work_task_protocol" in policy:
+                        receipts[key] = m5_work_task_selection.select(subject, receipts[key], profile,
+                            _addressed_task_context(profile), gateway, policy=policy, operation_id=operation_id,
+                            task_fields=WORK_TASK_FIELDS)
+                    else:
+                        receipts[key] = _select_work_task(
+                            profile, subject, receipts[key], gateway, operation_id=operation_id, specialist_policy=policy,
+                        )
                 except Exception as exc:
                     m5_specialist_profile.annotate_error(exc, "18/work_task")
                     raise

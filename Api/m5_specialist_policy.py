@@ -9,9 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCY = "m5_specialist_preparation_policy"
 POLICY_ID = "specialist-preparation"
-POLICY_VERSION = "1.1"
+POLICY_VERSION = "1.2"
 RULES_PATHS = {version: f"assessment_definitions/planning/specialist_preparation/{version}/rules.json"
-               for version in ("1.0", "1.1")}
+               for version in ("1.0", "1.1", "1.2")}
 ERROR = "M5_SPECIALIST_PREPARATION_POLICY_INVALID"
 
 
@@ -29,7 +29,11 @@ def _read(root: Path, version: str) -> dict:
         "unsatisfied_coverage": "continue_if_nonempty",
         "no_available_cases": "stop",
         "participant_clarification": False,
-        **({"selection": "ranked_contribution"} if version == "1.1" else {}),
+        **({"selection": "ranked_contribution"} if version in {"1.1", "1.2"} else {}),
+    }:
+        raise ValueError(ERROR)
+    if version == "1.2" and set(rules.get("work_task_protocol", {})) != {
+        "selection_instruction", "repair_instruction", "verify_instruction", "criteria",
     }:
         raise ValueError(ERROR)
     rules["ref"] = {"id": POLICY_ID, "version": version,

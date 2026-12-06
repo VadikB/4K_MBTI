@@ -102,7 +102,14 @@ class WorkTaskGateway(PilotGateway):
         self.profile_calls.append(request)
         routing = kwargs["routing_key"]
         if routing.startswith("m5-work-task:"):
+            if "allowed_evidence" in request and self.selection.get("task"):
+                task = self.selection["task"]
+                return json.dumps({**self.selection, "task": {**task, "evidence": {
+                    field: next(iter(available)) for field, available in request["allowed_evidence"].items()
+                }}}, ensure_ascii=False)
             return json.dumps(self.selection, ensure_ascii=False)
+        if routing.startswith("m5-work-task-verification:"):
+            return json.dumps({"checks": dict.fromkeys(request["criteria"], "supported")})
         if routing.startswith("m5-specialist-profile-evidence:"):
             work = (self.selection.get("task") or task_selection(self.name)["task"])["evidence"]["object"]["path"]
             if work.startswith(("organization_context/", "role_profile/")):
@@ -124,7 +131,8 @@ class WorkTaskGateway(PilotGateway):
         if routing.startswith("m5-specialist-profile-verification:"):
             return json.dumps({"cases": {
                 case: {"same_example": case == CASE_ID,
-                       "criteria": {key: {component: bool(fragments) for component, fragments in row.items()}
+                       "criteria": {key: {component: (list(range(len(fragments))) if "fragment_selection" in request
+                                                       else bool(fragments)) for component, fragments in row.items()}
                                     for key, row in criteria.items()}}
                 for case, criteria in request["evidence"].items()
             }}, ensure_ascii=False)
