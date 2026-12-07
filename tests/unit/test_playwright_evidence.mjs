@@ -114,3 +114,120 @@ test('real Playwright cleanup and retries stay in each run directory', async () 
     fs.rmSync(dir, { recursive: true });
   }
 });
+
+test('Playwright rejects report and last-run overrides before touching tracked sentinels', () => {
+  const parent = path.join(root, '.test-stand');
+  fs.mkdirSync(parent, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(parent, 'argv-fixture-'));
+  const protectedDir = path.join(dir, 'tracked');
+  const marker = path.join(protectedDir, 'keep.json');
+  fs.mkdirSync(protectedDir);
+  fs.writeFileSync(marker, '{"sentinel":true}\n');
+  const git = (...args) => {
+    const run = spawnSync('git', ['-C', dir, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  };
+  git('init', '-q');
+  git('add', 'tracked/keep.json');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'sentinel');
+  const helper = pathToFileURL(path.join(root, 'tests/browser/fixtures/run-evidence.mjs')).href;
+  const config = path.join(dir, 'probe.config.mjs');
+  fs.writeFileSync(config, `import { defineConfig } from '@playwright/test'; import { browserOutput } from '${helper}';
+    export default defineConfig({ ...browserOutput(), testDir: '.', testMatch: 'probe.spec.mjs' });`);
+  fs.writeFileSync(path.join(dir, 'probe.spec.mjs'), "import { test } from '@playwright/test'; test('sentinel', () => {});");
+  const cli = ['node_modules/@playwright/test/cli.js', 'test', '-c', config];
+  const probes = [
+    ['PLAYWRIGHT_HTML_OUTPUT_DIR', protectedDir, ['--reporter=html']],
+    ['PLAYWRIGHT_HTML_REPORT', protectedDir, ['--reporter=html']],
+    ['PLAYWRIGHT_JSON_OUTPUT_FILE', marker, []],
+    ['PLAYWRIGHT_JUNIT_OUTPUT_NAME', marker, ['--reporter=junit']],
+    ['PLAYWRIGHT_BLOB_OUTPUT_FILE', marker, ['--reporter=blob']],
+    ['PLAYWRIGHT_LAST_RUN_OUTPUT_FILE', marker, []],
+    [null, null, ['--last-failed-file', marker]],
+    [null, null, [`--last-failed-file=${marker}`]],
+  ];
+  try {
+    const failures = [];
+    for (const [name, value, flags] of probes) {
+      const env = { ...process.env, GITHUB_ACTIONS: 'false' };
+      if (name) env[name] = value;
+      // Restore the control before each baseline probe.
+      fs.mkdirSync(protectedDir, { recursive: true });
+      fs.writeFileSync(marker, '{"sentinel":true}\n');
+      const result = spawnSync(process.execPath, [...cli, ...flags], { cwd: root, env, encoding: 'utf8' });
+      if (result.status !== 1 || !/Playwright|PLAYWRIGHT/.test(result.stderr)
+          || !fs.existsSync(marker) || fs.readFileSync(marker, 'utf8') !== '{"sentinel":true}\n') {
+        failures.push(name || flags[0]);
+      }
+    }
+    assert.deepEqual(failures, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+
+test('CI publication excludes state and logs after create or destroy failures', () => {
+  const parent = path.join(root, '.test-stand');
+  fs.mkdirSync(parent, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(parent, 'ci-publication-'));
+  const git = (...args) => {
+    const run = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  };
+  try {
+    git('init', '-q');
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.test-stand/\nnode_modules\n');
+    git('add', '.gitignore');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'fixture');
+    const helperDir = path.join(dir, 'tests/browser/fixtures');
+    fs.mkdirSync(helperDir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'scripts'));
+    for (const name of ['run-evidence.mjs', 'run-receipt.mjs']) {
+      fs.copyFileSync(path.join(root, 'tests/browser/fixtures', name), path.join(helperDir, name));
+    }
+    fs.copyFileSync(path.join(root, 'scripts/run_evidence.py'), path.join(dir, 'scripts/run_evidence.py'));
+    fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'));
+    fs.writeFileSync(path.join(dir, 'playwright.config.mjs'), `
+      import { defineConfig } from '@playwright/test'; import { browserOutput } from './tests/browser/fixtures/run-evidence.mjs';
+      export default defineConfig({ ...browserOutput(), testDir: '.', testMatch: 'probe.spec.mjs', workers: 1 });
+    `);
+    fs.writeFileSync(path.join(dir, 'probe.spec.mjs'), `
+      import { test } from '@playwright/test'; import { writeFileSync } from 'node:fs'; import path from 'node:path';
+      import * as evidence from './tests/browser/fixtures/run-evidence.mjs';
+      for (const stage of ['create', 'destroy']) test(stage, ({}, info) => {
+        const stand = (evidence.browserStand || evidence.browserEvidence)(info, 'stand');
+        writeFileSync(path.join(stand, 'state.json'), '{"password":"synthetic-secret"}');
+        writeFileSync(path.join(stand, 'server.log'), 'postgres://synthetic-secret');
+        writeFileSync(info.outputPath('untrusted.json'), '{"password":"synthetic-secret"}');
+        throw new Error(stage + ' failure: synthetic-secret');
+      });
+    `);
+    const env = { ...process.env, GITHUB_ACTIONS: 'true' };
+    delete env.P4K_EVIDENCE_ROOT;
+    const run = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test'], {
+      cwd: dir, env, encoding: 'utf8',
+    });
+    assert.equal(run.status, 1, run.stdout);
+    const workflow = fs.readFileSync(path.join(root, '.github/workflows/full-verification.yml'), 'utf8');
+    const upload = workflow.split('name: full-verification-browser-')[1].split('if-no-files-found')[0];
+    const published = upload.match(/^\s+\.test-stand\/.*$/gm).map(line => line.trim());
+    for (const name of published) {
+      const file = path.join(dir, name);
+      const files = fs.statSync(file).isDirectory()
+        ? fs.readdirSync(file, { recursive: true }).map(entry => path.join(file, entry))
+          .filter(entry => fs.statSync(entry).isFile())
+        : [file];
+      for (const artifact of files) assert.doesNotMatch(fs.readFileSync(artifact, 'utf8'), /synthetic-secret/);
+    }
+    assert.equal(published.length, 3);
+    assert.doesNotMatch(run.stdout + run.stderr, /synthetic-secret/);
+    const results = JSON.parse(fs.readFileSync(path.join(dir, '.test-stand/browser-public/browser-results.json')));
+    assert.equal(results.attempts.failed, 2);
+    const privateRoot = path.join(dir, '.test-stand/browser-stands/stand');
+    assert.equal(fs.readdirSync(privateRoot).length, 2);
+    const status = JSON.parse(fs.readFileSync(path.join(dir, '.test-stand/browser-public/run-status.json')));
+    assert.equal(status.status, 'failed');
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+});

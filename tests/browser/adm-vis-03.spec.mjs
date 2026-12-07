@@ -1,3 +1,5 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
+import { dirname as standDirectory, join as standPath } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +12,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
   const port = 18891;
   const base = 'http://127.0.0.1:' + port;
-  const statePath = info.outputPath('state.json');
+  const statePath = standPath(browserStand(info, 'adm-vis-03'), 'state.json');
   const inputs = 'tests/path_admin_browser_inputs.py';
   mkdirSync(path.dirname(statePath), { recursive: true });
   const run = (file, action, options = []) => {
@@ -36,7 +38,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     cli('bootstrap');
     cli('seed');
     const fixture = JSON.parse(run(inputs, 'participants'));
-    const log = openSync(info.outputPath('server.log'), 'w');
+    const log = openSync(standPath(standDirectory(statePath), 'server.log'), 'w');
     server = spawn(python, [inputs, 'serve-participants', '--state', statePath], { stdio: ['ignore', log, log] });
     closeSync(log);
     await expect.poll(async () => (await fetch(base + '/health/ready').catch(() => null))?.status, { timeout: 30000 }).toBe(200);

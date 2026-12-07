@@ -1,4 +1,4 @@
-import { browserEvidence } from './fixtures/run-evidence.mjs';
+import { browserStand } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ test('AC09 actual HTTP+PostgreSQL: double click, committed lost response, reload
   test.setTimeout(150000);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
-  const dir = browserEvidence(test.info(), 'path-admin', process.env.PATH_ADMIN_BROWSER_EVIDENCE);
+  const dir = browserStand(test.info(), 'path-admin', process.env.PATH_ADMIN_BROWSER_EVIDENCE);
   fs.mkdirSync(dir, { recursive: true });
   const statePath = path.resolve(dir, 'state.json'), base = 'http://127.0.0.1:18872';
   const cli = (action) => {

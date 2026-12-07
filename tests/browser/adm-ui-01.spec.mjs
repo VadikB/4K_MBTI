@@ -1,3 +1,5 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
+import { dirname as standDirectory, join as standPath } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,7 +12,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
   const port = 18874;
   const base = 'http://127.0.0.1:' + port;
-  const stand = info.outputPath('state.json');
+  const stand = standPath(browserStand(info, 'adm-ui-01'), 'state.json');
   fs.mkdirSync(path.dirname(stand), { recursive: true });
   const command = (file, action, options = []) => {
     const run = spawnSync(python, [file, action, '--state', stand, ...options],
@@ -28,7 +30,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     cli('seed');
     const fixture = JSON.parse(command('tests/path_admin_browser_inputs.py', 'cabinet').trim().split('\n').at(-1));
     const id = fixture.organization_id;
-    const log = fs.openSync(info.outputPath('server.log'), 'w');
+    const log = fs.openSync(standPath(standDirectory(stand), 'server.log'), 'w');
     server = spawn(python, ['scripts/test_stand.py', 'serve', '--state', stand, '--no-workers'], { stdio: ['ignore', log, log] });
     fs.closeSync(log);
     await expect.poll(async () => {

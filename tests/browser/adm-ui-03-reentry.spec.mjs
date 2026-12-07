@@ -1,3 +1,5 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
+import { dirname as standDirectory, join as standPath } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -28,7 +30,7 @@ test('ADM-UI-03 participant reads a reply after signing in again before completi
   await new Promise(resolve => reservation.close(resolve));
   const base = 'http://127.0.0.1:' + port;
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
-  const stand = info.outputPath('state.json');
+  const stand = standPath(browserStand(info, 'adm-ui-03-reentry'), 'state.json');
   mkdirSync(path.dirname(stand), { recursive: true });
   const run = (file, action, args = []) => {
     const result = spawnSync(python, [file, action, '--state', stand, ...args], { encoding: 'utf8', timeout: 45000 });
@@ -48,7 +50,7 @@ test('ADM-UI-03 participant reads a reply after signing in again before completi
     cli('bootstrap');
     cli('seed');
     const fixture = JSON.parse(run('tests/path_admin_browser_inputs.py', 'appeals-reentry'));
-    const log = openSync(info.outputPath('server.log'), 'w');
+    const log = openSync(standPath(standDirectory(stand), 'server.log'), 'w');
     server = spawn(python, ['scripts/test_stand.py', 'serve', '--state', stand, '--no-workers'], { stdio: ['ignore', log, log] });
     closeSync(log);
     await expect.poll(async () => {

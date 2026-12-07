@@ -1,4 +1,4 @@
-import { browserEvidence } from './fixtures/run-evidence.mjs';
+import { browserStand } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ test('F02 current people → HTTP → PostgreSQL, full graph, scope guards, rece
   test.setTimeout(240000);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit owned localhost STAND_ADMIN_URL required');
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
-  const directory = browserEvidence(test.info(), 'f02', process.env.F02_BROWSER_EVIDENCE);
+  const directory = browserStand(test.info(), 'f02', process.env.F02_BROWSER_EVIDENCE);
   fs.mkdirSync(directory, { recursive: true });
   const statePath = path.join(directory, 'state.json');
   const port = '18879', base = `http://127.0.0.1:${port}`;

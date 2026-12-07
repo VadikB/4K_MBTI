@@ -190,8 +190,9 @@ jobs:
         with:
           name: full-verification-browser-${{ matrix.lane }}
           path: |
-            .test-stand/browser-output/
-            .test-stand/browser-results.json
+            .test-stand/browser-public/run-status.json
+            .test-stand/browser-public/run-receipt.json
+            .test-stand/browser-public/browser-results.json
           if-no-files-found: error
 
   full-verification:

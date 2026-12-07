@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / 'scripts/run_artifact_exceptions.json'
 GENERATED_DIRS = {'.test-stand', 'test-results', 'playwright-report', 'htmlcov', '__pycache__'}
 BINARY_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.pdf', '.zip', '.tgz', '.gz', '.log'}
+EXPORT_DIRS = {"artifacts", "evidence", "exports", "export", "results", "run-results", "browser-output", "browser-public"}
 MAGICS = (b'\x89PNG\r\n\x1a\n', b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08', b'\x1f\x8b', b'%PDF-', b'\xff\xd8\xff')
 
 
@@ -31,14 +32,21 @@ def is_evidence(path, blob):
     binary = blob.startswith(MAGICS) or blob[:4] == b'RIFF' and blob[8:12] == b'WEBP'
     if path.parts[:2] == ('docs', 'evc') and (path.suffix.casefold() in BINARY_SUFFIXES or binary):
         return True
-    if binary and path.suffix.casefold() not in BINARY_SUFFIXES:
+    resource = path.parts[:2] in {('web', 'assets'), ('tests', 'fixtures')}
+    if binary and (path.suffix.casefold() not in BINARY_SUFFIXES
+                   or (not resource and EXPORT_DIRS.intersection(part.casefold() for part in path.parts[:-1]))):
         return True
     if blob.lstrip().startswith(b'{'):
         try:
             data = json.loads(blob)
         except (ValueError, UnicodeError):
             return False
-        return isinstance(data, dict) and any(markers <= data.keys() for markers in (
+        if not isinstance(data, dict):
+            return False
+        # The remediation and repair producers omit the common completed field.
+        if {'schema_version', 'created_at', 'selected', 'results'} <= data.keys() and isinstance(data['results'], list):
+            return True
+        return any(markers <= data.keys() for markers in (
             {'config', 'suites', 'stats'}, {'task', 'commit', 'mode', 'outcome', 'files'},
             {'provider_operation', 'created_at'},
             {'selected', 'completed', 'failed', 'results', 'errors'},
@@ -50,6 +58,13 @@ def is_evidence(path, blob):
             {'schema_version', 'deterministic_validation', 'candidate_as', 'candidate_checksum'},
             {'schema_version', 'mutation_verification', 'negative_id'},
             {'schema_version', 'test_id', 'scenario_test', 'result'},
+            {'schema_version', 'test_id', 'candidate_checksum', 'checks', 'aggregation'},
+            {'schema_version', 'test_id', 'candidate_checksum', 'conclusion'},
+            {'schema_version', 'negative_id', 'product_test_result'},
+            {'schema_version', 'negative_id', 'source_as', 'mutation'},
+            {'negative_id', 'repair_round', 'mutation', 'mutation_verification', 'created_at'},
+            {'schema_version', 'test_id', 'profile', 'operation_id'},
+            {'database', 'connection', 'owner_marker', 'run_id'},
         ))
     return False
 

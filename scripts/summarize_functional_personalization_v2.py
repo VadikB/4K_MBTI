@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.run_evidence import matrix_input, matrix_output, write_json
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
-    DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest, load_inputs, read_json, report_path,
+    DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest, load_inputs, read_json,
 )
 
 
@@ -102,7 +102,7 @@ def run(args, output):
             "assessment_situation_ref": {"id": candidate.get("AssessmentSituationID"),
                                          "version": candidate.get("Version"),
                                          "sha256": candidate_checksum,
-                                         "artifact_path": report_path(generation_file)},
+                                         "artifact_path": bundle_reference(output, generation_file)},
             "original_status": original_results[test_id]["tester"] if test_id in original_results else "TECHNICAL_ERROR",
             "original_deterministic_status": original_results[test_id]["generation"] if test_id in original_results else generation["deterministic_validation"]["status"],
             "protocol_v2_initial_status": initial["new_status"],
@@ -110,7 +110,7 @@ def run(args, output):
             "final_semantic_status": tested["aggregation"]["status"],
             "final_status": final_status,
             "admitted": final_status in {"PASS", "PASS_WITH_WARNINGS"},
-            "transformation": transformation, "final_tester_path": report_path(tester_file),
+            "transformation": transformation, "final_tester_path": bundle_reference(output, tester_file),
         })
     report = {
         "schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),

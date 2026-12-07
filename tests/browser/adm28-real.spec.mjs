@@ -1,4 +1,4 @@
-import { browserEvidence } from './fixtures/run-evidence.mjs';
+import { browserStand } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd();
   const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
-  const dir = browserEvidence(test.info(), 'adm28');
+  const dir = browserStand(test.info(), 'adm28');
   fs.mkdirSync(dir, { recursive: true });
   const statePath = path.join(dir, 'state.json');
   const cli = (action) => {

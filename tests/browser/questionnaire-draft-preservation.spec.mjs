@@ -1,4 +1,4 @@
-import { browserEvidence } from './fixtures/run-evidence.mjs';
+import { browserStand } from './fixtures/run-evidence.mjs';
 // Actual HTTP/PostgreSQL regression for Q-DRAFT-01. No successful resolver,
 // response/Connection substitution, paid provider, refill workaround or AC18 claim.
 import { test, expect } from '@playwright/test';
@@ -17,7 +17,7 @@ for (const scenario of [
   test.setTimeout(150000);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd(), python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
-  const directory = browserEvidence(test.info(), 'questionnaire-draft', process.env.P4K_EVIDENCE_DIRECTORY);
+  const directory = browserStand(test.info(), 'questionnaire-draft', process.env.P4K_EVIDENCE_DIRECTORY);
   fs.mkdirSync(directory, { recursive: true });
   const statePath = path.join(directory, 'state.json'), port = '18874', base = `http://127.0.0.1:${port}`;
   const fixture = JSON.parse(fs.readFileSync(path.join(root, 'tests/browser/fixtures/questionnaire-it-synthetic-v1.json'), 'utf8'));

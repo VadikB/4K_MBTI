@@ -19,7 +19,7 @@ def test_scenario_cli_with_controlled_responses(monkeypatch, tmp_path, external)
                    {r['CaseID'] for r in scenario.read_json(scenario.PLAN) if r.get('CaseID')})
     summary.write_text(json.dumps({'positions': [
         {'case_ref': {'case_id': case}, 'profile_ref': {},
-         'assessment_situation_ref': {'artifact_path': 'generation.json', 'sha256': 'controlled'}} for case in cases
+         'assessment_situation_ref': {'artifact_path': 'generation.json', 'sha256': scenario.digest({})}} for case in cases
     ]}))
 
     class Gateway:
@@ -41,9 +41,11 @@ def test_scenario_cli_with_controlled_responses(monkeypatch, tmp_path, external)
     if external:
         argv += ['--input', str(summary)]
     monkeypatch.setattr(sys, 'argv', argv)
+    monkeypatch.setattr(sys, 'argv', [*argv, '--allow-provider'])
     scenario.main()
     before = len(list((output / 'results').glob('*.json')))
     assert before == 34
+    monkeypatch.setattr(sys, 'argv', argv)
     monkeypatch.setattr(scenario, 'DeepSeekGateway', lambda: pytest.fail('unexpected gateway'))
     scenario.main()
     assert len(list((output / 'results').glob('*.json'))) == before

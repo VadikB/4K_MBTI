@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 const reporter = fileURLToPath(new URL('./run-receipt.mjs', import.meta.url));
 const runner = fileURLToPath(new URL('../../../scripts/run_evidence.py', import.meta.url));
 const python = process.env.BROWSER_PYTHON || 'python3';
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const publicDir = path.join(root, '.test-stand/browser-public');
 
 function run(...args) {
   return execFileSync(python, ['-B', runner, ...args], { encoding: 'utf8' }).trim();
@@ -35,16 +37,50 @@ export function writeProgress(directory, requested, key) {
   writeFileSync(evidencePath(path.join(directory, name)), JSON.stringify({ progress_key: key }));
 }
 
-export function browserOutput(parent) {
-  // The runner applies CLI overrides after importing the config and cleans outputDir
-  // before the reporter starts. Reject overrides at config load time.
-  if (process.argv.slice(2).some(arg => arg === '--output' || arg.startsWith('--output='))) {
-    throw new Error('Playwright --output запрещён. Используйте P4K_EVIDENCE_ROOT.');
+export function privateStandPath(info, target) {
+  const resolved = evidencePath(target);
+  const reserved = [publicDir, info.project.outputDir].map(folder => path.resolve(folder));
+  if (reserved.some(folder => resolved === folder || resolved.startsWith(folder + path.sep))) {
+    throw new Error('Каталог стенда должен находиться вне вывода Playwright и публикации CI.');
   }
+  return resolved;
+}
+
+export function browserStand(info, task, requested) {
+  const parent = requested || '.test-stand/browser-stands';
+  privateStandPath(info, `${parent}/${task}`);
+  return run('child', task, parent);
+}
+
+function checkOverrides() {
+  const argv = process.argv.slice(2);
+  for (const [index, arg] of argv.entries()) {
+    const [option, inline] = arg.split('=', 2);
+    if (['--output', '--last-failed-file', '--update-snapshots', '--update-source-method'].includes(option)
+        || arg.startsWith('-u')) {
+      throw new Error(`Playwright ${option} запрещён. Используйте P4K_EVIDENCE_ROOT.`);
+    }
+    if (['--reporter', '--add-reporter'].includes(option)
+        && !(inline ?? argv[index + 1] ?? '').split(',').every(name => ['line', 'list', 'dot'].includes(name))) {
+      throw new Error(`Playwright ${option} поддерживает только line, list и dot.`);
+    }
+  }
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value && (/^PLAYWRIGHT_(?:HTML_REPORT|LAST_RUN_OUTPUT_FILE)$/.test(name)
+        || /^PLAYWRIGHT_(?:HTML|JSON|JUNIT|BLOB)_OUTPUT_(?:DIR|FILE|NAME)$/.test(name))) {
+      throw new Error(`Переопределение ${name} запрещено. Используйте P4K_EVIDENCE_ROOT.`);
+    }
+  }
+}
+
+export function browserOutput(parent) {
+  // CLI overrides are applied after config import, before the runner clears output.
+  checkOverrides();
   if (process.env.GITHUB_ACTIONS === 'true') {
     return {
+      updateSnapshots: 'none',
       outputDir: evidencePath('.test-stand/browser-output'),
-      reporter: [['list'], ['json', { outputFile: evidencePath('.test-stand/browser-results.json') }], [reporter]],
+      reporter: [[reporter, { publication: evidencePath(publicDir) }]],
     };
   }
   // Playwright evaluates the config again in workers. Reuse the parent run.
@@ -53,6 +89,7 @@ export function browserOutput(parent) {
     : parent ? run('child', 'playwright', parent) : evidenceDirectory('playwright');
   process.env.P4K_PLAYWRIGHT_WORKER_RUN = runDir;
   return {
+    updateSnapshots: 'none',
     outputDir: path.join(runDir, 'browser-output'),
     reporter: [['list'], ['json', { outputFile: path.join(runDir, 'browser-results.json') }], [reporter]],
   };

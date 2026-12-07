@@ -19,7 +19,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_input, matrix_output, write_json
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, write_json
 from scripts.run_functional_negative_matrix_v2 import (
     DEFAULT_OUTPUT, FINAL, NEGATIVES, OUTPUT, ROOT, _test, mutate_full_as,
 )
@@ -98,7 +98,8 @@ def repair_one(*, row: dict[str, Any], position: dict[str, Any], gateway: Any,
     original_result = artifact_path(source, row["NegativeID"])
     existing = read_json(original_result) if original_result.exists() else None
     feedback = latest_verification_feedback(source, row["NegativeID"], existing)
-    saved = read_json(matrix_input(artifact_root, position["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT))
+    source_file = matrix_input(artifact_root, position["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT)
+    saved = read_json(source_file)
     original = saved["candidate_as"]
     attempts: list[dict[str, Any]] = []
     reusable = latest_attempt(source, row["NegativeID"]) if reuse_latest else None
@@ -145,6 +146,7 @@ def repair_one(*, row: dict[str, Any], position: dict[str, Any], gateway: Any,
             row=row, position=position, saved=saved, mutation=mutation,
             positive=positive, negative=negative, mutation_verification=checked,
         )
+        artifact["source_as"]["artifact_path"] = bundle_reference(output, source_file)
         write_json(path, artifact)
         return {"negative_id": row["NegativeID"], "status": "APPLIED",
                 "result": artifact["result"], "round": repair_round}
@@ -185,6 +187,8 @@ def run(args, output):
     positions = read_json(final)["positions"]
     by_case: dict[str, dict[str, Any]] = {}
     for position in positions:
+        if "case_ref" not in position:
+            continue
         by_case.setdefault(position["case_ref"]["case_id"], position)
     gateway = DeepSeekGateway()
     if not gateway.enabled:

@@ -84,10 +84,12 @@ def test_browser_lanes_keep_all_specs_and_separate_evidence() -> None:
     assert '...baseConfig' in PLAYWRIGHT_CI
     assert "process.env.GITHUB_ACTIONS === 'true'" in BROWSER_OUTPUT
     assert "evidencePath('.test-stand/browser-output')" in BROWSER_OUTPUT
-    assert "evidencePath('.test-stand/browser-results.json')" in BROWSER_OUTPUT
+    assert "publication: evidencePath(publicDir)" in BROWSER_OUTPUT
     assert "if: always()\n        uses: actions/upload-artifact@v4" in FULL
+    for path in ('run-status.json', 'run-receipt.json', 'browser-results.json'):
+        assert f'.test-stand/browser-public/{path}' in FULL
     for path in ('.test-stand/browser-output/', '.test-stand/browser-results.json'):
-        assert path in FULL
+        assert path not in FULL
     assert "--config tests/browser/playwright.ci.config.mjs" in FULL
     assert "full-verification-browser-${{ matrix.lane }}" in FULL
     assert "playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" in FULL

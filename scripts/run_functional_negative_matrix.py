@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from scripts.run_evidence import matrix_output, receipt, write_json
-from scripts.run_functional_personalization_matrix import SOURCE, _case_source, digest, read_json, report_path
+from scripts.run_functional_personalization_matrix import SOURCE, _case_source, digest, read_json
 
 
 
@@ -76,7 +76,7 @@ def run(args, output):
         value = run_one(row, gateway) if args.force or not path.exists() else read_json(path)
         write_json(path, value)
         return {"negative_id": row["NegativeID"], "case_id": row["CaseID"],
-                "result": value["product_test_result"], "path": report_path(path)}
+                "result": value["product_test_result"], "path": path.relative_to(output).as_posix()}
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(execute, row): row for row in rows}
         for future in as_completed(futures):

@@ -1,4 +1,4 @@
-import { browserEvidence } from './fixtures/run-evidence.mjs';
+import { browserStand } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ test('F02 AC03/04 organization history, HTTP and owned PostgreSQL: failure, lost
   test.setTimeout(180000);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit owned localhost STAND_ADMIN_URL required');
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
-  const directory = browserEvidence(test.info(), 'remarks-purge', process.env.REMARKS_PURGE_EVIDENCE);
+  const directory = browserStand(test.info(), 'remarks-purge', process.env.REMARKS_PURGE_EVIDENCE);
   fs.mkdirSync(directory, { recursive: true });
   const statePath = path.resolve(directory, 'state.json');
   const port = '18880', base = `http://127.0.0.1:${port}`;

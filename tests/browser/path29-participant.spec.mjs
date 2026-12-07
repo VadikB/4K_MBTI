@@ -1,4 +1,4 @@
-import { browserEvidence, evidencePath } from './fixtures/run-evidence.mjs';
+import { browserStand, privateStandPath } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,8 +30,8 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
   if (reservedRun && !/^[a-f0-9]{32}$/.test(reservedRun)) throw new Error('ISOLATED_RUN_ID_REQUIRED');
   const requested = process.env.P4K_EVIDENCE_DIRECTORY;
   const dir = requested
-    ? evidencePath(`${requested}/${reservedRun || randomUUID()}`)
-    : browserEvidence(test.info(), 'path29');
+    ? privateStandPath(test.info(), `${requested}/${reservedRun || randomUUID()}`)
+    : browserStand(test.info(), 'path29');
   if (requested) {
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     fs.mkdirSync(dir);

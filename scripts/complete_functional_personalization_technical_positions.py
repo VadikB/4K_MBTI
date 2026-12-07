@@ -11,8 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_output, write_json
-from scripts.run_functional_personalization_matrix import report_path
+from scripts.run_evidence import bundle_reference, matrix_output, write_json
 from scripts.retest_functional_personalization_v2 import retest_one
 from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, read_json
 
@@ -42,7 +41,7 @@ def run(args, output):
             tested["technical_recovery"] = {
                 "attempt": 1,
                 "stage": "tester_v2",
-                "generation_artifact": report_path(generation_path),
+                "generation_artifact": bundle_reference(output, generation_path),
                 "generation_candidate_checksum": generation["candidate_checksum"],
                 "historical_failure": "truncated" if test_id == "PROFILE.06.1" else "timeout",
             }

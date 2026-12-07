@@ -124,6 +124,9 @@ def run(args, output):
             value = retest_one(generation, gateway)
         else:
             value = read_json(destination)
+            if (value.get("test_id") != generation["test_id"]
+                    or value.get("candidate_checksum") != generation["candidate_checksum"]):
+                raise ValueError(f"SAVED_TESTER_INPUT_MISMATCH:{generation['test_id']}")
             # Агрегация — детерминированный слой: её можно пересчитать без повторного LLM-вызова.
             plan = build_applicability_plan(read_json(_case_source(generation["case_id"])))
             checks = normalize_results(plan, value.get("checks"))

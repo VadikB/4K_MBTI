@@ -14,9 +14,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_input, matrix_output, write_json
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, write_json
 from scripts.run_functional_negative_matrix_v2 import NEGATIVES, OUTPUT
-from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, digest, read_json, report_path
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, digest, read_json
 
 
 def verify(row: dict, artifact: dict, gateway: DeepSeekGateway, artifact_root: Path) -> dict:
@@ -95,10 +95,21 @@ def main() -> None:
         run(args, output)
 
 
+def save_result(output, path, artifact, artifact_root):
+    artifact = dict(artifact)
+    if "source_as" in artifact:
+        source = matrix_input(artifact_root, artifact["source_as"]["artifact_path"], DEFAULT_OUTPUT)
+        artifact["source_as"] = {
+            **artifact["source_as"], "artifact_path": bundle_reference(output, source)
+        }
+    target = output / "results" / path.name
+    write_json(target, artifact)
+    return target.relative_to(output).as_posix()
+
 def run(args, output):
     rows = {row["NegativeID"]: row for row in read_json(NEGATIVES)}
     inputs = args.input or OUTPUT
-    artifact_root = args.artifact_root or args.input or DEFAULT_OUTPUT
+    artifact_root = args.artifact_root or (DEFAULT_OUTPUT if inputs.resolve() == OUTPUT.resolve() else inputs)
     paths = sorted((inputs / "results").glob("*.json"))
     if args.ids:
         selected_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
@@ -111,7 +122,7 @@ def run(args, output):
             verification = artifact.get("mutation_verification") or {"status": "NOT_RUN"}
             results.append({"negative_id": artifact["negative_id"], "case_id": artifact["case_id"],
                             "mutation_status": verification["status"], "result": artifact["result"],
-                            "artifact": report_path(path)})
+                            "artifact": save_result(output, path, artifact, artifact_root)})
         summary = {
             "schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
             "selected": len(rows), "completed": len(results),
@@ -137,11 +148,10 @@ def run(args, output):
             artifact["blind_tester_result"] = artifact["result"]
             artifact["result"] = (artifact["result"] if verification["status"] == "APPLIED"
                                   else "TECHNICAL_ERROR")
-        target = output / "results" / path.name
-        write_json(target, artifact)
+        reference = save_result(output, path, artifact, artifact_root)
         return {"negative_id": artifact["negative_id"], "case_id": artifact["case_id"],
                 "mutation_status": verification["status"], "result": artifact["result"],
-                "artifact": report_path(target)}
+                "artifact": reference}
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(execute, path): path for path in paths}
@@ -150,7 +160,7 @@ def run(args, output):
                 item = future.result(); results.append(item)
                 print(item["negative_id"], item["mutation_status"], item["result"], flush=True)
             except Exception as exc:
-                errors.append({"artifact": report_path(futures[future]),
+                errors.append({"artifact": futures[future].name,
                                "error_type": type(exc).__name__, "error": str(exc)})
     summary = {
         "schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),

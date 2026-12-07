@@ -135,15 +135,14 @@ def matrix_output(task, requested=None):
             _summaries.reset(token)
 
 
-def write_json(path, value, *, exclusive=False):
+def _write_bytes(path, payload, *, exclusive=False):
     path = checked_output(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(value, ensure_ascii=False, indent=2, default=str) + '\n'
     if exclusive:
-        with path.open('x', encoding='utf-8') as stream:
+        with path.open('xb') as stream:
             stream.write(payload)
         return
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
             stream.write(payload)
@@ -151,11 +150,33 @@ def write_json(path, value, *, exclusive=False):
             temporary.replace(checked_output(path))
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def write_json(path, value, *, exclusive=False):
+    path = checked_output(path)
+    payload = (json.dumps(value, ensure_ascii=False, indent=2, default=str) + '\n').encode()
+    _write_bytes(path, payload, exclusive=exclusive)
     active = _summaries.get()
     if active and path.parent == active[0] and (
         path.name.endswith('summary.json') or path.name == 'transformation-verification.json'
     ):
         active[1].add(path)
+
+
+def bundle_reference(output, source, *, relative=None):
+    """Keep immutable input bytes in the result bundle and return its relative reference."""
+    source = Path(source).resolve()
+    output = Path(output).resolve()
+    if source.is_relative_to(output):
+        return source.relative_to(output).as_posix()
+    payload = source.read_bytes()
+    reference = Path(relative) if relative is not None else Path('inputs') / hashlib.sha256(payload).hexdigest() / source.name
+    if reference.is_absolute():
+        raise ValueError(f'Абсолютная ссылка в комплекте результатов: {reference}')
+    target = checked_output(output / reference)
+    if not target.is_file() or target.read_bytes() != payload:
+        _write_bytes(target, payload)
+    return target.relative_to(output).as_posix()
 
 
 def receipt(directory, task, mode, outcome, files, *, name='run-receipt.json'):

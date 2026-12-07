@@ -17,8 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_personalization import extract_candidate_as
-from scripts.run_evidence import matrix_output, write_json
-from scripts.run_functional_personalization_matrix import report_path
+from scripts.run_evidence import bundle_reference, matrix_output, write_json
 from scripts.retest_functional_personalization_v2 import retest_one
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest,
@@ -79,7 +78,7 @@ def run(args, output):
     summary = {
         "schema_version": 2,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "source_protocol_summary": report_path(args.input / "tester-v2/summary.json"),
+        "source_protocol_summary": bundle_reference(output, args.input / "tester-v2/summary.json"),
         "selected": len(failed), "completed": len(results), "errors": errors,
         "status_counts": dict(Counter(item["aggregation"]["status"] for item in results)),
         "results": sorted([{

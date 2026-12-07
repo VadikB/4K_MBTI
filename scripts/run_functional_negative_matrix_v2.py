@@ -24,8 +24,8 @@ if str(ROOT) not in sys.path:
 from Api import m5_functional_generation_service as service
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_personalization import extract_candidate_as
-from scripts.run_evidence import matrix_input, matrix_output, write_json
-from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, digest, read_json, report_path
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, write_json
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, digest, read_json
 
 OUTPUT = DEFAULT_OUTPUT / "negative-v2-executed"
 NEGATIVES = SOURCE / "08_qa/Negative_examples_v0.2.json"
@@ -265,6 +265,8 @@ def run(args, output):
     positions = read_json(final)["positions"]
     by_case: dict[str, dict[str, Any]] = {}
     for position in positions:
+        if "case_ref" not in position:
+            continue
         by_case.setdefault(position["case_ref"]["case_id"], position)
     gateway = DeepSeekGateway()
     if not gateway.enabled:
@@ -282,9 +284,19 @@ def run(args, output):
         else:
             rerun = args.force or existing is None or (args.retry_nonpass and existing.get("result") != "PASS")
             value = run_one(row, by_case[row["CaseID"]], gateway, artifact_root) if rerun else existing
+        position = by_case[row["CaseID"]]
+        reference = position["assessment_situation_ref"]
+        if (value.get("negative_id") != row["NegativeID"]
+                or value.get("case_id") != row["CaseID"]
+                or value.get("requested_mutation") != row["Ошибочная замена"]
+                or value.get("profile_ref") != position["profile_ref"]
+                or any(value["source_as"].get(key) != reference.get(key) for key in ("id", "version", "sha256"))):
+            raise ValueError(f"SAVED_NEGATIVE_INPUT_MISMATCH:{row['NegativeID']}")
+        source_file = matrix_input(artifact_root, position["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT)
+        value["source_as"] = {**value["source_as"], "artifact_path": bundle_reference(output, source_file)}
         write_json(path, value)
         return {"negative_id": row["NegativeID"], "case_id": row["CaseID"],
-                "result": value["result"], "artifact": report_path(path)}
+                "result": value["result"], "artifact": path.relative_to(output).as_posix()}
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(execute, row): row for row in rows}

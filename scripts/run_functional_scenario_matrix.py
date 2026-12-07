@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_input, matrix_output, receipt, write_json
-from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, _provider_record, digest, read_json, report_path
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, receipt, write_json
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, _provider_record, digest, read_json
 
 PLAN = SOURCE / "08_qa/Scenario_regression_plan_v0.2.json"
 GLOBAL_CASES = [f"CASE.SPEC.{number:02d}" for number in range(1, 9)]
@@ -43,11 +43,19 @@ def scenario_status(test_id: str, result: dict) -> str:
     return "FAIL" if defects else status
 
 
-def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: DeepSeekGateway, artifact_root: Path) -> dict:
+def scenario_request(item, index, final_by_case, artifact_root, plan_checksum, manifest):
     case_id = item.get("CaseID") or SCOPE_CASES.get(item["TestID"]) or GLOBAL_CASES[index % len(GLOBAL_CASES)]
     final = final_by_case[case_id]
-    generation = read_json(matrix_input(artifact_root, final["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT))
+    reference = final["assessment_situation_ref"]
+    source = matrix_input(artifact_root, reference["artifact_path"], DEFAULT_OUTPUT)
+    raw_generation = source.read_bytes()
+    generation = json.loads(raw_generation)
     candidate = generation["candidate_as"]
+    if (digest(candidate) != reference["sha256"]
+            or candidate.get("AssessmentSituationID") != reference.get("id")
+            or candidate.get("Version") != reference.get("version")
+            or generation.get("candidate_checksum", reference["sha256"]) != reference["sha256"]):
+        raise ValueError(f"SITUATION_INPUT_MISMATCH:{case_id}")
     payload = {
         "mode": "isolated_draft_scenario_qa",
         "scenario_test": item,
@@ -78,6 +86,18 @@ def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: Dee
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     input_checksum = digest(messages)
+    binding = {
+        "plan_sha256": plan_checksum,
+        "manifest_schema": manifest.get("schema_version"),
+        "protocol": manifest.get("protocol"),
+        "situation_file_sha256": digest(raw_generation),
+        "request_sha256": input_checksum,
+    }
+    return final, messages, binding, source
+
+
+def run_one(item, final, messages, binding, gateway):
+    input_checksum = binding["request_sha256"]
     operation_id = f"scenario-v2:{item['TestID']}:{input_checksum[:12]}"
     response = gateway.chat_with_trace(messages, temperature=0, timeout_seconds=300, max_tokens=4096,
                                        routing_key=operation_id, response_format={"type": "json_object"})
@@ -88,6 +108,7 @@ def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: Dee
         "case_ref": final["case_ref"], "profile_ref": final["profile_ref"],
         "assessment_situation_ref": final["assessment_situation_ref"],
         "scenario_test": item, "status": status, "result": result,
+        "replay": {**binding, "result_sha256": digest(result)},
         "created_at": datetime.now(timezone.utc).isoformat(),
         "provider_operation": _provider_record(response, operation_id=operation_id,
                                                kind="isolated_scenario_qa", input_checksum=input_checksum),
@@ -98,6 +119,7 @@ def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: Dee
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--allow-provider", action="store_true", help="Явно разрешить запросы для новых или устаревших результатов")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT / "protocol-v2-final-summary.json")
     parser.add_argument("--artifact-root", type=Path)
@@ -112,22 +134,56 @@ def run(args, output):
     artifact_root = args.artifact_root or args.input.parent
     final_by_case = {}
     for item in final["positions"]:
+        if "case_ref" not in item:
+            continue
         case_id = item["case_ref"]["case_id"]
         final_by_case.setdefault(case_id, item)
-    pending = args.force or any(not (output / "results" / f"{item['TestID'].lower()}.json").exists()
-                                for item in plan)
-    gateway = DeepSeekGateway() if pending else None
+    if args.force and not args.allow_provider:
+        raise SystemExit("--force requires --allow-provider")
+    gateway = DeepSeekGateway() if args.allow_provider else None
     if gateway is not None and not gateway.enabled:
         raise SystemExit("DeepSeek is not configured")
     results, errors = [], []
+    plan_checksum = digest(plan)
+
+    def execute(item: dict, index: int) -> dict:
+        path = output / "results" / f"{item['TestID'].lower()}.json"
+        selected, messages, binding, source = scenario_request(
+            item, index, final_by_case, artifact_root, plan_checksum, final)
+        if path.exists() and not args.force:
+            saved = read_json(path)
+            same_selection = (
+                saved.get("schema_version") == 1
+                and saved.get("test_id") == item["TestID"]
+                and saved.get("scenario_test") == item
+                and saved.get("plan_version") == item.get("Версия плана", "v0.2")
+                and saved.get("case_ref") == selected["case_ref"]
+                and saved.get("profile_ref") == selected["profile_ref"]
+                and isinstance(saved.get("assessment_situation_ref"), dict)
+                and all(saved["assessment_situation_ref"].get(key) == selected["assessment_situation_ref"].get(key)
+                        for key in ("id", "version", "sha256"))
+                and isinstance(saved.get("result"), dict)
+            )
+            if same_selection:
+                replay = saved.get("replay")
+                if replay is not None:
+                    verified = replay == {**binding, "result_sha256": digest(saved["result"])}
+                else:
+                    # Historical records bind the executed scenario request. Keep their original provenance.
+                    verified = (saved.get("provider_operation") or {}).get("input_checksum") == binding["request_sha256"]
+                if verified:
+                    saved["status"] = scenario_status(item["TestID"], saved["result"])
+                    saved["assessment_situation_ref"]["artifact_path"] = bundle_reference(output, source)
+                    return saved
+        if gateway is None:
+            raise ValueError("SAVED_RESULT_UNVERIFIED" if path.exists() else "SAVED_RESULT_MISSING")
+        result = run_one(item, selected, messages, binding, gateway)
+        result["assessment_situation_ref"] = {
+            **result["assessment_situation_ref"], "artifact_path": bundle_reference(output, source)
+        }
+        return result
+
     with ThreadPoolExecutor(max_workers=3) as pool:
-        def execute(item: dict, index: int) -> dict:
-            path = output / "results" / f"{item['TestID'].lower()}.json"
-            if path.exists() and not args.force:
-                result = read_json(path)
-                result["status"] = scenario_status(item["TestID"], result["result"])
-                return result
-            return run_one(item, index, final_by_case, gateway, artifact_root)
         futures = {pool.submit(execute, item, index): item for index, item in enumerate(plan)}
         for future in as_completed(futures):
             item = futures[future]
@@ -145,13 +201,14 @@ def run(args, output):
         "results": sorted([{"test_id": item["test_id"], "case_id": item["case_ref"]["case_id"],
                             "as_sha256": item["assessment_situation_ref"]["sha256"],
                             "status": item["status"],
-                            "artifact": report_path(output / "results" / f"{item['test_id'].lower()}.json")}
+                            "artifact": f"results/{item['test_id'].lower()}.json"}
                            for item in results], key=lambda item: item["test_id"]),
     }
     write_json(output / "summary.json", summary)
     print(json.dumps({"completed": len(results), "status_counts": summary["status_counts"], "errors": len(errors)}, ensure_ascii=False))
-    receipt(output, "functional-scenario", "local-diagnostic", "FAIL" if errors else "PASS", [])
-    if errors:
+    failed = bool(errors) or any(item["status"] != "PASS" for item in results)
+    receipt(output, "functional-scenario", "local-diagnostic", "FAIL" if failed else "PASS", [])
+    if failed:
         raise SystemExit(1)
 
 

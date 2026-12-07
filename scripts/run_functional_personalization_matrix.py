@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_output, receipt, write_json
+from scripts.run_evidence import bundle_reference, matrix_output, receipt, write_json
 from Api import m5_functional_generation_service as functional_service
 from Api.m5_passport_generation import load_bank_case
 
@@ -247,7 +247,8 @@ def report_path(path: Path) -> str:
         return str(path)
 
 
-def summarize_existing(rows: list[dict[str, Any]], output: Path, errors: list[dict[str, str]] | None = None) -> dict[str, Any]:
+def summarize_existing(rows: list[dict[str, Any]], output: Path, errors: list[dict[str, str]] | None = None,
+                       *, bundle: Path | None = None) -> dict[str, Any]:
     results = []
     selected = {row["TestID"] for row in rows}
     known_errors = {item["test_id"]: item for item in (errors or []) if item["test_id"] in selected}
@@ -266,14 +267,19 @@ def summarize_existing(rows: list[dict[str, Any]], output: Path, errors: list[di
             })
             continue
         generation, tested = read_json(generated_path), read_json(tested_path)
+        generation_ref = generated_path.relative_to(output).as_posix()
+        tester_ref = tested_path.relative_to(output).as_posix()
+        if bundle:
+            generation_ref = bundle_reference(bundle, generated_path, relative=generation_ref)
+            tester_ref = bundle_reference(bundle, tested_path, relative=tester_ref)
         results.append({
             "test_id": row["TestID"], "case_id": row["CaseID"],
             "generation": generation["deterministic_validation"]["status"],
             "tester": tested["conclusion"].get("status", "INDETERMINATE"),
             "admitted_for_participant": bool(tested["structurally_valid"] and tested["conclusion"].get("status") == "PASS" and tested["conclusion"].get("admitted_for_participant") is True),
             "repair_attempts": len(generation.get("repair_history", [])),
-            "generation_path": report_path(generated_path),
-            "tester_path": report_path(tested_path),
+            "generation_path": generation_ref,
+            "tester_path": tester_ref,
             "candidate_checksum": generation["candidate_checksum"],
         })
         known_errors.pop(row["TestID"], None)
@@ -310,8 +316,8 @@ def run_profile(row: dict[str, Any], output: Path, gateway: DeepSeekGateway, for
         "generation": generation["deterministic_validation"]["status"],
         "tester": tested["conclusion"].get("status", "INDETERMINATE"),
         "admitted_for_participant": bool(tested["structurally_valid"] and tested["conclusion"].get("status") == "PASS" and tested["conclusion"].get("admitted_for_participant") is True),
-        "generation_path": report_path(generated_path),
-        "tester_path": report_path(tested_path),
+        "generation_path": generated_path.relative_to(output).as_posix(),
+        "tester_path": tested_path.relative_to(output).as_posix(),
         "candidate_checksum": generation["candidate_checksum"],
     }
 
@@ -337,7 +343,7 @@ def run(args, output):
     if not rows:
         raise SystemExit("No selected profiles")
     if args.summarize_only:
-        summary = summarize_existing(rows, args.input or (output if args.output else PASSPORT_OUTPUT))
+        summary = summarize_existing(rows, args.input or (output if args.output else PASSPORT_OUTPUT), bundle=output)
         write_json(output / "matrix-summary.json", summary)
         receipt(output, "functional-personalization", "summary", "FAIL" if summary["failed"] else "PASS", [])
         print(json.dumps({k: summary[k] for k in ("selected", "completed", "failed")}, ensure_ascii=False))
