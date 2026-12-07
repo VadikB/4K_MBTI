@@ -222,7 +222,17 @@ def review(subjects: dict, answers: dict, gateway, *, policy: dict, provider_ref
         receipts = {}
         for key, case in candidates.items():
             if (addressed and sources) or any(parts for groups in case.values() for parts in groups.values()):
-                verification = {"evidence": {key: case}, "cases": {key: specs[key]}}
+                evidence = case
+                if policy_fit.get("fragment_selection") == "zero_based_indices":
+                    evidence = {
+                        criterion: {
+                            component: [{**fragment, "fragment_index": index}
+                                        for index, fragment in enumerate(fragments)]
+                            for component, fragments in groups.items()
+                        }
+                        for criterion, groups in case.items()
+                    }
+                verification = {"evidence": {key: evidence}, "cases": {key: specs[key]}}
                 if addressed:
                     verification["fragment_selection"] = "zero_based_indices"
                 if policy_fit.get("verification_source_context"):

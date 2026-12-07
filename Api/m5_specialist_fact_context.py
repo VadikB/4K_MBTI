@@ -98,6 +98,9 @@ class FactScope:
     anchors: frozenset[str]
     referents: frozenset[tuple[str, ...]]
     limits: frozenset[tuple[str, tuple[str, ...]]]
+    before: tuple[str, ...]
+    after: tuple[str, ...]
+    has_trailing_time_condition: bool
 
 
 def _orthographic(text):
@@ -192,10 +195,21 @@ def _stem(word):
 
 
 _GENERIC_STEMS = frozenset(_stem(word) for word in _SCOPE_NOISE)
+_CONDITION_STEMS = frozenset(_stem(word) for word in {"без", "до", "когда", "перед", "пока", "после", "при"})
+_CLAIM_GRAMMAR = (_GENERIC_STEMS - _CONDITION_STEMS) | frozenset(_stem(word) for word in {
+    "а", "в", "во", "вы", "и", "из", "к", "мне", "на", "о", "об", "от", "по", "поручено",
+    "разрешено", "с", "самостоятельно", "со", "у", "я",
+})
+_TRAILING_TIME_CONDITION = re.compile(r"^\s*(?:до|перед|после)\s", re.I)
 
 
 def _terms(text):
     return {_stem(word) for word in _TERM.findall(_orthographic(text).casefold())} - _GENERIC_STEMS
+
+
+def _claim_anchors(text):
+    terms = (_stem(word) for word in fact_tokens(_QUALIFIER.sub("", text)))
+    return tuple(word for word in terms if word not in _CLAIM_GRAMMAR)
 
 
 def _referents(text):
@@ -232,7 +246,8 @@ def fact_scopes(value: str, evidence: str, *, cited_text=None, orthographic=Fals
         # A qualifier limits the claim and does not become an object anchor.
         limits = _limits(clause)
         qualifiers = _terms(" ".join(match.group() for match in _QUALIFIER.finditer(clause)))
-        scopes.append(FactScope(frozenset(anchors - qualifiers), referents, limits))
+        scopes.append(FactScope(frozenset(anchors - qualifiers), referents, limits, _claim_anchors(before),
+                                _claim_anchors(after), _TRAILING_TIME_CONDITION.match(after) is not None))
     return tuple(scopes)
 
 
@@ -248,8 +263,23 @@ def _same_scope(first, second, *, allow_unmarked_referent):
     return len(common) >= min(2, smaller) and len(common) * 2 >= smaller
 
 
-def compatible_fact_scopes(left, right, *, allow_unmarked_referent=False) -> bool:
+def _same_bound_claim(first, second, *, preserve_conditions):
+    # A shared predicate or ending cannot make up for a replaced object.
+    if first.before != second.before:
+        return False
+    if preserve_conditions:
+        return first.after == second.after and first.limits == second.limits
+    # A time modifier can qualify an ordinary action without replacing it.
+    return (
+        first.after == second.after
+        or (not first.after and second.has_trailing_time_condition)
+        or (not second.after and first.has_trailing_time_condition)
+    )
+
+
+def compatible_fact_scopes(left, right, *, allow_unmarked_referent=False, same_claim=False, preserve_conditions=False) -> bool:
     return any(_same_scope(first, second, allow_unmarked_referent=allow_unmarked_referent)
+               and (not same_claim or _same_bound_claim(first, second, preserve_conditions=preserve_conditions))
                for first in left for second in right)
 
 

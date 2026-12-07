@@ -133,7 +133,7 @@ def test_published_route_is_delivered_in_exact_order(release_db, candidate_progr
             "specialist-pilot", "1.4.6", "0.10-pilot.1",
         )
         policy = frozen["execution_manifest_json"]["runtime_refs"]["specialist_preparation_policy_ref"]
-        assert policy == plan["specialist_preparation_policy_ref"] and policy["version"] == "1.3"
+        assert policy == plan["specialist_preparation_policy_ref"] and policy["version"] == "1.4"
 
         coverage = plan["route_coverage"]
         expected = [f"CASE.SPEC.{number:02d}" for number in numbers]
