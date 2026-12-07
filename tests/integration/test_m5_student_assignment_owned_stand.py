@@ -17,6 +17,10 @@ pytestmark = pytest.mark.integration
 
 
 def test_student_assignment_and_acquaintance_on_owned_stand(test_database_url, tmp_path, monkeypatch):
+    run_student_owned_stand(test_database_url, tmp_path, monkeypatch, __file__, 'P4K_CONTEXT_CASE_EVIDENCE')
+
+
+def run_student_owned_stand(test_database_url, tmp_path, monkeypatch, runner, evidence_variable):
     from scripts.test_stand import environment
 
     monkeypatch.setenv('STAND_ADMIN_URL', os.getenv('STAND_ADMIN_URL') or test_database_url)
@@ -31,9 +35,9 @@ def test_student_assignment_and_acquaintance_on_owned_stand(test_database_url, t
     try:
         cli('bootstrap')
         isolated = {**environment(json.loads(state.read_bytes())), 'PYTHONUTF8': '1'}
-        if evidence := os.getenv('P4K_CONTEXT_CASE_EVIDENCE'):
-            isolated['P4K_CONTEXT_CASE_EVIDENCE'] = evidence
-        checked = subprocess.run([sys.executable, __file__, '--internal'], env=isolated,
+        if evidence := os.getenv(evidence_variable):
+            isolated[evidence_variable] = evidence
+        checked = subprocess.run([sys.executable, runner, '--internal'], env=isolated,
                                  capture_output=True, encoding='utf-8', errors='replace', timeout=180)
         assert checked.returncode == 0, checked.stdout + checked.stderr
         print(checked.stdout, end='')
@@ -351,7 +355,7 @@ def _check_stud04_report(participant, *, cycle_id, situation_id, user_id, trial)
     print(f'STUD.04 trial={trial}: retained {sorted(indicators - absent)}, report={report["id"]}', flush=True)
 
 
-def _internal():
+def _internal(*, check_dialogue=None):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from Api import auth_service, questionnaire_sources, routes
@@ -589,6 +593,10 @@ def _internal():
                 assert receipt['current_situation']['participant_payload'] == card['participant_payload']
                 print(f'{kind}: cycle={cycle_id}, first_card={card["assessment_situation_id"]}', flush=True)
                 situation_id = card['assessment_situation_id']
+                if check_dialogue is not None:
+                    if kind == 'college':
+                        check_dialogue(participant, cycle_id=cycle_id, situation_id=situation_id, user_id=user_id)
+                    continue
                 if kind == 'college':
                     situation_id = _check_stud03_addressed_delivery(app, participant, cycle_id=cycle_id,
                                                                     first_card=situation_id, user_id=user_id, email=email)
