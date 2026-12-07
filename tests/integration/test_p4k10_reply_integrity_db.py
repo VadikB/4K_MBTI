@@ -26,12 +26,14 @@ REPLY = "К 09:00 подготовку не беру. Пробу пока не �
 
 
 class PartialReplyGateway(TurnGateway):
+    c2_raw = json.dumps({"response": {"C1": "Обязуюсь выполнить работу вместо C2"}}, ensure_ascii=False)
+
     def chat(self, messages, **kwargs):
         data = json.loads(messages[-1]["content"])
         speaker = data.get("character", {}).get("character_id")
         if speaker == "C2":
             self.character_calls.append(data)
-            return json.dumps({"response": {"C1": "Обязуюсь выполнить работу вместо C2"}}, ensure_ascii=False)
+            return self.c2_raw
         if speaker == "C3":
             self.character_calls.append(data)
             raise TimeoutError("controlled character response timeout")
@@ -60,6 +62,24 @@ def _partial_turn(product_db, v04):
 
 
 def test_partial_group_survives_timeout_and_retry_without_attributed_reply(product_db, v04, record_property):
+    _assert_only_valid_reply(product_db, v04, record_property)
+
+
+@pytest.mark.parametrize("raw_reply", [
+    pytest.param('{"response":"Не согласен.","response":"Согласен."}', id="duplicate-field"),
+    pytest.param(json.dumps({"response": "\x00"}), id="null-character"),
+    pytest.param(json.dumps({"response": "\ud800"}), id="lone-surrogate"),
+    pytest.param(json.dumps({"response": "\u200b"}), id="invisible"),
+    pytest.param(json.dumps({"response": ["Согласен"]}), id="non-text-array"),
+    pytest.param(json.dumps({"response": "   \t\n"}), id="empty-whitespace"),
+    pytest.param(json.dumps({"response": "Согласен.", "speaker_id": "C1"}), id="wrong-speaker"),
+])
+def test_invalid_c2_keeps_c1_and_original_turn(product_db, v04, record_property, monkeypatch, raw_reply):
+    monkeypatch.setattr(PartialReplyGateway, "c2_raw", raw_reply)
+    _assert_only_valid_reply(product_db, v04, record_property)
+
+
+def _assert_only_valid_reply(product_db, v04, record_property):
     command, result, gateway = _partial_turn(product_db, v04)
     as_id = command["assessment_situation_id"]
     with product_db() as connection:

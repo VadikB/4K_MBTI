@@ -262,9 +262,18 @@ class DeepSeekCharacterAdapter:
                                {"role": "user", "content": json.dumps(request, ensure_ascii=False)}],
                 operation=self.operation,
                 routing_key="m5-character:" + hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest())
-            response = json.loads(raw).get("response")
-            if not isinstance(response, str) or not (content := response.strip()):
-                return CharacterReply("ERROR", None, "deepseek", self.operation["model"], prompt_ref=self.prompt_ref, ai_trace=ai_trace)
+            # Both character prompts require exactly one unambiguous text field.
+            value = json.loads(raw, object_pairs_hook=_unique_response_fields)
+            if not isinstance(value, dict) or value.keys() != {"response"}:
+                raise ValueError("M5_CHARACTER_RESPONSE_INVALID")
+            response = value["response"]
+            if not isinstance(response, str) or "\x00" in response:
+                raise ValueError("M5_CHARACTER_RESPONSE_INVALID")
+            content = response.strip()
+            # A malformed role must not abort persistence of the other replies.
+            content.encode("utf-8", errors="strict")
+            if not any(ch.isprintable() and not ch.isspace() for ch in content):
+                raise ValueError("M5_CHARACTER_RESPONSE_INVALID")
             if ai_trace["identity_status"] == "sent_mismatch":
                 return CharacterReply("ERROR", None, "deepseek", self.operation["model"], prompt_ref=self.prompt_ref, ai_trace=ai_trace)
             return CharacterReply("COMPLETED", content, "deepseek", self.operation["model"], prompt_ref=self.prompt_ref, ai_trace=ai_trace)

@@ -274,3 +274,25 @@ def test_structured_rule_rejects_the_marker_when_text_format_is_requested():
     assert (result.outcome, result.code) == (RuleOutcome.ERROR, "SEMANTIC_OUTPUT_INVALID")
     request, = gateway.requests
     assert "type" not in request["response_contract"].get("optional", {})
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("  Не согласен.\nВторой сотрудник с 10:20.  ", "Не согласен.\nВторой сотрудник с 10:20."),
+    ("Да. 👩‍💻", "Да. 👩‍💻"),
+    ("Да.\x00", None),
+    ("Нет.\ud800", None),
+    ("\u200b\ufeff", None),
+], ids=["multiline", "emoji", "embedded-nul", "embedded-surrogate", "format-only"])
+def test_character_reply_requires_visible_storable_text(text, expected):
+    class Gateway:
+        enabled = True
+
+        def chat(self, messages, **kwargs):
+            return json.dumps({"response": text})
+
+    reply = DeepSeekCharacterAdapter(Gateway()).respond(
+        material={"material_id": "m", "reaction_rule": "constraint"},
+        character={"character_id": "C2"}, text="Вопрос", turn_id="turn", context={})
+    assert reply.status == ("ERROR" if expected is None else "COMPLETED")
+    assert reply.content == expected
+    assert reply.ai_trace is not None
