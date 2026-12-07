@@ -661,6 +661,9 @@ class ProductCyclePreparationQueue:
             logger.exception("Product Cycle preparation failed operation_id=%s", job["operation_id"])
             error_message = str(exc)[:2000]
             error_code = ASSIGNMENT_SCOPE_CHANGED if error_message == ASSIGNMENT_SCOPE_CHANGED else type(exc).__name__
+            failure_result = getattr(exc, "failure_result", None)
+            if failure := (failure_result or {}).get("supplement_failure"):
+                error_code = failure["code"]
             with get_connection() as connection:
                 if run and error_message in {"W02_ASSIGNMENT_SOURCES_REQUIRED", "W02_PROFILE_ASSIGNMENT_SCOPE_MISMATCH"}:
                     # Revocation uses UTC while the queue timestamp uses the session time zone.
@@ -679,9 +682,9 @@ class ProductCyclePreparationQueue:
                            completed_at=NOW(),updated_at=NOW(),locked_at=NULL,attempt_token=NULL
                        WHERE id=%s AND status='running' AND attempt_token=%s
                        RETURNING id,operation_id,attempts,error_code,result_json->>'stage' AS failure_stage,
-                           result_json#>'{generated,admission_decision}' AS failure_decision""",
-                    (json.dumps(jsonable_encoder(getattr(exc, "failure_result", None)), ensure_ascii=False)
-                     if getattr(exc, "failure_result", None) else None,
+                           result_json#>'{generated,admission_decision}' AS failure_decision,
+                           result_json->'supplement_failure' AS supplement_failure""",
+                    (json.dumps(jsonable_encoder(failure_result), ensure_ascii=False) if failure_result else None,
                      error_code, error_message, job["id"], job["attempt_token"]),
                 ).fetchone()
                 connection.execute('''UPDATE preparation_observations SET
@@ -1218,6 +1221,10 @@ class ProductCyclePreparationQueue:
             if failure_result is not None:
                 if stage := getattr(exc, "m5_preparation_stage", None):
                     failure_result["stage"] = stage
+                if isinstance(exc, m5_specialist_supplements.SupplementReceiptError):
+                    failure_result["supplement_failure"] = {
+                        "code": m5_specialist_supplements.ERROR, "reason": exc.reason, "path": exc.path,
+                    }
                 generated = failure_result.get("generated")
                 if generated and generated["admitted_for_participant"]:
                     admission = generated["admission_decision"]

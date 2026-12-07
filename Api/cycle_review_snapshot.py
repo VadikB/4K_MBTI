@@ -17,7 +17,8 @@ def _operations(connection, run, *, latest_only=False):
     return connection.execute("""SELECT id,operation_id,status,attempts,created_at,completed_at,
         CASE WHEN error_message=%s THEN error_message ELSE error_code END AS error_code,
         request_json,result_json#>>'{stage}' AS failure_stage,
-        result_json#>'{generated,admission_decision}' AS failure_decision
+        result_json#>'{generated,admission_decision}' AS failure_decision,
+        result_json->'supplement_failure' AS supplement_failure
         FROM product_cycle_preparation_operations WHERE """ + _PREPARATION_SCOPE +
         (" ORDER BY id DESC LIMIT 1" if latest_only else " ORDER BY id"),
         (ASSIGNMENT_SCOPE_CHANGED, cycle_id, str(run["assignment_id"]), cycle_id, cycle_id)).fetchall()
@@ -52,6 +53,8 @@ def preparation_failure(operation):
     if reason == ASSIGNMENT_SCOPE_CHANGED:
         state["explanation"] = ("Прежнее назначение отменено или условия его подготовки изменились. "
                                 "Подготовка по прежним данным остановлена.")
+    elif supplement := operation.get("supplement_failure"):
+        state["explanation"] = f"{supplement['reason']}. Путь {supplement['path']}."
     return state
 
 

@@ -378,7 +378,7 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
         catalog = cycle["catalog_ref_json"]
         runtime = cycle["execution_manifest_json"]["runtime_refs"]
         assert (catalog["version"], catalog["package_version"]) == ("1.4.6", "0.10-pilot.1")
-        assert runtime["specialist_preparation_policy_ref"]["version"] == "1.2"
+        assert runtime["specialist_preparation_policy_ref"]["version"] == "1.3"
         assert runtime["situation_review"] == {"mode": "standard", "version": "1"}
         result = connection.execute("SELECT error_message FROM product_cycle_preparation_operations WHERE id=%s",
                                     (job["id"],)).fetchone()

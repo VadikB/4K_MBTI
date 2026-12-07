@@ -9,9 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCY = "m5_specialist_preparation_policy"
 POLICY_ID = "specialist-preparation"
-POLICY_VERSION = "1.2"
+POLICY_VERSION = "1.3"
 RULES_PATHS = {version: f"assessment_definitions/planning/specialist_preparation/{version}/rules.json"
-               for version in ("1.0", "1.1", "1.2")}
+               for version in ("1.0", "1.1", "1.2", "1.3")}
+STRICT_SUPPLEMENT_PROTOCOL = "strict-envelope-v1"
 ERROR = "M5_SPECIALIST_PREPARATION_POLICY_INVALID"
 
 
@@ -29,13 +30,22 @@ def _read(root: Path, version: str) -> dict:
         "unsatisfied_coverage": "continue_if_nonempty",
         "no_available_cases": "stop",
         "participant_clarification": False,
-        **({"selection": "ranked_contribution"} if version in {"1.1", "1.2"} else {}),
+        **({"selection": "ranked_contribution"} if version != "1.0" else {}),
     }:
         raise ValueError(ERROR)
-    if version == "1.2" and set(rules.get("work_task_protocol", {})) != {
+    if version in {"1.2", "1.3"} and set(rules.get("work_task_protocol", {})) != {
         "selection_instruction", "repair_instruction", "verify_instruction", "criteria",
     }:
         raise ValueError(ERROR)
+    if version == "1.3":
+        supplements = rules.get("supplements")
+        if (not isinstance(supplements, dict)
+                or supplements.get("response_protocol") != STRICT_SUPPLEMENT_PROTOCOL
+                or not isinstance(correction := supplements.get("technical_correction_instruction"), str)
+                or not correction.strip()
+                or not isinstance(markers := supplements.get("training_condition_markers"), list)
+                or not markers or any(not isinstance(marker, str) or not marker.strip() for marker in markers)):
+            raise ValueError(ERROR)
     rules["ref"] = {"id": POLICY_ID, "version": version,
                     "path": path, "checksum": sha256(data).hexdigest()}
     return rules

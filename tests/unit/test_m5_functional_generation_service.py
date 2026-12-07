@@ -535,30 +535,36 @@ def test_malformed_provider_json_is_retried_once_without_salvaging_fragments():
 
 def test_blocking_tester_failure_triggers_one_full_repair_and_retest():
     class RepairingGateway(Gateway):
-        def __init__(self): super().__init__(); self.tester_calls = 0
+        def __init__(self):
+            super().__init__()
+            self.injected_failure = False
+
         def chat_with_trace(self, messages, **kwargs):
-            if ":tester:" in kwargs["routing_key"]:
-                self.tester_calls += 1
-                if self.tester_calls == 1:
-                    payload = json.loads(next(x["content"] for x in reversed(messages) if x["role"] == "user"))
-                    required = payload["applicability_plan"]["required_checks"]
-                    checks = []
-                    for item in required:
-                        failed = item["check_id"] == "common.professional_consistency"
-                        checks.append({"check_id": item["check_id"], "status": "FAIL" if failed else "PASS",
-                            "reason": "fixture blocking mismatch" if failed else "fixture pass",
-                            "findings": ([{"code": "ROLE_MISMATCH", "severity": "blocking",
-                                "paths": ["candidate_as.role"], "reason": "fixture",
-                                "requirement_ref": item["check_id"]}] if failed else []),
-                            "adversarial_review": {"candidate_conflicts": [], "resolution": "fixture"}})
-                    return SimpleNamespace(content=json.dumps({"candidate_checksum": payload.get("candidate_checksum"),
-                                                               "checks": checks}), sent={},
-                                           provider={"finish_reason": "stop"})
-            return super().chat_with_trace(messages, **kwargs)
+            response = super().chat_with_trace(messages, **kwargs)
+            if ":tester:" not in kwargs["routing_key"] or self.injected_failure:
+                return response
+
+            # Reviewer batches can reach the gateway in either order.
+            body = json.loads(response.content)
+            check_id = "common.professional_consistency"
+            check = next((row for row in body["checks"] if row["check_id"] == check_id), None)
+            if check is not None:
+                check.update(status="FAIL", reason="fixture blocking mismatch", findings=[{
+                    "code": "ROLE_MISMATCH",
+                    "severity": "blocking",
+                    "paths": ["candidate_as.role"],
+                    "reason": "fixture",
+                    "requirement_ref": check_id,
+                }])
+                response.content = json.dumps(body)
+                self.injected_failure = True
+            return response
 
     snapshot = service.build_historical_input_snapshot(case_id="CASE.SPEC.01", profile=profile("risk"), operation_id="op-repair")
-    result = service.prepare(snapshot, RepairingGateway())
+    gateway = RepairingGateway()
+    result = service.prepare(snapshot, gateway)
     assert result["admitted_for_participant"] is True
+    assert len(gateway.generation_requirements) == 2
     assert result["repair"]["original_tester"]["aggregation"]["status"] == "FAIL"
     assert result["repair"]["repair_generation_operation"]["kind"] == "generation_repair"
     assert result["repair"]["repair_generation_operation"]["prompt_ref"] == {

@@ -119,7 +119,7 @@ def test_published_program_ranks_only_cases_with_new_targets(
         snapshot = plan["pilot_plan_binding"]["admission_snapshot"]
         requirements = snapshot["review"]["payload"]["route_requirements"]
         assert requirements == {"minimum_target_count": 39, "required_target_ids": requirements["required_target_ids"]}
-        assert plan["specialist_preparation_policy_ref"]["version"] == "1.2"
+        assert plan["specialist_preparation_policy_ref"]["version"] == "1.3"
         coverage = plan["route_coverage"]
         expected = set(FULL_ROUTE) if SPEC02 not in excluded else set(FULL_ROUTE) - {SPEC02} | {SPEC09}
         assert set(coverage["selected_case_ids"]) == expected
