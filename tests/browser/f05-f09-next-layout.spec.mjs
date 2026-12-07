@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { draftFixture, preparationModel } from './fixtures/postw02-qa.mjs';
 // Component geometry in a real browser. The owned HTTP/PG route is checked separately.
 const css = ['tokens.css', 'base.css', 'components.css', 'screens/interview.css']
   .map((name) => fs.readFileSync(path.resolve('web/styles', name), 'utf8')).join('\n');
-const evidence = path.resolve(process.env.REFUSAL_EVIDENCE || 'docs/evc/tasks/p4k-assessment-refusal-ui-01/evidence');
+let evidence;
 
 test('F09 Next card is readable at desktop, mobile and enlarged text', async ({ page }) => {
   fs.mkdirSync(evidence, { recursive: true });
@@ -48,7 +49,12 @@ test('F09 Next card is readable at desktop, mobile and enlarged text', async ({ 
 
 // Actual production bundle and ordinary Next/navigation; synthetic HTTP, no DB/LLM/mail.
 let server, base;
-test.beforeAll(async () => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'f05-f09-next-layout', process.env.REFUSAL_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'f05-f09-next-layout-worker', process.env.REFUSAL_EVIDENCE);
   fs.mkdirSync(evidence, { recursive: true });
   server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -62,6 +68,7 @@ test.beforeAll(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   fs.writeFileSync(path.join(evidence, 'cleanup.json'), JSON.stringify({ listening: server?.listening, db: null, llm: 0, mail: 0 }));
 });

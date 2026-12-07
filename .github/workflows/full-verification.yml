@@ -75,6 +75,10 @@ jobs:
             exit "$status"
           fi
 
+      - name: Check integration run writes
+        if: always()
+        run: python scripts/check_run_artifacts.py --clean
+
   browser:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -176,14 +180,19 @@ jobs:
           --fully-parallel
           --shard=${{ matrix.shard }}
 
+      - name: Check browser run writes
+        if: always()
+        run: python scripts/check_run_artifacts.py --clean
+
       - name: Browser evidence (no credentials or auth traces)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: full-verification-browser-${{ matrix.lane }}
           path: |
-            .test-stand/browser-output/
-            .test-stand/browser-results.json
+            .test-stand/browser-public/run-status.json
+            .test-stand/browser-public/run-receipt.json
+            .test-stand/browser-public/browser-results.json
           if-no-files-found: error
 
   full-verification:

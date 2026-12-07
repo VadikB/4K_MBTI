@@ -1,9 +1,9 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
 // One owned synthetic UI/HTTP/PG run for F23 + F10 + F11 + INT; no provider or EXEC.
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B and revoke', async ({ browser }) => {
   test.setTimeout(240000);
@@ -12,7 +12,7 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
   const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
   const port = process.env.P4K_F23_PORT || '18977';
   const base = `http://127.0.0.1:${port}`;
-  const directory = path.resolve(process.env.P4K_EVIDENCE_DIRECTORY || '.test-stand/f23-f10-f11', randomUUID());
+  const directory = browserStand(test.info(), 'f23', process.env.P4K_EVIDENCE_DIRECTORY);
   fs.mkdirSync(directory, { recursive: true });
   const statePath = path.join(directory, 'state.json');
   const save = (name, value) => fs.writeFileSync(path.join(directory, `${name}.json`), JSON.stringify(value, null, 2) + '\n');

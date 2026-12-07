@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from collections import Counter
@@ -16,17 +17,26 @@ sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_personalization import extract_candidate_as
-from scripts.retest_functional_personalization_v2 import retest_one, write_json
+from scripts.run_evidence import bundle_reference, matrix_output, write_json
+from scripts.retest_functional_personalization_v2 import retest_one
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest,
     load_inputs, read_json,
 )
 
-OUTPUT = DEFAULT_OUTPUT / "normalized-v2"
 
 
 def main() -> None:
-    old_summary = read_json(DEFAULT_OUTPUT / "tester-v2/summary.json")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    with matrix_output("recheck-normalized-functional-personalization-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
+    old_summary = read_json(args.input / "tester-v2/summary.json")
     failed = {item["test_id"] for item in old_summary["comparison"] if item["new_status"] == "FAIL"}
     rows = {row["TestID"]: row for row in read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")}
     gateway = DeepSeekGateway()
@@ -35,7 +45,7 @@ def main() -> None:
 
     def execute(test_id: str) -> dict:
         stem = test_id.lower().replace(".", "-")
-        original = read_json(DEFAULT_OUTPUT / "generations" / f"{stem}.json")
+        original = read_json(args.input / "generations" / f"{stem}.json")
         candidate, depth = extract_candidate_as(original["candidate_as"])
         normalized = {
             **original,
@@ -49,9 +59,9 @@ def main() -> None:
                 "source_candidate_checksum": original["candidate_checksum"],
             },
         }
-        write_json(OUTPUT / "generations" / f"{stem}.json", normalized)
+        write_json(output / "generations" / f"{stem}.json", normalized)
         tested = retest_one(normalized, gateway)
-        write_json(OUTPUT / "tester" / f"{stem}.json", tested)
+        write_json(output / "tester" / f"{stem}.json", tested)
         return tested
 
     results, errors = [], []
@@ -68,7 +78,7 @@ def main() -> None:
     summary = {
         "schema_version": 2,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "source_protocol_summary": str((DEFAULT_OUTPUT / "tester-v2/summary.json").relative_to(ROOT)),
+        "source_protocol_summary": bundle_reference(output, args.input / "tester-v2/summary.json"),
         "selected": len(failed), "completed": len(results), "errors": errors,
         "status_counts": dict(Counter(item["aggregation"]["status"] for item in results)),
         "results": sorted([{
@@ -78,7 +88,7 @@ def main() -> None:
             "candidate_checksum": item["candidate_checksum"],
         } for item in results], key=lambda item: item["test_id"]),
     }
-    write_json(OUTPUT / "summary.json", summary)
+    write_json(output / "summary.json", summary)
     print(json.dumps({"completed": len(results), "errors": len(errors), "status_counts": summary["status_counts"]}, ensure_ascii=False))
     if errors:
         raise SystemExit(1)

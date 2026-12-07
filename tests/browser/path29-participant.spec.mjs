@@ -1,3 +1,4 @@
+import { browserStand, privateStandPath } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,11 +26,16 @@ test('PATH29 owned backend: invitation → scoped chat → durable preparation �
     ? 900000 : 240000);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd(), python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
-  const evidenceRoot = process.env.P4K_EVIDENCE_DIRECTORY || path.join(root, '.test-stand/path29');
   const reservedRun = process.env.P4K_PLATFORM_CHECK_RUN_ID;
   if (reservedRun && !/^[a-f0-9]{32}$/.test(reservedRun)) throw new Error('ISOLATED_RUN_ID_REQUIRED');
-  const dir = path.join(evidenceRoot, reservedRun || randomUUID());
-  fs.mkdirSync(dir, { recursive: true });
+  const requested = process.env.P4K_EVIDENCE_DIRECTORY;
+  const dir = requested
+    ? privateStandPath(test.info(), `${requested}/${reservedRun || randomUUID()}`)
+    : browserStand(test.info(), 'path29');
+  if (requested) {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.mkdirSync(dir);
+  }
   const port = process.env.P4K_PORT || '18859';
   const statePath = path.join(dir, 'state.json'), base = 'http://127.0.0.1:' + port;
   const fullPath = process.env.P4K_FULL_PATH === '1';

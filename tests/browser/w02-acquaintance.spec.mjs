@@ -1,3 +1,4 @@
+import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -7,7 +8,9 @@ let server, base;
 const evidence = process.env.W02_EVIDENCE_DIR;
 const schema = JSON.parse(await fs.readFile('assessment_definitions/questionnaires/participant_context/corporate/1.0/definition.json'));
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-test.beforeAll(async () => {
+let resourceLog;
+test.beforeAll(async ({}, info) => {
+  resourceLog = isolatedLog(info, process.env.W02_RESOURCE_LOG);
   server = http.createServer(async (request, response) => {
     try {
       const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
@@ -18,13 +21,13 @@ test.beforeAll(async () => {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event: 'start', owner: 'P4K-W02-01', pid: process.pid, port: server.address().port, db: null }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event: 'start', owner: 'P4K-W02-01', pid: process.pid, port: server.address().port, db: null }) + '\n');
 });
 test.afterAll(async () => {
   if (!server?.listening) return;
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event: 'stop', pid: process.pid, port, listening: server.listening }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event: 'stop', pid: process.pid, port, listening: server.listening }) + '\n');
 });
 async function fixture(page) {
   const user = { id: 8, email: 'synthetic@example.test', full_name: 'Синтетический Участник' };
@@ -231,11 +234,12 @@ for (const width of [1440, 390, 320]) {
     await expect(page.locator('#onboarding-title')).toHaveText('Нужны сведения организации');
     expect(run.writes.filter((w) => /prepare|\/start$/.test(w.path))).toEqual([]);
     if (evidence) {
-      await fs.mkdir(evidence, { recursive: true });
+      const directory = browserEvidence(info, 'w02-acquaintance', evidence);
+      await fs.mkdir(directory, { recursive: true });
       const selected = new Set(process.env.W02_FIX_EVIDENCE ? ['form-1440.png', 'form-390.png', 'competencies-1440.png', 'process-1440.png'] : ['computed-styles.json', 'add01-computed.json', ...(width === 1440 ? ['welcome-1440.png', 'summary-1440.png'] :
         width === 390 ? ['question-390.png', 'history-390.png'] : ['edit-error-320.png', 'history-320.png'])]);
       for (const file of await fs.readdir(info.outputDir)) if (selected.has(file)) {
-        await fs.copyFile(path.join(info.outputDir, file), path.join(evidence, `${width}-${file}`));
+        await fs.copyFile(path.join(info.outputDir, file), path.join(directory, `${width}-${file}`));
       }
     }
   });

@@ -1,11 +1,17 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-const evidence=process.env.QA02_EVIDENCE || 'docs/evc/tasks/p4k-postw02-qa-02/evidence';
+let evidence;
 let server,base;
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
-test.beforeAll(async()=>{
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'qa02-invitations', process.env.QA02_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'qa02-invitations-worker', process.env.QA02_EVIDENCE);
   await fs.mkdir(evidence,{recursive:true});
   server=http.createServer(async(req,res)=>{try{
     const pathname=new URL(req.url,'http://localhost').pathname;
@@ -15,7 +21,7 @@ test.beforeAll(async()=>{
   }catch{res.statusCode=404;res.end('missing');}});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));base=`http://127.0.0.1:${server.address().port}`;
 });
-test.afterAll(async()=>{if(server?.listening)await new Promise(r=>server.close(r));await fs.writeFile(`${evidence}/browser-cleanup.json`,JSON.stringify({listening:server?.listening,mail:0,llm:0}));});
+test.afterAll(async()=>{if(server?.listening)await new Promise(r=>server.close(r));if(evidence)await fs.writeFile(`${evidence}/browser-cleanup.json`,JSON.stringify({listening:server?.listening,mail:0,llm:0}));});
 async function setup(page,{mixed=false}={}){
   const op='qa02-'+ 'x'.repeat(170);
   const members=Array.from({length:3},(_,i)=>({user_id:i+8,email:`person${i}@example.test`,full_name:`Участник ${i+1}`,has_password:false,

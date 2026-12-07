@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 // Actual bundled UI + synthetic HTTP and controlled clock, no DB/provider/mail.
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
@@ -6,9 +7,15 @@ import path from 'node:path';
 import { draftSlot } from '../../web/js/answer-drafts.js';
 
 let server, base;
-const evidence = process.env.POSTW02_UI_EVIDENCE || '.test-stand/postw02-ui';
+const requestedEvidence = process.env.POSTW02_UI_EVIDENCE;
+let evidence;
 const reference = process.env.POSTW02_REFERENCE;
-test.beforeAll(async () => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'postw02-assessment-ui', process.env.POSTW02_UI_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'postw02-assessment-ui-worker', process.env.POSTW02_UI_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -25,6 +32,7 @@ test.beforeAll(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   const port = server?.address()?.port;
   if (server?.listening) await new Promise((resolve) => server.close(resolve));
   await fs.writeFile(path.join(evidence, 'cleanup.json'), JSON.stringify({ port, listening: server?.listening, db: null, llm: 0, mail: 0 }));

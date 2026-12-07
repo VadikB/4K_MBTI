@@ -49,7 +49,7 @@ async function open(page, id, cycleId = 'c1') {
   }, { id, cycleId });
 }
 
-test('REPORT-04 saved report shows historical header and one selected skill panel', async ({ page }) => {
+test('REPORT-04 saved report shows historical header and one selected skill panel', async ({ page }, testInfo) => {
   await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: report }));
   await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
@@ -69,7 +69,7 @@ test('REPORT-04 saved report shows historical header and one selected skill pane
   await page.locator('#m8-skill-detail summary').filter({ hasText: 'Почему сделан такой вывод' }).click();
   await expect(page.locator('#m8-skill-detail')).toContainText('Я уточню условие.');
   await expect(page.locator('#m8-skill-detail')).toContainText('Наблюдение относится к одной ситуации.');
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-04/evidence');
+  const evidence = testInfo.outputPath('evidence');
   fs.mkdirSync(evidence, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: path.join(evidence, 'report04-evidence-1440.png'), fullPage: true });
@@ -151,7 +151,6 @@ test('REPORT-04 missing historical title and failed explanation keep the saved f
   expect(requests.filter((value) => /\bPOST\b.*(m6|llm|generate)/i.test(value))).toEqual([]);
 });
 
-const fixEvidence = path.resolve('docs/evc/tasks/p4k-report-fix-01/evidence');
 const secondReport = () => {
   const newer = structuredClone(report);
   newer.id = 'r2'; newer.cycle_id = 'c2'; newer.program_name = 'Контрольная программа Б';
@@ -189,7 +188,8 @@ async function sourceReportApp(page) {
   });
 }
 
-test('FIX-01 AC01 A to history to B503 clears all dependent content and retries B', async ({ page }) => {
+test('FIX-01 AC01 A to history to B503 clears all dependent content and retries B', async ({ page }, testInfo) => {
+  const fixEvidence = testInfo.outputPath('evidence');
   const original = JSON.stringify(report);
   const newer = secondReport();
   let failure = true;

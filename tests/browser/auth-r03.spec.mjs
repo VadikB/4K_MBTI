@@ -1,3 +1,4 @@
+import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -23,7 +24,9 @@ const appRelease = (await fs.readFile(path.join(root, 'web/js/config.js'), 'utf8
 if (!appRelease) throw new Error('web/js/config.js must define APP_RELEASE');
 let server;
 
-test.beforeAll(async () => {
+let resourceLog;
+test.beforeAll(async ({}, info) => {
+  resourceLog = isolatedLog(info, process.env.W02_RESOURCE_LOG);
   if (publishedOrigin) return;
   server = http.createServer(async (request, response) => {
     try {
@@ -42,13 +45,13 @@ test.beforeAll(async () => {
     }
   });
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event: 'start', pid: process.pid, port, owner: 'P4K-W02-FIX-01', db: null }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event: 'start', pid: process.pid, port, owner: 'P4K-W02-FIX-01', db: null }) + '\n');
 });
 
 test.afterAll(async () => {
   if (!server) return;
   await new Promise((resolve) => server.close(resolve));
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event: 'stop', pid: process.pid, port, listening: server.listening }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event: 'stop', pid: process.pid, port, listening: server.listening }) + '\n');
 });
 
 async function blockUnmockedWrites(context) {
@@ -179,7 +182,7 @@ test('AC18 auth readiness: network validation failure can retry before password 
 });
 
 for (const caseId of ['CASE.SPEC.01', 'CASE.SPEC.02']) {
-  test(`AS projection ${caseId}: concrete public materials, no author passport, four widths`, async ({ page }) => {
+  test(`AS projection ${caseId}: concrete public materials, no author passport, four widths`, async ({ page }, testInfo) => {
     test.info().annotations.push({ type: 'synthetic_component', description:
       'Exact author AS/public material fixture through real materializer and UI; NOT real-provider PATH, DB persistence or pilot admission' });
     const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
@@ -244,7 +247,9 @@ for (const caseId of ['CASE.SPEC.01', 'CASE.SPEC.02']) {
     expect(await originalNode.evaluate((node) => node.isConnected)).toBe(true);
     expect(await page.evaluate(() => scrollY)).toBeCloseTo(beforeY, 0);
     await expect(page.locator('#interview-timer-badge')).toContainText('118:20');
-    const dir = path.join(process.env.AS_PRESENTATION_EVIDENCE_DIRECTORY || path.join(root, '.test-stand/as-presentation'), caseId);
+    const dir = process.env.AS_PRESENTATION_EVIDENCE_DIRECTORY
+      ? browserEvidence(test.info(), 'as-presentation', process.env.AS_PRESENTATION_EVIDENCE_DIRECTORY)
+      : testInfo.outputPath(caseId);
     await fs.mkdir(dir, { recursive: true });
     await capturePathViewports(page, dir, 'first-as', [
       { name: 'home', locator: page.locator('#interview-profile-button') },
@@ -1524,7 +1529,7 @@ test('PATH-START ST-R4: authorized read-only preparation action survives rendere
 });
 
 for (const width of [1440, 320, 390, 768]) {
-  test(`PATH-START viewport ${width}: long facts, unknown questionnaire, read-only action`, async ({ page }) => {
+  test(`PATH-START viewport ${width}: long facts, unknown questionnaire, read-only action`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 });
     const organization = { ...adminOrganization,
       name: 'Синтетическая организация с очень длинным названием для проверки переноса важных сведений',
@@ -1554,8 +1559,7 @@ for (const width of [1440, 320, 390, 768]) {
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(width);
     expect(box.height).toBeGreaterThan(20);
-    await fs.mkdir(path.join(root, '.test-stand/path-start-viewports'), { recursive: true });
-    await page.screenshot({ path: path.join(root, `.test-stand/path-start-viewports/admin-${width}.png`), fullPage: true });
+    await page.screenshot({ path: testInfo.outputPath(`admin-${width}.png`), fullPage: true });
     await card.locator('[data-member-user-id="8"] [data-action="open-member-card"]').click();
     const dialog = page.locator('.admin-member-card-dialog');
     await expect(dialog).toContainText('Синтетический участник');
@@ -1596,7 +1600,7 @@ test('PATH-START PG-R1: participant sees the exact missing-position reason and c
   await expect.poll(() => checks).toBeGreaterThan(before);
 });
 
-test('ADM-STATUS-01 shows the current participant stage and opens known facts in the participant card', async ({ page }) => {
+test('ADM-STATUS-01 shows the current participant stage and opens known facts in the participant card', async ({ page }, testInfo) => {
   const baseMember = { ...adminOrganization.members[0], assessment_assignments: ['competencies_4k'] };
   const organization = {
     ...adminOrganization,
@@ -1647,14 +1651,13 @@ test('ADM-STATUS-01 shows the current participant stage and opens known facts in
   await expect(dialog).toContainText('Проходит знакомство');
   await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
   await expect(rows.nth(1).locator('[data-action="open-member-card"]')).toBeFocused();
-  await fs.mkdir(path.join(root, 'docs/evc/evidence/adm-status-01'), { recursive: true });
   await page.locator('[data-organization-id="3"] [data-admin-view="people"]').screenshot({
-    path: path.join(root, 'docs/evc/evidence/adm-status-01/desktop-status-list.png'),
+    path: testInfo.outputPath('desktop-status-list.png'),
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 390);
   await page.locator('[data-organization-id="3"] [data-admin-view="people"]').screenshot({
-    path: path.join(root, 'docs/evc/evidence/adm-status-01/mobile-status-list.png'),
+    path: testInfo.outputPath('mobile-status-list.png'),
   });
 });
 
@@ -3375,7 +3378,7 @@ test('LK01 renders selected Cycle cards without catalogue or horizontal overflow
   expect(layout.scrollWidth).toBe(layout.clientWidth);
 });
 
-test('RAD01 renders saved scores, gaps and mobile competency view', async ({ page }) => {
+test('RAD01 renders saved scores, gaps and mobile competency view', async ({ page }, testInfo) => {
   const user = { id: 8, email: 'person@example.test', full_name: 'Person', job_description: 'Product Lead' };
   const dashboard = {
     greeting_name: 'Person', profile_readiness: 'ready', personalized_profile_id: 11,
@@ -3471,7 +3474,7 @@ test('RAD01 renders saved scores, gaps and mobile competency view', async ({ pag
   await expect(page.locator('.m8-comparison-periods')).not.toContainText('Другая программа');
   expect(new URL(page.url()).searchParams.get('previous_report_id')).toBe('report-previous');
   await assertComparisonPdfPair();
-  const comparisonEvidence = path.join(root, 'docs/evc/tasks/p4k-report-07/evidence');
+  const comparisonEvidence = testInfo.outputPath('comparison');
   await fs.mkdir(comparisonEvidence, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator('.m8-comparison').screenshot({ path: path.join(comparisonEvidence, 'comparison-1440.png') });
@@ -4384,7 +4387,7 @@ test('PARTICIPANT-LAYOUT-01 keeps early W02 waiting text and actions readable', 
     for (const button of geometry.buttons) expect(button.height).toBe(48);
     expect(geometry.direction).toBe(width === 390 ? 'column' : 'row');
     if (width === 1440) expect(geometry.buttons[0].width).toBeLessThan(300);
-    const target = process.env.W02_EVIDENCE_DIR ? path.join(process.env.W02_EVIDENCE_DIR, `early-waiting-${width}.png`) : testInfo.outputPath(`early-waiting-${width}.png`);
+    const target = process.env.W02_EVIDENCE_DIR ? path.join(browserEvidence(testInfo, 'w02-waiting', process.env.W02_EVIDENCE_DIR), `early-waiting-${width}.png`) : testInfo.outputPath(`early-waiting-${width}.png`);
     await page.evaluate(() => document.fonts.ready);
     if (!process.env.W02_ADD02_EVIDENCE) await page.screenshot({ path: target, fullPage: false });
     await fs.writeFile(target.replace('.png', '.json'), JSON.stringify(geometry, null, 2));
@@ -4538,7 +4541,8 @@ test('AC18-FIX-02 published frontend matches the merged release and asset', asyn
 });
 
 test('AC18-FIX-02 reconciles a committed first start after the POST response is lost', async ({ page }, testInfo) => {
-  const evidenceDirectory = process.env.AC18_FIX02_VISUAL_EVIDENCE;
+  const evidenceDirectory = process.env.AC18_FIX02_VISUAL_EVIDENCE
+    ? browserEvidence(testInfo, 'ac18-visual', process.env.AC18_FIX02_VISUAL_EVIDENCE) : undefined;
   if (evidenceDirectory) await fs.mkdir(evidenceDirectory, { recursive: true });
   const capture = async (name) => {
     const body = await page.screenshot({
@@ -4731,7 +4735,8 @@ test('AC18-FIX-02 reload reads a preparation with lost POST response before any 
 });
 
 test('AC18-FIX-02 visual readiness states survive reload without another preparation', async ({ browser }, testInfo) => {
-  const evidenceDirectory = process.env.AC18_FIX02_VISUAL_EVIDENCE;
+  const evidenceDirectory = process.env.AC18_FIX02_VISUAL_EVIDENCE
+    ? browserEvidence(testInfo, 'ac18-visual', process.env.AC18_FIX02_VISUAL_EVIDENCE) : undefined;
   if (evidenceDirectory) await fs.mkdir(evidenceDirectory, { recursive: true });
   const user = { id: 8, email: 'person@example.test', full_name: 'Synthetic participant' };
   const plan = { cycle_id: 'cycle-visual', revision_id: 'revision-visual', revision_no: 1,

@@ -5,6 +5,7 @@ import os
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from scripts.run_evidence import receipt as write_run_receipt, write_json
 
 import pytest
 
@@ -172,7 +173,6 @@ def test_link_delivery_and_version_read_are_distinct_m6_context(product_db, v04,
 
     if folder := os.getenv("P4K11_LINK_READBACK_RECEIPT_DIR"):
         path = Path(folder)
-        path.mkdir(parents=True, exist_ok=True)
         receipt = {
             "fixture": "SPEC.08 diagnostic QA",
             "as_snapshot_ref": material["as_snapshot_ref"], "handoff_ref": material["handoff_ref"],
@@ -185,5 +185,7 @@ def test_link_delivery_and_version_read_are_distinct_m6_context(product_db, v04,
             "ia": "not requested", "worker_replay_calls": gateway.calls,
         }
         name = "read" if opened else "delivered"
-        (path / f"{name}.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2, default=str) + "\n",
-                                           encoding="utf-8")
+        result = path / f"{name}.json"
+        write_json(result, receipt, exclusive=True)
+        write_run_receipt(path, "p4k-11-link-readback", "synthetic", "PASS", [result],
+                          name=f"{name}-receipt.json")

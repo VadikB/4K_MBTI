@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 // Actual published bundle + controlled HTTP/clock. Zero real LLM/mail/DB.
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
@@ -6,9 +7,15 @@ import path from 'node:path';
 import { draftSlot } from '../../web/js/answer-drafts.js';
 import { draftFixture, dashboardFixture, preparationModel } from './fixtures/postw02-qa.mjs';
 
-const evidence = process.env.POSTW_QA_EVIDENCE || '.test-stand/postw02-qa';
+const requestedEvidence = process.env.POSTW_QA_EVIDENCE;
+let evidence;
 let server, base;
-test.beforeAll(async () => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'postw02-qa-state', process.env.POSTW_QA_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'postw02-qa-state-worker', process.env.POSTW_QA_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -23,6 +30,7 @@ test.beforeAll(async () => {
   await fs.writeFile(`${evidence}/server.json`, JSON.stringify({ pid: process.pid, port: server.address().port, llm: 0, mail: 0, db: null }));
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   const port = server?.address()?.port;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   await fs.writeFile(`${evidence}/cleanup.json`, JSON.stringify({ port, listening: server?.listening, llm: 0, mail: 0, db: null }));

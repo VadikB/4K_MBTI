@@ -1,6 +1,7 @@
 """Собрать итоговую судьбу 27 позиций без изменения исходных артефактов."""
 from __future__ import annotations
 
+import argparse
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -9,19 +10,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.retest_functional_personalization_v2 import write_json
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest, load_inputs, read_json,
 )
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    with matrix_output("summarize-functional-personalization-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
     matrix = read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")
-    original = read_json(DEFAULT_OUTPUT / "matrix-summary.json")
-    first = read_json(DEFAULT_OUTPUT / "tester-v2/summary.json")
-    normalized = read_json(DEFAULT_OUTPUT / "normalized-v2/summary.json")
-    remediated = read_json(DEFAULT_OUTPUT / "remediation-v2/summary.json")
-    recovery = read_json(DEFAULT_OUTPUT / "technical-recovery-v2/summary.json")
+    original = read_json(args.input / "matrix-summary.json")
+    first = read_json(args.input / "tester-v2/summary.json")
+    normalized = read_json(args.input / "normalized-v2/summary.json")
+    remediated = read_json(args.input / "remediation-v2/summary.json")
+    recovery = read_json(args.input / "technical-recovery-v2/summary.json")
     original_results = {item["test_id"]: item for item in original["results"]}
     original_errors = {item["test_id"]: item for item in original["errors"]}
     first_results = {item["test_id"]: item for item in first["comparison"]}
@@ -32,6 +42,8 @@ def main() -> None:
     consistency_errors = []
     for row in matrix:
         test_id = row["TestID"]
+        if test_id not in original_results and test_id not in original_errors and test_id not in recovery_results:
+            continue
         if test_id in original_errors and test_id not in recovery_results:
             error = original_errors[test_id]
             positions.append({
@@ -46,27 +58,29 @@ def main() -> None:
         if test_id in recovery_results:
             initial = {"new_status": "NOT_RUN"}
             final_status = recovery_results[test_id]["status"]
-            final_path = f"docs/evc/evidence/pers-functional-personalization/technical-recovery-v2/tester/{stem}.json"
-            generation_path = f"docs/evc/evidence/pers-functional-personalization/generations/{stem}.json"
+            final_path = f"technical-recovery-v2/tester/{stem}.json"
+            generation_path = f"generations/{stem}.json"
             transformation = "tester_technical_recovery"
         else:
             initial = first_results[test_id]
             final_status = initial["new_status"]
-            final_path = f"docs/evc/evidence/pers-functional-personalization/tester-v2/{stem}.json"
+            final_path = f"tester-v2/{stem}.json"
             generation_path = original_results[test_id]["generation_path"]
             transformation = "none"
             if test_id in normalized_results:
                 final_status = normalized_results[test_id]["status"]
-                final_path = f"docs/evc/evidence/pers-functional-personalization/normalized-v2/tester/{stem}.json"
-                generation_path = f"docs/evc/evidence/pers-functional-personalization/normalized-v2/generations/{stem}.json"
+                final_path = f"normalized-v2/tester/{stem}.json"
+                generation_path = f"normalized-v2/generations/{stem}.json"
                 transformation = "known_response_envelope_removed"
             if test_id in remediation_results:
                 final_status = remediation_results[test_id]["final_status"]
-                final_path = f"docs/evc/evidence/pers-functional-personalization/remediation-v2/tester/{stem}.json"
-                generation_path = f"docs/evc/evidence/pers-functional-personalization/remediation-v2/generations/{stem}.json"
+                final_path = f"remediation-v2/tester/{stem}.json"
+                generation_path = f"remediation-v2/generations/{stem}.json"
                 transformation = "localized_blocker_repair"
-        generation = read_json(ROOT / generation_path)
-        tested = read_json(ROOT / final_path)
+        generation_file = matrix_input(args.input, generation_path, DEFAULT_OUTPUT)
+        generation = read_json(generation_file)
+        tester_file = matrix_input(args.input, final_path, DEFAULT_OUTPUT)
+        tested = read_json(tester_file)
         inputs = load_inputs(row)
         final_deterministic = deterministic_checks(inputs, generation["candidate_as"])
         candidate_checksum = digest(generation["candidate_as"])
@@ -88,7 +102,7 @@ def main() -> None:
             "assessment_situation_ref": {"id": candidate.get("AssessmentSituationID"),
                                          "version": candidate.get("Version"),
                                          "sha256": candidate_checksum,
-                                         "artifact_path": generation_path},
+                                         "artifact_path": bundle_reference(output, generation_file)},
             "original_status": original_results[test_id]["tester"] if test_id in original_results else "TECHNICAL_ERROR",
             "original_deterministic_status": original_results[test_id]["generation"] if test_id in original_results else generation["deterministic_validation"]["status"],
             "protocol_v2_initial_status": initial["new_status"],
@@ -96,7 +110,7 @@ def main() -> None:
             "final_semantic_status": tested["aggregation"]["status"],
             "final_status": final_status,
             "admitted": final_status in {"PASS", "PASS_WITH_WARNINGS"},
-            "transformation": transformation, "final_tester_path": final_path,
+            "transformation": transformation, "final_tester_path": bundle_reference(output, tester_file),
         })
     report = {
         "schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -125,7 +139,7 @@ def main() -> None:
     }
     if consistency_errors:
         raise ValueError(f"FINAL_AS_LINKAGE_INVALID:{consistency_errors}")
-    write_json(DEFAULT_OUTPUT / "protocol-v2-final-summary.json", report)
+    write_json(output / "protocol-v2-final-summary.json", report)
 
 
 if __name__ == "__main__":

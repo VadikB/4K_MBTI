@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,7 +19,10 @@ test.afterAll(async () => { await preview?.close(); });
 
 const A = 'cycle-a';
 const B = 'cycle-b';
-const evidenceDir = process.env.ASUX_05_EVIDENCE;
+let evidenceDir;
+test.beforeEach(({}, info) => {
+  evidenceDir = process.env.ASUX_05_EVIDENCE && browserEvidence(info, 'asux-outcome', process.env.ASUX_05_EVIDENCE);
+});
 const referenceFile = process.env.ASUX_05_REFERENCE;
 const user = { id: 18, email: 'participant@example.test', full_name: 'Участник' };
 const waiting = { collection_status: 'collection_closed', results_status: 'processing',

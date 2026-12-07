@@ -1,6 +1,4 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
 
 let preview;
@@ -21,7 +19,7 @@ const report = {
     descriptive: { status: 'ready', summary: [], claims: [] } },
 };
 
-test('REPORT-08 filters, server pages, exact report, return and organization switch', async ({ page }) => {
+test('REPORT-08 filters, server pages, exact report, return and organization switch', async ({ page }, info) => {
   await page.route('**/web/dist/main.js*', (route) => route.fulfill({ body: '', contentType: 'application/javascript' }));
   const seen = [];
   await page.route('**/users/admin/m8-access/reports?*', async (route) => {
@@ -62,11 +60,10 @@ test('REPORT-08 filters, server pages, exact report, return and organization swi
   await expect(page.locator('.admin-report-row').nth(1)).toContainText('Готовится');
   await expect(page.locator('.admin-report-row').nth(1).getByRole('button')).toHaveCount(0);
   await expect(page.locator('.admin-report-row').nth(2)).toContainText('Не удалось подготовить');
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-08/evidence');
-  await fs.mkdir(evidence, { recursive: true });
-  await page.screenshot({ path: path.join(evidence, 'list-1440.png'), fullPage: true });
+
+  await page.screenshot({ path: info.outputPath('list-1440.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 900 });
-  await page.screenshot({ path: path.join(evidence, 'list-390.png'), fullPage: true });
+  await page.screenshot({ path: info.outputPath('list-390.png'), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator('#admin-reports-next-button').click();

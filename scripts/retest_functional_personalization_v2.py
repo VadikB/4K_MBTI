@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,18 +14,11 @@ sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_tester import aggregate, build_applicability_plan, normalize_results
+from scripts.run_evidence import matrix_input, matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, _case_source, _provider_record, digest, read_json,
 )
 
-OUTPUT = DEFAULT_OUTPUT / "tester-v2"
-
-
-def write_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
 
 
 def retest_one(generation: dict, gateway: DeepSeekGateway) -> dict:
@@ -75,8 +67,8 @@ def retest_one(generation: dict, gateway: DeepSeekGateway) -> dict:
     }
 
 
-def old_status(stem: str) -> str:
-    path = DEFAULT_OUTPUT / "tester" / f"{stem}.json"
+def old_status(stem: str, inputs: Path) -> str:
+    path = inputs / "tester" / f"{stem}.json"
     return str(read_json(path)["conclusion"].get("status", "INDETERMINATE")) if path.exists() else "NOT_RUN"
 
 
@@ -109,22 +101,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
-    prior_summary = read_json(DEFAULT_OUTPUT / "matrix-summary.json")
-    generation_paths = sorted(ROOT / item["generation_path"] for item in prior_summary["results"])
-    pending_llm = args.force or any(not (OUTPUT / path.name).exists() for path in generation_paths)
+    with matrix_output("functional-retest-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
+    prior_summary = read_json(args.input / "matrix-summary.json")
+    generation_paths = sorted(matrix_input(args.input, item["generation_path"], DEFAULT_OUTPUT) for item in prior_summary["results"])
+    pending_llm = args.force or any(not (output / path.name).exists() for path in generation_paths)
     gateway = DeepSeekGateway() if pending_llm else None
     if gateway is not None and not gateway.enabled:
         raise SystemExit("DeepSeek is not configured")
     results, errors = [], []
     def execute(path: Path) -> dict:
         generation = read_json(path)
-        destination = OUTPUT / path.name
+        destination = output / path.name
         if args.force or not destination.exists():
             assert gateway is not None
             value = retest_one(generation, gateway)
         else:
             value = read_json(destination)
+            if (value.get("test_id") != generation["test_id"]
+                    or value.get("candidate_checksum") != generation["candidate_checksum"]):
+                raise ValueError(f"SAVED_TESTER_INPUT_MISMATCH:{generation['test_id']}")
             # Агрегация — детерминированный слой: её можно пересчитать без повторного LLM-вызова.
             plan = build_applicability_plan(read_json(_case_source(generation["case_id"])))
             checks = normalize_results(plan, value.get("checks"))
@@ -139,11 +141,13 @@ def main() -> None:
             path = futures[future]
             try:
                 value = future.result(); results.append(value)
-                print(f"{value['test_id']} {old_status(path.stem)} -> {value['aggregation']['status']}", flush=True)
+                print(f"{value['test_id']} {old_status(path.stem, args.input)} -> {value['aggregation']['status']}", flush=True)
             except Exception as exc:
                 errors.append({"artifact": path.name, "error_type": type(exc).__name__, "error": str(exc)})
                 print(f"{path.stem} ERROR {type(exc).__name__}: {exc}", flush=True)
     source_rows = read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")
+    selected = {item["test_id"] for key in ("results", "errors") for item in prior_summary.get(key, [])}
+    source_rows = [row for row in source_rows if row["TestID"] in selected]
     complete_ids = {item["test_id"] for item in results}
     matrix_missing = [{"test_id": row["TestID"], "case_id": row["CaseID"], "status": "TECHNICAL_ERROR",
                        "reason": "Полная сохранённая AS/tester-v2 отсутствует."}
@@ -151,21 +155,21 @@ def main() -> None:
     comparison = [{
         "test_id": item["test_id"], "case_id": item["case_id"],
         "candidate_checksum": item["candidate_checksum"],
-        "old_status": old_status(item["test_id"].lower().replace(".", "-")),
+        "old_status": old_status(item["test_id"].lower().replace(".", "-"), args.input),
         "new_status": item["aggregation"]["status"],
         "new_admitted": item["aggregation"]["admitted_for_participant"],
     } for item in results]
     summary = {
         "schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
         "protocol": results[0]["protocol"] if results else None,
-        "matrix_total": 27, "saved_as_retested": len(results), "matrix_missing": matrix_missing,
+        "matrix_total": len(source_rows), "saved_as_retested": len(results), "matrix_missing": matrix_missing,
         "technical_errors": errors,
         "status_counts": dict(Counter(item["aggregation"]["status"] for item in results)),
         "admitted": sum(item["aggregation"]["admitted_for_participant"] for item in results),
         "comparison": sorted(comparison, key=lambda x: x["test_id"]),
     }
-    write_json(OUTPUT / "summary.json", summary)
-    write_json(OUTPUT / "blocker-report.json", blocker_report(results))
+    write_json(output / "summary.json", summary)
+    write_json(output / "blocker-report.json", blocker_report(results))
     print(json.dumps({"retested": len(results), "errors": len(errors), "status_counts": summary["status_counts"],
                       "matrix_missing": len(matrix_missing)}, ensure_ascii=False))
     if errors:

@@ -1,3 +1,4 @@
+import { browserEvidence } from '../browser/fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ const externalState = process.env.P3_A_STATE || '';
 const directory = externalState ? path.dirname(externalState)
   : path.join(root, '.test-stand/p3-a', randomUUID());
 const statePath = externalState || path.join(directory, 'state.json');
-const evidence = process.env.P3_A_EVIDENCE || path.join(directory, 'evidence');
+let evidence, workerEvidence;
 let server, state, base;
 
 function cli(action) {
@@ -22,7 +23,11 @@ function cli(action) {
   if (result.status !== 0) throw new Error(`P3-A ${action}: ${result.stderr}`);
 }
 
-test.beforeAll(async () => {
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'p3-a-chat-mobile', process.env.P3_A_EVIDENCE || path.join(directory, 'evidence'));
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'p3-a-chat-mobile-worker', process.env.P3_A_EVIDENCE || path.join(directory, 'evidence'));
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit owned localhost STAND_ADMIN_URL required');
   fs.mkdirSync(directory, { recursive: true }); fs.mkdirSync(evidence, { recursive: true });
   if (!externalState) cli('create');
@@ -44,6 +49,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  evidence = workerEvidence;
   let readbackError;
   if (state && fs.existsSync(statePath)) {
     const readback = spawnSync(python, ['scripts/p3-a-preview.py', 'inspect', '--state', statePath],

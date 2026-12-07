@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 // Production bundle in Chromium with controlled HTTP/clock. One worker, no retries/LLM/mail/DB.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -5,9 +6,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { draftFixture } from './fixtures/postw02-qa.mjs';
 
-const evidence = process.env.QA03_EVIDENCE || 'docs/evc/tasks/p4k-postw02-qa-03/evidence/browser';
+let evidence;
 let server, base;
-test.beforeAll(async () => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'qa03-runtime', process.env.QA03_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'qa03-runtime-worker', process.env.QA03_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -22,8 +28,10 @@ test.beforeAll(async () => {
   await fs.writeFile(`${evidence}/server.json`, JSON.stringify({ pid: process.pid, port: server.address().port, llm: 0, mail: 0, db: null }));
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   const port = server?.address()?.port;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
+  if (!evidence) return;
   await fs.writeFile(`${evidence}/cleanup.json`, JSON.stringify({ port, listening: server?.listening }));
 });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };

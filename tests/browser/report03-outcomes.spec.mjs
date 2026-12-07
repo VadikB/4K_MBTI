@@ -1,14 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { shortProgramReport as base } from './fixtures/m8-report.mjs';
-import fs from 'node:fs';
-import path from 'node:path';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
 
 let preview;
 test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18963 }); });
 test.afterAll(async () => { await preview?.close(); });
 
-test('REPORT-03 completed short program shows scope and numeric zero without machine codes', async ({ page }) => {
+test('REPORT-03 completed short program shows scope and numeric zero without machine codes', async ({ page }, info) => {
   await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: base }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
@@ -24,13 +22,12 @@ test('REPORT-03 completed short program shows scope and numeric zero without mac
   await expect(page.locator('#m8-report-skills')).toContainText('Программа охватывала только часть состава этого навыка.');
   await expect(page.locator('#m8-report-skills')).toContainText('0');
   await expect(page.locator('#m8-report-shell')).not.toContainText('plan_scope');
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-03/evidence');
-  fs.mkdirSync(evidence, { recursive: true });
+
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(scrollWidth).toBeLessThanOrEqual(width + 1);
-    if (width !== 320) await page.screenshot({ path: path.join(evidence, `report-scope-${width}.png`), fullPage: true });
+    if (width !== 320) await page.screenshot({ path: info.outputPath(`report-scope-${width}.png`), fullPage: true });
   }
   await page.setViewportSize({ width: 390, height: 900 });
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });

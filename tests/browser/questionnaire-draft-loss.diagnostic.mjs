@@ -1,3 +1,4 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
 // Actual UI/HTTP/PostgreSQL diagnostic: delay only a real GET; no fake response,
 // resolver, Connection, product-method override, paid provider or PATH acceptance.
 import { test, expect } from '@playwright/test';
@@ -18,8 +19,7 @@ for (const scenario of scenarios) test(`DIAGNOSE draft loss: ${scenario.name}`, 
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd();
   const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
-  const directory = path.join(process.env.P4K_EVIDENCE_DIRECTORY || path.join(root, '.test-stand/questionnaire-draft-loss'),
-    scenario.name + '-' + randomUUID());
+  const directory = browserStand(test.info(), 'questionnaire-draft-loss', process.env.P4K_EVIDENCE_DIRECTORY);
   fs.mkdirSync(directory, { recursive: true });
   const statePath = path.join(directory, 'state.json');
   const port = '18874', base = `http://127.0.0.1:${port}`;

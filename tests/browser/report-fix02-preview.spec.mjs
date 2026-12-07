@@ -1,12 +1,11 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { startReportsPreview } from '../../scripts/reports-ui-preview.mjs';
 test.setTimeout(30000);
 
 let preview;
-const evidence = path.resolve('docs/evc/tasks/p4k-report-fix-02/evidence');
-test.beforeAll(async () => { preview = await startReportsPreview({ port: 18973 }); await fs.mkdir(evidence, { recursive: true }); });
+
+test.beforeAll(async () => { preview = await startReportsPreview({ port: 18973 }); });
 test.afterAll(async () => { await preview?.close(); });
 async function openExample(page, key, standalone = false) {
   await page.goto(`${preview.base}/__reports/${key}`);
@@ -17,7 +16,7 @@ async function openExample(page, key, standalone = false) {
 }
 const assertFits = async (frame, width) => expect(await frame.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
 
-test('FIX-02 P01/P02: menu, saved scores, gaps, modes and keyboard detail on actual product build', async ({ page }) => {
+test('FIX-02 P01/P02: menu, saved scores, gaps, modes and keyboard detail on actual product build', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(preview.base + '/__reports/');
   await expect(page.getByRole('heading', { name: 'Локальный просмотр · вымышленные результаты' })).toBeVisible();
@@ -40,7 +39,7 @@ test('FIX-02 P01/P02: menu, saved scores, gaps, modes and keyboard detail on act
   await expect(frame.locator('#m8-skill-detail blockquote')).toContainText('Синтетический пример текущей оценки');
   await frame.locator('[data-chart-mode="fill"]').click();
   await frame.locator('#m8-report-chart').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: path.join(evidence, 'single-1440.png') });
+  await page.screenshot({ path: info.outputPath('single-1440.png') });
   frame = await openExample(page, 'P02', true);
   await expect(frame.locator('.m8-radar-point.is-partial')).toHaveCount(1);
   await expect(frame.locator('#m8-report-skills')).toContainText('Есть наблюдения без общего балла');
@@ -59,7 +58,7 @@ test('FIX-02 P01/P02: menu, saved scores, gaps, modes and keyboard detail on act
   await expect(frame.locator('#m8-report-tab-select')).toBeVisible();
 });
 
-test('FIX-02 P03/P04: two series, exact deltas, pair reload/back, partial basis and real PDF', async ({ page }) => {
+test('FIX-02 P03/P04: two series, exact deltas, pair reload/back, partial basis and real PDF', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   let frame = await openExample(page, 'P03', true);
   await expect(frame.locator('#m8-comparison-content')).toContainText('+0,50');
@@ -85,7 +84,7 @@ test('FIX-02 P03/P04: two series, exact deltas, pair reload/back, partial basis 
   await page.locator('#m8-comparison-open').click();
   await expect(page.locator('.m8-comparison-table')).toBeVisible();
   await page.locator('.m8-comparison-chart').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: path.join(evidence, 'comparison-1440.png') });
+  await page.screenshot({ path: info.outputPath('comparison-1440.png') });
   const download = page.waitForEvent('download');
   await page.locator('.report-pdf-action button').click();
   expect((await fs.readFile(await (await download).path())).subarray(0, 5).toString()).toBe('%PDF-');
@@ -103,13 +102,13 @@ test('FIX-02 P03/P04: two series, exact deltas, pair reload/back, partial basis 
   await expect(frame.locator('.m8-series-previous.is-partial')).toHaveCount(1);
   await assertFits(frame, 390);
   await frame.locator('.m8-comparison-chart').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: path.join(evidence, 'partial-390.png') });
+  await page.screenshot({ path: info.outputPath('partial-390.png') });
   await page.setViewportSize({ width: 320, height: 844 });
   await frame.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   await assertFits(frame, 320);
 });
 
-test('FIX-02 P05/P06: mixed and roles, stale response, read failure, four PDF entrypoints and retry', async ({ page }) => {
+test('FIX-02 P05/P06: mixed and roles, stale response, read failure, four PDF entrypoints and retry', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   let frame = await openExample(page, 'P05');
   await expect(frame.locator('.m8-comparison-table tbody tr').nth(0)).toContainText('+0,50');
@@ -118,7 +117,7 @@ test('FIX-02 P05/P06: mixed and roles, stale response, read failure, four PDF en
   await frame.locator('select[aria-label="Направление сравнения"]').selectOption('K1');
   await expect(frame.locator('#m8-comparison-content .m8-radar-line,#m8-comparison-content .m8-radar-fill')).toHaveCount(0); // only one comparable axis
   await frame.locator('.m8-comparison-chart').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: path.join(evidence, 'mixed-390.png') });
+  await page.screenshot({ path: info.outputPath('mixed-390.png') });
   await frame.locator('#m8-comparison-select').selectOption(preview.payload.reports['role-previous'].id);
   await expect(frame.locator('#m8-comparison-content')).toContainText('Числовое сравнение недоступно');
   await expect(frame.locator('#m8-comparison-content')).toContainText('Роли в оценках различаются');

@@ -1,3 +1,4 @@
+import { browserStand, evidenceDirectory, privateStandPath } from './fixtures/run-evidence.mjs';
 import { test as base, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ const test=base.extend({context:async({browser},use)=>{
 },stand:async({},use,info)=>{
   if(!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const dedicated = info.title === executionTitle && process.env.P4K_PLATFORM_CHECK_EVIDENCE;
-  const dir = dedicated || path.join(root,'.test-stand/browser',randomUUID());
+  const dir = dedicated ? evidenceDirectory('runtime', privateStandPath(info, dedicated)) : browserStand(info, 'runtime');
   fs.mkdirSync(dir,{recursive:true});
   const statePath = path.join(dir,'state.json');
   const port = dedicated ? Number(process.env.P4K_PORT) : 18830;

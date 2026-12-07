@@ -14,12 +14,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_functional_negative_matrix_v2 import NEGATIVES, OUTPUT, write_json
-from scripts.run_functional_personalization_matrix import digest, read_json
+from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, write_json
+from scripts.run_functional_negative_matrix_v2 import NEGATIVES, OUTPUT
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, digest, read_json
 
 
-def verify(row: dict, artifact: dict, gateway: DeepSeekGateway) -> dict:
-    original = read_json(ROOT / artifact["source_as"]["artifact_path"])["candidate_as"]
+def verify(row: dict, artifact: dict, gateway: DeepSeekGateway, artifact_root: Path) -> dict:
+    original = read_json(matrix_input(artifact_root, artifact["source_as"]["artifact_path"], DEFAULT_OUTPUT))["candidate_as"]
     mutated = artifact["mutation"]["candidate_as"]
     payload = {
         "requested_change": row["Ошибочная замена"],
@@ -86,12 +87,34 @@ def main() -> None:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--ids", help="Comma-separated NegativeID values")
     parser.add_argument("--summarize-only", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--artifact-root", type=Path)
     args = parser.parse_args()
+    with matrix_output("functional-verify-negative", args.output) as output:
+        run(args, output)
+
+
+def save_result(output, path, artifact, artifact_root):
+    artifact = dict(artifact)
+    if "source_as" in artifact:
+        source = matrix_input(artifact_root, artifact["source_as"]["artifact_path"], DEFAULT_OUTPUT)
+        artifact["source_as"] = {
+            **artifact["source_as"], "artifact_path": bundle_reference(output, source)
+        }
+    target = output / "results" / path.name
+    write_json(target, artifact)
+    return target.relative_to(output).as_posix()
+
+def run(args, output):
     rows = {row["NegativeID"]: row for row in read_json(NEGATIVES)}
-    paths = sorted((OUTPUT / "results").glob("*.json"))
+    inputs = args.input or OUTPUT
+    artifact_root = args.artifact_root or (DEFAULT_OUTPUT if inputs.resolve() == OUTPUT.resolve() else inputs)
+    paths = sorted((inputs / "results").glob("*.json"))
     if args.ids:
         selected_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
         paths = [path for path in paths if read_json(path)["negative_id"] in selected_ids]
+        rows = {key: value for key, value in rows.items() if key in selected_ids}
     if args.summarize_only:
         results = []
         for path in paths:
@@ -99,16 +122,16 @@ def main() -> None:
             verification = artifact.get("mutation_verification") or {"status": "NOT_RUN"}
             results.append({"negative_id": artifact["negative_id"], "case_id": artifact["case_id"],
                             "mutation_status": verification["status"], "result": artifact["result"],
-                            "artifact": str(path.relative_to(ROOT))})
+                            "artifact": save_result(output, path, artifact, artifact_root)})
         summary = {
             "schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
-            "selected": len(read_json(NEGATIVES)), "completed": len(results),
+            "selected": len(rows), "completed": len(results),
             "mutation_status_counts": dict(Counter(item["mutation_status"] for item in results)),
             "result_counts": dict(Counter(item["result"] for item in results)),
             "results": sorted(results, key=lambda item: item["negative_id"]), "errors": [],
             "missing_negative_ids": sorted(set(rows) - {item["negative_id"] for item in results}),
         }
-        write_json(OUTPUT / "mutation-verification-summary.json", summary)
+        write_json(output / "mutation-verification-summary.json", summary)
         print(json.dumps(summary, ensure_ascii=False))
         return
     gateway = DeepSeekGateway()
@@ -120,15 +143,15 @@ def main() -> None:
         artifact = read_json(path)
         verification = artifact.get("mutation_verification")
         if args.force or not isinstance(verification, dict):
-            verification = verify(rows[artifact["negative_id"]], artifact, gateway)
+            verification = verify(rows[artifact["negative_id"]], artifact, gateway, artifact_root)
             artifact["mutation_verification"] = verification
             artifact["blind_tester_result"] = artifact["result"]
             artifact["result"] = (artifact["result"] if verification["status"] == "APPLIED"
                                   else "TECHNICAL_ERROR")
-            write_json(path, artifact)
+        reference = save_result(output, path, artifact, artifact_root)
         return {"negative_id": artifact["negative_id"], "case_id": artifact["case_id"],
                 "mutation_status": verification["status"], "result": artifact["result"],
-                "artifact": str(path.relative_to(ROOT))}
+                "artifact": reference}
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(execute, path): path for path in paths}
@@ -137,7 +160,7 @@ def main() -> None:
                 item = future.result(); results.append(item)
                 print(item["negative_id"], item["mutation_status"], item["result"], flush=True)
             except Exception as exc:
-                errors.append({"artifact": str(futures[future].relative_to(ROOT)),
+                errors.append({"artifact": futures[future].name,
                                "error_type": type(exc).__name__, "error": str(exc)})
     summary = {
         "schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -147,7 +170,7 @@ def main() -> None:
         "results": sorted(results, key=lambda item: item["negative_id"]), "errors": errors,
         "missing_negative_ids": sorted(set(rows) - {item["negative_id"] for item in results}),
     }
-    write_json(OUTPUT / "mutation-verification-summary.json", summary)
+    write_json(output / "mutation-verification-summary.json", summary)
     print(json.dumps({key: summary[key] for key in (
         "selected", "completed", "mutation_status_counts", "result_counts", "missing_negative_ids"
     )}, ensure_ascii=False))

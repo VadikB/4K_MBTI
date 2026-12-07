@@ -43,11 +43,11 @@ N3/N4 — явно отделённые редкие fixtures **после** з�
 регенерации, затем проверка idempotency и revision. Дополнительные гонки/четыре
 исхода/версии проверяются существующим backend/HTTP/integration набором.
 
-Артефакты: `.test-stand/browser-output/` и `.test-stand/browser-results.json`;
-CI прикладывает их отдельно для fast lane и каждого runtime shard как
-`full-verification-browser-*`. Вложения содержат только synthetic
-Report/PDF/screenshots, серверный лог и assessment HTTP-ответы. Auth trace/cookies/
-пароли не записываются. Не публиковать каталоги со `state.json` или `prepare.log`.
+Локальный вывод Playwright и рабочие файлы стендов находятся в отдельных
+игнорируемых каталогах. CI публикует только `run-status.json`, `run-receipt.json`
+и счётчики в `browser-results.json` из `.test-stand/browser-public/` для каждого
+lane. Снимки, trace, необработанные отчёты, логи и параметры подключения
+остаются вне публикуемого каталога.
 Успех browser suite подтверждает техническую интеграцию указанного gateway,
 не качество реального provider, admission 8.1, экспертное заключение или Reliability.
 

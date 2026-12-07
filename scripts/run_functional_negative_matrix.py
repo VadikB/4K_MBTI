@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -13,16 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
+from scripts.run_evidence import matrix_output, receipt, write_json
 from scripts.run_functional_personalization_matrix import SOURCE, _case_source, digest, read_json
 
-OUTPUT = ROOT / "docs/evc/evidence/pers-functional-personalization/negative"
-
-
-def write_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
 
 
 def run_one(row: dict, gateway: DeepSeekGateway) -> dict:
@@ -67,18 +59,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    with matrix_output("functional-negative", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
     rows = read_json(SOURCE / "08_qa/Negative_examples_v0.2.json")
     gateway = DeepSeekGateway()
     if not gateway.enabled:
         raise SystemExit("DeepSeek is not configured")
     results, errors = [], []
     def execute(row: dict) -> dict:
-        path = OUTPUT / f"{row['NegativeID'].lower().replace('.', '-')}.json"
+        path = output / f"{row['NegativeID'].lower().replace('.', '-')}.json"
         value = run_one(row, gateway) if args.force or not path.exists() else read_json(path)
         write_json(path, value)
         return {"negative_id": row["NegativeID"], "case_id": row["CaseID"],
-                "result": value["product_test_result"], "path": str(path.relative_to(ROOT))}
+                "result": value["product_test_result"], "path": path.relative_to(output).as_posix()}
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(execute, row): row for row in rows}
         for future in as_completed(futures):
@@ -93,8 +91,9 @@ def main() -> None:
     summary = {"schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                "selected": len(rows), "completed": len(results), "failed": len(errors),
                "results": sorted(results, key=lambda x: x["negative_id"]), "errors": errors}
-    write_json(OUTPUT / "summary.json", summary)
+    write_json(output / "summary.json", summary)
     print(json.dumps({k: summary[k] for k in ("selected", "completed", "failed")}, ensure_ascii=False))
+    receipt(output, "functional-negative", "local-diagnostic", "FAIL" if errors else "PASS", [])
     if errors:
         raise SystemExit(1)
 

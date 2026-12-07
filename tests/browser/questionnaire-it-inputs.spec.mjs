@@ -1,10 +1,10 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
 // Free questionnaire-only probe. Actual HTTP/PG, existing synthetic ADM28 inputs.
 // Not AC18, not pilot admission, no resolver/Connection replacement or LLM.
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { persistReceipt } from './fixtures/receipt-file.mjs';
 import { capturePathViewports } from './fixtures/path-viewports.mjs';
 
@@ -13,7 +13,7 @@ test('IT questionnaire: actual preview, confirmation, reload and PostgreSQL read
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd();
   const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
-  const directory = path.join(process.env.P4K_EVIDENCE_DIRECTORY || path.join(root, '.test-stand/questionnaire-it'), randomUUID());
+  const directory = browserStand(test.info(), 'questionnaire-it', process.env.P4K_EVIDENCE_DIRECTORY);
   fs.mkdirSync(directory, { recursive: true });
   const statePath = path.join(directory, 'state.json');
   const port = '18873', base = `http://127.0.0.1:${port}`;

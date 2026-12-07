@@ -1,3 +1,4 @@
+import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 // Controlled HTTP projections exercise the production frontend. Real SQL/HTTP is separate.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -7,9 +8,11 @@ import { w02Layout } from './fixtures/w02-layout.mjs';
 let server, base;
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 const resource = async (event, port) => {
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event, port, pid: process.pid, owner: 'P4K-W02-02', db: null }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event, port, pid: process.pid, owner: 'P4K-W02-02', db: null }) + '\n');
 };
-test.beforeAll(async () => {
+let resourceLog;
+test.beforeAll(async ({}, info) => {
+  resourceLog = isolatedLog(info, process.env.W02_RESOURCE_LOG);
   server = http.createServer(async (req, res) => {
     try {
       const file = path.join(process.cwd(), new URL(req.url, 'http://localhost').pathname === '/' ? 'web/index.html' : new URL(req.url, 'http://localhost').pathname);
@@ -183,7 +186,7 @@ for (const width of [1440, 390, 320]) {
         expect(run.startKeys).toHaveLength(0);
         if (width !== 320 && !process.env.W02_ADD02_EVIDENCE) {
           const screenshot = `${scene}-${width}.png`;
-          const target = process.env.W02_EVIDENCE_DIR ? path.join(process.env.W02_EVIDENCE_DIR, screenshot) : info.outputPath(screenshot);
+          const target = process.env.W02_EVIDENCE_DIR ? path.join(browserEvidence(test.info(), 'w02-readiness', process.env.W02_EVIDENCE_DIR), screenshot) : info.outputPath(screenshot);
           await page.screenshot({ path: target, fullPage: true });
         }
       } finally { await context.close(); }
@@ -271,7 +274,7 @@ if (process.env.W02_ADD01_EVIDENCE) for (const width of [1440, 390]) for (const 
       expect(layout.viewport.scrollWidth).toBeLessThanOrEqual(width);
       expect(layout.main.bottom).toBeLessThanOrEqual(layout.footer.y + 1);
       expect(layout.group.y - layout.main.y).toBe(width === 1440 ? 32 : 18);
-      const target = path.join(process.env.W02_EVIDENCE_DIR, `${scene}-${width}.png`);
+      const target = path.join(browserEvidence(test.info(), 'w02-readiness', process.env.W02_EVIDENCE_DIR), `${scene}-${width}.png`);
       await page.screenshot({ path: target, fullPage: false });
       await fs.writeFile(target.replace('.png', '.json'), JSON.stringify({ layout: await w02Layout(page), server_operation: run.m.preparation_operation, commands: forbiddenCommands(run.calls) }, null, 2));
       const refresh = page.getByRole('button', { name: 'Проверить состояние', exact: true });
@@ -286,7 +289,7 @@ const add02Capture = async (page, name, projection) => {
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(() => window.scrollTo(0, 0));
-  const file = path.join(process.env.W02_EVIDENCE_DIR, `${name}.png`);
+  const file = path.join(browserEvidence(test.info(), 'w02-readiness', process.env.W02_EVIDENCE_DIR), `${name}.png`);
   await page.screenshot({ path: file, fullPage: false });
   await fs.writeFile(file.replace('.png', '.json'), JSON.stringify({ layout: await w02Layout(page), projection }, null, 2));
 };

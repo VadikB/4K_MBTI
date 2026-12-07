@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 // Explicit opt-in: renders the immutable standalone attachment in its own clean context.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -31,7 +32,7 @@ for (const width of [1440, 390]) for (const scene of Object.keys(titles)) {
       expect(runtime.css).toEqual([]);
       expect(requests.filter((url) => /\/users\//.test(url))).toEqual([]);
       expect(requests.every((request) => request.startsWith('file:') || request.startsWith('data:'))).toBe(true);
-      const target = path.join(evidence, `reference-${scene}-${width}.png`);
+      const target = path.join(browserEvidence(test.info(), 'w02-reference', evidence), `reference-${scene}-${width}.png`);
       await page.screenshot({ path: target, fullPage: false });
       const layout = await w02Layout(page, true);
       await fs.writeFile(target.replace('.png', '.json'), JSON.stringify({ input: resolved, input_sha256: expectedSha, input_bytes: bytes.length, scene, capture: { fullPage: false, deviceScaleFactor: 1, viewport: { width, height: width === 1440 ? 1024 : 844 }, waits: ['document.fonts.ready', 'actual standalone title', 'visible footer'], clean_context: true, DOM_or_style_injection: false }, requests, runtime, layout, png_sha256: createHash('sha256').update(await fs.readFile(target)).digest('hex') }, null, 2));

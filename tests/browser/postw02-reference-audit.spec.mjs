@@ -1,3 +1,4 @@
+import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // Audit only: exact v10 served unchanged, product e1b07b3, synthetic owner HTTP.
 // A passing runner means evidence was collected, not that visual equivalence passed.
 import { test, expect } from '@playwright/test';
@@ -6,10 +7,11 @@ import http from 'node:http';
 import path from 'node:path';
 let server, base;
 const reference = process.env.POSTW02_REFERENCE;
-const evidence = process.env.POSTW02_EVIDENCE;
+const requestedEvidence = process.env.POSTW02_EVIDENCE;
+let evidence;
 // This read-only audit requires an explicitly supplied immutable reference checkout.
 // Generic repository CI must not fetch Sites or depend on an owner's local path.
-test.skip(!reference || !evidence, 'Manual exact-reference audit; explicit POSTW02_REFERENCE and POSTW02_EVIDENCE required');
+test.skip(!reference || !requestedEvidence, 'Manual exact-reference audit; explicit POSTW02_REFERENCE and POSTW02_EVIDENCE required');
 const scenes = ['active', 'preparing', 'ready', 'return', 'result'];
 const program = 'Универсальные навыки в работе';
 const organization = 'ООО «Север»';
@@ -21,8 +23,13 @@ const copy = {
   return: ['active', 'return_required', 'Возвращение к оценке', 'Откройте оценку и подтвердите продолжение на экране возврата.', 'continue', 'Продолжить'],
   result: ['report_ready', 'report_ready', 'Результат готов', 'Результат оценки доступен для просмотра.', 'open_report', 'Посмотреть результат'],
 };
-const progress = async (key) => fs.writeFile(process.env.POSTW02_PROGRESS, JSON.stringify({ progress_key: key }));
-test.beforeAll(async () => {
+const progress = (key) => writeProgress(evidence, process.env.POSTW02_PROGRESS, key);
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'postw02-reference-audit', process.env.POSTW02_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'postw02-reference-audit-worker', process.env.POSTW02_EVIDENCE);
   if (!reference || !evidence) throw new Error('Explicit reference/evidence paths required');
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
@@ -40,6 +47,7 @@ test.beforeAll(async () => {
   await progress('server-start');
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   if (!server?.listening) return;
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));

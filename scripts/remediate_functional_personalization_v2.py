@@ -1,6 +1,7 @@
 """Локально исправить подтверждённые blocker-дефекты и повторить tester v2."""
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from datetime import datetime, timezone
@@ -12,13 +13,13 @@ sys.path.insert(0, str(ROOT))
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_personalization import extract_candidate_as
 from Api.m5_functional_tester import build_applicability_plan
-from scripts.retest_functional_personalization_v2 import retest_one, write_json
+from scripts.run_evidence import matrix_output, write_json
+from scripts.retest_functional_personalization_v2 import retest_one
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, _case_source, deterministic_checks, digest,
     load_inputs, read_json,
 )
 
-OUTPUT = DEFAULT_OUTPUT / "remediation-v2"
 
 
 def repair_v2(generation: dict, tested: dict, row: dict, gateway: DeepSeekGateway, attempt: int) -> dict:
@@ -77,7 +78,16 @@ def repair_v2(generation: dict, tested: dict, row: dict, gateway: DeepSeekGatewa
 
 
 def main() -> None:
-    summary = read_json(DEFAULT_OUTPUT / "normalized-v2/summary.json")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    with matrix_output("remediate-functional-personalization-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
+    summary = read_json(args.input / "normalized-v2/summary.json")
     targets = [item for item in summary["results"] if item["status"] in {"FAIL", "REVIEW_REQUIRED"}]
     rows = {row["TestID"]: row for row in read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")}
     gateway = DeepSeekGateway()
@@ -86,24 +96,24 @@ def main() -> None:
     results = []
     for target in targets:
         test_id = target["test_id"]; stem = test_id.lower().replace(".", "-")
-        generation = read_json(DEFAULT_OUTPUT / "normalized-v2/generations" / f"{stem}.json")
-        tested = read_json(DEFAULT_OUTPUT / "normalized-v2/tester" / f"{stem}.json")
+        generation = read_json(args.input / "normalized-v2/generations" / f"{stem}.json")
+        tested = read_json(args.input / "normalized-v2/tester" / f"{stem}.json")
         history = []
         for attempt in range(1, 3):
-            write_json(OUTPUT / "attempts" / stem / f"{attempt:02d}-input-generation.json", generation)
-            write_json(OUTPUT / "attempts" / stem / f"{attempt:02d}-input-tester.json", tested)
+            write_json(output / "attempts" / stem / f"{attempt:02d}-input-generation.json", generation)
+            write_json(output / "attempts" / stem / f"{attempt:02d}-input-tester.json", tested)
             generation = repair_v2(generation, tested, rows[test_id], gateway, attempt)
             tested = retest_one(generation, gateway)
             history.append({"attempt": attempt, "status": tested["aggregation"]["status"], "candidate_checksum": generation["candidate_checksum"]})
             print(test_id, "attempt", attempt, tested["aggregation"]["status"], flush=True)
             if tested["aggregation"]["status"] in {"PASS", "PASS_WITH_WARNINGS"}:
                 break
-        write_json(OUTPUT / "generations" / f"{stem}.json", generation)
-        write_json(OUTPUT / "tester" / f"{stem}.json", tested)
+        write_json(output / "generations" / f"{stem}.json", generation)
+        write_json(output / "tester" / f"{stem}.json", tested)
         results.append({"test_id": test_id, "case_id": target["case_id"], "history": history,
                         "final_status": tested["aggregation"]["status"],
                         "admitted": tested["aggregation"]["admitted_for_participant"]})
-    write_json(OUTPUT / "summary.json", {"schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
+    write_json(output / "summary.json", {"schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
                                          "selected": len(targets), "results": results})
 
 

@@ -1,3 +1,4 @@
+import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // Corrected cabinet: exact v10 layout assertions, synthetic owner HTTP.
 // Only explicit palette v1.2 / unsupported comparison differences are allowed.
 import { test, expect } from '@playwright/test';
@@ -6,10 +7,11 @@ import http from 'node:http';
 import path from 'node:path';
 let server, base;
 const reference = process.env.POSTW02_REFERENCE;
-const evidence = process.env.POSTW02_EVIDENCE;
+const requestedEvidence = process.env.POSTW02_EVIDENCE;
+let evidence;
 // This read-only audit requires an explicitly supplied immutable reference checkout.
 // Generic repository CI must not fetch Sites or depend on an owner's local path.
-test.skip(!reference || !evidence, 'Manual exact-reference audit; explicit POSTW02_REFERENCE and POSTW02_EVIDENCE required');
+test.skip(!reference || !requestedEvidence, 'Manual exact-reference audit; explicit POSTW02_REFERENCE and POSTW02_EVIDENCE required');
 const scenes = ['active', 'preparing', 'ready', 'return', 'result'];
 const program = 'Универсальные навыки в работе';
 const organization = 'ООО «Север»';
@@ -18,8 +20,13 @@ const expectedCopy = JSON.parse(await fs.readFile('tests/fixtures/postw02-refere
 const copy = Object.fromEntries(Object.entries({ active: ['active', 'active', 'continue'], preparing: ['preparing', 'preparing', 'open_readiness'],
   ready: ['prepared', 'ready', 'open_readiness'], return: ['active', 'return_required', 'continue'], result: ['report_ready', 'report_ready', 'open_report'],
 }).map(([scene, [status, journey, action]]) => [scene, [status, journey, expectedCopy[scene].status_label, expectedCopy[scene].description, action, expectedCopy[scene].button_label]]));
-const progress = async (key) => fs.writeFile(process.env.POSTW02_PROGRESS, JSON.stringify({ progress_key: key }));
-test.beforeAll(async () => {
+const progress = (key) => writeProgress(evidence, process.env.POSTW02_PROGRESS, key);
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'postw02-cabinet-reference', process.env.POSTW02_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'postw02-cabinet-reference-worker', process.env.POSTW02_EVIDENCE);
   if (!reference || !evidence) throw new Error('Explicit reference/evidence paths required');
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
@@ -37,6 +44,7 @@ test.beforeAll(async () => {
   await progress('server-start');
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   if (!server?.listening) return;
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));

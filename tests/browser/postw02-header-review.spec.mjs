@@ -1,15 +1,21 @@
+import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // Synthetic HTTP only; dedicated follow-up, no real user/storage/provider.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-const evidence = process.env.POSTW02_EVIDENCE;
+let evidence;
 const reference = process.env.POSTW02_REFERENCE;
 const appRelease = (await fs.readFile('web/js/config.js', 'utf8')).match(/export const APP_RELEASE = ["']([^"']+)["']/)[1];
-test.skip(!evidence || !reference, 'Explicit bounded owner follow-up with local exact reference required');
+test.skip(!process.env.POSTW02_EVIDENCE || !reference, 'Explicit bounded owner follow-up with local exact reference required');
 let server, base;
-const progress = async (key) => fs.writeFile(process.env.POSTW02_PROGRESS, JSON.stringify({ progress_key: key }));
-test.beforeAll(async () => {
+const progress = (key) => writeProgress(evidence, process.env.POSTW02_PROGRESS, key);
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'postw02-header-review', process.env.POSTW02_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'postw02-header-review-worker', process.env.POSTW02_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -26,6 +32,7 @@ test.beforeAll(async () => {
   await progress('server-start');
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   if (!server?.listening) return;
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));

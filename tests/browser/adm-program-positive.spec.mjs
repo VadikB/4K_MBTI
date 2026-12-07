@@ -1,3 +1,4 @@
+import { browserStand } from './fixtures/run-evidence.mjs';
 // Standalone narrow positive probe for P4K-ADM-PROGRAM-UI-FIX-01.
 // Run from the repository root. This file does not import the full PATH runner.
 // ADM28 is an existing synthetic upstream program/org fixture; questionnaire
@@ -35,8 +36,7 @@ for (const channel of ['product_form', 'csv']) {
       description: 'Narrow questionnaire-only probe; real auth/router/PG; provider disabled; no PATH, EXEC, reports or LLM.' });
     info.annotations.push({ type: 'synthetic_upstream',
       description: 'Existing ADM28 fixture supplies org/admin/published program connection only; it does not create the tested questionnaire.' });
-    const directory = path.resolve(process.env.P4K_EVIDENCE_DIRECTORY || '.test-stand/adm-program-positive',
-      `${channel}-${randomUUID()}`);
+    const directory = browserStand(test.info(), 'adm-program', process.env.P4K_EVIDENCE_DIRECTORY);
     fs.mkdirSync(directory, { recursive: true });
     const statePath = path.join(directory, 'state.json');
     const files = {};
