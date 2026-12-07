@@ -244,6 +244,22 @@ def test_stud03_private_delivery_and_partial_figures_change_only_the_addressee_c
     assert not basis.deliveries
 
 
+@pytest.mark.parametrize("proposed_recipients", [["ARTEM"], ["DASHA", "ARTEM"]])
+def test_stud03_r05_cannot_widen_private_fragment_audience(stud03, proposed_recipients):
+    _, state, _ = stud03
+    private, _ = _plan(stud03, "4", PRIVATE_SUMMARY, ["ARTEM"], {
+        "R03": ("MATCH", {"recipient_ids": ["assessee"]}),
+    })
+    _record_for_replanning(state, "4", PRIVATE_SUMMARY, private)
+    plan, adapter = _plan(stud03, "6", FIGURE_WITH_BASIS, ["DASHA"], {
+        "R05": ("MATCH", {"recipient_ids": proposed_recipients, "text": FIGURE_WITH_BASIS}),
+    })
+    assert adapter.decision_texts["R05"] == FIGURE_WITH_BASIS
+    assert plan.fragments == [{"start": 0, "end": len(FIGURE_WITH_BASIS), "recipient_ids": ["DASHA"]}]
+    assert not plan.transfers
+    assert "ARTEM" not in adapter.character_texts
+
+
 @pytest.mark.parametrize("input_recipients", [
     pytest.param(["ARTEM"], id="verified-request-address"),
     pytest.param(["ARTEM", "assessee", "DASHA"], id="recorded-audience-confuses-input-with-output"),

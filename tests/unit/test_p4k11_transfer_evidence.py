@@ -84,9 +84,17 @@ def test_same_effect_cannot_create_a_second_evidence_for_same_indicator(later_ac
 
 
 @pytest.mark.parametrize("copy_first", [False, True])
-def test_same_transfer_basis_without_event_ref_cannot_count_again(copy_first):
+@pytest.mark.parametrize("relabeled", ["none", "signal", "fragment-and-signal"])
+def test_same_transfer_basis_without_event_ref_cannot_count_again(copy_first, relabeled):
     source, result = _action()
     copied = {**deepcopy(result["evidence"][0]), "id": "copy", "context_refs": []}
+    if relabeled != "none":
+        signal = {**deepcopy(result["signals"][0]), "id": "copied-signal"}
+        if relabeled == "fragment-and-signal":
+            result["fragments"].append({**deepcopy(result["fragments"][0]), "id": "copied-fragment"})
+            signal["fragment_id"] = "copied-fragment"
+        result["signals"].append(signal)
+        copied.update(bs_ids=[signal["id"]], fragment_ids=[signal["fragment_id"]])
     copied_index = 0 if copy_first else 1
     result["evidence"].insert(copied_index, copied)
     result["bundles"][0]["evidence_ids"].insert(copied_index, copied["id"])
@@ -102,15 +110,28 @@ def test_same_transfer_basis_without_event_ref_cannot_count_again(copy_first):
     assert reread["evidence"][copied_index]["context_refs"] == []
 
 
+def test_same_basis_for_another_indicator_is_still_available_with_a_transfer():
+    source, result = _action()
+    another_indicator = "K1.I02"
+    source["indicator_targets"].append({**source["indicator_targets"][0], "indicator_id": another_indicator})
+    source["criteria"].append({**source["criteria"][0], "id": another_indicator})
+    result["evidence"].append({**deepcopy(result["evidence"][0]), "id": "different", "indicator_id": another_indicator})
+    result["bundles"].append({**result["bundles"][0], "indicator_id": another_indicator, "evidence_ids": ["different"]})
+
+    assert validate_current_analysis(result, source)["bundles"][1]["evidence_ids"] == ["different"]
+
+
 @pytest.mark.parametrize("different_span", [False, True])
 def test_distinct_signal_is_still_available_with_a_transfer(different_span):
     source, result = _action()
     fragment_id = "f1"
+    signal = {**result["signals"][0], "id": "s2"}
     if different_span:
         fragment_id = "f2"
         result["fragments"].append({"id": fragment_id, "turn_id": "t1", "start": 0, "end": 2, "quote": "Да"})
-    result["signals"].append({**result["signals"][0], "id": "s2", "fragment_id": fragment_id,
-                              "observation": "Отдельное наблюдение."})
+    else:
+        signal["observation"] = "Отдельное наблюдение."
+    result["signals"].append({**signal, "fragment_id": fragment_id})
     result["evidence"].append({**result["evidence"][0], "id": "independent", "fragment_ids": [fragment_id],
                                "bs_ids": ["s2"], "context_refs": []})
     result["bundles"][0]["evidence_ids"].append("independent")

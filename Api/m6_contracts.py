@@ -259,7 +259,24 @@ def validate_analysis(value: dict, material: dict, *, enforce_simple_basis: bool
     transfer_evidence_by_basis = {}
 
     def evidence_basis(item):
-        return item.indicator_id, frozenset(item.fragment_ids), frozenset(item.bs_ids)
+        # Fragment and Signal IDs belong to the provider response. Compare the
+        # source span and related observation so that relabelling cannot add a basis.
+        used_fragments = set()
+        observations = set()
+        for signal_id in item.bs_ids:
+            signal = signals.get(signal_id)
+            if signal is None or signal.fragment_id not in fragments:
+                return None
+            fragment = fragments[signal.fragment_id]
+            used_fragments.add(fragment.id)
+            observations.add((
+                fragment.turn_id, fragment.start, fragment.end, fragment.quote,
+                signal.observation, signal.form_description,
+                frozenset((ref.kind, ref.id, ref.meaning) for ref in signal.context_refs),
+            ))
+        if used_fragments != set(item.fragment_ids):
+            return None
+        return item.indicator_id, frozenset(observations)
 
     def check_future(refs, path, boundary, evidence=None):
         for index, ref in enumerate(refs):
@@ -285,7 +302,9 @@ def validate_analysis(value: dict, material: dict, *, enforce_simple_basis: bool
                     if effect in counted_transfers:
                         issues.add("M6_DUPLICATE_REFERENCE", address)
                     counted_transfers.add(effect)
-                    transfer_evidence_by_basis.setdefault(evidence_basis(evidence), set()).add(evidence.id)
+                    basis = evidence_basis(evidence)
+                    if basis is not None:
+                        transfer_evidence_by_basis.setdefault(basis, set()).add(evidence.id)
             elif source and enforce_simple_basis:
                 issues.add("M6_CONTEXT_REFERENCE", address)
             elif sequence > boundary:

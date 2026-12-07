@@ -120,19 +120,51 @@ def _battery_reply(event: dict, turns: dict, design: dict, runtime_state: dict, 
             raise _unresolved(f'{path}.payload.recipient_ids')
 
 
+def _battery_transfer_audience(event: dict, turns: dict, runtime_state: dict, path: str) -> None:
+    payload, cause = event['payload'], event['cause']
+    turn = turns.get(cause.get('message_turn_id'))
+    if (not turn or turn['speaker_type'] != 'assessee' or cause.get('turn_id') != turn['turn_id']
+            or turn['sequence_no'] >= event['sequence_no']):
+        raise _unresolved(f'{path}.cause.message_turn_id')
+    recipients, quote = payload.get('recipient_ids'), payload.get('text')
+    if (not isinstance(recipients, list) or not recipients
+            or any(not isinstance(recipient, str) or not recipient for recipient in recipients)
+            or len(recipients) != len(set(recipients))):
+        raise _unresolved(f'{path}.payload.recipient_ids')
+    if not isinstance(quote, str) or not quote.strip():
+        raise _unresolved(f'{path}.payload.text')
+    by_turn = runtime_state.get('battery_fragments')
+    fragments = by_turn.get(turn['turn_id']) if isinstance(by_turn, dict) else None
+    content = turn['content']
+    # The frozen audience belongs to the quoted span, not to the turn as a whole.
+    for fragment in fragments if isinstance(fragments, list) else ():
+        if not isinstance(fragment, dict):
+            continue
+        start, end = fragment.get('start'), fragment.get('end')
+        audience = fragment.get('recipient_ids')
+        if (type(start) is int and type(end) is int and 0 <= start < end <= len(content)
+                and isinstance(audience, list) and len(audience) == len(recipients)
+                and all(recipient in audience for recipient in recipients) and quote in content[start:end]):
+            return
+    raise _unresolved(f'{path}.payload.recipient_ids')
+
+
 def _presented_materials(envelope: dict, execution: dict, battery: dict) -> list[dict]:
     documents = {item['material_id']: item for item in execution['materials']}
     turns = {turn['turn_id']: turn for turn in envelope['dialogue']['turns']}
     decisions = {decision['decision_id']: decision for decision in envelope.get('rule_decisions', [])}
     events = {event['event_id']: (index, event) for index, event in enumerate(envelope['dialogue']['events'])}
+    runtime_state = envelope.get('runtime_state') or {}
     reply_labels = set()
     for event_id, (index, event) in events.items():
-        if event['event_type'] == 'character_response' and event['material_id'] not in documents:
+        if event['event_type'] == 'information_transferred' and event['payload'].get('sender_id') == 'assessee':
+            _battery_transfer_audience(event, turns, runtime_state, f'dialogue.events.{index}')
+        elif event['event_type'] == 'character_response' and event['material_id'] not in documents:
             path = f'dialogue.events.{index}'
             if not m5_battery_scenario.is_character_response_label(
                     battery, event['material_id'], event['payload'].get('speaker_id')):
                 raise _unresolved(f'{path}.material_id')
-            _battery_reply(event, turns, battery, envelope.get('runtime_state') or {}, path)
+            _battery_reply(event, turns, battery, runtime_state, path)
             reply_labels.add(event_id)
 
     materials = []
