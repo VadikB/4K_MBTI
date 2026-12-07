@@ -193,13 +193,7 @@ def _explicit_addresses(text: str, names: dict[str, set[str]]) -> list[tuple[int
     return [(start, end, recipients) for (start, recipients), (end, _) in zip(starts, [*starts[1:], (len(text), None)])]
 
 
-def _private_channel_fragments(text: str, names: dict[str, set[str]],
-                               addresses: list[tuple[int, int, set[str] | None]],
-                               proposed: list[dict]) -> list[dict]:
-    matches = _unquoted_headings(_CHANNEL_HEADING, text)
-    if not any(not match["public"] for match in matches):
-        return []
-
+def _private_aliases(names: dict[str, set[str]]) -> dict[str, set[str]]:
     aliases: dict[str, set[str]] = {}
     for role, labels in names.items():
         for label in labels:
@@ -218,6 +212,19 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]],
                     variants.update((label + "у", label + "а"))
             for variant in variants:
                 aliases.setdefault(variant, set()).add(role)
+    return aliases
+
+
+def _private_channel_fragments(text: str, names: dict[str, set[str]],
+                               addresses: list[tuple[int, int, set[str] | None]],
+                               proposed: list[dict], *, candidate_names: dict[str, set[str]] | None = None,
+                               for_routing_hint: bool = False) -> list[dict]:
+    matches = _unquoted_headings(_CHANNEL_HEADING, text)
+    if not any(not match["public"] for match in matches):
+        return []
+
+    aliases = _private_aliases(names)
+    candidates = _private_aliases(candidate_names) if candidate_names is not None else {}
 
     by_start = {}
     for item in proposed:
@@ -232,12 +239,15 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]],
             headings.append((start, None, None))
             continue
         name = match["private_name"] or match["for_name"] or match["suffix_name"]
-        owners = aliases.get(_address_name(name).replace("ё", "е"), set())
+        label = _address_name(name).replace("ё", "е")
+        exact_owners = aliases.get(label)
+        owners = exact_owners or candidates.get(label, set())
         # A leading private marker is a boundary even when the recipient is unresolved.
         if owners or match["private_name"]:
             confirmed = None
-            # A comma or a closing quote may be followed by a mention within the current address.
-            if match["after_quote"] is not None or text[match.end("channel"):].lstrip().startswith(","):
+            # Short labels and boundaries after a comma or quote require exact model confirmation.
+            if not for_routing_hint and (not exact_owners or match["after_quote"] is not None
+                                         or text[match.end("channel"):].lstrip().startswith(",")):
                 confirmed = by_start.get(start)
                 if (confirmed is None or len(owners) != 1 or set(confirmed["recipient_ids"]) != owners
                         or not re.search(r"\w", text[match.end("channel"):confirmed["end"]])):
@@ -280,6 +290,49 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]],
         end = start + len(text[start:end].rstrip())
         fragments.append({"start": start, "end": end, "recipient_ids": sorted(owners) if len(owners) == 1 else []})
     return fragments
+
+
+def _candidate_address_labels(names: dict[str, set[str]]) -> dict[str, set[str]]:
+    # A shorter role label can help interpret an address, but cannot independently grant visibility.
+    return {
+        role: labels | {label.split()[0] for label in labels if " " in label and label.split()[0].isalpha()}
+        for role, labels in names.items()
+    }
+
+
+def _audience_routing_context(text: str, names: dict[str, set[str]], roles: dict) -> dict:
+    addresses = _explicit_addresses(text, names)
+    allowed = sorted(roles)
+    candidates = {
+        start: (end, sorted(recipients), "private" if _PRIVATE_ADDRESS_MARKER.match(text, start, end) else "addressed")
+        for start, end, recipients in addresses if recipients is not None
+    }
+    for heading in _unquoted_headings(_CHANNEL_HEADING, text):
+        if heading["public"]:
+            candidates[heading.start("channel")] = len(text), allowed, "public"
+    for item in _private_channel_fragments(text, names, addresses, [], for_routing_hint=True):
+        if item["recipient_ids"] or item["start"] not in candidates:
+            candidates[item["start"]] = item["end"], item["recipient_ids"], "private"
+    fragments = []
+    starts = sorted(candidates)
+    for start, next_start in zip(starts, [*starts[1:], len(text)]):
+        end, recipients, channel = candidates[start]
+        excerpt = text[start:min(end, next_start)].rstrip()
+        if excerpt:
+            fragments.append({"start": start, "end": start + len(excerpt), "text": excerpt,
+                              "recipient_ids": recipients, "channel": channel})
+    return {
+        "allowed_recipient_ids": allowed,
+        "public_role_labels": {key: roles[key]["public_label"] for key in allowed},
+        "explicit_fragment_candidates": fragments,
+        "interpretation": (
+            "Сверь дословные фрагменты с message, именами и публичными обозначениями доступных ролей. "
+            "Различай адресата вопроса, упомянутого человека и читателей явно общего канала. "
+            "Отдельная личная помета ограничивает видимость. Просьба передать или ответить позднее не меняет "
+            "круг читателей текущего фрагмента. Не расширяй аудиторию при сомнении. "
+            "Кандидаты не заменяют проверку содержания и границ. При неясном адресате верни UNKNOWN."
+        ),
+    }
 
 
 def _complete_addressed_fragments(fragments: list[dict], text: str, names: dict[str, set[str]],
@@ -446,7 +499,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
 
     def decide(key, condition, *, input_text=text, codes=("MATCH", "NO_MATCH", "UNKNOWN"),
                true=("MATCH",), shape=None, allow_error=False, recipient_contexts=None, check_source=False,
-               actual_replies=None):
+               actual_replies=None, audience_routing=None):
         rule = {"rule_id": key, "version": design["ref"]["version"], "type": "semantic_decision",
                 "condition": condition, "allowed_codes": list(codes), "true_codes": list(true), "details_by_code": shape or {}}
         rule_context = context
@@ -456,6 +509,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             rule_data = {"participant_sources": public_documents} if check_source else {}
         if actual_replies is not None:
             rule_data = {"actual_replies": actual_replies}
+        if audience_routing is not None:
+            rule_context = {**rule_context, "audience_routing": audience_routing}
         value = evaluate_rule(rule, state=rule_context, data=rule_data,
                               text=input_text, turn_id=turn_id, semantic_adapter=semantic)
         plan.decisions[key] = rule, value
@@ -494,8 +549,12 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             )
         audience_shape = {"MATCH": {"required": ["fragments"]}}
         recovery = compact_audience
+        candidate_names = None
         if not recovery:
-            route = decide(audience_rule, audience_condition, shape=audience_shape, allow_error=True)
+            candidate_names = _candidate_address_labels(names)
+            routing = _audience_routing_context(text, candidate_names, design["roles"])
+            route = decide(audience_rule, audience_condition, shape=audience_shape, allow_error=True,
+                           audience_routing=routing)
             recovery = supports_compact_audience(payload) and _audience_response_truncated(route)
         if recovery:
             audience_rule = "SCENARIO_AUDIENCE_RETRY"
@@ -532,7 +591,9 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         if matched:
             raw_fragments = (route.details or {}).get("fragments")
             fragments = _fragment_bounds(_student_audience(raw_fragments) if student else raw_fragments, text, roles)
-        private_channels = _private_channel_fragments(text, names, addresses, fragments)
+        private_channels = _private_channel_fragments(
+            text, names, addresses, fragments, candidate_names=candidate_names if matched and not recovery else None,
+        )
         # An earlier direct address cannot extend into a separate private channel.
         addresses = [
             (start, min((item["start"] for item in private_channels if start < item["start"] < end),
@@ -754,6 +815,10 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 )
             if len(selected) == 1:
                 decision_text = mapping[next(iter(selected))]
+            elif kind == "reply" and FACILITATOR not in selected:
+                # The joint classifier must not use a part of the message none of these speakers received.
+                decision_text = "\n".join(text[item["start"]:item["end"]] for item in plan.fragments
+                                          if selected.intersection(item["recipient_ids"]))
         result = decide(rule_id, condition, input_text=decision_text, shape=shape, codes=codes, true=true,
                         recipient_contexts=scoped_contexts, check_source=check_source)
         if result.outcome != RuleOutcome.TRUE:
@@ -835,7 +900,11 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                     for recipient in recipients:
                         recipient_contexts[recipient]["addressed_readable_links"] = [linked_material["source"]]
                 plan.fragments = scoped
-                mapping = {speaker: _character_text(text, scoped, speaker) for speaker in mapping}
+                # The student facilitator receives the full input through a separate channel.
+                mapping = {
+                    speaker: current if student and speaker == FACILITATOR else _character_text(text, scoped, speaker)
+                    for speaker, current in mapping.items()
+                }
                 plan.transfers.append((rule_id, Transfer("assessee", tuple(recipients), quote)))
                 if kind == "transfer_reply":
                     for recipient in recipients:
