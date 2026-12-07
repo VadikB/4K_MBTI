@@ -195,7 +195,7 @@ def _confirmed_source(profile: dict, fields: list[str], fact: str, *, fact_scope
             if not isinstance(text, str):
                 continue
             same_fact = (phrase.search(text) if fact_scopes is None else fact_context.compatible_fact_scopes(
-                fact_scopes, fact_context.fact_scopes(text, fact), same_claim=same_claim,
+                fact_context.fact_scopes(text, fact), fact_scopes, same_claim=same_claim,
             ))
             if same_fact:
                 return {"kind": "participant_answer", "path": fragment_path, "quote": fact}
@@ -336,8 +336,12 @@ def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, mat
     if kind == "participant_answer":
         return
     if rules.get("prefer_confirmed_participant_answer"):
-        fact = source["quote"] if kind == "organization_context" else quote
-        scopes = source_scopes if kind == "organization_context" else fact_context.fact_scopes(material, fact)
+        if kind == "organization_context":
+            fact = source["quote"]
+            scopes = material_scopes if same_claim else source_scopes
+        else:
+            fact = quote
+            scopes = fact_context.fact_scopes(material, fact)
         if _confirmed_source(profile, fields, fact, fact_scopes=scopes, same_claim=same_claim):
             raise SupplementReceiptError(f"{pointer}/kind", "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED")
 
@@ -529,11 +533,11 @@ def _validate_row_correction(snapshot, candidate, previous, current, pointer, *,
         if value is not None and value != current.get(field):
             raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_CHANGED_UNRELATED_FIELD")
     old_source = previous.get("source")
-    if (_text(old_source) and isinstance(current.get("source"), dict) and _text(previous.get("kind"))
-            and "technical_correction_hints" in rules_for(snapshot)):
-        # A misnested receipt can still identify a declared source for the correction guard.
-        old_source = {"kind": previous["kind"], "quote": old_source,
-                      **{field: previous[field] for field in ("path", "ref") if field in previous}}
+    if "technical_correction_hints" in rules_for(snapshot):
+        if current.keys() != ROW_FIELDS:
+            raise SupplementReceiptError(pointer, "SUPPLEMENT_FIELDS")
+        if isinstance(current.get("source"), dict):
+            old_source = _recover_correction_source(previous, f"{pointer}/source")
     if mode is None and previous.get("quote") != current.get("quote") and not (
             _independent_source_anchor(snapshot, candidate, old_source, current)
             or _stale_quantitative_receipt(previous, current, admitted)):
@@ -545,6 +549,35 @@ def _validate_row_correction(snapshot, candidate, previous, current, pointer, *,
 
 _CORRECTION_SOURCE_FIELDS = {"participant_answer": ("path", "quote"), "organization_context": ("path", "quote"),
                              "industry_reference": ("ref",), "training_condition": ()}
+
+
+def _recover_correction_source(row, pointer):
+    """Recover supplied source fields for the comparison, never for admission."""
+    raw_source = row.get("source")
+    inner = raw_source if isinstance(raw_source, dict) else {"quote": raw_source}
+    recovered = {"quote": inner["quote"]} if "quote" in inner else {}
+    for fields in (("kind", "type"), ("path",), ("ref",)):
+        field = fields[0]
+        values = [container[key] for container in (inner, row) for key in fields if key in container]
+        if values:
+            if any(value != values[0] for value in values[1:]):
+                raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_AMBIGUOUS_SOURCE")
+            recovered[field] = values[0]
+    if _text(recovered.get("path")) and _text(recovered.get("ref")):
+        raise SupplementReceiptError(pointer, "TECHNICAL_CORRECTION_AMBIGUOUS_SOURCE")
+    inferred = _source_locator_kind(recovered)
+    kind = recovered.get("kind")
+    if isinstance(kind, str) and kind in _CORRECTION_SOURCE_FIELDS:
+        if inferred is not None and kind != inferred:
+            raise SupplementReceiptError(f"{pointer}/kind", "TECHNICAL_CORRECTION_AMBIGUOUS_SOURCE")
+    else:
+        kind = inferred
+    if kind is None:
+        raise SupplementReceiptError(f"{pointer}/kind", "TECHNICAL_CORRECTION_UNIDENTIFIED_SOURCE")
+    for field in _CORRECTION_SOURCE_FIELDS[kind]:
+        if not _text(recovered.get(field)):
+            raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_UNIDENTIFIED_SOURCE")
+    return recovered
 
 
 def _source_locator_kind(source):

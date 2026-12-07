@@ -22,6 +22,7 @@ _PROHIBITION = re.compile(
 )
 _INDEPENDENT_CLAUSE = re.compile(r",\s*(?=(?:а|но|тогда\s+как|котор\w*|хотя)\b)", re.I)
 _FACT_COORDINATION = re.compile(r",\s*(?=(?:а|и|тогда\s+как)\b)", re.I)
+_CONTRASTED_ACTION = re.compile(r",\s*а\s+только\s+", re.I)
 _TERM = re.compile(r"[^\W\d_]{3,}")
 _FACT_TOKEN = re.compile(r"[+-]?\d+(?:[.,:]\d+)*|[^\W\d_]+|[%‰°№+=<>≤≥±/]")
 _VERB_INFLECTION = re.compile(
@@ -100,7 +101,8 @@ class FactScope:
     limits: frozenset[tuple[str, tuple[str, ...]]]
     before: tuple[str, ...]
     after: tuple[str, ...]
-    has_trailing_time_condition: bool
+    claim_limits: frozenset[tuple[str, tuple[str, ...]]]
+    has_temporal_adjunct: bool
 
 
 def _orthographic(text):
@@ -195,12 +197,19 @@ def _stem(word):
 
 
 _GENERIC_STEMS = frozenset(_stem(word) for word in _SCOPE_NOISE)
-_CONDITION_STEMS = frozenset(_stem(word) for word in {"без", "до", "когда", "перед", "пока", "после", "при"})
-_CLAIM_GRAMMAR = (_GENERIC_STEMS - _CONDITION_STEMS) | frozenset(_stem(word) for word in {
-    "а", "в", "во", "вы", "и", "из", "к", "мне", "на", "о", "об", "от", "по", "поручено",
-    "разрешено", "с", "самостоятельно", "со", "у", "я",
+_CLAIM_RELATIONS = frozenset(_stem(word) for word in {
+    "без", "включая", "где", "для", "или", "как", "когда", "между", "над", "перед", "под", "после", "пока",
+    "при", "совместно", "среди", "также", "только", "через", "что", "чтобы",
 })
-_TRAILING_TIME_CONDITION = re.compile(r"^\s*(?:до|перед|после)\s", re.I)
+_CLAIM_GRAMMAR = (_GENERIC_STEMS - _CLAIM_RELATIONS) | frozenset(_stem(word) for word in {
+    "вы", "мне", "поручено", "разрешено", "самостоятельно", "я",
+})
+# A single event nominal with an optional genitive dependent can express ordinary sequencing.
+# Coordination, source locators, propositions and dates need corroboration as part of the claim.
+_TEMPORAL_ADJUNCT = re.compile(
+    r"\s*(?:перед\s+[а-яё-]+(?:нием|тием|[чк]ей|[чк]ой)|после\s+[а-яё-]+(?:ния|тия|[чк]и))"
+    r"(?:\s+(?![а-яё-]*(?:ли|[аиоуыя]ла)\b)[а-яё-]{2,}(?:[аяыи]|ей|ев|ов))?\s*[.!?]?\s*", re.I,
+)
 
 
 def _terms(text):
@@ -208,8 +217,21 @@ def _terms(text):
 
 
 def _claim_anchors(text):
-    terms = (_stem(word) for word in fact_tokens(_QUALIFIER.sub("", text)))
-    return tuple(word for word in terms if word not in _CLAIM_GRAMMAR)
+    words = fact_tokens(_QUALIFIER.sub(" ", text))
+    terms = tuple(_stem(word) for word in words)
+    # A framing preposition is neutral only with a neutral complement, as in «в задаче».
+    framing = {index for index, (term, following) in enumerate(zip(terms, terms[1:]))
+               if term in {"в", "во", "для"} and following in _GENERIC_STEMS and following in _CLAIM_GRAMMAR}
+    # Normalize verb forms for the instruction while retaining noun cases that identify participant roles.
+    return tuple(verb.group(1) if (verb := _VERB_INFLECTION.fullmatch(word)) else word
+                 for index, (word, term) in enumerate(zip(words, terms))
+                 if term not in _CLAIM_GRAMMAR and index not in framing)
+
+
+def _claim_antecedent(text):
+    # «Не вправе утверждать бюджет, а только сверяю ...» contains a separate prohibition.
+    clauses = _CONTRASTED_ACTION.split(text)
+    return clauses[-1] if len(clauses) > 1 and _is_prohibition(clauses[-2]) else text
 
 
 def _referents(text):
@@ -235,6 +257,7 @@ def fact_scopes(value: str, evidence: str, *, cited_text=None, orthographic=Fals
     for (start, end), before, after in supported_spans(value, evidence, orthographic=orthographic):
         if not any(lower <= start and end <= upper for lower, upper in ranges):
             continue
+        claim_before, claim_after = _claim_antecedent(before), after
         before = _FACT_COORDINATION.split(before)[-1]
         after = _FACT_COORDINATION.split(after, maxsplit=1)[0]
         clause = before + value[start:end] + after
@@ -246,8 +269,9 @@ def fact_scopes(value: str, evidence: str, *, cited_text=None, orthographic=Fals
         # A qualifier limits the claim and does not become an object anchor.
         limits = _limits(clause)
         qualifiers = _terms(" ".join(match.group() for match in _QUALIFIER.finditer(clause)))
-        scopes.append(FactScope(frozenset(anchors - qualifiers), referents, limits, _claim_anchors(before),
-                                _claim_anchors(after), _TRAILING_TIME_CONDITION.match(after) is not None))
+        scopes.append(FactScope(frozenset(anchors - qualifiers), referents, limits, _claim_anchors(claim_before),
+                                _claim_anchors(claim_after), _limits(claim_before + value[start:end] + claim_after),
+                                _TEMPORAL_ADJUNCT.fullmatch(claim_after) is not None))
     return tuple(scopes)
 
 
@@ -263,21 +287,21 @@ def _same_scope(first, second, *, allow_unmarked_referent):
     return len(common) >= min(2, smaller) and len(common) * 2 >= smaller
 
 
-def _same_bound_claim(first, second, *, preserve_conditions):
+def _same_bound_claim(source, material, *, preserve_conditions):
     # A shared predicate or ending cannot make up for a replaced object.
-    if first.before != second.before:
+    if source.before != material.before or not material.claim_limits <= source.claim_limits:
         return False
     if preserve_conditions:
-        return first.after == second.after and first.limits == second.limits
-    # A time modifier can qualify an ordinary action without replacing it.
+        return source.after == material.after and source.claim_limits == material.claim_limits
     return (
-        first.after == second.after
-        or (not first.after and second.has_trailing_time_condition)
-        or (not second.after and first.has_trailing_time_condition)
+        source.after == material.after
+        or (not source.after and material.has_temporal_adjunct)
+        or (not material.after and source.has_temporal_adjunct)
     )
 
 
 def compatible_fact_scopes(left, right, *, allow_unmarked_referent=False, same_claim=False, preserve_conditions=False) -> bool:
+    """For a bound claim, left is the source and right is the material."""
     return any(_same_scope(first, second, allow_unmarked_referent=allow_unmarked_referent)
                and (not same_claim or _same_bound_claim(first, second, preserve_conditions=preserve_conditions))
                for first in left for second in right)

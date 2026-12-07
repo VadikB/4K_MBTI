@@ -98,6 +98,78 @@ def test_source_scope_identifies_the_calculation_behind_the_horizon(strict_snaps
         assert (fault.value.path, fault.value.reason) == ("/supplements/0/source/quote", "SOURCE_FACT_MISMATCH")
 
 
+def _bind_material_excerpt(snapshot, candidate, statement, excerpt, path):
+    candidate["Материалы"][0]["Текст"] = statement
+    item = {**row({"kind": "participant_answer", "path": path, "quote": excerpt}), "quote": statement}
+    return supplements.bind_sources(snapshot, candidate, [item])
+
+
+@pytest.mark.parametrize(("first", "second", "excerpt"), [
+    pytest.param("Образец из секции А в секцию Б доставляют через передаточный модуль.",
+                 "Образец в секцию А из секции Б доставляют через передаточный модуль.",
+                 "через передаточный модуль", id="transfer-direction"),
+    pytest.param("Диспетчеру архив передал ведомость через защищённый канал.",
+                 "Диспетчер архиву передал ведомость через защищённый канал.",
+                 "через защищённый канал", id="dative-recipient"),
+    pytest.param("Для спасательных работ подбирают трос или стропу по ведомости снабжения.",
+                 "Для спасательных работ подбирают трос и стропу по ведомости снабжения.",
+                 "по ведомости снабжения", id="alternative-vs-combination"),
+])
+@pytest.mark.parametrize("correct_index", (0, 1))
+def test_source_scope_keeps_relations_between_objects(strict_snapshot, strict_candidate, first, second, excerpt,
+                                                      correct_index):
+    for correct, wrong in ((first, second), (second, first)):
+        answers = [wrong, wrong]
+        answers[correct_index] = correct
+        strict_snapshot["profile"]["user_context"]["regular_tasks"] = answers
+        prefix = "/user_context/regular_tasks/"
+        assert _bind_material_excerpt(strict_snapshot, strict_candidate, correct, excerpt, prefix + str(correct_index))
+        with pytest.raises(supplements.SupplementReceiptError, match="/source/quote:SOURCE_FACT_MISMATCH"):
+            _bind_material_excerpt(strict_snapshot, strict_candidate, correct, excerpt, prefix + str(1 - correct_index))
+
+
+@pytest.mark.parametrize(("source_tail", "material_tail", "allowed"), [
+    pytest.param("", " после взвешивания образца", True, id="ordinary-sequencing"),
+    pytest.param("", " после взвешивания, и по описи", False, id="coordinated-second-source"),
+    pytest.param("", " после взвешивания достали", False, id="second-action"),
+    pytest.param("", " не позднее 10:00", False, id="unsupported-deadline"),
+    pytest.param("", " до 10:00", False, id="unsupported-date"),
+    pytest.param(" не позже 10:00", " не позднее 10:00", True, id="equivalent-deadline"),
+    pytest.param(" не позже 10:00", "", True, id="source-only-qualifier"),
+    pytest.param(" не позже 10:00", " не позднее 11:00", False, id="changed-deadline"),
+])
+def test_source_scope_keeps_material_conditions(strict_snapshot, strict_candidate, source_tail, material_tail, allowed):
+    excerpt = "маркировку по ведомости"
+    strict_snapshot["profile"]["user_context"]["regular_tasks"] = f"Я сверяю {excerpt}{source_tail}."
+    args = (strict_snapshot, strict_candidate, f"Сверьте {excerpt}{material_tail}.", excerpt,
+            "/user_context/regular_tasks")
+    if allowed:
+        assert _bind_material_excerpt(*args)
+    else:
+        with pytest.raises(supplements.SupplementReceiptError, match="/source/quote:SOURCE_FACT_MISMATCH"):
+            _bind_material_excerpt(*args)
+
+
+@pytest.mark.parametrize("participant_confirms_deadline", (False, True))
+def test_participant_priority_requires_support_for_claimed_deadline(strict_snapshot, strict_candidate,
+                                                                     participant_confirms_deadline):
+    excerpt = "по ведомости учёта"
+    action = f"Маркировку сверяют {excerpt}"
+    material = action + " не позднее 10:00."
+    strict_candidate["Материалы"][0]["Текст"] = material
+    strict_snapshot["profile"]["organization_context"]["business_processes"] = material
+    strict_snapshot["profile"]["user_context"]["regular_tasks"] = (
+        action + " не позже 10:00." if participant_confirms_deadline else action + "."
+    )
+    item = {**row({"kind": "organization_context", "path": "/organization_context/business_processes",
+                   "quote": excerpt}), "quote": material}
+    if participant_confirms_deadline:
+        with pytest.raises(supplements.SupplementReceiptError, match="CONFIRMED_PARTICIPANT_SOURCE_REQUIRED"):
+            supplements.bind_sources(strict_snapshot, strict_candidate, [item])
+    else:
+        assert supplements.bind_sources(strict_snapshot, strict_candidate, [item]) == [item]
+
+
 @pytest.mark.parametrize(("source_condition", "material_condition", "allowed"), [
     pytest.param(" после согласования руководителя", "", False, id="omitted-approval"),
     pytest.param(" после согласования руководителя", " до согласования руководителя", False,
