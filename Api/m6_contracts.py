@@ -202,13 +202,35 @@ def _duplicate_entries(values, path: str, issues: ValidationIssues, code: str):
         seen.add(value)
 
 
+def _matches_transfer(event: dict, fragment: Fragment, turn: dict, materials: dict) -> bool:
+    if event.get("event_type") != "information_transferred" or turn["speaker_type"] != "assessee":
+        return False
+    cause, payload = event.get("cause"), event.get("payload")
+    if (not isinstance(cause, dict) or not isinstance(payload, dict)
+            or cause.get("turn_id") != fragment.turn_id or cause.get("message_turn_id") != fragment.turn_id
+            or not cause.get("decision_id") or payload.get("sender_id") != "assessee"):
+        return False
+    recipients, quote = payload.get("recipient_ids"), payload.get("text")
+    if (not isinstance(recipients, list) or not recipients
+            or any(not isinstance(item, str) or not item for item in recipients)
+            or len(set(recipients)) != len(recipients)
+            or not isinstance(quote, str) or not quote.strip()):
+        return False
+    material_id = event.get("material_id")
+    if material_id and (material_id not in materials or materials[material_id] >= turn["sequence_no"]):
+        return False
+    start, error = quote_position(turn["content"], quote)
+    return error is None and fragment.start <= start < start + len(quote) <= fragment.end
+
+
 def validate_analysis(value: dict, material: dict, *, enforce_simple_basis: bool = False) -> dict:
     output = EvidenceAnalysis.model_validate(value)
     issues = ValidationIssues()
     turns = {x["turn_id"]: x for x in material["turns"]}
+    events = {x["event_id"]: x for x in material["events"]}
     context_sequence = {
         "turn": {key: item["sequence_no"] for key, item in turns.items()},
-        "event": {item["event_id"]: item["sequence_no"] for item in material["events"]},
+        "event": {key: item["sequence_no"] for key, item in events.items()},
         "material": {item["material_id"]: item["available_sequence"] for item in material["materials"]},
     }
     targets = {x["indicator_id"]: x for x in material["indicator_targets"]}
@@ -233,11 +255,60 @@ def validate_analysis(value: dict, material: dict, *, enforce_simple_basis: bool
         if turn is not None:
             check_fragment_span(turn["content"], fragment.start, fragment.end, fragment.quote, path, issues)
 
-    def check_future(refs, path, boundary):
+    counted_transfers = set()
+    transfer_evidence_by_basis = {}
+
+    def evidence_basis(item):
+        # Fragment and Signal IDs belong to the provider response. Compare the
+        # source span and related observation so that relabelling cannot add a basis.
+        used_fragments = set()
+        observations = set()
+        for signal_id in item.bs_ids:
+            signal = signals.get(signal_id)
+            if signal is None or signal.fragment_id not in fragments:
+                return None
+            fragment = fragments[signal.fragment_id]
+            used_fragments.add(fragment.id)
+            observations.add((
+                fragment.turn_id, fragment.start, fragment.end, fragment.quote,
+                signal.observation, signal.form_description,
+                frozenset((ref.kind, ref.id, ref.meaning) for ref in signal.context_refs),
+            ))
+        if used_fragments != set(item.fragment_ids):
+            return None
+        return item.indicator_id, frozenset(observations)
+
+    def check_future(refs, path, boundary, evidence=None):
         for index, ref in enumerate(refs):
             sequence = context_sequence[ref.kind].get(ref.id)
-            if sequence is not None and sequence > boundary:
-                issues.add("M6_CONTEXT_FUTURE", f"{path}.context_refs.{index}.id")
+            if sequence is None:
+                continue
+            address = f"{path}.context_refs.{index}.id"
+            # The applied transfer follows the source turn and proves what this
+            # same action delivered. Other later events remain outside the boundary.
+            source = None
+            if evidence is not None and ref.kind == "event":
+                for key in evidence.fragment_ids:
+                    fragment = fragments[key]
+                    turn = turns[fragment.turn_id]
+                    if _matches_transfer(events[ref.id], fragment, turn, context_sequence["material"]):
+                        source = turn
+                        break
+            if source and sequence > source["sequence_no"]:
+                effect = (evidence.indicator_id, ref.id)
+                # Previously stored analyses remain readable. Current generation
+                # cannot use the same action effect twice for one indicator.
+                if enforce_simple_basis:
+                    if effect in counted_transfers:
+                        issues.add("M6_DUPLICATE_REFERENCE", address)
+                    counted_transfers.add(effect)
+                    basis = evidence_basis(evidence)
+                    if basis is not None:
+                        transfer_evidence_by_basis.setdefault(basis, set()).add(evidence.id)
+            elif source and enforce_simple_basis:
+                issues.add("M6_CONTEXT_REFERENCE", address)
+            elif sequence > boundary:
+                issues.add("M6_CONTEXT_FUTURE", address)
 
     for index, signal in enumerate(output.signals):
         path = f"signals.{index}"
@@ -286,7 +357,13 @@ def validate_analysis(value: dict, material: dict, *, enforce_simple_basis: bool
                 issues.add("M6_SEQUENCE_ORDER", f"{path}.ordered_turn_ids")
         if allowed_turns and all(x in fragments for x in item.fragment_ids) and allowed_turns <= turns.keys():
             boundary = max(turns[x]["sequence_no"] for x in allowed_turns)
-            check_future(item.context_refs, path, boundary)
+            check_future(item.context_refs, path, boundary, evidence=item)
+
+    if transfer_evidence_by_basis:
+        for index, item in enumerate(output.evidence):
+            transfer_ids = transfer_evidence_by_basis.get(evidence_basis(item))
+            if transfer_ids and item.id not in transfer_ids:
+                issues.add("M6_DUPLICATE_REFERENCE", f"evidence.{index}.bs_ids")
 
     assigned = set()
     for index, bundle in enumerate(output.bundles):

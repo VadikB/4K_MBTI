@@ -1,11 +1,14 @@
 import copy
 import json
+from unittest.mock import Mock
+
 import pytest
 from pydantic import ValidationError
 from Api.m6_contracts import validate_analysis
 from Api.m6_package import load_mechanism, verify_mechanism
 from Api.m6_evidence_service import evaluate
 from Api.m6_evidence_service_v2 import validate_current_analysis
+from Api.m6_repository import read_analysis
 from Api.assessment_configuration import definition_checksum
 
 pytestmark=pytest.mark.unit
@@ -33,6 +36,28 @@ def output(empty=False):
 @pytest.mark.parametrize('empty',[False,True])
 def test_chain_and_empty_bundle(empty):
     assert validate_analysis(output(empty),material())['bundles'][0]['evidence_ids']==([] if empty else ['e1'])
+
+
+def test_read_analysis_rejects_saved_float_boundary_before_slice():
+    source = material()
+    result = output()
+    result['fragments'][0].update(start=0.0, end=2, quote='Да')
+    saved = {
+        'output_json': result, 'output_hash': definition_checksum(result),
+        'input_json': source, 'input_hash': definition_checksum(source),
+    }
+    original = copy.deepcopy(saved)
+    connection = Mock()
+    connection.execute.return_value.fetchone.return_value = saved
+
+    with pytest.raises(ValidationError) as error:
+        read_analysis(connection, '00000000-0000-0000-0000-000000000001')
+
+    assert [(item['loc'], item['type']) for item in error.value.errors()] == [
+        (('fragments', 0, 'start'), 'int_type'),
+    ]
+    assert definition_checksum(saved) == definition_checksum(original)
+    connection.execute.assert_called_once()
 
 
 @pytest.mark.parametrize('mutation',[

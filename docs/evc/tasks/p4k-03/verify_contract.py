@@ -35,12 +35,18 @@ def resolve_pointer(document, pointer):
 
 
 def fragment_text(document, fragment):
+    if not isinstance(fragment, dict) or not {"field", "start", "end"} <= fragment.keys():
+        raise ValueError("UNRESOLVED_REFERENCE")
+    pointer = fragment["field"]
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        raise ValueError("UNRESOLVED_REFERENCE")
     try:
-        text = resolve_pointer(document, fragment["field"])
+        text = resolve_pointer(document, pointer)
     except (KeyError, IndexError) as error:
         raise ValueError("UNRESOLVED_REFERENCE") from error
     start, end = fragment["start"], fragment["end"]
-    if not isinstance(text, str) or not 0 <= start < end <= len(text):
+    if (not isinstance(text, str) or type(start) is not int or type(end) is not int
+            or not 0 <= start < end <= len(text)):
         raise ValueError("INVALID_FRAGMENT")
     return text[start:end]
 
@@ -66,12 +72,13 @@ def resolve(reference, *, preparation=None, assessment=None):
     saved_material = assessment["saved"]["materials"].get(material["id"])
     if saved_material is None:
         raise ValueError("MATERIAL_NOT_FOUND")
-    return fragment_text(saved_material, material["fragment"])
+    return fragment_text(saved_material, material.get("fragment"))
 
 
 def check_rejected(reference, validator, expected, **scope):
     try:
-        validator.validate(reference)
+        if validator is not None:
+            validator.validate(reference)
         resolve(reference, **scope)
     except ValidationError:
         actual = "INVALID_REFERENCE_SHAPE"
@@ -111,7 +118,15 @@ def main():
     invalid_range = deepcopy(m04)
     invalid_range["material"]["fragment"]["start"] = invalid_range["material"]["fragment"]["end"]
     check_rejected(invalid_range, validator, "INVALID_FRAGMENT", assessment=assessments["spec02"])
-    print(f"JSON Schema PASS. Examples {len(examples)}. Rejected controls 6.")
+    float_range = deepcopy(m04)
+    float_range["material"]["fragment"]["start"] = 0.0
+    check_rejected(float_range, validator, "INVALID_FRAGMENT", assessment=assessments["spec02"])
+    legacy = deepcopy(m04)
+    del legacy["material"]["fragment"]["start"]
+    original = deepcopy(legacy)
+    check_rejected(legacy, None, "UNRESOLVED_REFERENCE", assessment=assessments["spec02"])
+    assert legacy == original
+    print(f"JSON Schema PASS. Examples {len(examples)}. Rejected controls 8.")
 
 
 if __name__ == "__main__":

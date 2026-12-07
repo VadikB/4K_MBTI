@@ -130,7 +130,7 @@
     },
     {
       "path": "Api/m6_contracts.py",
-      "sha256": "4f359b0132c030714420ca9e31a51133350120dc5b6616dafc50b5363c2a52f2"
+      "sha256": "9425a43bc27efc40f976290de0ce854068abedc76872f1a60a11d73706fc6ec8"
     },
     {
       "path": "Api/m6_worker.py",
