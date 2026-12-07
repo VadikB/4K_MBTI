@@ -172,3 +172,48 @@ def test_guard_tracks_historical_binary_outside_its_directory(isolated_checkout,
     assert guard.is_evidence('docs/evc/past.zip', original.read_bytes() if original.exists() else target.read_bytes())
     commit()
     assert list(guard.changed_artifacts(base)) == ['web/assets/renamed.zip']
+
+
+@pytest.mark.parametrize('kind', ['png', 'zip'])
+def test_new_binary_outputs_are_blocked_but_product_assets_pass(isolated_checkout, monkeypatch, kind):
+    import io
+    import struct
+    import zipfile
+    import zlib
+
+    root = isolated_checkout
+    monkeypatch.setattr(guard, 'ROOT', root)
+
+    def commit(message):
+        subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                        '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', message], cwd=root, check=True)
+
+    commit('Baseline')
+    base = guard.git('rev-parse', 'HEAD').decode().strip()
+    if kind == 'png':
+        def chunk(tag, data):
+            return struct.pack('!I', len(data)) + tag + data + struct.pack('!I', zlib.crc32(tag + data))
+
+        payload = (b'\x89PNG\r\n\x1a\n'
+                   + chunk(b'IHDR', struct.pack('!IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+                   + chunk(b'IDAT', zlib.compress(b'\x00\x12\x34\x56'))
+                   + chunk(b'IEND', b''))
+    else:
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, 'w') as archive:
+            archive.writestr('verification.txt', 'Synthetic verification asset')
+        payload = stream.getvalue()
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            assert archive.testzip() is None
+
+    artifact = f'outputs/verification/result.{kind}'
+    resource = f'web/assets/resource.{kind}'
+    for name in (artifact, resource):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    oid = guard.git('hash-object', artifact).decode().strip()
+    assert subprocess.run(['git', 'cat-file', '-e', oid], cwd=root, capture_output=True).returncode != 0
+    commit('New verification output and ordinary resource')
+    assert list(guard.changed_artifacts(base)) == [artifact]

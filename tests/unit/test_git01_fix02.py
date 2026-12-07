@@ -9,25 +9,61 @@ from scripts import run_functional_personalization_matrix as matrix
 from scripts import run_functional_scenario_matrix as scenario
 
 
-def test_reversed_historical_situations_cannot_reuse_old_pass(monkeypatch, tmp_path):
+@pytest.mark.parametrize(('change', 'passes', 'errors'), [
+    ('original', 34, 0), ('reversed', 0, 34), ('schema', 0, 34), ('trace', 33, 1),
+])
+def test_historical_replay_is_bound_to_the_trusted_result(monkeypatch, tmp_path, change, passes, errors):
     source = matrix.DEFAULT_OUTPUT
-    final = json.loads((source / 'protocol-v2-final-summary.json').read_text())
-    final['positions'].reverse()
-    manifest = tmp_path / 'reversed.json'
-    manifest.write_text(json.dumps(final))
+    manifest = source / 'protocol-v2-final-summary.json'
     out = tmp_path / 'scenario'
-    shutil.copytree(source / 'scenario-v2-executed/results', out / 'results')
-    assert len(list((out / 'results').glob('*.json'))) == 34
+    cached = out / 'results'
+    cached.mkdir(parents=True)
+    for result in (source / 'scenario-v2-executed/results').glob('*.json'):
+        (cached / result.name).symlink_to(result)
+    assert len(list(cached.glob('*.json'))) == 34
+
+    original_read = scenario.read_json
+
+    def read(path):
+        value = original_read(path)
+        if path == manifest:
+            if change == 'reversed':
+                value['positions'].reverse()
+            elif change == 'schema':
+                assert value['schema_version'] == 2
+                value['schema_version'] = 3
+        elif change == 'trace' and path == cached / 'r01_doc.json':
+            value['result']['trace'].append({'content': 'edited trace'})
+        return value
+
+    writes = []
+    original_write = scenario.write_json
+
+    def write(path, value):
+        if path.parent == cached:
+            writes.append(path)
+        else:
+            original_write(path, value)
+
+    monkeypatch.setattr(scenario, 'read_json', read)
+    monkeypatch.setattr(scenario, 'write_json', write)
+    monkeypatch.setattr(scenario, 'bundle_reference', lambda *_: 'unused-on-historical-replay')
     monkeypatch.setenv('P4K_EVIDENCE_ROOT', str(tmp_path.resolve()))
     monkeypatch.setattr(scenario, 'DeepSeekGateway', lambda: pytest.fail('provider called'))
-    monkeypatch.setattr(sys, 'argv', ['scenario', '--input', str(manifest),
-                                     '--artifact-root', str(source), '--output', str(out)])
-    with pytest.raises(SystemExit) as failure:
+    monkeypatch.setattr(sys, 'argv', ['scenario', '--input', str(manifest), '--output', str(out)])
+    if errors:
+        with pytest.raises(SystemExit) as failure:
+            scenario.main()
+        assert failure.value.code == 1
+    else:
         scenario.main()
-    assert failure.value.code == 1
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['errors']
-    assert json.loads((out / 'run-receipt.json').read_text())['outcome'] == 'FAIL'
+    assert summary['status_counts'].get('PASS', 0) == passes
+    assert len(summary['errors']) == errors
+    if change == 'trace':
+        assert summary['errors'][0]['test_id'] == 'R01_DOC'
+    assert json.loads((out / 'run-receipt.json').read_text())['outcome'] == ('FAIL' if errors else 'PASS')
+    assert not writes
 
 
 def test_new_profile_summary_paths_are_relative_and_work_after_move(tmp_path):

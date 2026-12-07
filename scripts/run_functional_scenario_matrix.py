@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import argparse
+import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,6 +18,9 @@ from scripts.run_evidence import bundle_reference, matrix_input, matrix_output, 
 from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, _provider_record, digest, read_json
 
 PLAN = SOURCE / "08_qa/Scenario_regression_plan_v0.2.json"
+# Git objects for the final summary and scenario-v2-executed/results at 1572b7d93bce.
+HISTORICAL_MANIFEST = "492aeaa4dc2c0f69d97780e160cf947ebacc020e"
+HISTORICAL_RESULTS = "13ef52c654dd9ca5c9b726bdf630b0a8fba5a47f"
 GLOBAL_CASES = [f"CASE.SPEC.{number:02d}" for number in range(1, 9)]
 SCOPE_CASES = {
     "R_SCOPE_PRICE": "CASE.SPEC.02", "R_SCOPE_NEW_PROFESSION": "CASE.SPEC.04",
@@ -25,6 +29,14 @@ SCOPE_CASES = {
     "R_SCOPE_BUDGET": "CASE.SPEC.01", "R_SCOPE_INVARIANT": "CASE.SPEC.02",
 }
 EXPECTED_REJECTION_TESTS = {"R_SCOPE_LINKS", "R_SCOPE_INVARIANT"}
+
+
+def historical_json(object_name):
+    blob = subprocess.run(
+        ["git", "--no-replace-objects", "cat-file", "blob", object_name],
+        cwd=ROOT, capture_output=True, check=False,
+    )
+    return json.loads(blob.stdout) if blob.returncode == 0 else None
 
 
 def scenario_status(test_id: str, result: dict) -> str:
@@ -145,6 +157,7 @@ def run(args, output):
         raise SystemExit("DeepSeek is not configured")
     results, errors = [], []
     plan_checksum = digest(plan)
+    trusted_manifest = digest(final) == digest(historical_json(HISTORICAL_MANIFEST))
 
     def execute(item: dict, index: int) -> dict:
         path = output / "results" / f"{item['TestID'].lower()}.json"
@@ -166,14 +179,17 @@ def run(args, output):
             )
             if same_selection:
                 replay = saved.get("replay")
-                if replay is not None:
-                    verified = replay == {**binding, "result_sha256": digest(saved["result"])}
-                else:
-                    # Historical records bind the executed scenario request. Keep their original provenance.
-                    verified = (saved.get("provider_operation") or {}).get("input_checksum") == binding["request_sha256"]
-                if verified:
+                if replay is None:
+                    # The old request hash alone did not bind the answer or the manifest version.
+                    if (trusted_manifest
+                            and (saved.get("provider_operation") or {}).get("input_checksum") == binding["request_sha256"]
+                            and digest(saved) == digest(historical_json(f"{HISTORICAL_RESULTS}:{path.name}"))):
+                        saved["status"] = scenario_status(item["TestID"], saved["result"])
+                        return saved
+                elif replay == {**binding, "result_sha256": digest(saved["result"])}:
                     saved["status"] = scenario_status(item["TestID"], saved["result"])
                     saved["assessment_situation_ref"]["artifact_path"] = bundle_reference(output, source)
+                    write_json(path, saved)
                     return saved
         if gateway is None:
             raise ValueError("SAVED_RESULT_UNVERIFIED" if path.exists() else "SAVED_RESULT_MISSING")
@@ -181,6 +197,7 @@ def run(args, output):
         result["assessment_situation_ref"] = {
             **result["assessment_situation_ref"], "artifact_path": bundle_reference(output, source)
         }
+        write_json(path, result)
         return result
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -188,8 +205,8 @@ def run(args, output):
         for future in as_completed(futures):
             item = futures[future]
             try:
-                result = future.result(); results.append(result)
-                write_json(output / "results" / f"{item['TestID'].lower()}.json", result)
+                result = future.result()
+                results.append(result)
                 print(item["TestID"], result["status"], flush=True)
             except Exception as exc:
                 errors.append({"test_id": item["TestID"], "error_type": type(exc).__name__, "error": str(exc)})

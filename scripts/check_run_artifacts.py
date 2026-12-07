@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / 'scripts/run_artifact_exceptions.json'
 GENERATED_DIRS = {'.test-stand', 'test-results', 'playwright-report', 'htmlcov', '__pycache__'}
 BINARY_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.pdf', '.zip', '.tgz', '.gz', '.log'}
-EXPORT_DIRS = {"artifacts", "evidence", "exports", "export", "results", "run-results", "browser-output", "browser-public"}
+EXPORT_DIRS = {"artifacts", "evidence", "exports", "export", "outputs", "results", "run-results", "browser-output", "browser-public"}
 MAGICS = (b'\x89PNG\r\n\x1a\n', b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08', b'\x1f\x8b', b'%PDF-', b'\xff\xd8\xff')
 
 
