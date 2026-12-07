@@ -64,14 +64,19 @@ _APPROVAL = (
 )
 _DECIDE = r"реша(?:ю|ем|ешь|ете|ет|ют|й|йте|ть)|реш(?:и|ишь|ите|ит|ат|ить|у)"
 _ACCEPT = r"принима(?:ю|ем|ешь|ете|ет|ют|й|йте|ть)|прим(?:и|ешь|ите|ет|ут|у)|принять"
-_DECISION_ACTION = re.compile(rf"\b(?:{_APPROVAL}|(?P<decide>{_DECIDE})|(?P<accept>{_ACCEPT}))\b", re.I)
-_DIRECT_ACTION = re.compile(r"(?:ете|ите|ешь|ишь|йте|й|^(?:прими|реши|утверди|подпиши))$", re.I)
+_HIRE = r"нанима(?:ю|ем|ешь|ете|ет|ют|й|йте|ть)|наня(?:л|ла|ли|ть)|найм(?:и|ите|у|[её]м|[её]шь|[её]те|[её]т|ут)"
+_DECISION_ACTION = re.compile(rf"\b(?:{_APPROVAL}|(?P<decide>{_DECIDE})|(?P<accept>{_ACCEPT})|(?P<hire>{_HIRE}))\b", re.I)
+_DIRECT_ACTION = re.compile(r"(?:[её]те|ите|[её]шь|ишь|йте|й|^(?:прими|реши|утверди|подпиши|найми))$", re.I)
 _COORDINATION = re.compile(r"\b(?:а|и|но|или|затем)\s+", re.I)
 _SUBJECT_WORD = re.compile(r"[А-Яа-яЁё]+")
 _QUALIFIER_LEADS = frozenset({"без", "в", "во", "до", "для", "к", "на", "по", "под", "после", "при", "с", "со", "через"})
 _DECISION_OBJECT_ONLY = re.compile(r"^(?:(?:\w+(?:ое|ее|ие|ые))\s+)?(?:решени\w*|полномочи\w*|право|права)$", re.I)
 _CONDITION_OBJECT = re.compile(r"\b(?:кто|кого|кому|какого|какую|какое|будет\s+ли)\b", re.I)
 _DELEGATE = r"(?:разрешено|поручено|делегировано|доверено|предоставлено|передано)"
+_DIRECT_GRANT = re.compile(
+    rf"(?:{_NOMINAL_MANDATE.pattern}|\b(?:{_DELEGATE}|могу|можете|можешь|долж\w*)\b)"
+    r"\s+(?:(?:самостоятельно|лично|сам|сама)\s+)*$", re.I,
+)
 
 
 def _decision_transfer(beneficiary, holder, possessive):
@@ -253,16 +258,17 @@ def _authority_statements(clause):
         start = 0
         for boundary in _COORDINATION.finditer(statement):
             tail = statement[boundary.end():]
-            action = _DECISION_ACTION.search(tail)
-            if not action or action.group().endswith("ть"):
-                continue
-            prefix = tail[:action.start()].strip()
-            words = _SUBJECT_WORD.findall(prefix.casefold())
             # A finite predicate after an explicit noun can introduce a new subject.
             # A leading modifier or decision object does not become the acting subject.
-            if (not words or words[0] in _QUALIFIER_LEADS or _DECISION_OBJECT_ONLY.fullmatch(prefix)
-                    or not any(len(word) > 2 and not word.endswith(("о", "ее")) for word in words)):
-                continue
+            if not (_PARTICIPANT_SUBJECT.match(tail) or _PROFILE_SUBJECT.match(tail)):
+                action = _DECISION_ACTION.search(tail)
+                if not action or action.group().endswith("ть"):
+                    continue
+                prefix = tail[:action.start()].strip()
+                words = _SUBJECT_WORD.findall(prefix.casefold())
+                if (not words or words[0] in _QUALIFIER_LEADS or _DECISION_OBJECT_ONLY.fullmatch(prefix)
+                        or not any(len(word) > 2 and not word.endswith(("о", "ее")) for word in words)):
+                    continue
             yield statement[start:boundary.start()]
             start = boundary.end()
         yield statement[start:]
@@ -273,6 +279,12 @@ def _mentions_mandate_object(statement, match):
             or _FRONTED_MANDATE_OBJECT.search(statement[:match.start()]) is not None)
 
 
+def _asserts_hiring_action(statement, action):
+    # An infinitive under a recommendation does not assign the act to its recommender.
+    return (not action.group().casefold().endswith("ть")
+            or _DIRECT_GRANT.search(statement[:action.start()]) is not None)
+
+
 def assigns_participant_authority(clause: str, *, position=None, first_person=False) -> bool:
     """Distinguish the holder of a decision from a recommender or other dependent role."""
     for statement in _authority_statements(clause):
@@ -280,6 +292,7 @@ def assigns_participant_authority(clause: str, *, position=None, first_person=Fa
         actions = [match for match in _DECISION_ACTION.finditer(statement)
                    if (decision or not match["accept"])
                    and (not match["decide"] or decision or _CONDITION_OBJECT.search(statement[match.end():]))
+                   and (not match["hire"] or _asserts_hiring_action(statement, match))
                    and next(supported_spans(statement, match.group()), None) is not None]
         if not (actions or decision):
             continue

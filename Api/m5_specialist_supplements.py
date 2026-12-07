@@ -92,7 +92,7 @@ def _technical_objects(raw):
         value = pending.pop()
         if isinstance(value, dict):
             yield value
-            pending.append(value.get("candidate_as"))
+            pending.extend(reversed(value.values()))
         elif isinstance(value, list):
             pending.extend(reversed(value))
 
@@ -288,16 +288,42 @@ def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, mat
             raise SupplementReceiptError(f"{pointer}/kind", "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED")
 
 
-def recover_supplement_rows(value):
-    if isinstance(value, list):
+def _supplement_rows_at(value, *, infer):
+    def row_shaped(item):
+        if not isinstance(item, dict):
+            return False
+        # A noncanonical field needs row structure as evidence that it carries receipts.
+        fields = ROW_FIELDS & item.keys()
+        if not infer:
+            return bool(fields)
+        return len(fields) >= len(ROW_FIELDS) - 1 or {"material_id", "quote", "source"} <= fields
+
+    if isinstance(value, list) and all(row_shaped(row) for row in value):
         return value
-    if isinstance(value, dict):
-        if value and all(isinstance(row, dict) and key == row.get("key") and ROW_FIELDS & row.keys()
-                         for key, row in value.items()):
-            return list(value.values())
-        if ROW_FIELDS & value.keys():
-            return [value]
+    if isinstance(value, dict) and value and all(row_shaped(row) for row in value.values()):
+        return [row if "key" in row or not _stable_key(key) else {**row, "key": key}
+                for key, row in value.items()]
+    if row_shaped(value):
+        return [value]
     return None
+
+
+def recover_supplement_rows(value):
+    """Recover rows from an explicit carrier, or return None for an unreadable carrier."""
+    pending = [value]
+    rows = []
+    while pending:
+        item = pending.pop()
+        found = _supplement_rows_at(item, infer=False)
+        if found is not None:
+            rows.extend(found)
+        elif isinstance(item, list):
+            pending.extend(reversed(item))
+        elif isinstance(item, dict) and item:
+            pending.extend(reversed(item.values()))
+        else:
+            return None
+    return rows
 
 
 def combine_recoverable_rows(earlier, later):
@@ -306,11 +332,28 @@ def combine_recoverable_rows(earlier, later):
 
 
 def recoverable_supplements(raw):
+    return _recover_supplement_frame(raw)[0]
+
+
+def _recover_supplement_frame(raw):
     result = None
-    for item in _technical_objects(raw):
-        if (rows := recover_supplement_rows(item.get("supplements"))) is not None:
-            result = rows if result is None else combine_recoverable_rows(result, rows)
-    return result
+    unidentified = False
+    pending = [(None, raw)]
+    while pending:
+        key, value = pending.pop()
+        if key == "supplements":
+            rows = recover_supplement_rows(value)
+            if rows is None:
+                unidentified = True
+                continue
+        elif not (rows := _supplement_rows_at(value, infer=True)):
+            if isinstance(value, dict):
+                pending.extend(reversed(value.items()))
+            elif isinstance(value, list):
+                pending.extend((None, item) for item in reversed(value))
+            continue
+        result = rows if result is None else combine_recoverable_rows(result, rows)
+    return result, unidentified
 
 
 def _stable_key(value):
@@ -325,7 +368,9 @@ def validate_technical_correction(snapshot, original, corrected, *, assembled_ca
         raise SupplementReceiptError("/candidate_as", "TECHNICAL_CORRECTION_AMBIGUOUS_AS")
     if options and checksum(options[0]) != checksum(corrected["candidate_as"]):
         raise SupplementReceiptError("/candidate_as", "TECHNICAL_CORRECTION_CHANGED_AS")
-    previous_rows = recoverable_supplements(original)
+    previous_rows, unidentified = _recover_supplement_frame(original)
+    if unidentified:
+        raise SupplementReceiptError("/supplements", "TECHNICAL_CORRECTION_UNIDENTIFIED_SUPPLEMENTS")
     if previous_rows is None:
         return
     rows = {}

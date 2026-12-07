@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from copy import deepcopy
@@ -973,7 +974,7 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 raw = _strict_candidate_json(response.content)
                 assembled = candidate_response.validate(raw, original_response)
             except json.JSONDecodeError as exc:
-                raw = _recover_fenced_candidate_json(response.content)
+                raw = _recover_candidate_json(response.content)
                 failure = m5_specialist_supplements.SupplementReceiptError("", "PROVIDER_JSON_INVALID")
                 failures.append(_candidate_failure(failure, attempt, previous_attempt_id, position=exc.pos))
             except m5_specialist_supplements.SupplementReceiptError as exc:
@@ -1030,12 +1031,14 @@ def _strict_candidate_json(content: str):
             if key == "supplements":
                 # Preserve recoverable rows from each occurrence without treating a later empty array
                 # as permission to discard earlier evidence.
-                earlier = m5_specialist_supplements.recover_supplement_rows(previous) or []
-                later = m5_specialist_supplements.recover_supplement_rows(item) or []
-                value[key] = m5_specialist_supplements.combine_recoverable_rows(earlier, later)
+                earlier = m5_specialist_supplements.recover_supplement_rows(previous)
+                later = m5_specialist_supplements.recover_supplement_rows(item)
+                value[key] = (m5_specialist_supplements.combine_recoverable_rows(earlier, later)
+                              if earlier is not None and later is not None else [previous, item])
             elif checksum(previous) != checksum(item):
                 # Competing passport wrappers must remain distinguishable during correction.
-                value[key] = [previous, item] if key == "candidate_as" else None
+                structural = isinstance(previous, (dict, list)) or isinstance(item, (dict, list))
+                value[key] = [previous, item] if structural else None
         return value
 
     def invalid_constant(_value):
@@ -1051,13 +1054,28 @@ def _strict_candidate_json(content: str):
     return raw
 
 
-def _recover_fenced_candidate_json(content):
+_JSON_TRAILING_COMMA = re.compile(
+    r'"(?:[^"\\]|\\.)*"(?P<string_tail>[ \t\r\n]*,(?=[ \t\r\n]*[}\]]))?'
+    r'|(?P<value_tail>[}\]0-9el])[ \t\r\n]*,(?=[ \t\r\n]*[}\]])',
+)
+
+
+def _recover_candidate_json(content):
+    """Recover correction anchors from a complete JSON document with a technical defect."""
     opening, newline, body = content.strip().partition("\n")
     payload, closing_newline, closing = body.rpartition("\n")
-    if not newline or not closing_newline or opening.strip().casefold() not in {"```", "```json"} or closing.strip() != "```":
+    fenced = (newline and closing_newline and opening.strip().casefold() in {"```", "```json"}
+              and closing.strip() == "```")
+    if not fenced:
+        payload = content
+    # Match strings as tokens, so a comma inside quoted content stays byte-for-byte unchanged.
+    cleaned = _JSON_TRAILING_COMMA.sub(
+        lambda match: match[0][:-1] if match["string_tail"] or match["value_tail"] else match[0], payload,
+    )
+    if not fenced and cleaned == content:
         return None
     try:
-        return _strict_candidate_json(payload)
+        return _strict_candidate_json(cleaned)
     except _CandidateJSONError as error:
         return error.recoverable
     except json.JSONDecodeError:
