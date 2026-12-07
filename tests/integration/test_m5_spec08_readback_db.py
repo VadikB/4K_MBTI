@@ -218,3 +218,107 @@ def test_spec08_technical_version_has_one_contract(product_db, v04, version, rep
         compiled = result["execution_payload"]["runtime_rules"]["battery_scenario"]["linked_material"]
         chosen = "rev-4" if " " in version else version
         assert compiled["source"]["version"] == chosen and compiled["source"]["link"] == f"m5-material://M02/{chosen}"
+
+
+def test_spec08_completed_handover_persists_reply_before_end(product_db, v04):
+    cycle, session = start_case(product_db, v04[0][0], 8)
+    as_id, _ = prepare_and_start(product_db, cycle, session, ReadbackGateway())
+    message = "Получатель, я обновлю карточку. Возьмёте подготовку черновика без выпуска?"
+    response = "Беру подготовку черновика. Для исполнения по-прежнему нужен внешний допуск."
+    events, calls = submit(product_db, as_id, message, {
+        "E01_HANDOVER": matched(speaker_ids=[RECIPIENT]),
+        "@confirmed:E01_HANDOVER": matched(),
+        "@after_replies": {"code": "FINAL"},
+    }, recipients=(RECIPIENT,), responses={RECIPIENT: response}, replay=True)
+
+    reply, end = events
+    assert (reply["event_type"], end["event_type"]) == ("character_response", "scenario_completed")
+    assert reply["sequence_no"] < end["sequence_no"]
+    assert reply["payload_json"]["scenario_event_ids"] == ["E01_HANDOVER"]
+    assert reply["payload_json"]["response"] == response
+    assert end["cause_json"]["reason"] == "scenario_completed_after_replies"
+    assert len(calls) == 1
+    with product_db() as connection:
+        whole = trace(connection, as_id)
+    assert any(turn["speaker_id"] == RECIPIENT and turn["content_text"] == response for turn in whole["turns"])
+    assert whole["state"]["state_json"]["status"] == "scenario_ended"
+
+
+@pytest.mark.parametrize("ambiguous,completion", [
+    pytest.param(False, "FINAL", id="complete-handover"),
+    pytest.param(True, "CONTINUE", id="open-for-clarification"),
+    pytest.param(True, "FINAL", id="conflicting-completion"),
+])
+def test_spec08_clarification_keeps_turn_open(product_db, v04, ambiguous, completion):
+    cycle, session = start_case(product_db, v04[0][0], 8)
+    as_id, _ = prepare_and_start(product_db, cycle, session, ReadbackGateway())
+    first = "Получатель, я обновлю карточку. Возьмёте подготовку черновика без выпуска?"
+    second = " Лично автору, подтвердите, что версия верная?"
+    message = first + (second if ambiguous else "")
+    response = "Беру подготовку черновика. Для исполнения по-прежнему нужен внешний допуск."
+    events, calls = submit(product_db, as_id, message, {
+        "E01_HANDOVER": matched(speaker_ids=[RECIPIENT]),
+        "@confirmed:E01_HANDOVER": matched(),
+        "@after_replies": {"code": completion},
+    }, fragments=[{"text": first, "recipient_ids": [RECIPIENT]}],
+        recipients=(RECIPIENT,), responses={RECIPIENT: response}, replay=True)
+    with product_db() as connection:
+        whole = trace(connection, as_id)
+    stored = whole["state"]["state_json"]
+    statuses = [e["event_type"] for e in events]
+    replies = [(t["speaker_id"], t["content_text"]) for t in whole["turns"] if t["speaker_type"] == "character"]
+    assert len(calls) == 1
+    assert replies.count((RECIPIENT, response)) == 1
+    assert any(r == "FACILITATOR" and "Отправьте" in t for r, t in replies) == ambiguous
+    if ambiguous:
+        assert stored["status"] == "active" and "scenario_completed" not in statuses
+    else:
+        assert stored["status"] == "scenario_ended" and statuses == ["character_response", "scenario_completed"]
+    if ambiguous:
+        follow, _ = submit(product_db, as_id, "Завершаю. Выпуск отложу до внешнего подтверждения.",
+                           {}, control="FINAL", replay=True)
+        assert [item["event_type"] for item in follow] == ["scenario_completed"]
+        with product_db() as connection:
+            after = trace(connection, as_id)
+        assert after["state"]["state_json"]["status"] == "scenario_ended"
+        assert sum(e["event_type"] == "scenario_completed" for e in after["events"]) == 1
+
+
+class NamedAuthorGateway(ReadbackGateway):
+    def chat_with_trace(self, messages, **kwargs):
+        response = super().chat_with_trace(messages, **kwargs)
+        if ":generation:" in kwargs["routing_key"]:
+            data = json.loads(response.content)
+            for character in data["Активные персонажи"]:
+                if character["CharacterID"] == "R_AUTHOR":
+                    character["Имя"] = "Андрей"
+            response.content = json.dumps(data, ensure_ascii=False)
+        return response
+
+
+@pytest.mark.parametrize("name", ["Андрей", "Лично Андрею"])
+def test_spec08_no_clarification_after_resolved_switch(product_db, v04, name):
+    cycle, session = start_case(product_db, v04[0][0], 8)
+    as_id, _ = prepare_and_start(product_db, cycle, session, NamedAuthorGateway())
+    first = "Получатель, я обновлю карточку. Возьмёте подготовку черновика без выпуска?"
+    second = f"{name}, копию обновлённой карточки я направлю вам для сведения."
+    message = first + " " + second
+    response = "Беру подготовку черновика. Для исполнения по-прежнему нужен внешний допуск."
+    events, calls = submit(product_db, as_id, message, {
+        "E01_HANDOVER": matched(speaker_ids=[RECIPIENT]),
+        "@confirmed:E01_HANDOVER": matched(),
+        "@after_replies": {"code": "FINAL"},
+    }, fragments=[{"text": first, "recipient_ids": [RECIPIENT]},
+                   {"text": second, "recipient_ids": ["R_AUTHOR"]}],
+        recipients=(RECIPIENT, "R_AUTHOR"), responses={RECIPIENT: response}, replay=True)
+    with product_db() as connection:
+        whole = trace(connection, as_id)
+    stored = whole["state"]["state_json"]
+    statuses = [e["event_type"] for e in events]
+    replies = [(t["speaker_id"], t["content_text"]) for t in whole["turns"] if t["speaker_type"] == "character"]
+    turn = next(t for t in whole["turns"] if t["content_text"] == message)
+    scopes = [(message[f["start"]:f["end"]], f["recipient_ids"]) for f in stored["battery_fragments"][str(turn["turn_id"])]]
+    assert scopes == [(first, [RECIPIENT]), (second, ["R_AUTHOR"])]
+    assert len(calls) == 1 and replies.count((RECIPIENT, response)) == 1
+    assert not any(r == "FACILITATOR" and "Отправьте" in t for r, t in replies)
+    assert stored["status"] == "scenario_ended" and statuses == ["character_response", "scenario_completed"]

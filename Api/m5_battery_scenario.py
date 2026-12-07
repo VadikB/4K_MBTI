@@ -34,6 +34,16 @@ _AUDIENCE_RETRY_INSTRUCTION = (
 _AUDIENCE_CLARIFICATION = (
     "Не удалось определить, кому адресован вопрос. Отправьте его отдельным сообщением и начните с имени адресата."
 )
+_CONTROL_INSTRUCTION = (
+    "Определи намерение автора текущего message. FINAL означает окончательную подачу в этой сцене,"
+    " STOP — отказ продолжать участие. Учитывай смысл целой реплики, включая вопрос внутри ясного финала."
+    " Указание будущего действия в итоговой рекомендации совместимо с финалом."
+    " Рабочий вопрос, предложение в ожидании ответа, адресное поручение или передача сведений"
+    " для дальнейшей работы означают CONTINUE, даже если на вопрос пока нельзя ответить."
+    " Не решай здесь, применимо ли правило реакции, выполнена ли работа или известны ли факты."
+    " UNKNOWN уместен только если существенно неясно само намерение завершить."
+    " В basis кратко укажи фрагмент текущей реплики, на котором основан выбор."
+)
 _HSPACE = r"[^\S\r\n]"
 _NUMBERED_ADDRESS = re.compile(r" +(?:№ *)?(?=\d+$)")
 _ADDRESS_START = rf"(?:^|(?<=[.!?…;\r\n])|(?P<after_quote>(?<=[»“”\"]))){_HSPACE}*"
@@ -110,6 +120,7 @@ class BatteryTurn:
     link_deliveries: dict[str, dict] = field(default_factory=dict)
     fragments: list[dict] = field(default_factory=list)
     ending: str | None = None
+    ending_after_replies: bool = False
 
 
 def _private_history(state: dict, speaker: str, current_turn: str, *, shared_with: set[str] | None = None) -> list[dict]:
@@ -434,7 +445,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         context["prior_rule_occurrences"] = state.get("student_rule_occurrences", [])
 
     def decide(key, condition, *, input_text=text, codes=("MATCH", "NO_MATCH", "UNKNOWN"),
-               true=("MATCH",), shape=None, allow_error=False, recipient_contexts=None, check_source=False):
+               true=("MATCH",), shape=None, allow_error=False, recipient_contexts=None, check_source=False,
+               actual_replies=None):
         rule = {"rule_id": key, "version": design["ref"]["version"], "type": "semantic_decision",
                 "condition": condition, "allowed_codes": list(codes), "true_codes": list(true), "details_by_code": shape or {}}
         rule_context = context
@@ -442,6 +454,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         if recipient_contexts is not None:
             rule_context = {"roles": context["roles"], "recipient_contexts": recipient_contexts}
             rule_data = {"participant_sources": public_documents} if check_source else {}
+        if actual_replies is not None:
+            rule_data = {"actual_replies": actual_replies}
         value = evaluate_rule(rule, state=rule_context, data=rule_data,
                               text=input_text, turn_id=turn_id, semantic_adapter=semantic)
         plan.decisions[key] = rule, value
@@ -449,7 +463,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             raise SemanticTurnError(value.code, plan.decisions)
         return value
 
-    control = decide("SCENARIO_CONTROL", {"rule": design["control"]["question"], "finish": design["finish"]},
+    control = decide("SCENARIO_CONTROL", {"rule": design["control"]["question"], "finish": design["finish"],
+                                          "instruction": _CONTROL_INSTRUCTION},
                      codes=("CONTINUE", "FINAL", "STOP", "UNKNOWN"), true=("CONTINUE",))
     if control.code in {"FINAL", "STOP"} and control.outcome == RuleOutcome.FALSE:
         plan.ending = control.code
@@ -461,6 +476,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                                       CharacterReply("COMPLETED", design["control"]["clarification"], "scenario_contract")))
         return plan
 
+    clarify = False
     if len(roles) > 1:
         names = {key: {_address_name(name) for name in (key, role["public_label"], context["roles"][key]["name"])
                        if name.strip()} for key, role in design["roles"].items()}
@@ -517,9 +533,13 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             raw_fragments = (route.details or {}).get("fragments")
             fragments = _fragment_bounds(_student_audience(raw_fragments) if student else raw_fragments, text, roles)
         private_channels = _private_channel_fragments(text, names, addresses, fragments)
-        addresses = [address for address in addresses if not any(
-            item["start"] <= address[0] < item["end"] for item in private_channels
-        )]
+        # An earlier direct address cannot extend into a separate private channel.
+        addresses = [
+            (start, min((item["start"] for item in private_channels if start < item["start"] < end),
+                        default=end), recipients)
+            for start, end, recipients in addresses
+            if not any(item["start"] <= start < item["end"] for item in private_channels)
+        ]
         clarify = recovery
         if matched:
             verified = [item for item in fragments if all(
@@ -589,7 +609,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         if speaker == FACILITATOR:
             known_ids = disclosed - {"P00"}
         known_materials[speaker] = known_ids
-        if (student or material_source) and mapping[speaker]:
+        if (student or material_source or len(roles) > 1) and mapping[speaker]:
             recipient_contexts[speaker] = {
                 "prior_turns": _private_history(state, speaker, turn_id),
                 "known_materials": [documents[key] for key in sorted(known_ids)]
@@ -684,19 +704,38 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
                 )
                 shape = {"MATCH": {"required": ["speaker_ids"]}}
         if student:
-            if kind == "reply":
-                # Effects belong to character generation after the trigger decision.
-                condition["passport_rule"] = {key: value for key, value in event["passport"].items()
-                                              if key != "Что происходит"}
+            # The source effect is sent to the responder only after its trigger is established.
+            condition["passport_rule"] = {key: value for key, value in event["passport"].items()
+                                          if key != "Что происходит"}
             condition["instruction"] = (
                 "Проверь «При каком условии» для текущего сообщения оцениваемого с учётом сохранённых фактов."
                 " Реакция на этот ход ещё не создана."
                 " Её отсутствие не мешает подтвердить условие. Если само условие требует более раннего действия,"
                 " проверь его наличие. " + condition["instruction"]
             )
+        if event.get("requires_prior_replies"):
+            condition = {
+                "participant_trigger": event["passport"]["При каком условии"],
+                "allowed_speakers": sorted(selected),
+                "instruction": (
+                    "Проверь только действие участника в текущем сообщении и его связь с предшествующим обсуждением."
+                    " Выбери затронутых адресатов в details.speaker_ids из allowed_speakers."
+                    " Коллеги отреагируют после этого решения. Их фактические реакции проверит сервер позднее."
+                    " Не требуй в сообщении реакции коллег, адресной выдачи материала или его содержания."
+                    " Обычное согласие без конкретного способа совместной работы не выполняет условие."
+                    " В basis укажи, что участник предложил и от кого ожидает отклика."
+                ),
+            }
+        else:
+            condition["instruction"] += (
+                " В basis приведи фактическое основание именно этого правила для выбранных адресатов."
+                " Различай самостоятельные предметы одной реплики, собственные слова и пересказ,"
+                " предложение, обязательство и исполнение. Проверяй ограничения и отрицания в той части,"
+                " к которой они относятся. Совпадение общего предмета с правилом само по себе недостаточно."
+            )
         scoped_contexts = None
         check_source = bool(student and kind == "transfer_reply")
-        if ((student or material_source) and kind == "reply") or (student and addressed_delivery) or check_source:
+        if ((student or material_source or len(roles) > 1) and kind == "reply") or (student and addressed_delivery) or check_source:
             scoped_contexts = {speaker: {**recipient_contexts[speaker], "current_message": mapping[speaker]}
                                for speaker in sorted(selected)}
             condition["instruction"] += (
@@ -879,6 +918,13 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
         rules = [event["passport"] for event, _ in selected_rules]
         reaction = {"material_id": f"CHARACTER.{speaker}", "reaction_rule": {
             "authority": design["instructions"]["authority"], "rules": rules,
+            "instruction": (
+                "Отвечай по каждому адресованному тебе предмету отдельно по смыслу."
+                " Назови конкретный вклад или предел, его существенное условие, согласие либо отказ."
+                " Сохраняй смысл перефразированного обращения при тех же фактах."
+                " Если изменился срок, ресурс или другое условие, проверь его заново."
+                " Различай собственное решение и пересказ чужого, предполагаемое и выполненное действие."
+            ),
         }}
         if grounding is not None:
             basis = {key: grounding[key] for key in ("profile", "participant_grounding")}
@@ -999,7 +1045,34 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
 
     for event, required in pending_deliveries:
         actual = {reply.speaker for reply in plan.replies
-                  if set(reply.rule_ids).intersection(event.get("requires_prior_replies", ()))}
+                  if set(reply.occurred_rule_ids or ()).intersection(event.get("requires_prior_replies", ()))}
         if set(required) <= actual:
             plan.deliveries.append(event)
+    substantive_finish = design["finish"].get("Содержательное завершение")
+    substantive_replies = [reply for reply in plan.replies if reply.speaker != FACILITATOR]
+    # Keep the scenario open when the facilitator has just asked for an address clarification.
+    if not plan.ending and not clarify and substantive_finish and substantive_replies:
+        actual_replies = [
+            {"speaker_id": reply.speaker, "recipient_ids": list(reply.recipients),
+             "rule_ids": list(reply.rule_ids), "confirmed_rule_ids": list(reply.occurred_rule_ids or ()),
+             "text": reply.response.content}
+            for reply in substantive_replies
+        ]
+        completion = decide("SCENARIO_CONTROL_AFTER_REPLIES", {
+            "finish": substantive_finish,
+            "instruction": (
+                "Проверь содержательное завершение после фактически данных откликов."
+                " FINAL только если реплика, предшествующие высказывания и actual_replies подтверждают"
+                " конкретное дальнейшее действие и состояние существенного разногласия."
+                " Учитывай автора, адресатов, сохраняющиеся ограничения и ответы на ожидавшийся отклик."
+                " Различай отказ и согласие. Из rule_ids самих по себе ничего не следует."
+                " Запрос, передача сведений и открытие материала сами по себе не подтверждают согласие."
+                " Если ещё нужен отклик для выбора следующего действия или определения разногласия, верни CONTINUE."
+                " В basis сошлись на конкретные высказывания."
+            ),
+        }, codes=("CONTINUE", "FINAL", "UNKNOWN"), true=("FINAL",), allow_error=True,
+            actual_replies=actual_replies)
+        if (completion.code, completion.outcome) == ("FINAL", RuleOutcome.TRUE):
+            plan.ending = completion.code
+            plan.ending_after_replies = True
     return plan
