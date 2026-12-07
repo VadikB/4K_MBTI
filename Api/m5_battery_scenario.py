@@ -51,11 +51,12 @@ _PUBLIC_ADDRESS = rf"всем|коллеги|в{_HSPACE}+общий{_HSPACE}+ч�
 _ADDRESS_PUNCTUATION = ",:!—–-"
 _ADDRESS_DELIMITER = rf"{_HSPACE}*[,:!—–]|{_HSPACE}+-{_HSPACE}+"
 _CHANNEL_NAME = rf"[\w-]+(?:{_HSPACE}+[\w-]+){{0,2}}?"
+_CHANNEL_START = rf"(?:{_ADDRESS_START}|(?P<after_comma>(?<=,)){_HSPACE}*(?=лично{_HSPACE}))"
 _CHANNEL_HEADING = re.compile(
-    rf"{_ADDRESS_START}(?P<channel>лично(?:{_HSPACE}+для)?{_HSPACE}+(?P<private_name>{_CHANNEL_NAME})"
-    rf"|для{_HSPACE}+(?P<for_name>{_CHANNEL_NAME})(?:{_HSPACE}+лично)?"
-    rf"|(?P<suffix_name>{_CHANNEL_NAME}){_HSPACE}+лично|(?P<public>{_PUBLIC_ADDRESS}))"
-    rf"(?={_HSPACE}*\.|{_ADDRESS_DELIMITER})",
+    rf"{_CHANNEL_START}(?P<channel>лично(?:{_HSPACE}+для)?{_HSPACE}+(?P<private_name>{_CHANNEL_NAME})"
+    rf"|для{_HSPACE}+(?P<for_name>{_CHANNEL_NAME})(?P<for_private>{_HSPACE}+лично)?"
+    rf"|(?P<suffix_name>{_CHANNEL_NAME}){_HSPACE}+лично|(?P<public>{_PUBLIC_ADDRESS})(?!{_HSPACE}*[\r\n]))"
+    rf"(?={_HSPACE}*(?:\.|(?P<line_break>[\r\n]))|{_ADDRESS_DELIMITER})",
     re.IGNORECASE,
 )
 _QUOTED_TEXT = re.compile(r'«[^»]*(?:»|$)|„[^“”]*(?:[“”]|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)')
@@ -238,16 +239,22 @@ def _private_channel_fragments(text: str, names: dict[str, set[str]],
         if match["public"]:
             headings.append((start, None, None))
             continue
+        if match["after_comma"] is not None and any(
+            recipients and left < start < right and (marker := _PRIVATE_ADDRESS_MARKER.match(text, left, right))
+            and start < marker.end() for left, right, recipients in addresses
+        ):
+            # A private pronoun directly after a vocative belongs to the existing address.
+            continue
         name = match["private_name"] or match["for_name"] or match["suffix_name"]
         label = _address_name(name).replace("ё", "е")
         exact_owners = aliases.get(label)
         owners = exact_owners or candidates.get(label, set())
-        # A leading private marker is a boundary even when the recipient is unresolved.
-        if owners or match["private_name"]:
+        # An explicit private heading bounds visibility even when its recipient is unresolved.
+        if owners or match["private_name"] or match["for_private"] or match["suffix_name"]:
             confirmed = None
-            # Short labels and boundaries after a comma or quote require exact model confirmation.
-            if not for_routing_hint and (not exact_owners or match["after_quote"] is not None
-                                         or text[match.end("channel"):].lstrip().startswith(",")):
+            needs_confirmation = (not exact_owners or text[match.end("channel"):].lstrip().startswith(",")
+                                  or any(match[key] is not None for key in ("after_quote", "after_comma", "line_break")))
+            if not for_routing_hint and needs_confirmation:
                 confirmed = by_start.get(start)
                 if (confirmed is None or len(owners) != 1 or set(confirmed["recipient_ids"]) != owners
                         or not re.search(r"\w", text[match.end("channel"):confirmed["end"]])):
@@ -549,9 +556,8 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             )
         audience_shape = {"MATCH": {"required": ["fragments"]}}
         recovery = compact_audience
-        candidate_names = None
+        candidate_names = _candidate_address_labels(names)
         if not recovery:
-            candidate_names = _candidate_address_labels(names)
             routing = _audience_routing_context(text, candidate_names, design["roles"])
             route = decide(audience_rule, audience_condition, shape=audience_shape, allow_error=True,
                            audience_routing=routing)
@@ -592,7 +598,7 @@ def plan_turn(payload: dict, state: dict, *, text: str, turn_id: str, semantic, 
             raw_fragments = (route.details or {}).get("fragments")
             fragments = _fragment_bounds(_student_audience(raw_fragments) if student else raw_fragments, text, roles)
         private_channels = _private_channel_fragments(
-            text, names, addresses, fragments, candidate_names=candidate_names if matched and not recovery else None,
+            text, names, addresses, fragments, candidate_names=candidate_names if matched else None,
         )
         # An earlier direct address cannot extend into a separate private channel.
         addresses = [
