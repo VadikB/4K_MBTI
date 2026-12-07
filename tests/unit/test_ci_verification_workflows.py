@@ -5,6 +5,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CI = (ROOT / ".github/workflows/backend-tests.yml").read_text(encoding="utf-8")
 FULL = (ROOT / ".github/workflows/full-verification.yml").read_text(encoding="utf-8")
 PLAYWRIGHT_CI = (ROOT / "tests/browser/playwright.ci.config.mjs").read_text(encoding="utf-8")
+BROWSER_OUTPUT = (ROOT / "tests/browser/fixtures/run-evidence.mjs").read_text(encoding="utf-8")
 
 
 def test_pull_request_ci_contains_only_fast_jobs() -> None:
@@ -80,8 +81,13 @@ def test_browser_lanes_keep_all_specs_and_separate_evidence() -> None:
     assert "tests/browser/path29-participant.spec.mjs" not in FULL
     assert "browserSuite === 'runtime' ? 'runtime.spec.mjs' : '*.spec.mjs'" in PLAYWRIGHT_CI
     assert "browserSuite === 'fast' ? 'runtime.spec.mjs' : undefined" in PLAYWRIGHT_CI
-    assert "path.resolve(process.cwd(), '.test-stand/browser-output')" in PLAYWRIGHT_CI
-    assert "path.resolve(process.cwd(), '.test-stand/browser-results.json')" in PLAYWRIGHT_CI
+    assert '...baseConfig' in PLAYWRIGHT_CI
+    assert "process.env.GITHUB_ACTIONS === 'true'" in BROWSER_OUTPUT
+    assert "evidencePath('.test-stand/browser-output')" in BROWSER_OUTPUT
+    assert "evidencePath('.test-stand/browser-results.json')" in BROWSER_OUTPUT
+    assert "if: always()\n        uses: actions/upload-artifact@v4" in FULL
+    for path in ('.test-stand/browser-output/', '.test-stand/browser-results.json'):
+        assert path in FULL
     assert "--config tests/browser/playwright.ci.config.mjs" in FULL
     assert "full-verification-browser-${{ matrix.lane }}" in FULL
     assert "playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" in FULL

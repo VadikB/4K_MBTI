@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,18 +14,11 @@ sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_tester import aggregate, build_applicability_plan, normalize_results
+from scripts.run_evidence import matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, _case_source, _provider_record, digest, read_json,
 )
 
-OUTPUT = DEFAULT_OUTPUT / "tester-v2"
-
-
-def write_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
 
 
 def retest_one(generation: dict, gateway: DeepSeekGateway) -> dict:
@@ -109,17 +101,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
-    prior_summary = read_json(DEFAULT_OUTPUT / "matrix-summary.json")
+    with matrix_output("functional-retest-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
+    prior_summary = read_json(args.input / "matrix-summary.json")
     generation_paths = sorted(ROOT / item["generation_path"] for item in prior_summary["results"])
-    pending_llm = args.force or any(not (OUTPUT / path.name).exists() for path in generation_paths)
+    pending_llm = args.force or any(not (output / path.name).exists() for path in generation_paths)
     gateway = DeepSeekGateway() if pending_llm else None
     if gateway is not None and not gateway.enabled:
         raise SystemExit("DeepSeek is not configured")
     results, errors = [], []
     def execute(path: Path) -> dict:
         generation = read_json(path)
-        destination = OUTPUT / path.name
+        destination = output / path.name
         if args.force or not destination.exists():
             assert gateway is not None
             value = retest_one(generation, gateway)
@@ -164,8 +163,8 @@ def main() -> None:
         "admitted": sum(item["aggregation"]["admitted_for_participant"] for item in results),
         "comparison": sorted(comparison, key=lambda x: x["test_id"]),
     }
-    write_json(OUTPUT / "summary.json", summary)
-    write_json(OUTPUT / "blocker-report.json", blocker_report(results))
+    write_json(output / "summary.json", summary)
+    write_json(output / "blocker-report.json", blocker_report(results))
     print(json.dumps({"retested": len(results), "errors": len(errors), "status_counts": summary["status_counts"],
                       "matrix_missing": len(matrix_missing)}, ensure_ascii=False))
     if errors:

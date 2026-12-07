@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import os
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -25,7 +24,8 @@ if str(ROOT) not in sys.path:
 from Api import m5_functional_generation_service as service
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_personalization import extract_candidate_as
-from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, digest, read_json
+from scripts.run_evidence import matrix_output, write_json
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, digest, read_json, report_path
 
 OUTPUT = DEFAULT_OUTPUT / "negative-v2-executed"
 NEGATIVES = SOURCE / "08_qa/Negative_examples_v0.2.json"
@@ -39,13 +39,6 @@ IMMUTABLE_VALIDATION_SECTIONS = (
 def _source_root(position: dict[str, Any]) -> Path:
     case_source = ROOT / position["case_ref"]["source_path"]
     return case_source.parents[1]
-
-
-def write_json(path: Path, value: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
 
 
 def _provider_record(response: Any, *, operation_id: str, input_checksum: str) -> dict[str, Any]:
@@ -241,7 +234,15 @@ def main() -> None:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--retry-nonpass", action="store_true")
     parser.add_argument("--retest-saved-failures", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=OUTPUT)
     args = parser.parse_args()
+    with matrix_output("functional-negative-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
+    source = output if args.output and args.input == OUTPUT and (output / "results").is_dir() else args.input
     rows = read_json(NEGATIVES)
     if args.ids:
         selected_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
@@ -250,9 +251,9 @@ def main() -> None:
             raise SystemExit("Unknown NegativeID in --ids")
     if args.retest_saved_failures:
         rows = [row for row in rows if (
-            (OUTPUT / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json").exists()
-            and read_json(OUTPUT / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json").get("result") != "PASS"
-            and (read_json(OUTPUT / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json")
+            (source / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json").exists()
+            and read_json(source / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json").get("result") != "PASS"
+            and (read_json(source / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json")
                  .get("mutation_verification") or {}).get("status") == "APPLIED"
         )]
     if args.limit is not None:
@@ -268,8 +269,10 @@ def main() -> None:
     errors: list[dict[str, str]] = []
 
     def execute(row: dict[str, Any]) -> dict[str, Any]:
-        path = OUTPUT / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json"
-        existing = read_json(path) if path.exists() else None
+        path = output / "results" / f"{row['NegativeID'].lower().replace('.', '-')}.json"
+        saved = path if path.exists() else source / "results" / path.name
+        use_saved = path.exists() or args.retest_saved_failures or args.retry_nonpass
+        existing = read_json(saved) if use_saved and saved.exists() else None
         if args.retest_saved_failures:
             value = retest_saved_failure(row, by_case[row["CaseID"]], existing, gateway)
         else:
@@ -277,7 +280,7 @@ def main() -> None:
             value = run_one(row, by_case[row["CaseID"]], gateway) if rerun else existing
         write_json(path, value)
         return {"negative_id": row["NegativeID"], "case_id": row["CaseID"],
-                "result": value["result"], "artifact": str(path.relative_to(ROOT))}
+                "result": value["result"], "artifact": report_path(path)}
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {pool.submit(execute, row): row for row in rows}
@@ -296,7 +299,7 @@ def main() -> None:
         "status_counts": dict(Counter(item["result"] for item in results)),
         "results": sorted(results, key=lambda item: item["negative_id"]), "errors": errors,
     }
-    write_json(OUTPUT / ("retest-summary.json" if args.retest_saved_failures else "summary.json"), summary)
+    write_json(output / ("retest-summary.json" if args.retest_saved_failures else "summary.json"), summary)
     print(json.dumps({"selected": len(rows), "completed": len(results),
                       "status_counts": summary["status_counts"], "errors": len(errors)}, ensure_ascii=False))
     if errors or any(item["result"] != "PASS" for item in results):

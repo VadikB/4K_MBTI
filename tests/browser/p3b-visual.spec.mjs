@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -5,9 +6,10 @@ import { createP3BVisualServer } from '../../scripts/p3b_visual_preview.mjs';
 
 let server;
 let base;
-const evidence = path.resolve('.test-stand/p3-b-visual');
+let evidence;
 
-test.beforeAll(async () => {
+test.beforeAll(async ({}, info) => {
+  evidence = browserEvidence(info, 'p3b-visual');
   server = createP3BVisualServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;

@@ -21,7 +21,7 @@ const savedReport = (index) => ({
     descriptive: { status: 'ready', summary: [], claims: [] } },
 });
 
-test('REPORT-06 one card per Cycle, pages, exact report and return context', async ({ page }) => {
+test('REPORT-06 one card per Cycle, pages, exact report and return context', async ({ page }, testInfo) => {
   test.setTimeout(30000);
   await page.route('**/web/dist/main.js*', (route) => route.fulfill({ body: '', contentType: 'application/javascript' }));
   let rows = [...history, { cycle_id: 'active', status: 'collecting', report_id: null }];
@@ -44,7 +44,7 @@ test('REPORT-06 one card per Cycle, pages, exact report and return context', asy
   await expect(page.locator('.cycle-report')).toHaveCount(10);
   await expect(page.locator('#reports-panel')).not.toContainText('Сохранённая версия');
   await expect(page.locator('#reports-panel')).not.toContainText('Архив прежних оценок');
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-06/evidence');
+  const evidence = testInfo.outputPath('evidence');
   await fs.mkdir(evidence, { recursive: true });
   await page.screenshot({ path: path.join(evidence, 'history-list-1440.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 900 });

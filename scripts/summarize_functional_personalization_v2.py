@@ -1,6 +1,7 @@
 """Собрать итоговую судьбу 27 позиций без изменения исходных артефактов."""
 from __future__ import annotations
 
+import argparse
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -9,19 +10,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.retest_functional_personalization_v2 import write_json
+from scripts.run_evidence import matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest, load_inputs, read_json,
 )
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    with matrix_output("summarize-functional-personalization-v2", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
     matrix = read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")
-    original = read_json(DEFAULT_OUTPUT / "matrix-summary.json")
-    first = read_json(DEFAULT_OUTPUT / "tester-v2/summary.json")
-    normalized = read_json(DEFAULT_OUTPUT / "normalized-v2/summary.json")
-    remediated = read_json(DEFAULT_OUTPUT / "remediation-v2/summary.json")
-    recovery = read_json(DEFAULT_OUTPUT / "technical-recovery-v2/summary.json")
+    original = read_json(args.input / "matrix-summary.json")
+    first = read_json(args.input / "tester-v2/summary.json")
+    normalized = read_json(args.input / "normalized-v2/summary.json")
+    remediated = read_json(args.input / "remediation-v2/summary.json")
+    recovery = read_json(args.input / "technical-recovery-v2/summary.json")
     original_results = {item["test_id"]: item for item in original["results"]}
     original_errors = {item["test_id"]: item for item in original["errors"]}
     first_results = {item["test_id"]: item for item in first["comparison"]}
@@ -125,7 +135,7 @@ def main() -> None:
     }
     if consistency_errors:
         raise ValueError(f"FINAL_AS_LINKAGE_INVALID:{consistency_errors}")
-    write_json(DEFAULT_OUTPUT / "protocol-v2-final-summary.json", report)
+    write_json(output / "protocol-v2-final-summary.json", report)
 
 
 if __name__ == "__main__":

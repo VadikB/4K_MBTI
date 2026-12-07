@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -20,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
+from scripts.run_evidence import matrix_output, receipt, write_json
 from Api import m5_functional_generation_service as functional_service
 from Api.m5_passport_generation import load_bank_case
 
@@ -237,11 +237,6 @@ def repair_one(generation: dict[str, Any], tested: dict[str, Any], gateway: Deep
         **repaired,
         "repair_history": history,
     }
-def write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
 
 
 def report_path(path: Path) -> str:
@@ -321,21 +316,28 @@ def run_profile(row: dict[str, Any], output: Path, gateway: DeepSeekGateway, for
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=PASSPORT_OUTPUT)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, help="Сохранённый запуск для --summarize-only")
     parser.add_argument("--profile", action="append", default=[])
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--max-repairs", type=int, default=2)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--summarize-only", action="store_true")
     args = parser.parse_args()
+    with matrix_output("functional-personalization", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
     rows = read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")
     if args.profile:
         rows = [row for row in rows if row["TestID"] in set(args.profile)]
     if not rows:
         raise SystemExit("No selected profiles")
     if args.summarize_only:
-        summary = summarize_existing(rows, args.output)
-        write_json(args.output / "matrix-summary.json", summary)
+        summary = summarize_existing(rows, args.input or (output if args.output else PASSPORT_OUTPUT))
+        write_json(output / "matrix-summary.json", summary)
+        receipt(output, "functional-personalization", "summary", "FAIL" if summary["failed"] else "PASS", [])
         print(json.dumps({k: summary[k] for k in ("selected", "completed", "failed")}, ensure_ascii=False))
         return
     gateway = DeepSeekGateway()
@@ -344,7 +346,7 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(run_profile, row, args.output, gateway, args.force, max(0, args.max_repairs)): row for row in rows}
+        futures = {pool.submit(run_profile, row, output, gateway, args.force, max(0, args.max_repairs)): row for row in rows}
         for future in as_completed(futures):
             row = futures[future]
             try:
@@ -354,9 +356,10 @@ def main() -> None:
             except Exception as exc:  # matrix must preserve failures and continue
                 errors.append({"test_id": row["TestID"], "case_id": row["CaseID"], "error_type": type(exc).__name__, "error": str(exc)})
                 print(f"{row['TestID']} ERROR {type(exc).__name__}: {exc}", flush=True)
-    summary = summarize_existing(rows, args.output, errors)
-    write_json(args.output / "matrix-summary.json", summary)
+    summary = summarize_existing(rows, output, errors)
+    write_json(output / "matrix-summary.json", summary)
     print(json.dumps({k: summary[k] for k in ("selected", "completed", "failed")}, ensure_ascii=False))
+    receipt(output, "functional-personalization", "local-diagnostic", "FAIL" if errors else "PASS", [])
     if errors:
         raise SystemExit(1)
 

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from scripts.run_evidence import receipt as write_run_receipt, write_json
 
 import pytest
 
@@ -125,10 +126,10 @@ def _read_handoffs(connection, situation):
 def _write_receipt(branch, receipt):
     if directory := os.getenv("P4K11_SPEC_RECEIPT_DIR"):
         folder = Path(directory)
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{branch}.json").write_text(
-            json.dumps(receipt, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8",
-        )
+        result = folder / f"{branch}.json"
+        write_json(result, receipt, exclusive=True)
+        write_run_receipt(folder, "p4k-11-specialist-evidence", "synthetic", "PASS", [result],
+                          name=f"{branch}-receipt.json")
 
 
 def _close_after_replay(client, factory, cycle, operator):

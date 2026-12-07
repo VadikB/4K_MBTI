@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,7 +57,6 @@ test('REPORT-10 participant and customer download the selected PDF and retry a r
 });
 
 
-const fixEvidence = path.resolve('docs/evc/tasks/p4k-report-fix-01/evidence');
 const fixReport = { ...saved, c67: { ...saved.c67, template_version: 'm8-basic-report/1.5.0',
   skills: [{ skill_id: 'PDF-A', skill_name: 'Контрольный навык PDF', competency_id: 'K1',
     competency_name: 'Коммуникация', outcome: 'full_score', score: { value: 0 } }],
@@ -66,7 +66,8 @@ const pair = { mode: 'comparable', current: { report_id: 'report-pdf', program_n
   skills: [{ skill_id: 'PDF-A', skill_name: 'Контрольный навык PDF', previous: 1, current: 0, difference: -1,
     comparability: { status: 'allowed' } }] };
 let selectedBytes, comparisonBytes, projectedReport;
-test.beforeAll(() => {
+test.beforeAll(({}, info) => {
+  const fixEvidence = browserEvidence(info, 'report10-pdf');
   const render = (input, module, fn) => execFileSync(process.env.BROWSER_PYTHON || '.venv/bin/python', ['-c',
     `import json,sys; from Api.${module} import ${fn}; sys.stdout.buffer.write(${fn}(json.load(sys.stdin)))`],
   { input: JSON.stringify(input), env: { ...process.env, PYTHON_DOTENV_DISABLED: '1', DB_POOL_MIN_SIZE: '0' } });
@@ -119,7 +120,7 @@ async function fixtureApp(page, place) {
 
 for (const place of ['history', 'admin', 'comparison']) {
   for (const failure of ['503', 'network', 'json200', 'badSignature', 'timeout']) {
-    test(`FIX-01 PDF ${place}: ${failure} stays in place and keyboard retry saves exact bytes`, async ({ page }) => {
+    test(`FIX-01 PDF ${place}: ${failure} stays in place and keyboard retry saves exact bytes`, async ({ page }, testInfo) => {
       let calls = 0;
       const seen = [];
       const routePath = place === 'admin' ? '**/users/admin/m8-access/reports/report-pdf/pdf'
@@ -165,7 +166,7 @@ for (const place of ['history', 'admin', 'comparison']) {
           await expect(status).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
         }
-        if (place !== 'comparison') await page.screenshot({ path: path.join(fixEvidence, `pdf-error-${place}-390.png`), fullPage: true });
+        if (place !== 'comparison') await page.screenshot({ path: testInfo.outputPath(`pdf-error-${place}-390.png`), fullPage: true });
       }
       const downloaded = page.waitForEvent('download');
       await button.focus(); await page.keyboard.press('Enter');

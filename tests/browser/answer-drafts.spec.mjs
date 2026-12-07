@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 // Actual bundled UI + synthetic HTTP and controlled clock, no DB/provider/mail.
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
@@ -6,9 +7,10 @@ import path from 'node:path';
 import { draftSlot } from '../../web/js/answer-drafts.js';
 
 let server, base;
-const evidence = process.env.POSTW05_EVIDENCE || 'docs/evc/tasks/p4k-postw02-05/evidence/browser';
+let evidence;
 const reference = process.env.POSTW02_REFERENCE;
-test.beforeAll(async () => {
+test.beforeAll(async ({}, info) => {
+  evidence = browserEvidence(info, 'answer-drafts', process.env.POSTW05_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -27,6 +29,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   const port = server?.address()?.port;
   if (server?.listening) await new Promise((resolve) => server.close(resolve));
+  if (!evidence) return;
   await fs.writeFile(path.join(evidence, 'cleanup.json'), JSON.stringify({ port, listening: server?.listening, db: null, llm: 0, mail: 0 }));
 });
 

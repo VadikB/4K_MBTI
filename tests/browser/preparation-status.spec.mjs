@@ -1,14 +1,16 @@
+import { browserEvidence, evidencePath } from './fixtures/run-evidence.mjs';
 // One isolated fixture, production frontend and substituted HTTP only; no DB/LLM/mail.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 let server, base;
-const evidence = process.env.POSTW02_EVIDENCE || 'docs/evc/tasks/p4k-postw02-04/evidence/review';
+let evidence;
 const progress = async (key) => {
-  if (process.env.POSTW02_PROGRESS) await fs.writeFile(process.env.POSTW02_PROGRESS, JSON.stringify({ progress_key: key }));
+  if (process.env.POSTW02_PROGRESS) await fs.writeFile(evidencePath(process.env.POSTW02_PROGRESS), JSON.stringify({ progress_key: key }));
 };
-test.beforeAll(async () => {
+test.beforeAll(async ({}, info) => {
+  evidence = browserEvidence(info, 'preparation-status', process.env.POSTW02_EVIDENCE);
   server = http.createServer(async (req, res) => {
     try {
       const pathname = new URL(req.url, 'http://localhost').pathname;

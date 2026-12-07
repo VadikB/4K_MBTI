@@ -22,6 +22,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Guard versioned run artifacts
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/check_run_artifacts.py --base "$PR_BASE"
+
       - name: Verify application release
         if: github.event.pull_request.draft == false
         run: |
@@ -61,6 +66,10 @@ jobs:
 
       - name: Verify committed frontend build
         run: git diff --exit-code -- web/dist
+
+      - name: Check frontend run writes
+        if: always()
+        run: python scripts/check_run_artifacts.py --clean
 
   pytest:
     if: github.event_name == 'pull_request'
@@ -116,6 +125,10 @@ jobs:
 
       - name: HTTP contract smoke tests
         run: python -m pytest -m e2e tests/e2e
+
+      - name: Check backend run writes
+        if: always()
+        run: python scripts/check_run_artifacts.py --clean
 
   deploy-test:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

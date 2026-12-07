@@ -19,16 +19,17 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
+from scripts.run_evidence import matrix_output, write_json
 from scripts.run_functional_negative_matrix_v2 import (
-    FINAL, NEGATIVES, OUTPUT, ROOT, _test, mutate_full_as, write_json,
+    FINAL, NEGATIVES, OUTPUT, ROOT, _test, mutate_full_as,
 )
 from scripts.run_functional_personalization_matrix import read_json
 from scripts.verify_functional_negative_mutations import verify
 from Api import m5_functional_generation_service as service
 
 
-def artifact_path(negative_id: str) -> Path:
-    return OUTPUT / "results" / f"{negative_id.lower().replace('.', '-')}.json"
+def artifact_path(directory: Path, negative_id: str) -> Path:
+    return directory / "results" / f"{negative_id.lower().replace('.', '-')}.json"
 
 
 def verification_feedback(existing: dict[str, Any] | None) -> str | None:
@@ -39,8 +40,8 @@ def verification_feedback(existing: dict[str, Any] | None) -> str | None:
     return reason if isinstance(reason, str) and reason.strip() else None
 
 
-def latest_verification_feedback(negative_id: str, existing: dict[str, Any] | None) -> str | None:
-    directory = OUTPUT / "repair-attempts" / negative_id.lower().replace(".", "-")
+def latest_verification_feedback(source: Path, negative_id: str, existing: dict[str, Any] | None) -> str | None:
+    directory = source / "repair-attempts" / negative_id.lower().replace(".", "-")
     if directory.exists():
         for path in sorted(directory.glob("round-*.json"), reverse=True):
             attempt = read_json(path)
@@ -52,8 +53,8 @@ def latest_verification_feedback(negative_id: str, existing: dict[str, Any] | No
     return verification_feedback(existing)
 
 
-def latest_attempt(negative_id: str) -> dict[str, Any] | None:
-    directory = OUTPUT / "repair-attempts" / negative_id.lower().replace(".", "-")
+def latest_attempt(source: Path, negative_id: str) -> dict[str, Any] | None:
+    directory = source / "repair-attempts" / negative_id.lower().replace(".", "-")
     paths = sorted(directory.glob("round-*.json"), reverse=True) if directory.exists() else []
     return read_json(paths[0]) if paths else None
 
@@ -92,14 +93,15 @@ def build_artifact(*, row: dict[str, Any], position: dict[str, Any], saved: dict
 
 
 def repair_one(*, row: dict[str, Any], position: dict[str, Any], gateway: Any,
-               max_rounds: int = 2, reuse_latest: bool = False) -> dict[str, Any]:
-    path = artifact_path(row["NegativeID"])
-    existing = read_json(path) if path.exists() else None
-    feedback = latest_verification_feedback(row["NegativeID"], existing)
+               source: Path, output: Path, max_rounds: int = 2, reuse_latest: bool = False) -> dict[str, Any]:
+    path = artifact_path(output, row["NegativeID"])
+    original_result = artifact_path(source, row["NegativeID"])
+    existing = read_json(original_result) if original_result.exists() else None
+    feedback = latest_verification_feedback(source, row["NegativeID"], existing)
     saved = read_json(ROOT / position["assessment_situation_ref"]["artifact_path"])
     original = saved["candidate_as"]
     attempts: list[dict[str, Any]] = []
-    reusable = latest_attempt(row["NegativeID"]) if reuse_latest else None
+    reusable = latest_attempt(source, row["NegativeID"]) if reuse_latest else None
     for repair_round in range(1, max_rounds + 1):
         if repair_round == 1 and reusable and isinstance(reusable.get("mutation"), dict):
             mutation = copy.deepcopy(reusable["mutation"])
@@ -124,7 +126,7 @@ def repair_one(*, row: dict[str, Any], position: dict[str, Any], gateway: Any,
         }
         attempts.append(attempt)
         write_json(
-            OUTPUT / "repair-attempts" / row["NegativeID"].lower().replace(".", "-")
+            output / "repair-attempts" / row["NegativeID"].lower().replace(".", "-")
             / f"round-{repair_round}.json",
             attempt,
         )
@@ -155,9 +157,16 @@ def main() -> None:
     parser.add_argument("--ids", help="Comma-separated NegativeID values")
     parser.add_argument("--max-rounds", type=int, default=2)
     parser.add_argument("--reuse-latest", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=OUTPUT)
     args = parser.parse_args()
+    with matrix_output("functional-repair-negative", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
     rows = read_json(NEGATIVES)
-    summary = read_json(OUTPUT / "mutation-verification-summary.json")
+    summary = read_json(args.input / "mutation-verification-summary.json")
     unresolved = {item["negative_id"] for item in summary["results"]
                   if item["mutation_status"] != "APPLIED"}
     unresolved.update(summary["missing_negative_ids"])
@@ -180,7 +189,7 @@ def main() -> None:
     for row in rows:
         try:
             result = repair_one(row=row, position=by_case[row["CaseID"]], gateway=gateway,
-                                max_rounds=max(1, args.max_rounds), reuse_latest=args.reuse_latest)
+                                source=args.input, output=output, max_rounds=max(1, args.max_rounds), reuse_latest=args.reuse_latest)
             results.append(result)
             print(result["negative_id"], result["status"], result["result"], flush=True)
         except Exception as exc:
@@ -195,7 +204,7 @@ def main() -> None:
         "results": results,
         "errors": errors,
     }
-    write_json(OUTPUT / "repair-summary.json", run_summary)
+    write_json(output / "repair-summary.json", run_summary)
     print(json.dumps(run_summary, ensure_ascii=False))
     if errors or any(item["status"] != "APPLIED" or item["result"] != "PASS" for item in results):
         raise SystemExit(1)

@@ -75,6 +75,10 @@ jobs:
             exit "$status"
           fi
 
+      - name: Check integration run writes
+        if: always()
+        run: python scripts/check_run_artifacts.py --clean
+
   browser:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -175,6 +179,10 @@ jobs:
           --config tests/browser/playwright.ci.config.mjs
           --fully-parallel
           --shard=${{ matrix.shard }}
+
+      - name: Check browser run writes
+        if: always()
+        run: python scripts/check_run_artifacts.py --clean
 
       - name: Browser evidence (no credentials or auth traces)
         if: always()

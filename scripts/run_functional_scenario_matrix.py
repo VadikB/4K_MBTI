@@ -13,10 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.retest_functional_personalization_v2 import write_json
-from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, _provider_record, digest, read_json
+from scripts.run_evidence import matrix_output, receipt, write_json
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, _provider_record, digest, read_json, report_path
 
-OUTPUT = DEFAULT_OUTPUT / "scenario-v2-executed"
 PLAN = SOURCE / "08_qa/Scenario_regression_plan_v0.2.json"
 GLOBAL_CASES = [f"CASE.SPEC.{number:02d}" for number in range(1, 9)]
 SCOPE_CASES = {
@@ -99,9 +98,16 @@ def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: Dee
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT / "protocol-v2-final-summary.json")
     args = parser.parse_args()
+    with matrix_output("functional-scenario", args.output) as output:
+        run(args, output)
+
+
+def run(args, output):
     plan = read_json(PLAN)
-    final = read_json(DEFAULT_OUTPUT / "protocol-v2-final-summary.json")
+    final = read_json(DEFAULT_output / "protocol-v2-final-summary.json")
     final_by_case = {}
     for item in final["positions"]:
         case_id = item["case_ref"]["case_id"]
@@ -112,7 +118,7 @@ def main() -> None:
     results, errors = [], []
     with ThreadPoolExecutor(max_workers=3) as pool:
         def execute(item: dict, index: int) -> dict:
-            path = OUTPUT / "results" / f"{item['TestID'].lower()}.json"
+            path = output / "results" / f"{item['TestID'].lower()}.json"
             if path.exists() and not args.force:
                 result = read_json(path)
                 result["status"] = scenario_status(item["TestID"], result["result"])
@@ -123,7 +129,7 @@ def main() -> None:
             item = futures[future]
             try:
                 result = future.result(); results.append(result)
-                write_json(OUTPUT / "results" / f"{item['TestID'].lower()}.json", result)
+                write_json(output / "results" / f"{item['TestID'].lower()}.json", result)
                 print(item["TestID"], result["status"], flush=True)
             except Exception as exc:
                 errors.append({"test_id": item["TestID"], "error_type": type(exc).__name__, "error": str(exc)})
@@ -135,11 +141,12 @@ def main() -> None:
         "results": sorted([{"test_id": item["test_id"], "case_id": item["case_ref"]["case_id"],
                             "as_sha256": item["assessment_situation_ref"]["sha256"],
                             "status": item["status"],
-                            "artifact": f"docs/evc/evidence/pers-functional-personalization/scenario-v2-executed/results/{item['test_id'].lower()}.json"}
+                            "artifact": report_path(output / "results" / f"{item['test_id'].lower()}.json")}
                            for item in results], key=lambda item: item["test_id"]),
     }
-    write_json(OUTPUT / "summary.json", summary)
+    write_json(output / "summary.json", summary)
     print(json.dumps({"completed": len(results), "status_counts": summary["status_counts"], "errors": len(errors)}, ensure_ascii=False))
+    receipt(output, "functional-scenario", "local-diagnostic", "FAIL" if errors else "PASS", [])
     if errors:
         raise SystemExit(1)
 

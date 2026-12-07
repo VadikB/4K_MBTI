@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 // Production bundle, controlled HTTP and clock; one worker, zero LLM/mail/DB.
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
@@ -5,10 +6,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { draftFixture } from './fixtures/postw02-qa.mjs';
 
-const evidence = process.env.QA04_EVIDENCE || 'docs/evc/tasks/p4k-postw02-qa-04/evidence/browser';
+let evidence;
 const reference = process.env.POSTW02_REFERENCE;
 let server, base;
-test.beforeAll(async () => {
+test.beforeAll(async ({}, info) => {
+  evidence = browserEvidence(info, 'qa04-answer', process.env.QA04_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -28,6 +30,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   const port = server?.address()?.port;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
+  if (!evidence) return;
   await fs.writeFile(`${evidence}/cleanup.json`, JSON.stringify({ port, listening: server?.listening }));
 });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
