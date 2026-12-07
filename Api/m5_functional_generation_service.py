@@ -973,11 +973,12 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
                 raw = _strict_candidate_json(response.content)
                 assembled = candidate_response.validate(raw, original_response)
             except json.JSONDecodeError as exc:
+                raw = _recover_fenced_candidate_json(response.content)
                 failure = m5_specialist_supplements.SupplementReceiptError("", "PROVIDER_JSON_INVALID")
                 failures.append(_candidate_failure(failure, attempt, previous_attempt_id, position=exc.pos))
             except m5_specialist_supplements.SupplementReceiptError as exc:
                 failure = exc
-                if isinstance(exc, _DuplicateCandidateJSON):
+                if isinstance(exc, _CandidateJSONError):
                     raw = exc.recoverable
                 failures.append(_candidate_failure(failure, attempt, previous_attempt_id))
             else:
@@ -1007,14 +1008,15 @@ def _strict_json_call(gateway: Any, messages: list[dict[str, str]], *, operation
     raise AssertionError("unreachable")
 
 
-class _DuplicateCandidateJSON(m5_specialist_supplements.SupplementReceiptError):
-    def __init__(self, recoverable):
-        super().__init__("", "DUPLICATE_JSON_KEY")
+class _CandidateJSONError(m5_specialist_supplements.SupplementReceiptError):
+    def __init__(self, reason, recoverable):
+        super().__init__("", reason)
         self.recoverable = recoverable
 
 
 def _strict_candidate_json(content: str):
     had_duplicate = False
+    had_invalid_constant = False
 
     def unique_keys(pairs):
         nonlocal had_duplicate
@@ -1032,17 +1034,34 @@ def _strict_candidate_json(content: str):
                 later = m5_specialist_supplements.recover_supplement_rows(item) or []
                 value[key] = m5_specialist_supplements.combine_recoverable_rows(earlier, later)
             elif checksum(previous) != checksum(item):
-                # There is no unique value to preserve for this member. Independent members remain available.
-                value[key] = None
+                # Competing passport wrappers must remain distinguishable during correction.
+                value[key] = [previous, item] if key == "candidate_as" else None
         return value
 
     def invalid_constant(_value):
-        raise m5_specialist_supplements.SupplementReceiptError("", "INVALID_JSON_CONSTANT")
+        nonlocal had_invalid_constant
+        had_invalid_constant = True
+        return None
 
     raw = json.loads(content, object_pairs_hook=unique_keys, parse_constant=invalid_constant)
     if had_duplicate:
-        raise _DuplicateCandidateJSON(raw)
+        raise _CandidateJSONError("DUPLICATE_JSON_KEY", raw)
+    if had_invalid_constant:
+        raise _CandidateJSONError("INVALID_JSON_CONSTANT", raw)
     return raw
+
+
+def _recover_fenced_candidate_json(content):
+    opening, newline, body = content.strip().partition("\n")
+    payload, closing_newline, closing = body.rpartition("\n")
+    if not newline or not closing_newline or opening.strip().casefold() not in {"```", "```json"} or closing.strip() != "```":
+        return None
+    try:
+        return _strict_candidate_json(payload)
+    except _CandidateJSONError as error:
+        return error.recoverable
+    except json.JSONDecodeError:
+        return None
 
 
 def _candidate_failure(error, attempt, attempt_id, **details):
@@ -1292,10 +1311,11 @@ def _candidate_messages(snapshot, instruction, contract):
 class _CandidateResponse:
     """Assemble, bind sources and freeze what the technical correction may change."""
 
-    def __init__(self, snapshot, *, fixed_m03=None, previous_supplements=None):
+    def __init__(self, snapshot, *, fixed_m03=None, previous_supplements=None, previous_candidate=None):
         self.snapshot = snapshot
         self.fixed_m03 = fixed_m03
         self.previous_supplements = previous_supplements
+        self.previous_candidate = previous_candidate
         self.bound_candidate = None
 
     def validate(self, raw, original):
@@ -1305,12 +1325,13 @@ class _CandidateResponse:
         if original is not None:
             m5_specialist_supplements.validate_technical_correction(
                 self.snapshot, original, raw, assembled_candidate=self.bound_candidate,
-                previous_supplements=self.previous_supplements,
+                previous_supplements=self.previous_supplements, previous_candidate=self.previous_candidate,
             )
         supplements = m5_specialist_supplements.bind_sources(self.snapshot, self.bound_candidate, rows)
         if self.previous_supplements is not None:
             m5_specialist_supplements.validate_repair_supplements(
                 self.snapshot, self.bound_candidate, self.previous_supplements, supplements,
+                previous_candidate=self.previous_candidate,
             )
         return {**result, "situation_supplements": supplements}
 
@@ -1332,7 +1353,7 @@ class _CandidateResponse:
             correction["supplements"] = rows
             if self.bound_candidate is not None and self.previous_supplements:
                 restore = m5_specialist_supplements.required_repair_supplement_keys(
-                    self.bound_candidate, self.previous_supplements, rows,
+                    self.bound_candidate, self.previous_supplements, rows, previous_candidate=self.previous_candidate,
                 )
                 if restore:
                     correction["restore_missing_keys"] = sorted(restore)
@@ -1355,7 +1376,8 @@ class _CandidateResponse:
         materials = self.bound_candidate.get("Материалы")
         if not isinstance(row, dict) or not isinstance(materials, list):
             return None
-        matches = [item for item in materials if isinstance(item, dict) and item.get("MaterialID") == row.get("material_id")]
+        material_id = m5_specialist_supplements.technical_material_id(self.bound_candidate, row)
+        matches = [item for item in materials if isinstance(item, dict) and item.get("MaterialID") == material_id]
         return matches[0] if len(matches) == 1 else None
 
 
@@ -1822,7 +1844,8 @@ def repair_candidate(snapshot: dict[str, Any], generation: dict[str, Any], teste
     if "situation_supplements" in generation:
         payload["previous_supplements"] = generation["situation_supplements"]
     candidate_response = (_CandidateResponse(snapshot, fixed_m03=fixed_m03,
-                                             previous_supplements=generation["situation_supplements"])
+                                             previous_supplements=generation["situation_supplements"],
+                                             previous_candidate=generation["candidate_as"])
                           if m5_specialist_supplements.strict_contract(snapshot) else None)
     messages = [
         *_candidate_messages(snapshot, instruction, contract),

@@ -154,19 +154,27 @@ def _strict_author_binding(binding: dict, payload: dict, *, bound_checksum: str)
              "FINAL_CANDIDATE_MISMATCH")
 
 
-def _strict_correction_scope(snapshot: dict, payload: dict, candidate: dict, rows: list) -> None:
-    from Api.m5_specialist_supplements import SupplementReceiptError, validate_technical_correction
+def _strict_correction_scope(snapshot: dict, payload: dict, candidate: dict, rows: list, *,
+                             previous_candidate: dict | None = None) -> None:
+    from Api.m5_specialist_supplements import (
+        SupplementReceiptError, required_repair_supplement_keys, validate_technical_correction,
+    )
 
     correction = payload.get("technical_correction") or {}
     if "supplements" not in correction:
         return
     proposed = correction.get("candidate_as")
+    previous_rows = payload.get("previous_supplements")
     try:
         validate_technical_correction(
             snapshot, {"candidate_as": proposed, "supplements": correction["supplements"]},
             {"candidate_as": proposed, "supplements": rows}, assembled_candidate=candidate,
-            previous_supplements=payload.get("previous_supplements"),
+            previous_supplements=previous_rows, previous_candidate=previous_candidate,
         )
+        if "restore_missing_keys" in correction:
+            restorable = required_repair_supplement_keys(candidate, previous_rows, correction["supplements"],
+                                                        previous_candidate=previous_candidate) if previous_rows else set()
+            _require(correction["restore_missing_keys"] == sorted(restorable), "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
     except SupplementReceiptError as exc:
         raise ValueError("PILOT_PLAN_SITUATION_SUPPLEMENT_DISPATCH_MISMATCH") from exc
 
@@ -174,7 +182,7 @@ def _strict_correction_scope(snapshot: dict, payload: dict, candidate: dict, row
 def strict_supplement_receipt_gate(trace: dict, *, shape: dict, operation_id: str | None) -> None:
     """Check the chosen specialist version and its immutable generation/repair basis."""
     from Api.m5_functional_generation_service import checksum as candidate_checksum, review_dispatches_match
-    from Api.m5_specialist_supplements import bind_sources
+    from Api.m5_specialist_supplements import SupplementReceiptError, bind_sources, validate_repair_supplements
     from Api.m5_functional_tester import aggregate, aggregate_reviews
 
     source = trace["source_snapshot"]
@@ -233,7 +241,12 @@ def strict_supplement_receipt_gate(trace: dict, *, shape: dict, operation_id: st
     _require(payload.get("previous_supplements") == original_rows
              and payload.get("rejected_candidate_as") == original_candidate
              and payload.get("rejected_candidate_checksum") == original_checksum, "SITUATION_SUPPLEMENT_DISPATCH_MISMATCH")
-    _strict_correction_scope(supplement_input, payload, trace["accepted_as"], rows)
+    _strict_correction_scope(supplement_input, payload, trace["accepted_as"], rows, previous_candidate=original_candidate)
+    try:
+        validate_repair_supplements(supplement_input, trace["accepted_as"], original_rows, rows,
+                                    previous_candidate=original_candidate)
+    except SupplementReceiptError as exc:
+        raise ValueError("PILOT_PLAN_" + receipt_mismatch) from exc
     _require(original_tester.get("candidate_checksum") == original_checksum, "REVIEW_CANDIDATE_MISMATCH")
     if original_tester.get("review_skipped"):
         _require(original_validation.get("status") == "FAIL" and original_tester.get("reviewed_candidate_checksum") is None

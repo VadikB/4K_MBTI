@@ -350,9 +350,12 @@ def test_technical_correction_can_fix_two_independent_defects_in_one_source(stri
 def test_repair_removal_requires_fact_to_be_removed_from_materials(strict_snapshot, strict_candidate):
     previous = row({"kind": "participant_answer", "path": "/user_context/decision_situations/0",
                     "quote": "горизонт 12 месяцев"})
+    original_candidate = deepcopy(strict_candidate)
     strict_candidate["Материалы"].append({"MaterialID": "M02", "Текст": "Всё ещё используем горизонт 12 месяцев."})
     strict_candidate["Материалы"][0]["Текст"] = "Вводные уточнены."
     with pytest.raises(supplements.SupplementReceiptError, match="REPAIR_REMOVED_PRESENT_FACT"):
-        supplements.validate_repair_supplements(strict_snapshot, strict_candidate, [previous], [])
+        supplements.validate_repair_supplements(strict_snapshot, strict_candidate, [previous], [],
+                                                previous_candidate=original_candidate)
     strict_candidate["Материалы"][1]["Текст"] = "Вводные уточнены."
-    supplements.validate_repair_supplements(strict_snapshot, strict_candidate, [previous], [])
+    supplements.validate_repair_supplements(strict_snapshot, strict_candidate, [previous], [],
+                                            previous_candidate=original_candidate)
