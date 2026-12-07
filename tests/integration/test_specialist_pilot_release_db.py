@@ -1577,6 +1577,94 @@ def _fail_and_retry_first_turn(release_db, pilot):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("opened_specialist_pilot", [{"internal_run": True, "mode": "advisory"}], indirect=True)
+def test_p4k11_marked_turn_attempts_match_the_saved_c45(release_db, opened_specialist_pilot):
+    from Api import cycle_review_store, m10_input_resolver, m5_scenario_runtime
+    from Api.m5_case_runtime import checksum
+
+    pilot = opened_specialist_pilot
+    run_no = pilot.internal_run["run_no"]
+    situation = pilot.first["assessment_situation_id"]
+    request_id, turn_id, retry_token = _fail_and_retry_first_turn(release_db, pilot)
+
+    with release_db() as connection:
+        handoff = m5_scenario_runtime.build_c45(connection, situation, mode="interim")
+        handoff_id = str(handoff["handoff_id"])
+        as_db_id, material = m10_input_resolver.resolve(connection, handoff_id)
+        snapshot = connection.execute(
+            "SELECT assessment_situation_id,cycle_db_id,snapshot_json,snapshot_checksum"
+            " FROM m5_assessment_situations WHERE id=%s", (as_db_id,),
+        ).fetchone()
+        assert snapshot["cycle_db_id"] == pilot.cycle_db_id
+        assert str(snapshot["assessment_situation_id"]) == material["as_id"] == situation
+        assert checksum(snapshot["snapshot_json"]) == snapshot["snapshot_checksum"]
+        assert material["as_snapshot_ref"]["checksum"] == snapshot["snapshot_checksum"]
+        assert material["cycle_id"] == pilot.cycle_id
+        saved = m5_scenario_runtime.trace(connection, situation)
+        turn, = [item for item in saved["turns"] if item["request_id"] == request_id]
+        assert str(turn["turn_id"]) == turn_id
+        assert turn["speaker_type"] == turn["speaker_id"] == "assessee"
+        handed_turn, = [item for item in material["turns"] if item["turn_id"] == turn_id]
+        assert (handed_turn["sequence_no"], handed_turn["content"]) == (turn["sequence_no"], turn["content_text"])
+        completed, = [item for item in saved["events"] if item["event_key"] == f"transition:turn:{turn_id}"]
+        event_id = str(completed["event_id"])
+        assert completed["event_type"] == "scenario_completed"
+        assert completed["sequence_no"] == handoff["boundary_sequence"] > turn["sequence_no"]
+        assert event_id in handoff["envelope_json"]["boundary"]["event_ids"]
+
+        outcomes = [event for event in cycle_review_store.read_events(connection, run_no)
+                    if event["kind"] == "dialogue_attempt_outcome" and event["scope"]["operation_id"] == request_id]
+        failed, applied = outcomes
+        for item, number, status in zip(outcomes, (1, 2), ("failed", "applied"), strict=True):
+            scope = item["scope"]
+            assert (scope["cycle_id"], scope["assessment_situation_id"], scope["snapshot_checksum"], scope["turn_id"]) == (
+                pilot.cycle_id, situation, snapshot["snapshot_checksum"], turn_id,
+            )
+            assert scope["operation_attempt"] == number
+            assert (item["body"]["status"], item["body"]["sequence_no"]) == (status, turn["sequence_no"])
+        assert failed["id"] < applied["id"] and failed["body"]["code"] == "SEMANTIC_OUTPUT_INVALID"
+        assert applied["scope"]["attempt_token"] == retry_token
+        assert applied["scope"]["previous_attempt_token"] == failed["scope"]["attempt_token"] != retry_token
+
+        # A journal reference with a correct scope still has to resolve to an applied event.
+        journal_only = "p4k11-journal-only"
+        reference = {
+            "schema_version": 1, "kind": "assessment", "cycle_id": pilot.cycle_id, "as_id": situation,
+            "as_version": snapshot["snapshot_checksum"], "material": None, "turn_id": turn_id,
+            "event": {"key": journal_only, "sequence_no": turn["sequence_no"] + 1},
+            "actor": {"kind": "participant", "id": "assessee"}, "recipients": [],
+            "proposal": None, "attempt": {"id": retry_token, "number": 2},
+            "result": {"status": "applied", "code": "SYNTHETIC_CONTROL"},
+        }
+        control_id = cycle_review_store.append(
+            connection, run_no, "dialogue_reference_control", {**applied["scope"], "reference": reference}, {},
+        )
+
+    with release_db() as connection:
+        journal = cycle_review_store.read_events(connection, run_no)
+        assert [item["scope"]["reference"] for item in journal if item["id"] == control_id] == [reference]
+        reread = m5_scenario_runtime.build_c45(connection, situation, mode="interim")
+        assert reread == handoff
+        assert m10_input_resolver.resolve(connection, handoff_id) == (as_db_id, material)
+        assert journal_only not in [item["event_key"] for item in m5_scenario_runtime.trace(connection, situation)["events"]]
+
+    print("P4K11_TASK02_RECEIPT " + json.dumps({
+        "run_no": run_no, "cycle_id": pilot.cycle_id, "assessment_situation_id": situation,
+        "snapshot_checksum": snapshot["snapshot_checksum"], "request_id": request_id, "turn_id": turn_id,
+        "turn_sequence_no": turn["sequence_no"], "actor": turn["speaker_id"],
+        "attempts": [{"journal_id": item["id"], "number": item["scope"]["operation_attempt"],
+                      "status": item["body"]["status"], "code": item["body"]["code"]}
+                     for item in outcomes],
+        "event": {"id": event_id, "key": completed["event_key"], "sequence_no": completed["sequence_no"],
+                  "type": completed["event_type"]},
+        "c45": {"id": handoff_id, "mode": "interim", "checksum": handoff["envelope_checksum"],
+                "boundary_sequence": handoff["boundary_sequence"]},
+        "negative_control": {"journal_id": control_id, "event_key": journal_only, "saved_event_count": 0},
+        "reread": "same C45 and normalized M6 input",
+    }))
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(("opened_specialist_pilot", "advisory"), [
     ({"internal_run": True, "checkpoint_before_cycle": True, "mode": "advisory",
       "faults": {"target_case": "CASE.SPEC.03", "review_fault": "missing_requirement_ref"}}, True),

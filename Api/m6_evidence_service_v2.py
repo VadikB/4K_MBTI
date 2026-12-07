@@ -74,6 +74,10 @@ def evaluate(material, mechanism, mechanism_hash, *, gateway=None):
             "наибольший sequence_no среди ходов его собственных fragment_ids. Сверяй sequence_no "
             "для turn/event и available_sequence для material. В context_refs, observation, "
             "interpretation и composite_basis используй только сведения в пределах этой границы. "
+            "В Evidence можно сослаться на применённое information_transferred, следующее за ходом, "
+            "когда cause.turn_id и cause.message_turn_id указывают на собственный Fragment, "
+            "который включает весь фактически переданный текст. Используй такой эффект один раз "
+            "по индикатору. Передача адреса подтверждает доставку адреса. Для чтения требуй отдельного события. "
             "Если участник проверяет понимание вопросом, опиши сам вопрос. Ответ собеседника, "
             "данный позже, ещё не был доступен в момент этого хода."
         )

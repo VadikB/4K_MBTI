@@ -10,14 +10,19 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from Api import auth_service, m10_orchestration, m5_scenario_runtime, m7_completion, m7_cycle_planner, org_access, routes
+from Api import (
+    auth_service, cycle_review_store, m10_orchestration, m5_scenario_runtime,
+    m7_completion, m7_cycle_planner, org_access, routes,
+)
 from Api import product_cycle_preparation_queue as preparation
 from Api import web_session_service as sessions
 from Api.llm import deepseek_gateway
 from Api.m5_case_runtime import checksum
 from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
 from Api.m6_assessment_worker import run_request as run_assessment
+from Api.m6_assessment_repository import read_result
 from Api.m6_cycle_aggregation_repository import read_latest_for_cycle
+from Api.m6_repository import read_analysis
 from Api.m6_worker_v2 import run_request as run_evidence
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from tests.integration.test_m5_battery_scenario_db import TurnGateway, matched
@@ -230,8 +235,9 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
 
         with release_db() as connection:
             plan = m7_cycle_planner.read_plan(connection, cycle)["plan"]
-            pinned = connection.execute("""SELECT catalog_ref_json,execution_manifest_json FROM m5_cycles
+            pinned = connection.execute("""SELECT id,catalog_ref_json,execution_manifest_json FROM m5_cycles
                 WHERE cycle_id=%s""", (cycle,)).fetchone()
+            assert cycle_review_store.for_cycle(connection, pinned["id"]) is None
         program = plan["pilot_plan_binding"]["program_ref"]
         assert (program["code"], program["version"]) == ("specialist_pilot", "2.2")
         catalog = pinned["catalog_ref_json"]
@@ -352,9 +358,13 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
                    for reason in skill["presentation"]["reasons"])]
         assert skills
         with release_db() as connection:
-            analyzed = connection.execute("""SELECT situation.assessment_situation_id::text,revision.output_json
+            analyzed = connection.execute("""SELECT situation.assessment_situation_id::text,
+                    situation.snapshot_checksum, handoff.handoff_id::text, handoff.boundary_sequence,
+                    handoff.envelope_checksum, revision.id::text AS evidence_revision_id,
+                    revision.output_hash, revision.output_json
                 FROM m6_analysis_revisions revision
                 JOIN m6_processing_requests request ON request.id=revision.request_id
+                JOIN m5_c45_handoffs handoff ON handoff.handoff_id=request.handoff_id
                 JOIN m5_assessment_situations situation ON situation.id=request.as_db_id
                 JOIN m5_cycles cycle ON cycle.id=situation.cycle_db_id
                 WHERE cycle.cycle_id=%s AND request.mode='final_as' AND request.status='succeeded'""", (cycle,)).fetchall()
@@ -396,6 +406,46 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
         assert UNREACHABLE.isdisjoint(row["indicator_id"] for row in c56["indicator_contributions"])
         contributed, = c56["indicator_contributions"]
         assert (contributed["indicator_id"], contributed["score"]["value"]) == (OBSERVED_INDICATOR, 1.0)
+        observation, = [row for row in c56["observations"] if row["revision_id"] in contributed["included_revision_ids"]]
+        assert observation["outcome"] == "L1"
+        assert observation["assessment_situation_id"] == quoted_turn["assessment_situation_id"]
+        supported, = [row for row in analyzed if row["output_json"]["evidence"]]
+        assert supported["assessment_situation_id"] == observation["assessment_situation_id"]
+        insufficient = [
+            {"assessment_situation_id": row["assessment_situation_id"], "indicator_id": row["indicator_id"],
+             "ia_revision_id": row["revision_id"], "outcome": row["outcome"], "opportunity": row["opportunity"]}
+            for row in c56["observations"] if row["outcome"] == "INSUFFICIENT_EVIDENCE"
+        ]
+        assert insufficient and all(row["opportunity"] == "PRESENT" for row in insufficient)
+        assert {row["indicator_id"] for row in insufficient} <= planned_ids
+        assert {row["ia_revision_id"] for row in insufficient}.isdisjoint(contributed["included_revision_ids"])
+        with release_db() as connection:
+            same_calculation = read_latest_for_cycle(connection, cycle)
+            same_evidence = read_analysis(connection, supported["evidence_revision_id"])
+            lineage = connection.execute("""SELECT ia.assessment_revision_id::text, c54.id::text AS c54_revision_id,
+                    request.evidence_revision_id::text, c54.handoff_id::text, turn.turn_id::text,
+                    turn.sequence_no AS turn_sequence, turn.speaker_type, event.event_id::text,
+                    event.event_key, event.sequence_no AS event_sequence
+                FROM m6_indicator_assessment_revisions ia
+                JOIN m6_assessment_revisions assessment ON assessment.id=ia.assessment_revision_id
+                JOIN m6_assessment_requests request ON request.id=assessment.request_id
+                JOIN m6_c54_revisions c54 ON c54.assessment_revision_id=assessment.id
+                JOIN m5_dialogue_turns turn ON turn.assessment_situation_db_id=ia.as_db_id AND turn.turn_id=%s
+                JOIN m5_scenario_events event ON event.assessment_situation_db_id=ia.as_db_id
+                    AND event.event_type='scenario_completed' AND event.event_key='transition:turn:' || turn.turn_id::text
+                WHERE ia.id=%s""", (fragment["turn_id"], observation["revision_id"])).fetchone()
+            same_assessment = read_result(connection, lineage["assessment_revision_id"])
+        assert same_calculation["c56"] == c56 and same_calculation["id"] == calculation["id"]
+        assert same_evidence["analysis"] == supported["output_json"]
+        assert same_assessment["input"]["evidence_revision_id"] == supported["evidence_revision_id"] == lineage["evidence_revision_id"]
+        assert str(same_assessment["c54"]["id"]) == lineage["c54_revision_id"]
+        saved_ia, = [row for row in same_assessment["indicator_assessments"]
+                     if str(row["revision_id"]) == observation["revision_id"]]
+        assert any(ref["kind"] == "evidence" and ref["id"] == evidence["id"]
+                   for ref in saved_ia["content_json"]["refs"])
+        assert lineage["handoff_id"] == supported["handoff_id"]
+        assert lineage["turn_id"] == fragment["turn_id"] and lineage["speaker_type"] == "assessee"
+        assert lineage["turn_sequence"] < lineage["event_sequence"] <= supported["boundary_sequence"]
         assert all(UNREACHABLE <= set(full[field]["missing_ids"])
                    for field in ("opportunities", "indicator_assessments", "admissible_contributions"))
         persisted_presentations = [skill["presentation"] for skill in c67["skills"]]
@@ -440,3 +490,20 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
             (output / "report-http.json").write_text(json.dumps(report_response, ensure_ascii=False, indent=2)
                                                     + "\n", encoding="utf-8")
             (output / "report.pdf").write_bytes(final_pdf.content)
+        if directory := os.getenv("P4K11_SHORT_RECEIPT_DIR"):
+            output = Path(directory)
+            output.mkdir(parents=True, exist_ok=True)
+            receipt = {
+                "fixture": "synthetic", "marked_run": False, "cycle_id": cycle, "issued": issued,
+                "excluded_cases": sorted(EXCLUDED), "unreachable_indicators": sorted(UNREACHABLE),
+                "plan": [30, 39], "observed": observed["numerator"], "opportunities": opportunity["numerator"],
+                "insufficient_in_presented_situations": insufficient,
+                "supported": {key: value for key, value in supported.items() if key != "output_json"},
+                "lineage": lineage, "evidence_id": evidence["id"], "fragment": fragment,
+                "indicator_assessment": {"indicator_id": OBSERVED_INDICATOR, "outcome": observation["outcome"],
+                                         "revision_id": observation["revision_id"]},
+                "contribution": contributed, "calculation_id": calculation["id"],
+                "repeat_read": {"evidence": True, "assessment": True, "calculation": True, "c67": True},
+            }
+            (output / "short-route.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2, default=str) + "\n",
+                                                    encoding="utf-8")
