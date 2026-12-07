@@ -1,3 +1,4 @@
+import { browserEvidence } from '../browser/fixtures/run-evidence.mjs';
 // EXEC03 real HTTP/owned PostgreSQL regression. No shared fixtures are changed.
 // Existing scripts/p3-a-preview.py server + marker-owned PostgreSQL are required.
 import { createRequire } from 'node:module';
@@ -20,12 +21,16 @@ const runtimePath = `/users/assessment/cycles/${cycleId}/runtime`;
 const fixture = JSON.parse(fs.readFileSync(path.join(root, 'tests/browser/fixtures/v1.json'), 'utf8'));
 const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
 const readbackScript = process.env.EXEC03_READBACK_SCRIPT || path.join(import.meta.dirname, 'exec03_pg_readback.py');
-const evidence = process.env.EXEC03_EVIDENCE || path.join(path.dirname(statePath), 'evidence');
+let evidence, workerEvidence;
 fs.mkdirSync(evidence, { recursive: true });
 test.describe.configure({ mode: 'serial' });
 let ordinaryAcceptedBody, askAcceptedBody, askAcceptedEndpoint;
 
-test.beforeAll(async () => {
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'exec03-send-recovery', process.env.EXEC03_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'exec03-send-recovery-worker', process.env.EXEC03_EVIDENCE);
   const response = await fetch(base + '/exec03/identity');
   expect(response.status).toBe(200);
   const identity = await response.json();

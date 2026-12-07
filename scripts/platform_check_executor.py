@@ -128,7 +128,10 @@ def execute(journal, work, port, first_release, run, heartbeat, shutting_down):
     else:
         env["P4K_PLATFORM_CHECK_EVIDENCE"] = str(raw)
         command = [playwright, "test", "tests/browser/runtime.spec.mjs", "-g", EXECUTION_TEST]
-    command += ["--workers=1", "--reporter=line", "--output", str(job / "browser-output")]
+    env["P4K_PLAYWRIGHT_OUTPUT_PARENT"] = str(job.resolve())
+    if not job.resolve().is_relative_to(ROOT):
+        env["P4K_EVIDENCE_ROOT"] = str(work.resolve())
+    command += ["--workers=1", "--reporter=line"]
     last_check = 0.0
     with journal.lock():
         current = journal.get(run.run_id)

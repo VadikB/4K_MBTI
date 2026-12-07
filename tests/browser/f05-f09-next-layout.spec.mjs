@@ -9,9 +9,6 @@ import { draftFixture, preparationModel } from './fixtures/postw02-qa.mjs';
 const css = ['tokens.css', 'base.css', 'components.css', 'screens/interview.css']
   .map((name) => fs.readFileSync(path.resolve('web/styles', name), 'utf8')).join('\n');
 let evidence;
-test.beforeAll(({}, info) => {
-  evidence = browserEvidence(info, 'refusal-ui', process.env.REFUSAL_EVIDENCE);
-});
 
 test('F09 Next card is readable at desktop, mobile and enlarged text', async ({ page }) => {
   fs.mkdirSync(evidence, { recursive: true });
@@ -52,7 +49,12 @@ test('F09 Next card is readable at desktop, mobile and enlarged text', async ({ 
 
 // Actual production bundle and ordinary Next/navigation; synthetic HTTP, no DB/LLM/mail.
 let server, base;
-test.beforeAll(async () => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'f05-f09-next-layout', process.env.REFUSAL_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'f05-f09-next-layout-worker', process.env.REFUSAL_EVIDENCE);
   fs.mkdirSync(evidence, { recursive: true });
   server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -66,6 +68,7 @@ test.beforeAll(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   fs.writeFileSync(path.join(evidence, 'cleanup.json'), JSON.stringify({ listening: server?.listening, db: null, llm: 0, mail: 0 }));
 });

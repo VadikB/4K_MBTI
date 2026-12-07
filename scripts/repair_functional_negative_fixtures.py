@@ -19,9 +19,9 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_output, write_json
+from scripts.run_evidence import matrix_input, matrix_output, write_json
 from scripts.run_functional_negative_matrix_v2 import (
-    FINAL, NEGATIVES, OUTPUT, ROOT, _test, mutate_full_as,
+    DEFAULT_OUTPUT, FINAL, NEGATIVES, OUTPUT, ROOT, _test, mutate_full_as,
 )
 from scripts.run_functional_personalization_matrix import read_json
 from scripts.verify_functional_negative_mutations import verify
@@ -93,12 +93,12 @@ def build_artifact(*, row: dict[str, Any], position: dict[str, Any], saved: dict
 
 
 def repair_one(*, row: dict[str, Any], position: dict[str, Any], gateway: Any,
-               source: Path, output: Path, max_rounds: int = 2, reuse_latest: bool = False) -> dict[str, Any]:
+               source: Path, output: Path, artifact_root: Path, max_rounds: int = 2, reuse_latest: bool = False) -> dict[str, Any]:
     path = artifact_path(output, row["NegativeID"])
     original_result = artifact_path(source, row["NegativeID"])
     existing = read_json(original_result) if original_result.exists() else None
     feedback = latest_verification_feedback(source, row["NegativeID"], existing)
-    saved = read_json(ROOT / position["assessment_situation_ref"]["artifact_path"])
+    saved = read_json(matrix_input(artifact_root, position["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT))
     original = saved["candidate_as"]
     attempts: list[dict[str, Any]] = []
     reusable = latest_attempt(source, row["NegativeID"]) if reuse_latest else None
@@ -158,13 +158,18 @@ def main() -> None:
     parser.add_argument("--max-rounds", type=int, default=2)
     parser.add_argument("--reuse-latest", action="store_true")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--input", type=Path, default=OUTPUT)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--final", type=Path)
+    parser.add_argument("--artifact-root", type=Path)
     args = parser.parse_args()
     with matrix_output("functional-repair-negative", args.output) as output:
         run(args, output)
 
 
 def run(args, output):
+    final = args.final or (args.input / "protocol-v2-final-summary.json" if args.input else FINAL)
+    args.input = args.input or OUTPUT
+    artifact_root = args.artifact_root or final.parent
     rows = read_json(NEGATIVES)
     summary = read_json(args.input / "mutation-verification-summary.json")
     unresolved = {item["negative_id"] for item in summary["results"]
@@ -177,7 +182,7 @@ def run(args, output):
             raise SystemExit(f"Unknown NegativeID: {sorted(unknown)}")
         unresolved &= requested
     rows = [row for row in rows if row["NegativeID"] in unresolved]
-    positions = read_json(FINAL)["positions"]
+    positions = read_json(final)["positions"]
     by_case: dict[str, dict[str, Any]] = {}
     for position in positions:
         by_case.setdefault(position["case_ref"]["case_id"], position)
@@ -189,7 +194,7 @@ def run(args, output):
     for row in rows:
         try:
             result = repair_one(row=row, position=by_case[row["CaseID"]], gateway=gateway,
-                                source=args.input, output=output, max_rounds=max(1, args.max_rounds), reuse_latest=args.reuse_latest)
+                                source=args.input, output=output, artifact_root=artifact_root, max_rounds=max(1, args.max_rounds), reuse_latest=args.reuse_latest)
             results.append(result)
             print(result["negative_id"], result["status"], result["result"], flush=True)
         except Exception as exc:

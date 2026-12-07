@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_output, receipt, write_json
+from scripts.run_evidence import matrix_input, matrix_output, receipt, write_json
 from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, _provider_record, digest, read_json, report_path
 
 PLAN = SOURCE / "08_qa/Scenario_regression_plan_v0.2.json"
@@ -43,10 +43,10 @@ def scenario_status(test_id: str, result: dict) -> str:
     return "FAIL" if defects else status
 
 
-def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: DeepSeekGateway) -> dict:
+def run_one(item: dict, index: int, final_by_case: dict[str, dict], gateway: DeepSeekGateway, artifact_root: Path) -> dict:
     case_id = item.get("CaseID") or SCOPE_CASES.get(item["TestID"]) or GLOBAL_CASES[index % len(GLOBAL_CASES)]
     final = final_by_case[case_id]
-    generation = read_json(ROOT / final["assessment_situation_ref"]["artifact_path"])
+    generation = read_json(matrix_input(artifact_root, final["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT))
     candidate = generation["candidate_as"]
     payload = {
         "mode": "isolated_draft_scenario_qa",
@@ -100,6 +100,7 @@ def main() -> None:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--input", type=Path, default=DEFAULT_OUTPUT / "protocol-v2-final-summary.json")
+    parser.add_argument("--artifact-root", type=Path)
     args = parser.parse_args()
     with matrix_output("functional-scenario", args.output) as output:
         run(args, output)
@@ -107,13 +108,16 @@ def main() -> None:
 
 def run(args, output):
     plan = read_json(PLAN)
-    final = read_json(DEFAULT_output / "protocol-v2-final-summary.json")
+    final = read_json(args.input)
+    artifact_root = args.artifact_root or args.input.parent
     final_by_case = {}
     for item in final["positions"]:
         case_id = item["case_ref"]["case_id"]
         final_by_case.setdefault(case_id, item)
-    gateway = DeepSeekGateway()
-    if not gateway.enabled:
+    pending = args.force or any(not (output / "results" / f"{item['TestID'].lower()}.json").exists()
+                                for item in plan)
+    gateway = DeepSeekGateway() if pending else None
+    if gateway is not None and not gateway.enabled:
         raise SystemExit("DeepSeek is not configured")
     results, errors = [], []
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -123,7 +127,7 @@ def run(args, output):
                 result = read_json(path)
                 result["status"] = scenario_status(item["TestID"], result["result"])
                 return result
-            return run_one(item, index, final_by_case, gateway)
+            return run_one(item, index, final_by_case, gateway, artifact_root)
         futures = {pool.submit(execute, item, index): item for index, item in enumerate(plan)}
         for future in as_completed(futures):
             item = futures[future]

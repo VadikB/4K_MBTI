@@ -249,11 +249,13 @@ def report_path(path: Path) -> str:
 
 def summarize_existing(rows: list[dict[str, Any]], output: Path, errors: list[dict[str, str]] | None = None) -> dict[str, Any]:
     results = []
-    known_errors = {item["test_id"]: item for item in (errors or [])}
+    selected = {row["TestID"] for row in rows}
+    known_errors = {item["test_id"]: item for item in (errors or []) if item["test_id"] in selected}
     previous = output / "matrix-summary.json"
     if previous.exists():
         for item in read_json(previous).get("errors", []):
-            known_errors.setdefault(item["test_id"], item)
+            if item["test_id"] in selected:
+                known_errors.setdefault(item["test_id"], item)
     for row in rows:
         stem = row["TestID"].lower().replace(".", "-")
         generated_path, tested_path = output / "generations" / f"{stem}.json", output / "tester" / f"{stem}.json"

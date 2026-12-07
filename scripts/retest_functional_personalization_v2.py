@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_tester import aggregate, build_applicability_plan, normalize_results
-from scripts.run_evidence import matrix_output, write_json
+from scripts.run_evidence import matrix_input, matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
     DEFAULT_OUTPUT, SOURCE, _case_source, _provider_record, digest, read_json,
 )
@@ -67,8 +67,8 @@ def retest_one(generation: dict, gateway: DeepSeekGateway) -> dict:
     }
 
 
-def old_status(stem: str) -> str:
-    path = DEFAULT_OUTPUT / "tester" / f"{stem}.json"
+def old_status(stem: str, inputs: Path) -> str:
+    path = inputs / "tester" / f"{stem}.json"
     return str(read_json(path)["conclusion"].get("status", "INDETERMINATE")) if path.exists() else "NOT_RUN"
 
 
@@ -110,7 +110,7 @@ def main() -> None:
 
 def run(args, output):
     prior_summary = read_json(args.input / "matrix-summary.json")
-    generation_paths = sorted(ROOT / item["generation_path"] for item in prior_summary["results"])
+    generation_paths = sorted(matrix_input(args.input, item["generation_path"], DEFAULT_OUTPUT) for item in prior_summary["results"])
     pending_llm = args.force or any(not (output / path.name).exists() for path in generation_paths)
     gateway = DeepSeekGateway() if pending_llm else None
     if gateway is not None and not gateway.enabled:
@@ -138,11 +138,13 @@ def run(args, output):
             path = futures[future]
             try:
                 value = future.result(); results.append(value)
-                print(f"{value['test_id']} {old_status(path.stem)} -> {value['aggregation']['status']}", flush=True)
+                print(f"{value['test_id']} {old_status(path.stem, args.input)} -> {value['aggregation']['status']}", flush=True)
             except Exception as exc:
                 errors.append({"artifact": path.name, "error_type": type(exc).__name__, "error": str(exc)})
                 print(f"{path.stem} ERROR {type(exc).__name__}: {exc}", flush=True)
     source_rows = read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")
+    selected = {item["test_id"] for key in ("results", "errors") for item in prior_summary.get(key, [])}
+    source_rows = [row for row in source_rows if row["TestID"] in selected]
     complete_ids = {item["test_id"] for item in results}
     matrix_missing = [{"test_id": row["TestID"], "case_id": row["CaseID"], "status": "TECHNICAL_ERROR",
                        "reason": "Полная сохранённая AS/tester-v2 отсутствует."}
@@ -150,14 +152,14 @@ def run(args, output):
     comparison = [{
         "test_id": item["test_id"], "case_id": item["case_id"],
         "candidate_checksum": item["candidate_checksum"],
-        "old_status": old_status(item["test_id"].lower().replace(".", "-")),
+        "old_status": old_status(item["test_id"].lower().replace(".", "-"), args.input),
         "new_status": item["aggregation"]["status"],
         "new_admitted": item["aggregation"]["admitted_for_participant"],
     } for item in results]
     summary = {
         "schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
         "protocol": results[0]["protocol"] if results else None,
-        "matrix_total": 27, "saved_as_retested": len(results), "matrix_missing": matrix_missing,
+        "matrix_total": len(source_rows), "saved_as_retested": len(results), "matrix_missing": matrix_missing,
         "technical_errors": errors,
         "status_counts": dict(Counter(item["aggregation"]["status"] for item in results)),
         "admitted": sum(item["aggregation"]["admitted_for_participant"] for item in results),

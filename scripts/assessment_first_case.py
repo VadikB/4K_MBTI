@@ -369,6 +369,8 @@ def browser_environment(env, *, python_path, directory, port, identity, controll
                P4K_REAL_PROVIDER='0' if controlled else '1',
                P4K_EVIDENCE_DIRECTORY=str(directory.resolve()), P4K_PORT=str(port),
                P4K_CODE_IDENTITY=json.dumps(identity))
+    if not directory.resolve().is_relative_to(ROOT):
+        env.setdefault('P4K_EVIDENCE_ROOT', str(directory.resolve()))
     if controlled:
         env['P4K_CONTROLLED_PROVIDER'] = '1'
     if bounded:

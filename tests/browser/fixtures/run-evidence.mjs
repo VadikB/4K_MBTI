@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,14 +16,31 @@ export function evidenceDirectory(task, requested) {
 }
 
 export function browserEvidence(info, task, requested) {
-  return evidenceDirectory(task, requested || path.join(info.project.outputDir, `${task}-${randomUUID()}`));
+  return run('child', task, requested || info.outputDir);
 }
 
 export function evidencePath(target) {
   return run('check', target);
 }
 
-export function browserOutput() {
+export function isolatedLog(info, requested) {
+  if (!requested) return undefined;
+  const name = path.basename(evidencePath(requested));
+  return evidencePath(path.join(browserEvidence(info, 'resource-log'), name));
+}
+
+export function writeProgress(directory, requested, key) {
+  if (!requested) return;
+  const name = path.basename(evidencePath(requested));
+  writeFileSync(evidencePath(path.join(directory, name)), JSON.stringify({ progress_key: key }));
+}
+
+export function browserOutput(parent) {
+  // The runner applies CLI overrides after importing the config and cleans outputDir
+  // before the reporter starts. Reject overrides at config load time.
+  if (process.argv.slice(2).some(arg => arg === '--output' || arg.startsWith('--output='))) {
+    throw new Error('Playwright --output запрещён. Используйте P4K_EVIDENCE_ROOT.');
+  }
   if (process.env.GITHUB_ACTIONS === 'true') {
     return {
       outputDir: evidencePath('.test-stand/browser-output'),
@@ -31,8 +48,9 @@ export function browserOutput() {
     };
   }
   // Playwright evaluates the config again in workers. Reuse the parent run.
-  const runDir = process.env.P4K_PLAYWRIGHT_WORKER_RUN
-    ? evidencePath(process.env.P4K_PLAYWRIGHT_WORKER_RUN) : evidenceDirectory('playwright');
+  const workerRun = process.env.TEST_WORKER_INDEX !== undefined && process.env.P4K_PLAYWRIGHT_WORKER_RUN;
+  const runDir = workerRun ? evidencePath(workerRun)
+    : parent ? run('child', 'playwright', parent) : evidenceDirectory('playwright');
   process.env.P4K_PLAYWRIGHT_WORKER_RUN = runDir;
   return {
     outputDir: path.join(runDir, 'browser-output'),

@@ -115,3 +115,60 @@ def test_guard_detects_renames_and_honors_reviewed_reference(isolated_checkout, 
     }}))
     commit('Test changes')
     assert list(guard.changed_artifacts(baseline)) == ['docs/evc/renamed.txt']
+
+
+def test_matrix_retry_invalidates_previous_pass_and_hashes_summary(isolated_checkout):
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                    '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', 'Baseline'],
+                   cwd=isolated_checkout, check=True)
+    target = isolated_checkout / '.test-stand' / 'matrix'
+    with evidence.matrix_output('matrix', target):
+        evidence.write_json(target / 'summary.json', {'completed': 1})
+    path = target / 'run-receipt.json'
+    first = json.loads(path.read_text())
+    with pytest.raises(KeyboardInterrupt), evidence.matrix_output('matrix', target):
+        assert json.loads(path.read_text())['outcome'] != 'PASS'
+        raise KeyboardInterrupt
+    assert json.loads(path.read_text())['outcome'] == 'FAIL'
+    assert first['files'] == [{'path': 'summary.json', 'sha256': hashlib.sha256(
+        (target / 'summary.json').read_bytes()).hexdigest()}]
+
+
+def test_matrix_artifact_format_is_recognized_outside_docs():
+    summary = b'{"schema_version":1,"selected":34,"completed":34,"failed":0,"results":[],"errors":[]}'
+    assert guard.is_evidence('web/renamed.txt', summary)
+    assert not guard.is_evidence('web/assets/logo.png', b'\x89PNG\r\n\x1a\n')
+
+
+def test_protected_ignored_files_are_detected(isolated_checkout, monkeypatch):
+    monkeypatch.setattr(guard, 'ROOT', isolated_checkout)
+    (isolated_checkout / '.gitignore').write_text('*.snap\n')
+    directory = isolated_checkout / 'docs/evc'
+    directory.mkdir(parents=True)
+    (directory / 'run.snap').write_text('transient')
+    assert 'docs/evc/run.snap' in guard.unexpected_writes()
+
+
+@pytest.mark.parametrize('operation', ['copy', 'move'])
+def test_guard_tracks_historical_binary_outside_its_directory(isolated_checkout, monkeypatch, operation):
+    root = isolated_checkout
+    monkeypatch.setattr(guard, 'ROOT', root)
+
+    def commit():
+        subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                        '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', operation], cwd=root, check=True)
+
+    original = root / 'docs/evc/past.zip'
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b'PK\x03\x04historical')
+    commit()
+    base = guard.git('rev-parse', 'HEAD').decode().strip()
+    target = root / 'web/assets/renamed.zip'
+    target.parent.mkdir(parents=True)
+    target.write_bytes(original.read_bytes())
+    if operation == 'move':
+        original.unlink()
+    assert guard.is_evidence('docs/evc/past.zip', original.read_bytes() if original.exists() else target.read_bytes())
+    commit()
+    assert list(guard.changed_artifacts(base)) == ['web/assets/renamed.zip']

@@ -9,8 +9,12 @@ import { draftSlot } from '../../web/js/answer-drafts.js';
 let server, base;
 let evidence;
 const reference = process.env.POSTW02_REFERENCE;
-test.beforeAll(async ({}, info) => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
   evidence = browserEvidence(info, 'answer-drafts', process.env.POSTW05_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'answer-drafts-worker', process.env.POSTW05_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -27,6 +31,7 @@ test.beforeAll(async ({}, info) => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   const port = server?.address()?.port;
   if (server?.listening) await new Promise((resolve) => server.close(resolve));
   if (!evidence) return;

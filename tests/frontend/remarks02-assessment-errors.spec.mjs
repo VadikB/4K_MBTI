@@ -1,3 +1,4 @@
+import { browserEvidence } from '../browser/fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
@@ -6,9 +7,13 @@ import path from 'node:path';
 // Real Chromium, production source modules/DOM/CSS and handlers. Transport faults
 // are injected; this suite does not claim a server commit or PostgreSQL receipt.
 const root = process.cwd();
-const evidence = process.env.REMARKS02_CHAT_EVIDENCE || path.join(root, '.test-stand/remarks02-chat');
+let evidence, workerEvidence;
 let server, base;
-test.beforeAll(async () => {
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'remarks02-assessment-errors', process.env.REMARKS02_CHAT_EVIDENCE || path.join(root, '.test-stand/remarks02-chat'));
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'remarks02-assessment-errors-worker', process.env.REMARKS02_CHAT_EVIDENCE || path.join(root, '.test-stand/remarks02-chat'));
   fs.mkdirSync(evidence, { recursive: true });
   server = createServer((request, response) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;

@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -5,7 +6,11 @@ import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.m
 
 const inputDir = process.env.TASK6_BROWSER_INPUTS;
 const baselineRoot = process.env.TASK6_BASE_ROOT;
-const artifactDir = process.env.TASK6_BROWSER_EVIDENCE;
+let artifactDir;
+test.beforeEach(({}, info) => {
+  artifactDir = process.env.TASK6_BROWSER_EVIDENCE &&
+    browserEvidence(info, 'task6', process.env.TASK6_BROWSER_EVIDENCE);
+});
 const answerMessage = 'Ответ сохранён, но обработать его не удалось. Отправлять ответ повторно не нужно. Обратитесь к администратору оценки.';
 const reportMessage = 'Прохождение завершено. Не удалось сформировать итоговый отчёт.';
 const answerTitle = 'Не удалось обработать ответ участника';

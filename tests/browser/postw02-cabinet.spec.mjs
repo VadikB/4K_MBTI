@@ -1,4 +1,4 @@
-import { browserEvidence, evidencePath } from './fixtures/run-evidence.mjs';
+import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // One isolated fixture, production frontend and substituted HTTP only; no DB/LLM/mail.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -7,11 +7,13 @@ import path from 'node:path';
 let server, base;
 let evidence;
 const before = process.env.POSTW02_BEFORE === '1';
-const progress = async (key) => {
-  if (process.env.POSTW02_PROGRESS) await fs.writeFile(evidencePath(process.env.POSTW02_PROGRESS), JSON.stringify({ progress_key: key }));
-};
+const progress = (key) => writeProgress(evidence, process.env.POSTW02_PROGRESS, key);
+let workerEvidence;
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'postw02-cabinet', process.env.POSTW02_EVIDENCE);
+});
 test.beforeAll(async ({}, info) => {
-  evidence = process.env.POSTW02_EVIDENCE ? browserEvidence(info, 'postw02-cabinet', process.env.POSTW02_EVIDENCE) : undefined;
+  evidence = workerEvidence = browserEvidence(info, 'postw02-cabinet-worker', process.env.POSTW02_EVIDENCE);
   server = http.createServer(async (req, res) => {
     try {
       const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -26,6 +28,7 @@ test.beforeAll(async ({}, info) => {
   await progress('server-start');
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   if (!server?.listening) return;
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));

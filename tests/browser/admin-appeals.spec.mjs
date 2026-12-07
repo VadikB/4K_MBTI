@@ -1,3 +1,4 @@
+import { browserEvidence } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -58,10 +59,11 @@ test('Admin 03 claim, uncertain reply and readback preserve the response', async
   await expect(answer).toBeFocused();
   await answer.fill('Проверили и исправили');
   if (process.env.ADMIN03_EVIDENCE_DIR) {
-    await fs.mkdir(process.env.ADMIN03_EVIDENCE_DIR, { recursive: true });
-    await page.screenshot({ path: path.join(process.env.ADMIN03_EVIDENCE_DIR, 'admin-appeal.png') });
+    const directory = browserEvidence(test.info(), 'admin-appeals', process.env.ADMIN03_EVIDENCE_DIR);
+    await fs.mkdir(directory, { recursive: true });
+    await page.screenshot({ path: path.join(directory, 'admin-appeal.png') });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.screenshot({ path: path.join(process.env.ADMIN03_EVIDENCE_DIR, 'admin-appeal-mobile.png') });
+    await page.screenshot({ path: path.join(directory, 'admin-appeal-mobile.png') });
   }
   await page.getByRole('button', { name: 'Отправить ответ' }).click();
   await expect(page.getByText('Проверили и исправили', { exact: true })).toBeVisible();
@@ -177,7 +179,8 @@ test('ADM-UI-03 organization roster opens the appeals section or the top of the 
       expect(overflow).toBe(false);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       if (process.env.ADMIN03_EVIDENCE_DIR) {
-        await dialog.screenshot({ path: path.join(process.env.ADMIN03_EVIDENCE_DIR, 'member-card-' + width + '.png') });
+    const directory = browserEvidence(test.info(), 'admin-appeals', process.env.ADMIN03_EVIDENCE_DIR);
+        await dialog.screenshot({ path: path.join(directory, 'member-card-' + width + '.png') });
       }
       await page.keyboard.press('Escape');
       await expect(issues).toBeFocused();

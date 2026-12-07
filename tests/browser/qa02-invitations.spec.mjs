@@ -6,8 +6,12 @@ import path from 'node:path';
 let evidence;
 let server,base;
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
-test.beforeAll(async ({}, info) => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
   evidence = browserEvidence(info, 'qa02-invitations', process.env.QA02_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'qa02-invitations-worker', process.env.QA02_EVIDENCE);
   await fs.mkdir(evidence,{recursive:true});
   server=http.createServer(async(req,res)=>{try{
     const pathname=new URL(req.url,'http://localhost').pathname;

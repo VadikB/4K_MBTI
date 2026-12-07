@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 from Api import m5_functional_generation_service as service
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.m5_functional_personalization import extract_candidate_as
-from scripts.run_evidence import matrix_output, write_json
+from scripts.run_evidence import matrix_input, matrix_output, write_json
 from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, SOURCE, digest, read_json, report_path
 
 OUTPUT = DEFAULT_OUTPUT / "negative-v2-executed"
@@ -156,8 +156,8 @@ def _test(snapshot: dict[str, Any], candidate: dict[str, Any], gateway: Any) -> 
 
 
 def retest_saved_failure(row: dict[str, Any], position: dict[str, Any], existing: dict[str, Any],
-                         gateway: Any) -> dict[str, Any]:
-    saved = read_json(ROOT / position["assessment_situation_ref"]["artifact_path"])
+                         gateway: Any, artifact_root: Path = DEFAULT_OUTPUT) -> dict[str, Any]:
+    saved = read_json(matrix_input(artifact_root, position["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT))
     original = saved["candidate_as"]
     candidate = copy.deepcopy(existing["mutation"]["candidate_as"])
     normalized = [field for field in IMMUTABLE_VALIDATION_SECTIONS
@@ -189,8 +189,8 @@ def retest_saved_failure(row: dict[str, Any], position: dict[str, Any], existing
     return result
 
 
-def run_one(row: dict[str, Any], position: dict[str, Any], gateway: Any) -> dict[str, Any]:
-    saved = read_json(ROOT / position["assessment_situation_ref"]["artifact_path"])
+def run_one(row: dict[str, Any], position: dict[str, Any], gateway: Any, artifact_root: Path = DEFAULT_OUTPUT) -> dict[str, Any]:
+    saved = read_json(matrix_input(artifact_root, position["assessment_situation_ref"]["artifact_path"], DEFAULT_OUTPUT))
     original = saved["candidate_as"]
     snapshot = service.build_historical_input_snapshot(
         case_id=row["CaseID"], profile=saved["profile"],
@@ -235,14 +235,18 @@ def main() -> None:
     parser.add_argument("--retry-nonpass", action="store_true")
     parser.add_argument("--retest-saved-failures", action="store_true")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--input", type=Path, default=OUTPUT)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--final", type=Path)
+    parser.add_argument("--artifact-root", type=Path)
     args = parser.parse_args()
     with matrix_output("functional-negative-v2", args.output) as output:
         run(args, output)
 
 
 def run(args, output):
-    source = output if args.output and args.input == OUTPUT and (output / "results").is_dir() else args.input
+    source = args.input or (output if (output / "results").is_dir() else OUTPUT)
+    final = args.final or (args.input / "protocol-v2-final-summary.json" if args.input else FINAL)
+    artifact_root = args.artifact_root or final.parent
     rows = read_json(NEGATIVES)
     if args.ids:
         selected_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
@@ -258,7 +262,7 @@ def run(args, output):
         )]
     if args.limit is not None:
         rows = rows[:max(0, args.limit)]
-    positions = read_json(FINAL)["positions"]
+    positions = read_json(final)["positions"]
     by_case: dict[str, dict[str, Any]] = {}
     for position in positions:
         by_case.setdefault(position["case_ref"]["case_id"], position)
@@ -274,10 +278,10 @@ def run(args, output):
         use_saved = path.exists() or args.retest_saved_failures or args.retry_nonpass
         existing = read_json(saved) if use_saved and saved.exists() else None
         if args.retest_saved_failures:
-            value = retest_saved_failure(row, by_case[row["CaseID"]], existing, gateway)
+            value = retest_saved_failure(row, by_case[row["CaseID"]], existing, gateway, artifact_root)
         else:
             rerun = args.force or existing is None or (args.retry_nonpass and existing.get("result") != "PASS")
-            value = run_one(row, by_case[row["CaseID"]], gateway) if rerun else existing
+            value = run_one(row, by_case[row["CaseID"]], gateway, artifact_root) if rerun else existing
         write_json(path, value)
         return {"negative_id": row["NegativeID"], "case_id": row["CaseID"],
                 "result": value["result"], "artifact": report_path(path)}

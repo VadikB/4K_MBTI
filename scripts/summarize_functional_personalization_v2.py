@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.run_evidence import matrix_output, write_json
+from scripts.run_evidence import matrix_input, matrix_output, write_json
 from scripts.run_functional_personalization_matrix import (
-    DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest, load_inputs, read_json,
+    DEFAULT_OUTPUT, SOURCE, deterministic_checks, digest, load_inputs, read_json, report_path,
 )
 
 
@@ -42,6 +42,8 @@ def run(args, output):
     consistency_errors = []
     for row in matrix:
         test_id = row["TestID"]
+        if test_id not in original_results and test_id not in original_errors and test_id not in recovery_results:
+            continue
         if test_id in original_errors and test_id not in recovery_results:
             error = original_errors[test_id]
             positions.append({
@@ -56,27 +58,29 @@ def run(args, output):
         if test_id in recovery_results:
             initial = {"new_status": "NOT_RUN"}
             final_status = recovery_results[test_id]["status"]
-            final_path = f"docs/evc/evidence/pers-functional-personalization/technical-recovery-v2/tester/{stem}.json"
-            generation_path = f"docs/evc/evidence/pers-functional-personalization/generations/{stem}.json"
+            final_path = f"technical-recovery-v2/tester/{stem}.json"
+            generation_path = f"generations/{stem}.json"
             transformation = "tester_technical_recovery"
         else:
             initial = first_results[test_id]
             final_status = initial["new_status"]
-            final_path = f"docs/evc/evidence/pers-functional-personalization/tester-v2/{stem}.json"
+            final_path = f"tester-v2/{stem}.json"
             generation_path = original_results[test_id]["generation_path"]
             transformation = "none"
             if test_id in normalized_results:
                 final_status = normalized_results[test_id]["status"]
-                final_path = f"docs/evc/evidence/pers-functional-personalization/normalized-v2/tester/{stem}.json"
-                generation_path = f"docs/evc/evidence/pers-functional-personalization/normalized-v2/generations/{stem}.json"
+                final_path = f"normalized-v2/tester/{stem}.json"
+                generation_path = f"normalized-v2/generations/{stem}.json"
                 transformation = "known_response_envelope_removed"
             if test_id in remediation_results:
                 final_status = remediation_results[test_id]["final_status"]
-                final_path = f"docs/evc/evidence/pers-functional-personalization/remediation-v2/tester/{stem}.json"
-                generation_path = f"docs/evc/evidence/pers-functional-personalization/remediation-v2/generations/{stem}.json"
+                final_path = f"remediation-v2/tester/{stem}.json"
+                generation_path = f"remediation-v2/generations/{stem}.json"
                 transformation = "localized_blocker_repair"
-        generation = read_json(ROOT / generation_path)
-        tested = read_json(ROOT / final_path)
+        generation_file = matrix_input(args.input, generation_path, DEFAULT_OUTPUT)
+        generation = read_json(generation_file)
+        tester_file = matrix_input(args.input, final_path, DEFAULT_OUTPUT)
+        tested = read_json(tester_file)
         inputs = load_inputs(row)
         final_deterministic = deterministic_checks(inputs, generation["candidate_as"])
         candidate_checksum = digest(generation["candidate_as"])
@@ -98,7 +102,7 @@ def run(args, output):
             "assessment_situation_ref": {"id": candidate.get("AssessmentSituationID"),
                                          "version": candidate.get("Version"),
                                          "sha256": candidate_checksum,
-                                         "artifact_path": generation_path},
+                                         "artifact_path": report_path(generation_file)},
             "original_status": original_results[test_id]["tester"] if test_id in original_results else "TECHNICAL_ERROR",
             "original_deterministic_status": original_results[test_id]["generation"] if test_id in original_results else generation["deterministic_validation"]["status"],
             "protocol_v2_initial_status": initial["new_status"],
@@ -106,7 +110,7 @@ def run(args, output):
             "final_semantic_status": tested["aggregation"]["status"],
             "final_status": final_status,
             "admitted": final_status in {"PASS", "PASS_WITH_WARNINGS"},
-            "transformation": transformation, "final_tester_path": final_path,
+            "transformation": transformation, "final_tester_path": report_path(tester_file),
         })
     report = {
         "schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),

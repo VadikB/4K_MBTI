@@ -2,6 +2,8 @@
 
 import argparse
 from contextlib import contextmanager
+from contextvars import ContextVar
+import fcntl
 import hashlib
 import json
 import os
@@ -16,8 +18,8 @@ LOCAL = ROOT / '.test-stand'
 CLOUD = ('mobile documents', 'cloudstorage', 'icloud', 'onedrive', 'dropbox', 'google drive')
 
 
-def _git(*args, cwd=ROOT):
-    return subprocess.run(['git', *args], cwd=cwd, check=False, capture_output=True, text=True)
+def _git(*args, cwd=None):
+    return subprocess.run(['git', *args], cwd=cwd or ROOT, check=False, capture_output=True, text=True)
 
 
 def _physical(path):
@@ -40,7 +42,11 @@ def _physical(path):
 def checked_output(path):
     """Check physical containment before any call that creates an output file."""
     path = _physical(path)
+    existing = next(p for p in (path, *path.parents) if p.is_dir())
     if path.is_relative_to(LOCAL):
+        top = _git('rev-parse', '--show-toplevel', cwd=existing)
+        if top.returncode or Path(top.stdout.rstrip()).resolve() != ROOT:
+            raise ValueError(f'Вложенное Git-дерево в пути результата: {path}')
         if _git('check-ignore', '-q', '--no-index', '.test-stand/').returncode != 0:
             raise ValueError('Каталог .test-stand должен быть исключён из Git')
         tracked = _git('ls-files', '--', '.test-stand')
@@ -54,8 +60,7 @@ def checked_output(path):
     if (path.is_relative_to(ROOT) or ROOT.is_relative_to(external) or not external.is_dir()
             or not path.is_relative_to(external) or path == external):
         raise ValueError(f'Требуется подкаталог разрешённого локального корня результатов: {path}')
-    existing = next(p for p in (path, *path.parents) if p.is_dir())
-    if _git('rev-parse', '--is-inside-work-tree', cwd=existing).returncode == 0:
+    if _git('rev-parse', '--git-dir', cwd=existing).returncode == 0:
         raise ValueError(f'Внешний результат находится в Git-дереве: {path}')
     return path
 
@@ -79,21 +84,55 @@ def new_output(task, requested=None, *, reuse=False):
     return path
 
 
+_summaries = ContextVar('matrix_summaries', default=None)
+
+
+def child_output(task, parent):
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', task):
+        raise ValueError('Некорректное имя проверки')
+    # Check a prospective child so the explicitly configured root can itself be the parent.
+    slot = checked_output(Path(parent) / task)
+    slot.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix='run-', dir=slot))
+
+
+def matrix_input(root, reference, historical_root):
+    """Resolve saved result references under the selected input. Never fall back to history."""
+    root = Path(root).resolve()
+    reference = Path(reference)
+    historical_root = Path(historical_root)
+    if not reference.is_absolute():
+        legacy = ROOT / reference
+        if legacy.is_relative_to(historical_root):
+            reference = legacy.relative_to(historical_root)
+    elif not reference.is_relative_to(root) and reference.is_relative_to(historical_root):
+        reference = reference.relative_to(historical_root)
+    result = (root / reference).resolve()
+    if not result.is_relative_to(root):
+        raise ValueError(f'Артефакт вне выбранного входа: {reference}')
+    return result
+
+
 @contextmanager
 def matrix_output(task, requested=None):
     output = new_output(task, requested, reuse=True)
-    lock = output / '.p4k-running'
-    lock.mkdir()
-    try:
-        yield output
-        if not (output / 'run-receipt.json').exists():
-            receipt(output, task, 'local-diagnostic', 'PASS', [])
-    except (Exception, SystemExit):
-        if not (output / 'run-receipt.json').exists():
-            receipt(output, task, 'local-diagnostic', 'FAIL', [])
-        raise
-    finally:
-        lock.rmdir()
+    lock = checked_output(output / '.p4k-running')
+    # An advisory lock is released by the OS even if a process is killed.
+    with lock.open('a') as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receipt(output, task, 'local-diagnostic', 'RUNNING', [])
+        summaries = set()
+        token = _summaries.set((output, summaries))
+        try:
+            yield output
+            last = json.loads((output / 'run-receipt.json').read_text(encoding='utf-8'))
+            outcome = 'PASS' if last['outcome'] == 'RUNNING' else last['outcome']
+            receipt(output, task, last['mode'], outcome, sorted(summaries))
+        except BaseException:
+            receipt(output, task, 'local-diagnostic', 'FAIL', sorted(summaries))
+            raise
+        finally:
+            _summaries.reset(token)
 
 
 def write_json(path, value, *, exclusive=False):
@@ -112,6 +151,11 @@ def write_json(path, value, *, exclusive=False):
             temporary.replace(checked_output(path))
         finally:
             temporary.unlink(missing_ok=True)
+    active = _summaries.get()
+    if active and path.parent == active[0] and (
+        path.name.endswith('summary.json') or path.name == 'transformation-verification.json'
+    ):
+        active[1].add(path)
 
 
 def receipt(directory, task, mode, outcome, files, *, name='run-receipt.json'):
@@ -136,9 +180,17 @@ def main():
     new.add_argument('task')
     new.add_argument('directory', nargs='?')
     sub.add_parser('check').add_argument('path')
+    child = sub.add_parser('child')
+    child.add_argument('task')
+    child.add_argument('parent')
     args = parser.parse_args()
     try:
-        result = new_output(args.task, args.directory) if args.command == 'new' else checked_output(args.path)
+        if args.command == 'new':
+            result = new_output(args.task, args.directory)
+        elif args.command == 'child':
+            result = child_output(args.task, args.parent)
+        else:
+            result = checked_output(args.path)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(result)

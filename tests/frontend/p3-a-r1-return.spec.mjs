@@ -1,3 +1,4 @@
+import { browserEvidence } from '../browser/fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import path from 'node:path';
 const root = process.cwd(), python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
 const directory = path.join(root, '.test-stand/p3-a-r1', randomUUID());
 const statePath = path.join(directory, 'state.json');
-const evidence = process.env.P3_A_R1_EVIDENCE || path.join(process.env.P3_A_EVIDENCE || directory, 'r1-return');
+let evidence, workerEvidence;
 let server, state, base;
 function cli(action) {
   const result = spawnSync(python, ['scripts/p3-a-preview.py', action, '--state', statePath,
@@ -16,7 +17,11 @@ function cli(action) {
   if (result.status !== 0) throw new Error(`R1 ${action}: ${result.stderr}`);
   return result.stdout;
 }
-test.beforeAll(async () => {
+test.beforeEach(({}, info) => {
+  evidence = browserEvidence(info, 'p3-a-r1-return', process.env.P3_A_R1_EVIDENCE || process.env.P3_A_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'p3-a-r1-return-worker', process.env.P3_A_R1_EVIDENCE || process.env.P3_A_EVIDENCE);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit owned localhost STAND_ADMIN_URL required');
   fs.mkdirSync(directory, { recursive: true }); fs.mkdirSync(evidence, { recursive: true });
   cli('create'); state = JSON.parse(fs.readFileSync(statePath)); base = `http://127.0.0.1:${state.port}`;
@@ -33,6 +38,7 @@ test.beforeAll(async () => {
   fs.writeFileSync(path.join(evidence, 'source-identity.json'), JSON.stringify(identity, null, 2) + '\n');
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   try {
     if (state && fs.existsSync(statePath)) fs.writeFileSync(path.join(evidence, 'pg-readback.json'), cli('inspect'));
   } finally {

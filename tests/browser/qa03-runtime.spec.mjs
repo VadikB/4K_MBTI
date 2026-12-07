@@ -8,8 +8,12 @@ import { draftFixture } from './fixtures/postw02-qa.mjs';
 
 let evidence;
 let server, base;
-test.beforeAll(async ({}, info) => {
+let workerEvidence;
+test.beforeEach(({}, info) => {
   evidence = browserEvidence(info, 'qa03-runtime', process.env.QA03_EVIDENCE);
+});
+test.beforeAll(async ({}, info) => {
+  evidence = workerEvidence = browserEvidence(info, 'qa03-runtime-worker', process.env.QA03_EVIDENCE);
   await fs.mkdir(evidence, { recursive: true });
   server = http.createServer(async (req, res) => {
     try {
@@ -24,6 +28,7 @@ test.beforeAll(async ({}, info) => {
   await fs.writeFile(`${evidence}/server.json`, JSON.stringify({ pid: process.pid, port: server.address().port, llm: 0, mail: 0, db: null }));
 });
 test.afterAll(async () => {
+  evidence = workerEvidence;
   const port = server?.address()?.port;
   if (server?.listening) await new Promise(resolve => server.close(resolve));
   if (!evidence) return;

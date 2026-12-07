@@ -14,13 +14,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from scripts.run_evidence import matrix_output, write_json
+from scripts.run_evidence import matrix_input, matrix_output, write_json
 from scripts.run_functional_negative_matrix_v2 import NEGATIVES, OUTPUT
-from scripts.run_functional_personalization_matrix import digest, read_json, report_path
+from scripts.run_functional_personalization_matrix import DEFAULT_OUTPUT, digest, read_json, report_path
 
 
-def verify(row: dict, artifact: dict, gateway: DeepSeekGateway) -> dict:
-    original = read_json(ROOT / artifact["source_as"]["artifact_path"])["candidate_as"]
+def verify(row: dict, artifact: dict, gateway: DeepSeekGateway, artifact_root: Path) -> dict:
+    original = read_json(matrix_input(artifact_root, artifact["source_as"]["artifact_path"], DEFAULT_OUTPUT))["candidate_as"]
     mutated = artifact["mutation"]["candidate_as"]
     payload = {
         "requested_change": row["Ошибочная замена"],
@@ -88,7 +88,8 @@ def main() -> None:
     parser.add_argument("--ids", help="Comma-separated NegativeID values")
     parser.add_argument("--summarize-only", action="store_true")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--input", type=Path, default=OUTPUT)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--artifact-root", type=Path)
     args = parser.parse_args()
     with matrix_output("functional-verify-negative", args.output) as output:
         run(args, output)
@@ -96,10 +97,13 @@ def main() -> None:
 
 def run(args, output):
     rows = {row["NegativeID"]: row for row in read_json(NEGATIVES)}
-    paths = sorted((args.input / "results").glob("*.json"))
+    inputs = args.input or OUTPUT
+    artifact_root = args.artifact_root or args.input or DEFAULT_OUTPUT
+    paths = sorted((inputs / "results").glob("*.json"))
     if args.ids:
         selected_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
         paths = [path for path in paths if read_json(path)["negative_id"] in selected_ids]
+        rows = {key: value for key, value in rows.items() if key in selected_ids}
     if args.summarize_only:
         results = []
         for path in paths:
@@ -110,7 +114,7 @@ def run(args, output):
                             "artifact": report_path(path)})
         summary = {
             "schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
-            "selected": len(read_json(NEGATIVES)), "completed": len(results),
+            "selected": len(rows), "completed": len(results),
             "mutation_status_counts": dict(Counter(item["mutation_status"] for item in results)),
             "result_counts": dict(Counter(item["result"] for item in results)),
             "results": sorted(results, key=lambda item: item["negative_id"]), "errors": [],
@@ -128,7 +132,7 @@ def run(args, output):
         artifact = read_json(path)
         verification = artifact.get("mutation_verification")
         if args.force or not isinstance(verification, dict):
-            verification = verify(rows[artifact["negative_id"]], artifact, gateway)
+            verification = verify(rows[artifact["negative_id"]], artifact, gateway, artifact_root)
             artifact["mutation_verification"] = verification
             artifact["blind_tester_result"] = artifact["result"]
             artifact["result"] = (artifact["result"] if verification["status"] == "APPLIED"

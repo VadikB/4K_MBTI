@@ -1,4 +1,4 @@
-import { browserEvidence, evidencePath } from './fixtures/run-evidence.mjs';
+import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -24,7 +24,9 @@ const appRelease = (await fs.readFile(path.join(root, 'web/js/config.js'), 'utf8
 if (!appRelease) throw new Error('web/js/config.js must define APP_RELEASE');
 let server;
 
-test.beforeAll(async () => {
+let resourceLog;
+test.beforeAll(async ({}, info) => {
+  resourceLog = isolatedLog(info, process.env.W02_RESOURCE_LOG);
   if (publishedOrigin) return;
   server = http.createServer(async (request, response) => {
     try {
@@ -43,13 +45,13 @@ test.beforeAll(async () => {
     }
   });
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event: 'start', pid: process.pid, port, owner: 'P4K-W02-FIX-01', db: null }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event: 'start', pid: process.pid, port, owner: 'P4K-W02-FIX-01', db: null }) + '\n');
 });
 
 test.afterAll(async () => {
   if (!server) return;
   await new Promise((resolve) => server.close(resolve));
-  if (process.env.W02_RESOURCE_LOG) await fs.appendFile(process.env.W02_RESOURCE_LOG, JSON.stringify({ event: 'stop', pid: process.pid, port, listening: server.listening }) + '\n');
+  if (resourceLog) await fs.appendFile(resourceLog, JSON.stringify({ event: 'stop', pid: process.pid, port, listening: server.listening }) + '\n');
 });
 
 async function blockUnmockedWrites(context) {
@@ -246,7 +248,7 @@ for (const caseId of ['CASE.SPEC.01', 'CASE.SPEC.02']) {
     expect(await page.evaluate(() => scrollY)).toBeCloseTo(beforeY, 0);
     await expect(page.locator('#interview-timer-badge')).toContainText('118:20');
     const dir = process.env.AS_PRESENTATION_EVIDENCE_DIRECTORY
-      ? evidencePath(path.join(process.env.AS_PRESENTATION_EVIDENCE_DIRECTORY, caseId))
+      ? browserEvidence(test.info(), 'as-presentation', process.env.AS_PRESENTATION_EVIDENCE_DIRECTORY)
       : testInfo.outputPath(caseId);
     await fs.mkdir(dir, { recursive: true });
     await capturePathViewports(page, dir, 'first-as', [
@@ -4385,7 +4387,7 @@ test('PARTICIPANT-LAYOUT-01 keeps early W02 waiting text and actions readable', 
     for (const button of geometry.buttons) expect(button.height).toBe(48);
     expect(geometry.direction).toBe(width === 390 ? 'column' : 'row');
     if (width === 1440) expect(geometry.buttons[0].width).toBeLessThan(300);
-    const target = process.env.W02_EVIDENCE_DIR ? evidencePath(path.join(process.env.W02_EVIDENCE_DIR, `early-waiting-${width}.png`)) : testInfo.outputPath(`early-waiting-${width}.png`);
+    const target = process.env.W02_EVIDENCE_DIR ? path.join(browserEvidence(testInfo, 'w02-waiting', process.env.W02_EVIDENCE_DIR), `early-waiting-${width}.png`) : testInfo.outputPath(`early-waiting-${width}.png`);
     await page.evaluate(() => document.fonts.ready);
     if (!process.env.W02_ADD02_EVIDENCE) await page.screenshot({ path: target, fullPage: false });
     await fs.writeFile(target.replace('.png', '.json'), JSON.stringify(geometry, null, 2));

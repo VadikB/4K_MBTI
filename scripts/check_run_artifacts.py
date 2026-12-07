@@ -29,32 +29,55 @@ def is_evidence(path, blob):
     if GENERATED_DIRS.intersection(path.parts) or path.name in ('.coverage', 'browser-results.json'):
         return True
     binary = blob.startswith(MAGICS) or blob[:4] == b'RIFF' and blob[8:12] == b'WEBP'
-    if path.parts[:2] != ('docs', 'evc'):
-        return binary and path.suffix.casefold() not in BINARY_SUFFIXES
-    if path.suffix.casefold() in BINARY_SUFFIXES or binary:
+    if path.parts[:2] == ('docs', 'evc') and (path.suffix.casefold() in BINARY_SUFFIXES or binary):
+        return True
+    if binary and path.suffix.casefold() not in BINARY_SUFFIXES:
         return True
     if blob.lstrip().startswith(b'{'):
         try:
             data = json.loads(blob)
         except (ValueError, UnicodeError):
             return False
-        return any(markers <= data.keys() for markers in (
+        return isinstance(data, dict) and any(markers <= data.keys() for markers in (
             {'config', 'suites', 'stats'}, {'task', 'commit', 'mode', 'outcome', 'files'},
             {'provider_operation', 'created_at'},
+            {'selected', 'completed', 'failed', 'results', 'errors'},
+            {'schema_version', 'matrix_total', 'positions', 'consistency_errors'},
+            {'schema_version', 'status_counts', 'technical_errors'},
+            {'schema_version', 'created_at', 'completed', 'results', 'errors'},
+            {'schema_version', 'known_response_envelopes', 'profile_02_2'},
+            {'schema_version', 'created_at', 'groups'},
+            {'schema_version', 'deterministic_validation', 'candidate_as', 'candidate_checksum'},
+            {'schema_version', 'mutation_verification', 'negative_id'},
+            {'schema_version', 'test_id', 'scenario_test', 'result'},
         ))
     return False
+
+
+def unexpected_writes():
+    changed = paths(git('status', '--porcelain=v1', '-z', '-uall', '--no-renames'))
+    protected = ('.github', 'Api', 'assessment_definitions', 'docs', 'scripts', 'tests', 'web')
+    ignored = paths(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', *protected))
+    return changed + [name for name in ignored
+                      if not (PurePosixPath(name).suffix == '.pyc' and '__pycache__' in PurePosixPath(name).parts)]
 
 
 def changed_artifacts(base):
     common = git('merge-base', base, 'HEAD').decode().strip()
     exclusions = json.loads(POLICY.read_text(encoding='utf-8')) if POLICY.is_file() else {}
     changed = paths(git('diff', '--name-only', '-z', '--no-renames', '--diff-filter=ACMT', common, 'HEAD', '--'))
+    historical = set()
+    for entry in paths(git('ls-tree', '-r', '-z', common, '--', 'docs/evc')):
+        metadata, name = entry.split('\t', 1)
+        if PurePosixPath(name).suffix.casefold() in BINARY_SUFFIXES:
+            historical.add(metadata.split()[2])
     for path in changed:
-        parts = PurePosixPath(path).parts
-        mode = git('ls-tree', '-z', 'HEAD', '--', path).split(b' ', 1)[0]
-        inspect_bytes = parts[:2] == ('docs', 'evc') or PurePosixPath(path).suffix.casefold() not in BINARY_SUFFIXES
-        data = git('cat-file', 'blob', f'HEAD:{path}') if inspect_bytes and mode not in (b'160000', b'') else b''
-        if not is_evidence(path, data):
+        entry = git('ls-tree', '-z', 'HEAD', '--', ':(literal)' + path)
+        if not entry:
+            continue
+        _, kind, oid = entry.split(b'\t', 1)[0].decode().split()
+        data = git('cat-file', 'blob', oid) if kind == 'blob' else b''
+        if oid not in historical and not is_evidence(path, data):
             continue
         exception = exclusions.get(path, {})
         consumer = exception.get('consumer', '')
@@ -102,7 +125,7 @@ def main():
     if args.doctor:
         return doctor(args.doctor)
     if args.clean:
-        unexpected = paths(git('status', '--porcelain=v1', '-z', '-uall', '--no-renames'))
+        unexpected = unexpected_writes()
         message = 'Незапланированная запись после прогона'
     else:
         unexpected = list(changed_artifacts(args.base))
