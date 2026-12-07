@@ -262,8 +262,8 @@ class DeepSeekCharacterAdapter:
                                {"role": "user", "content": json.dumps(request, ensure_ascii=False)}],
                 operation=self.operation,
                 routing_key="m5-character:" + hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest())
-            content = str(json.loads(raw).get("response") or "").strip()
-            if not content:
+            response = json.loads(raw).get("response")
+            if not isinstance(response, str) or not (content := response.strip()):
                 return CharacterReply("ERROR", None, "deepseek", self.operation["model"], prompt_ref=self.prompt_ref, ai_trace=ai_trace)
             if ai_trace["identity_status"] == "sent_mismatch":
                 return CharacterReply("ERROR", None, "deepseek", self.operation["model"], prompt_ref=self.prompt_ref, ai_trace=ai_trace)
