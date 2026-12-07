@@ -1,6 +1,4 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
 
 let preview;
@@ -60,7 +58,7 @@ async function openReport(page, payload = report) {
   await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
 }
 
-test('REPORT-05 modes and selection use one saved skill and adjacent detail', async ({ page }) => {
+test('REPORT-05 modes and selection use one saved skill and adjacent detail', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const writes = [];
   page.on('request', (request) => { if (!['GET', 'HEAD'].includes(request.method())) writes.push(request.url()); });
@@ -85,8 +83,7 @@ test('REPORT-05 modes and selection use one saved skill and adjacent detail', as
   await expect(page.locator('#m8-skill-detail')).toContainText('Я уточню задачу.');
   await page.locator('.m8-skill-back').click();
   await expect(page.locator('#m8-skill-S2')).toBeFocused();
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-05/evidence');
-  fs.mkdirSync(evidence, { recursive: true });
+
   await page.locator('[data-chart-mode="fill"]').click();
   await page.locator('a[data-m8-skill-id="S4"] .m8-radar-label').click({ timeout: 5000 });
   await expect(page.locator('#m8-skill-detail')).toContainText('Работа с аргументами');
@@ -94,10 +91,10 @@ test('REPORT-05 modes and selection use one saved skill and adjacent detail', as
   await expect(page.locator('#m8-skill-detail')).toContainText('Точное выражение мысли');
   await expect(page.locator('.m8-radar-selection')).toHaveCount(1);
   expect(writes).toEqual([]);
-  await page.screenshot({ path: path.join(evidence, 'radar-1440.png'), fullPage: true });
+  await page.screenshot({ path: info.outputPath('radar-1440.png'), fullPage: true });
 });
 
-test('REPORT-05 mobile overview, directions, resize and keyboard keep every skill', async ({ page }) => {
+test('REPORT-05 mobile overview, directions, resize and keyboard keep every skill', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openReport(page);
   await expect(page.locator('.m8-score-bar')).toHaveCount(skills.length);
@@ -111,9 +108,8 @@ test('REPORT-05 mobile overview, directions, resize and keyboard keep every skil
   const chart = await page.locator('#m8-report-chart').boundingBox();
   const detail = await page.locator('#m8-skill-detail').boundingBox();
   expect(detail.y).toBeGreaterThan(chart.y + chart.height - 4);
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-05/evidence');
-  fs.mkdirSync(evidence, { recursive: true });
-  await page.screenshot({ path: path.join(evidence, 'radar-390.png'), fullPage: true });
+
+  await page.screenshot({ path: info.outputPath('radar-390.png'), fullPage: true });
   await page.locator('#m8-report-tab-select').selectOption('all');
   await page.setViewportSize({ width: 320, height: 720 });
   await expect(page.locator('.m8-score-bar')).toHaveCount(skills.length);

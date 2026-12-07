@@ -1,6 +1,4 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
 
 let preview;
@@ -40,7 +38,7 @@ corrected.correction = { created_at: '2026-11-17T10:00:00Z', reason: 'Испра
     before: [{ text: 'Сохранённое наблюдение.' }], after: [{ text: 'Уточнённое наблюдение.' }] },
 ] };
 
-test('REPORT-09 keeps old view stable, offers current and shows changed places at 1440/390', async ({ page }) => {
+test('REPORT-09 keeps old view stable, offers current and shows changed places at 1440/390', async ({ page }, info) => {
   let current = 'r-old';
   await page.route('**/users/assessment/m8/reports/r-old', (route) => route.fulfill({ json: base }));
   await page.route('**/users/assessment/m8/reports/r-new', (route) => route.fulfill({ json: corrected }));
@@ -68,14 +66,13 @@ test('REPORT-09 keeps old view stable, offers current and shows changed places a
   await expect(page.locator('#m8-report-correction')).toContainText('Сохранённое наблюдение.');
   await expect(page.locator('#m8-report-correction')).toContainText('Уточнённое наблюдение.');
   await expect(page.locator('#m8-report-correction')).not.toContainText('r-old');
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-09/evidence');
-  fs.mkdirSync(evidence, { recursive: true });
+
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
     const pair = page.locator('.m8-correction-pair').first();
     const columns = await pair.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length);
     expect(columns).toBe(width === 390 ? 1 : 2);
-    await page.screenshot({ path: path.join(evidence, `correction-${width}.png`), fullPage: true });
+    await page.screenshot({ path: info.outputPath(`correction-${width}.png`), fullPage: true });
   }
 });

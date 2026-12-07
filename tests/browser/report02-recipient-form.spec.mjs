@@ -1,15 +1,12 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
 
 let preview;
 test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18952 }); });
 test.afterAll(async () => { await preview?.close(); });
 
-test('REPORT-02 organization form has no report recipient selection', async ({ page }) => {
-  const evidence = path.resolve('docs/evc/tasks/p4k-report-02/evidence');
-  fs.mkdirSync(evidence, { recursive: true });
+test('REPORT-02 organization form has no report recipient selection', async ({ page }, info) => {
+
   await page.route('**/users/admin/organizations/3/questionnaire', (route) => route.fulfill({ json: { items: [{
     id: 71, assignment_ref: 'synthetic-pilot-11', status: 'confirmed', channel: 'product_form',
     confirmed_at: '2026-11-15T12:00:00Z', answers_json: {},
@@ -29,6 +26,6 @@ test('REPORT-02 organization form has no report recipient selection', async ({ p
     await expect(card.locator('[name="result_recipients"], [name="recipient_user_ids"], [name="recipients"]')).toHaveCount(0);
     const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(scrollWidth).toBeLessThanOrEqual(width + 1);
-    if (width !== 320) await page.screenshot({ path: path.join(evidence, `organization-questionnaire-${width}.png`), fullPage: true });
+    if (width !== 320) await page.screenshot({ path: info.outputPath(`organization-questionnaire-${width}.png`), fullPage: true });
   }
 });
