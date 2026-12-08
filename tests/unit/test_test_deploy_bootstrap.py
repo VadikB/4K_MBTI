@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -46,8 +47,11 @@ def stand(tmp_path: Path) -> dict:
     # This stale script cannot deploy anything. Bootstrap must load the new Git blob.
     (repo / "scripts/deploy_test_remote.sh").write_text("exit 71\n", encoding="utf-8")
     (repo / "pyproject.toml").write_text('[project]\nversion = "2.0.31"\n', encoding="utf-8")
-    (repo / "web/dist/main.js").write_text("old-entrypoint", encoding="utf-8")
-    (repo / "web/dist/old-HASH.js").write_text("old-hashed-chunk", encoding="utf-8")
+    (repo / "package-lock.json").write_text("{}")
+    (repo / "requirements.txt").write_text("synthetic==1\n")
+    (repo / "web/index.html").write_text('<script src="/web/dist/main.js?v=2.0.31"></script>')
+    (repo / "web/dist/main.js").write_text('import "/web/dist/old-ABCDEFGH.js";', encoding="utf-8")
+    (repo / "web/dist/old-ABCDEFGH.js").write_text("old-hashed-chunk", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Old test deployment")
     old = git(repo, "rev-parse", "HEAD")
@@ -57,9 +61,13 @@ def stand(tmp_path: Path) -> dict:
     (repo / "Api/public_origin.py").write_bytes((ROOT / "Api/public_origin.py").read_bytes())
     (repo / "scripts/configure_public_origin.py").write_bytes((ROOT / "scripts/configure_public_origin.py").read_bytes())
     (repo / "scripts/deploy_test_remote.sh").write_text(source, encoding="utf-8")
+    for name in ("frontend_manifest.py", "check_https_release.py", "retain_previous_frontend_assets.sh"):
+        (repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    (repo / "requirements.txt").write_text("synthetic==2\n")
+    (repo / "web/index.html").write_text('<script src="/web/dist/main.js?v=2.0.34"></script>')
     (repo / "pyproject.toml").write_text('[project]\nversion = "2.0.34"\n', encoding="utf-8")
     (repo / "web/dist/main.js").write_text("checked-entrypoint", encoding="utf-8")
-    git(repo, "rm", "-q", "web/dist/old-HASH.js")
+    git(repo, "rm", "-q", "web/dist/old-ABCDEFGH.js")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "CI-checked candidate")
     target = git(repo, "rev-parse", "HEAD")
@@ -78,12 +86,37 @@ def stand(tmp_path: Path) -> dict:
     fakebin = tmp_path / "bin"
     log = tmp_path / "commands.log"
     env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",
-               SYNTHETIC_DEPLOY_LOG=str(log), SYNTHETIC_ONCE=str(tmp_path / "once"))
-    executable(repo / ".venv/bin/pip", "#!/bin/sh\nexit 0\n")
+               SYNTHETIC_DEPLOY_LOG=str(log), SYNTHETIC_ONCE=str(tmp_path / "once"),
+               SYNTHETIC_TMP_GIT=str(repo), SYNTHETIC_OLD=old, TMPDIR=str(tmp_path))
+    executable(repo / ".venv/bin/pip", """
+        #!/bin/sh
+        printf 'pip %s\\n' "$*" >> "$SYNTHETIC_DEPLOY_LOG"
+        case "$1" in
+          download)
+            [ "${SYNTHETIC_PYPI_FAIL:-0}" = 0 ] || exit 23
+            for directory do :; done
+            touch "$directory/synthetic-2-py3-none-any.whl"
+            ;;
+          install)
+            test "$2" = --no-index || exit 24
+            printf new > "$SYNTHETIC_TMP_GIT/.venv/runtime"
+            ;;
+          *) exit 25 ;;
+        esac
+    """)
+    (repo / ".venv/runtime").write_text("old")
+    env["SYNTHETIC_REAL_GIT"] = shutil.which("git")
+    executable(fakebin / "git", """
+        #!/bin/sh
+        if [ "$1" = fetch ] && [ "${SYNTHETIC_GITHUB_FAIL:-0}" = 1 ]; then exit 26; fi
+        exec "$SYNTHETIC_REAL_GIT" "$@"
+    """)
+    executable(fakebin / "node", "#!/bin/sh\nprintf 'tool-version\\n'\n")
     (repo / ".venv/bin/python").symlink_to(sys.executable)
     executable(fakebin / "npm", """
         #!/bin/sh
         printf 'npm %s\\n' "$*" >> "$SYNTHETIC_DEPLOY_LOG"
+        if [ "$1" = ci ] && [ "${SYNTHETIC_NPM_FAIL:-0}" = 1 ]; then exit 24; fi
         if [ "$*" = 'run build:web' ] && [ "${SYNTHETIC_BUILD_FAIL:-0}" = 1 ] && [ ! -e "$SYNTHETIC_ONCE" ]; then
           touch "$SYNTHETIC_ONCE"
           exit 1
@@ -96,13 +129,16 @@ def stand(tmp_path: Path) -> dict:
     """)
     executable(fakebin / "curl", """
         #!/bin/sh
-        case "$*" in
-          *users/version*)
+        for url do :; done
+        case "$url" in
+          */users/version)
             .venv/bin/python -c 'import json,tomllib,os; print(json.dumps({"version": tomllib.load(open("pyproject.toml","rb"))["project"]["version"], "public_origin": os.getenv("SYNTHETIC_SMOKE_ORIGIN", "https://test.4k-assistant.ru")}))'
             ;;
-          *web/dist/main.js*)
-            if [ "${SYNTHETIC_SMOKE_FAIL:-0}" = 1 ]; then exit 1; fi
-            cat web/dist/main.js
+          */health/ready) printf '{"status":"ready","database":"ready"}' ;;
+          http://127.0.0.1:8002/) cat web/index.html ;;
+          */web/dist/*)
+            if [ "${SYNTHETIC_SMOKE_FAIL:-0}" = 1 ] && [ "$(git rev-parse HEAD)" != "$SYNTHETIC_OLD" ]; then exit 1; fi
+            cat "web/dist/${url##*/}"
             ;;
           *) exit 98 ;;
         esac
@@ -136,7 +172,7 @@ def test_bootstrap_uses_checked_git_script_not_stale_checkout(stand: dict) -> No
     assert result.returncode == 0, result.stderr
     assert git(stand["repo"], "rev-parse", "HEAD") == stand["target"]
     assert (stand["repo"] / "web/dist/main.js").read_text() == "checked-entrypoint"
-    assert (stand["repo"] / "web/dist/old-HASH.js").read_text() == "old-hashed-chunk"
+    assert (stand["repo"] / "web/dist/old-ABCDEFGH.js").read_text() == "old-hashed-chunk"
     assert stand["future"] not in result.stdout
     assert '"origin": "https://test.4k-assistant.ru"' in (stand["repo"] / ".public-origin.json").read_text()
     ledger = stand["repo"] / ".runtime/deletion-ledger/deletion-intents.jsonl"
@@ -165,14 +201,29 @@ def test_effective_origin_mismatch_rolls_back_public_config_without_touching_dot
         assert config.read_text() == previous
 
 
-@pytest.mark.parametrize("failure", ["SYNTHETIC_BUILD_FAIL", "SYNTHETIC_SMOKE_FAIL"])
-def test_bootstrap_failure_rolls_back_to_original_not_candidate(stand: dict, failure: str) -> None:
+@pytest.mark.parametrize("failure", ["SYNTHETIC_NPM_FAIL", "SYNTHETIC_BUILD_FAIL", "SYNTHETIC_PYPI_FAIL", "SYNTHETIC_GITHUB_FAIL"])
+def test_preflight_failure_does_not_switch_or_restart(stand: dict, failure: str) -> None:
     result = run_deploy(stand, stand["target"], bootstrap=True, **{failure: "1"})
-    assert result.returncode == 1
+    assert result.returncode != 0
+    assert git(stand["repo"], "rev-parse", "HEAD") == stand["old"]
+    assert (stand["repo"] / ".venv/runtime").read_text() == "old"
+    assert not stand["log"].exists() or "sudo" not in stand["log"].read_text()
+    assert (stand["repo"] / "web/dist/old-ABCDEFGH.js").is_file()
+    assert git(stand["repo"], "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_post_switch_failure_rolls_back_without_network(stand: dict) -> None:
+    result = run_deploy(stand, stand["target"], bootstrap=True, SYNTHETIC_SMOKE_FAIL="1")
+    assert result.returncode == 1, result.stderr
     assert f'rolling back to {stand["old"]}' in result.stderr
     assert git(stand["repo"], "rev-parse", "HEAD") == stand["old"]
-    assert (stand["repo"] / "web/dist/main.js").read_text() == "old-entrypoint"
-    assert 'sudo -n systemctl restart agent4k-test.service' in stand["log"].read_text()
+    assert (stand["repo"] / ".venv/runtime").read_text() == "old"
+    assert (stand["repo"] / "web/dist/old-ABCDEFGH.js").is_file()
+    commands = stand["log"].read_text().splitlines()
+    assert commands.count("npm ci --include=dev") == commands.count("npm run build:web") == 1
+    assert commands.count("sudo -n systemctl restart agent4k-test.service") == 2
+    assert sum(line.startswith("pip download ") for line in commands) == 1
+    assert sum(line.startswith("pip install --no-index ") for line in commands) == 1
 
 
 @pytest.mark.parametrize("smoke_failure", [False, True])

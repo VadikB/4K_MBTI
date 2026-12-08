@@ -60,6 +60,17 @@ jobs:
             "httpx2" \
             "uvicorn>=0.30.0"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --include=dev
+
+      - name: Build frontend
+        run: npm run build:web
+
       - name: Integration tests
         shell: bash
         run: |
@@ -148,7 +159,10 @@ jobs:
           cache: npm
 
       - name: Install browser test dependencies
-        run: npm ci
+        run: npm ci --include=dev
+
+      - name: Build frontend
+        run: npm run build:web
 
       - name: Install Chromium system dependencies
         run: npx playwright install-deps chromium

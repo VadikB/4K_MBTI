@@ -47,7 +47,7 @@ jobs:
           cache: npm
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --include=dev
 
       - name: Audit frontend dependencies
         run: npm audit --audit-level=high
@@ -55,17 +55,19 @@ jobs:
       - name: Lint frontend
         run: npm run lint:js
 
+      - name: Build frontend
+        run: npm run build:web
+
+      - name: Verify committed frontend build
+        run: |
+          python scripts/frontend_manifest.py --source "$(git rev-parse HEAD)" --compare-git --record-tools > "$RUNNER_TEMP/frontend-manifest.json"
+          git diff --exit-code -- web/dist
+
       - name: Frontend regression tests
         run: node --test tests/frontend/*.test.mjs
 
       - name: Harness receipt regressions
         run: node --test tests/unit/test_assessment_preparation_receipt.mjs tests/unit/test_assessment_receipt_file.mjs tests/unit/test_playwright_evidence.mjs
-
-      - name: Build frontend
-        run: npm run build:web
-
-      - name: Verify committed frontend build
-        run: git diff --exit-code -- web/dist
 
       - name: Check frontend run writes
         if: always()
@@ -122,6 +124,17 @@ jobs:
 
       - name: Unit tests
         run: python -m pytest -m "not integration and not e2e and not llm"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --include=dev
+
+      - name: Build frontend
+        run: npm run build:web
 
       - name: HTTP contract smoke tests
         run: python -m pytest -m e2e tests/e2e
