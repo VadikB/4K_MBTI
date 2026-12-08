@@ -186,24 +186,110 @@ for (const width of [1440, 390, 320]) {
   });
 }
 
-test('C8 reference v10 zones use the same notice palette, radius and composer action', async ({ page }) => {
-  test.skip(!reference, 'Local v10 archive must be supplied for comparison');
-  const facts = {};
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 });
+const noticeStyles = locator => locator.evaluate(node => {
+  const css = getComputedStyle(node);
+  return { background: css.backgroundColor, borderLeft: css.borderLeftWidth,
+    radius: css.borderRadius, font: css.fontFamily };
+});
+
+async function productWaitingZones(page, width) {
+  const { run, errors } = await boot(page, width);
+  const turns = '/users/assessment/m5/situations/synthetic-as/turns';
+  const answer = 'Подтверждённый ответ для проверки ожидания';
+  const readback = deferred();
+  let posts = 0;
+  await page.route('**/runtime', async route => {
+    if (run.receipt) await readback.promise;
+    await route.fallback();
+  });
+  await page.route(`**${turns}`, async route => {
+    posts++;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({ content: answer, request_id: expect.any(String), turn_id: expect.any(String) });
+    run.receipt = { turn_id: body.turn_id, request_id: body.request_id, content_text: body.content,
+      speaker_type: 'assessee', sequence_no: 40 };
+    run.model.trace.turns.push(run.receipt);
+    block(run);
+    await route.fulfill({ json: { turn: run.receipt } });
+  });
+
+  const notice = page.locator('#interview-error');
+  const submit = page.locator('#interview-form #interview-submit-button');
+  const timer = page.locator('#interview-timer-badge');
+  const stoppedTime = 'Время на ответы сейчас не расходуется';
+  try {
+    await page.locator('#interview-textarea').fill(answer);
+    const [post] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith(turns) && response.request().method() === 'POST'),
+      submit.click(),
+    ]);
+    expect(post.ok()).toBe(true);
+    expect(await post.json()).toEqual({ turn: run.receipt });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('Ответ сохранён. Состояние обработки уточняется.');
+    await expect(notice).not.toContainText(stoppedTime);
+    await expect(timer).not.toContainText('Пауза');
+
+    const status = page.waitForResponse(response =>
+      response.url().endsWith('/runtime') && response.request().method() === 'GET');
+    readback.resolve();
+    const response = await status;
+    expect(response.ok()).toBe(true);
+    const snapshot = await response.json();
+    expect(snapshot.blocking_system_wait).toBe(true);
+    expect(snapshot.trace.turns).toContainEqual(run.receipt);
+  } finally {
+    readback.resolve();
+  }
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('Ответ сохранён. Идёт обработка');
+  await expect(notice).toContainText(stoppedTime);
+  await expect(timer).toHaveText(/^Пауза · \d+:\d{2}$/);
+  const pausedTime = await timer.innerText();
+  await page.clock.runFor(2000);
+  await expect(timer).toHaveText(pausedTime);
+  await expect(submit).toHaveText('Отправить');
+  await expect(submit).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => {
+    const history = document.querySelector('.interview-messages-shell');
+    const notice = document.querySelector('#interview-error');
+    const form = document.querySelector('#interview-form');
+    const follows = (first, second) =>
+      Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return follows(history, notice) && follows(notice, form);
+  })).toBe(true);
+  await expect(page.locator('.interview-messages-shell')).toBeVisible();
+  expect(posts).toBe(1);
+  expect(errors).toEqual([]);
+  expect(run.unexpected).toEqual([]);
+  return noticeStyles(notice);
+}
+
+for (const width of [1440, 390, 320]) {
+  test(`C8 product waiting zones and composer ${width}`, async ({ page }) => {
+    const product = await productWaitingZones(page, width);
+    expect(product.font.startsWith('Onest')).toBe(true);
+    await capture(page, 'c8-product-waiting', width);
+    await fs.writeFile(`${evidence}/c8-product-zones.json`, JSON.stringify({ width, ...product }, null, 2));
+  });
+
+  test(`C8 reference v10 comparison ${width}`, async ({ page }) => {
+    test.skip(!reference, 'Local v10 archive must be supplied for comparison');
+    const product = await productWaitingZones(page, width);
     await page.goto(`${base}/reference/screen.html?scene=assessment-waiting`);
-    await expect(page.locator('.processing-notice')).toBeVisible();
+    const notice = page.locator('.processing-notice');
+    await expect(notice).toBeVisible();
     await expect(page.locator('#answer-form button')).toHaveText('Отправить');
-    facts[width] = await page.locator('.processing-notice').evaluate(n => {
-      const css = getComputedStyle(n); return { background: css.backgroundColor, borderLeft: css.borderLeftWidth, radius: css.borderRadius, font: css.fontFamily };
-    });
-    const product = JSON.parse(await fs.readFile(`${evidence}/facts-${width}.json`, 'utf8')).zones;
-    for (const property of ['background', 'borderLeft', 'radius']) expect(product[property]).toBe(facts[width][property]);
+    const expected = await noticeStyles(notice);
+    await fs.writeFile(`${evidence}/reference-zones.json`, JSON.stringify({ [width]: expected }, null, 2));
+    await fs.writeFile(`${evidence}/c8-product-zones.json`, JSON.stringify({ width, ...product }, null, 2));
+    for (const property of ['background', 'borderLeft', 'radius']) {
+      expect(product[property]).toBe(expected[property]);
+    }
     expect(product.font.startsWith('Onest')).toBe(true);
     await capture(page, 'reference-waiting', width);
-  }
-  await fs.writeFile(`${evidence}/reference-zones.json`, JSON.stringify(facts, null, 2));
-});
+  });
+}
 
 test('ASUX 02.1 shows the public format before the first Turn and then uses the actual ASK', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-18T09:00:00Z') });

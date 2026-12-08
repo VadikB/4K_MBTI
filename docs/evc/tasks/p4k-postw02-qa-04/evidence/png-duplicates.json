@@ -1,0 +1,29 @@
+{
+  "task": "P4K-POSTW02-QA-04",
+  "source_commit": "1ea94641f2bf58c54532412253e2ad05beb37699",
+  "canonical_directory": "evidence/browser",
+  "duplicate_directory": "evidence/release2132/browser",
+  "role": "QA04 browser screenshots and release 2.1.32 acceptance copies",
+  "fields": ["bytes", "sha256"],
+  "duplicates": {
+    "delayed-1440.png": [117302, "e333ba1112de6ddcd6d1e69057ba7b46fb18dde78c5570d9bab63c8385a22ae3"],
+    "delayed-320.png": [71646, "5a177e3358925939bc9e8eae1362ce9440004ce03f5c24feb925cb79df481662"],
+    "delayed-390.png": [77165, "292806d8fba0f8fe444de47c86432d91f463b1ffd7914d1fa236bc6714cbad92"],
+    "failed-1440.png": [109693, "efe61e3efe8675aa08706bc04e646ffc43f409c6c9b95eb4948acd618be2b978"],
+    "failed-320.png": [64409, "eb7225252fbcbb40ec5f5bb3f09658385ab77a0c71b040b69d61a940a0e30080"],
+    "failed-390.png": [69548, "4d34f94237f544fba8801d0d6fef73b98326e8fb4eaddae9bc1134d1bed6b67c"],
+    "finish-allowed-320.png": [63182, "b92400c60a9c4ad030efa30aed676fc360af2dde5014d974f8742e468fa5f0c0"],
+    "finish-allowed-390.png": [71846, "0e98555a0b687c5c9e392ec68c8b48f819f5383e7396d2aa44096c40cc8671ad"],
+    "new-ask-1440.png": [97745, "a01cec7c28f5a852529033b6b337597c4f8a4da7982dcc96c4e5272fc49ba5a1"],
+    "new-ask-320.png": [51379, "a55490aa79c0cc1d92e390cb8cf2e595612132b07dc0423f55377d96cb14fe8a"],
+    "new-ask-390.png": [52449, "b368cf4d0d15206aa357fdfe10036e19eb3b790542baacd0ab17f2dcba5f8dd4"],
+    "read-error-1440.png": [115218, "c93cd7cdc242daf6832cb4b4bd64d3c2cf6d3920205e1e2cf5c6b599cf4ec887"],
+    "read-error-320.png": [68763, "3cd8537ed31bbb163e876af9bcde9ec9aa9961380379cd2091ef627b837a6305"],
+    "read-error-390.png": [74930, "75fbda6fa111b28a667f96b7b9bd888aed715803faf126921aa49fc78803fe15"],
+    "reference-waiting-1440.png": [115178, "99637f6c84a4fc6a6218b778faa43fe197c3d523c8e0063e83cf5fd84c713315"],
+    "reference-waiting-320.png": [104828, "2ad0f1dbf55265c832a5534911138ddd4243b64fafdee6ca0027ec4e561a129f"],
+    "reference-waiting-390.png": [103380, "c5c5e4026f2038fd4ba1468dcb696fc3a6e5b561a4d338d0e7904a7033db9330"],
+    "unknown-receipt-320.png": [76720, "ecf8315625f57b6ef939766e8b675dd3cb7064a8427de7db10d12d87b09e3bbc"],
+    "unknown-receipt-390.png": [79756, "165a140f17b9d1d0bd803cb964014ed063c2f6bdb0d84f6bc6d23ace959288a0"]
+  }
+}
