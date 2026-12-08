@@ -210,6 +210,23 @@ def test_bootstrap_uses_checked_git_script_not_stale_checkout(stand: dict) -> No
     assert f"DELETION_LEDGER_PATH={ledger}" in (stand["repo"] / ".env").read_text()
 
 
+def test_deploy_accepts_system_temp_directory_alias(stand: dict) -> None:
+    parent = stand["repo"].parent
+    alias = parent / "temp-alias"
+    temp = parent / "temp-physical"
+    temp.mkdir()
+    alias.symlink_to(temp, target_is_directory=True)
+    fakebin = Path(stand["env"]["PATH"].split(os.pathsep)[0])
+    mktemp = shlex.quote(shutil.which("mktemp"))
+    executable(fakebin / "mktemp", f'#!/bin/sh\nexec {mktemp} -d "$SYNTHETIC_TEMP_ALIAS/deploy.XXXXXX"\n')
+
+    result = run_deploy(stand, stand["target"], bootstrap=True, SYNTHETIC_TEMP_ALIAS=str(alias))
+
+    assert result.returncode == 0, result.stderr
+    assert git(stand["repo"], "rev-parse", "HEAD") == stand["target"]
+    assert not list(temp.iterdir())
+
+
 @pytest.mark.parametrize("previous", [None, '{"schema_version":1,"mode":"public","origin":"https://old.example.com"}'])
 def test_effective_origin_mismatch_rolls_back_public_config_without_touching_dotenv(stand: dict, previous) -> None:
     config = stand["repo"] / ".public-origin.json"

@@ -36,7 +36,8 @@ previous_commit="$(git rev-parse HEAD)"
 previous_release="$(git show "$previous_commit:pyproject.toml" | .venv/bin/python -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')"
 
 umask 077
-transaction="$(mktemp -d)"
+transaction="$(mktemp -d "${TMPDIR:-/tmp}/agent4k-test.XXXXXXXX")"
+transaction="$(CDPATH= cd -- "$transaction" && pwd -P)"
 stage="$transaction/source"
 staged=0
 schema_may_have_expanded=0
