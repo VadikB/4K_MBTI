@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -112,7 +113,7 @@ def stand(tmp_path: Path) -> dict:
         exec "$SYNTHETIC_REAL_GIT" "$@"
     """)
     executable(fakebin / "node", "#!/bin/sh\nprintf 'tool-version\\n'\n")
-    (repo / ".venv/bin/python").symlink_to(sys.executable)
+    executable(repo / ".venv/bin/python", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
     executable(fakebin / "npm", """
         #!/bin/sh
         printf 'npm %s\\n' "$*" >> "$SYNTHETIC_DEPLOY_LOG"
