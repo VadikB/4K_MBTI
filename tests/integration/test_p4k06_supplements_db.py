@@ -444,7 +444,7 @@ def test_analogue_48_admits_the_same_verified_as_both_reviewers_received(release
         if run is None:
             assert connection.execute("SELECT count(*) AS count FROM internal_cycle_review_content").fetchone()["count"] == 0
 
-    assert refs["specialist_preparation_policy_ref"]["version"] == "1.3"
+    assert refs["specialist_preparation_policy_ref"]["version"] == "1.4"
     assert trace["source_snapshot"]["work_task"] == gateway.sent_task
     assert {key: gateway.sent_task[key] for key in TASK} == TASK
     assert trace["admitted_for_participant"]

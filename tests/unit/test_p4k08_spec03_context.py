@@ -66,6 +66,39 @@ def _match(**details):
     return "MATCH", details
 
 
+def test_joint_reply_classifier_only_receives_verified_current_fragments(spec03):
+    unaddressed = "Сторонняя запись: вопрос уже снят."
+    first = "C1, проверьте состав расчёта."
+    second = "C2, уточните предел поддержки."
+    text = f"{unaddressed} {first} {second}"
+
+    class ScopedAdapter(ControlledAdapter):
+        def decide(self, *, rule, text, turn_id, context):
+            if rule["rule_id"] == "E04_BOUNDARY":
+                return Decision(RuleOutcome.UNKNOWN, "UNKNOWN", "Управляемый ответ", (turn_id,))
+            if rule["rule_id"] == "E03_REPLY":
+                self.joint_request = (text, context["state"]["recipient_contexts"])
+                if unaddressed in text:
+                    return Decision(RuleOutcome.UNKNOWN, "UNKNOWN", "Неясно, снят ли вопрос", (turn_id,))
+            return super().decide(rule=rule, text=text, turn_id=turn_id, context=context)
+
+    adapter = ScopedAdapter({"SCENARIO_CONTROL": ("CONTINUE", None), "SCENARIO_AUDIENCE": _match(fragments=[
+        {"text": first, "recipient_ids": ["C1"]}, {"text": second, "recipient_ids": ["C2"]},
+    ]), "E03_REPLY": _match(speaker_ids=["C1", "C2"])})
+    start = spec03["runtime_rules"]["battery_scenario"]["start_ids"]
+    plan = plan_turn(spec03, {"disclosed_materials": start, "dialogue_history": []}, text=text,
+                     turn_id="current", semantic=adapter, character=adapter)
+
+    current_message, contexts = adapter.joint_request
+    assert current_message.splitlines() == [first, second]
+    assert {key: value["current_message"] for key, value in contexts.items()} == {"C1": first, "C2": second}
+    assert adapter.messages == {"C1": first, "C2": second}
+    assert [(reply.speaker, reply.recipients, reply.occurred_rule_ids) for reply in plan.replies] == [
+        ("C1", ("assessee",), ("E03_REPLY",)), ("C2", ("assessee",), ("E03_REPLY",)),
+    ]
+    assert not plan.transfers and not plan.deliveries
+
+
 @pytest.mark.parametrize("code", ["UNKNOWN", "NO_MATCH"])
 def test_spec03_unambiguous_heading_preserves_address_when_audience_model_abstains(spec03, code):
     question = "C3, вы уже проверили новые условия?"

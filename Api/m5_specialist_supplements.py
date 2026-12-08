@@ -46,13 +46,59 @@ def response_shape(required_as_fields) -> dict:
             "required_candidate_as_fields_exact": list(required_as_fields)}
 
 
+def _filled_source_paths(value, path):
+    if _text(value):
+        yield path
+    elif isinstance(value, dict):
+        for field, child in value.items():
+            if field:
+                token = field.replace("~", "~0").replace("/", "~1")
+                yield from _filled_source_paths(child, f"{path}/{token}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _filled_source_paths(child, f"{path}/{index}")
+
+
+def _request_source_paths(profile, fields):
+    user_context = profile.get("user_context", {})
+    participant = []
+    for field in fields:
+        value = user_context.get(field)
+        path = f"/user_context/{field}"
+        if _text(value):
+            participant.append(path)
+        elif isinstance(value, list):
+            participant.extend(f"{path}/{index}" for index, text in enumerate(value) if _text(text))
+    organization = profile.get("organization_context", {})
+    return {"participant_answer": participant,
+            "organization_context": list(_filled_source_paths(organization, "/organization_context"))}
+
+
+def supplement_array_contract(rules):
+    schema = {"type": "array"}
+    if "technical_correction_hints" in rules:
+        kinds = ["participant_answer", *rules["allowed_sources"]]
+        if not rules["industry_references"]:
+            kinds.remove("industry_reference")
+        schema["items"] = {"type": "object", "required_fields_exact": sorted(ROW_FIELDS), "source": {
+            "type": "object", "required_fields_exact_by_kind": {
+                kind: ["kind", *_CORRECTION_SOURCE_FIELDS[kind]] for kind in kinds
+            },
+        }}
+    return schema
+
+
 def add_request_basis(payload: dict, snapshot: dict) -> dict:
-    rules = rules_for(snapshot)
-    if rules is None:
+    ref = snapshot.get("refs", {}).get(m5_specialist_policy.DEPENDENCY)
+    if ref is None:
         return payload
+    policy = m5_specialist_policy.load(ref)
+    rules = policy["supplements"]
     if _strict(rules):
         payload = {**payload, "requirements": {**payload.get("requirements", {}),
                    **response_shape(snapshot["as_contract"]["fields"])}}
+    if "technical_correction_hints" in rules:
+        payload["supplement_source_paths"] = _request_source_paths(snapshot["profile"], policy["profile_fit"]["fields"])
     return {**payload, "situation_supplement_contract": rules}
 
 
@@ -133,7 +179,7 @@ def _source_value(profile: dict, path: str, *, strict=False):
     return value
 
 
-def _confirmed_source(profile: dict, fields: list[str], fact: str, *, fact_scopes=None) -> dict | None:
+def _confirmed_source(profile: dict, fields: list[str], fact: str, *, fact_scopes=None, same_claim=False) -> dict | None:
     # A standalone value can occur in an answer about an unrelated part of the work.
     if sum(any(character.isalpha() for character in word) for word in fact.split()) < 2:
         return None
@@ -148,8 +194,9 @@ def _confirmed_source(profile: dict, fields: list[str], fact: str, *, fact_scope
         for fragment_path, text in fragments:
             if not isinstance(text, str):
                 continue
-            same_fact = (phrase.search(text) if fact_scopes is None else
-                         fact_context.compatible_fact_scopes(fact_scopes, fact_context.fact_scopes(text, fact)))
+            same_fact = (phrase.search(text) if fact_scopes is None else fact_context.compatible_fact_scopes(
+                fact_context.fact_scopes(text, fact), fact_scopes, same_claim=same_claim,
+            ))
             if same_fact:
                 return {"kind": "participant_answer", "path": fragment_path, "quote": fact}
     return None
@@ -234,6 +281,7 @@ def _bind_strict_sources(snapshot, candidate, rows, policy):
 
 def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, material, quote):
     pointer = f"{row_pointer}/source"
+    same_claim = rules.get("source_binding") == m5_specialist_policy.SAME_CLAIM_SOURCE_BINDING
     if not isinstance(source, dict):
         raise SupplementReceiptError(pointer, "SOURCE_OBJECT_REQUIRED")
     kind = source.get("kind")
@@ -257,8 +305,11 @@ def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, mat
             raise SupplementReceiptError(f"{pointer}/quote", "SOURCE_QUOTE_NOT_VERBATIM")
         source_scopes = fact_context.fact_scopes(value, evidence)
         material_scopes = fact_context.fact_scopes(material, evidence, cited_text=quote)
-        if not fact_context.compatible_fact_scopes(source_scopes, material_scopes):
+        if not source_scopes or not material_scopes:
             raise SupplementReceiptError(f"{pointer}/quote", "SOURCE_QUOTE_NOT_VERBATIM")
+        if not fact_context.compatible_fact_scopes(source_scopes, material_scopes):
+            raise SupplementReceiptError(f"{pointer}/quote",
+                                         "SOURCE_FACT_MISMATCH" if same_claim else "SOURCE_QUOTE_NOT_VERBATIM")
     elif kind == "industry_reference":
         if source.keys() != {"kind", "ref"} or not _text(ref := source.get("ref")) or ref not in rules["industry_references"]:
             raise SupplementReceiptError(f"{pointer}/ref", "INDUSTRY_REFERENCE_NOT_APPROVED")
@@ -277,14 +328,21 @@ def _check_strict_source(profile, rules, fields, kinds, source, row_pointer, mat
             material, evidence, cited_text=quote,
             clause_matches=lambda clause: fact_context.assigns_participant_authority(clause, position=position),
         )
-        if not fact_context.compatible_fact_scopes(confirmed, assigned):
+        if not fact_context.compatible_fact_scopes(confirmed, assigned, same_claim=same_claim, preserve_conditions=True):
             raise SupplementReceiptError(f"{pointer}/quote", "SOURCE_CANNOT_ESTABLISH_PERSONAL_AUTHORITY")
+    if same_claim and kind in {"participant_answer", "organization_context"} and not fact_context.compatible_fact_scopes(
+            source_scopes, material_scopes, same_claim=True):
+        raise SupplementReceiptError(f"{pointer}/quote", "SOURCE_FACT_MISMATCH")
     if kind == "participant_answer":
         return
     if rules.get("prefer_confirmed_participant_answer"):
-        fact = source["quote"] if kind == "organization_context" else quote
-        scopes = source_scopes if kind == "organization_context" else fact_context.fact_scopes(material, fact)
-        if _confirmed_source(profile, fields, fact, fact_scopes=scopes):
+        if kind == "organization_context":
+            fact = source["quote"]
+            scopes = material_scopes if same_claim else source_scopes
+        else:
+            fact = quote
+            scopes = fact_context.fact_scopes(material, fact)
+        if _confirmed_source(profile, fields, fact, fact_scopes=scopes, same_claim=same_claim):
             raise SupplementReceiptError(f"{pointer}/kind", "CONFIRMED_PARTICIPANT_SOURCE_REQUIRED")
 
 
@@ -474,17 +532,52 @@ def _validate_row_correction(snapshot, candidate, previous, current, pointer, *,
     for field, value in stable:
         if value is not None and value != current.get(field):
             raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_CHANGED_UNRELATED_FIELD")
+    old_source = previous.get("source")
+    if "technical_correction_hints" in rules_for(snapshot):
+        if current.keys() != ROW_FIELDS:
+            raise SupplementReceiptError(pointer, "SUPPLEMENT_FIELDS")
+        if isinstance(current.get("source"), dict):
+            old_source = _recover_correction_source(previous, f"{pointer}/source")
     if mode is None and previous.get("quote") != current.get("quote") and not (
-            _independent_source_anchor(snapshot, candidate, previous.get("source"), current)
+            _independent_source_anchor(snapshot, candidate, old_source, current)
             or _stale_quantitative_receipt(previous, current, admitted)):
         raise SupplementReceiptError(f"{pointer}/quote", "TECHNICAL_CORRECTION_UNIDENTIFIED_FACT")
-    if not isinstance(old_source := previous.get("source"), dict):
+    if not isinstance(old_source, dict):
         return
     _validate_source_correction(snapshot, candidate, old_source, current, pointer)
 
 
 _CORRECTION_SOURCE_FIELDS = {"participant_answer": ("path", "quote"), "organization_context": ("path", "quote"),
                              "industry_reference": ("ref",), "training_condition": ()}
+
+
+def _recover_correction_source(row, pointer):
+    """Recover supplied source fields for the comparison, never for admission."""
+    raw_source = row.get("source")
+    inner = raw_source if isinstance(raw_source, dict) else {"quote": raw_source}
+    recovered = {"quote": inner["quote"]} if "quote" in inner else {}
+    for fields in (("kind", "type"), ("path",), ("ref",)):
+        field = fields[0]
+        values = [container[key] for container in (inner, row) for key in fields if key in container]
+        if values:
+            if any(value != values[0] for value in values[1:]):
+                raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_AMBIGUOUS_SOURCE")
+            recovered[field] = values[0]
+    if _text(recovered.get("path")) and _text(recovered.get("ref")):
+        raise SupplementReceiptError(pointer, "TECHNICAL_CORRECTION_AMBIGUOUS_SOURCE")
+    inferred = _source_locator_kind(recovered)
+    kind = recovered.get("kind")
+    if isinstance(kind, str) and kind in _CORRECTION_SOURCE_FIELDS:
+        if inferred is not None and kind != inferred:
+            raise SupplementReceiptError(f"{pointer}/kind", "TECHNICAL_CORRECTION_AMBIGUOUS_SOURCE")
+    else:
+        kind = inferred
+    if kind is None:
+        raise SupplementReceiptError(f"{pointer}/kind", "TECHNICAL_CORRECTION_UNIDENTIFIED_SOURCE")
+    for field in _CORRECTION_SOURCE_FIELDS[kind]:
+        if not _text(recovered.get(field)):
+            raise SupplementReceiptError(f"{pointer}/{field}", "TECHNICAL_CORRECTION_UNIDENTIFIED_SOURCE")
+    return recovered
 
 
 def _source_locator_kind(source):

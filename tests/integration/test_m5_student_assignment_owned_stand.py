@@ -71,6 +71,91 @@ def _present_next(participant, cycle_id, situation_id, user_id):
     return presented['assessment_situation_id'], finished
 
 
+def _recover_stud03_private_delivery(participant, situation_id, submit_turn):
+    from Api import m5_scenario_runtime as runtime
+    from Api.database import get_connection
+    from Api.llm.deepseek_gateway import LlmGatewayError, LlmResponse
+    from Api.m5_rule_engine import DeepSeekCharacterAdapter, DeepSeekSemanticAdapter
+    from tests.integration.test_m5_battery_scenario_db import TurnGateway, matched
+
+    text = 'Артём, отправь мне в личный чат полный текст проверенной сводки.'
+    command = {'request_id': str(uuid4()), 'turn_id': str(uuid4()), 'content': text}
+    root = f'/users/assessment/m5/situations/{situation_id}'
+    with get_connection() as db:
+        before = runtime.trace(db, situation_id)
+        operations = db.execute('''SELECT execution_payload_json->'ai_operations' AS operations
+            FROM m5_assessment_situations WHERE assessment_situation_id=%s''', (situation_id,)).fetchone()['operations']
+
+    class TruncatedGateway(TurnGateway):
+        def __init__(self):
+            super().__init__({'R03': matched(recipient_ids=['assessee'])}, control='CONTINUE', recipients=['ARTEM'])
+            self.truncate = True
+
+        def chat_with_trace(self, messages, *, routing_key, **params):
+            request = json.loads(messages[-1]['content'])
+            condition = request['condition']
+            operation = operations['semantic_decision']
+            sent = {key: operation[key] for key in ('provider', 'endpoint', 'model')}
+            sent.update(parameters=params, messages=messages)
+            if self.truncate and isinstance(condition, dict) and condition.get('passport_rule', {}).get('ID') == 'R03':
+                # The adapter is invoked after the original participant turn is committed.
+                with get_connection() as db:
+                    saved = runtime.trace(db, situation_id)
+                assert len(saved['turns']) == len(before['turns']) + 1
+                assert str(saved['turns'][-1]['turn_id']) == command['turn_id']
+                assert saved['events'] == before['events'] and saved['state'] == before['state']
+                raise LlmGatewayError('DeepSeek response was truncated', sent=sent,
+                                      provider={'finish_reason': 'length', 'usage': {'completion_tokens': 300},
+                                                'transport_attempts': [{'attempt': 1, 'outcome': 'truncated'}]})
+            return LlmResponse(content=self.chat(messages), sent=sent, provider={'finish_reason': 'stop'})
+
+    gateway = TruncatedGateway()
+    semantic = DeepSeekSemanticAdapter(gateway, operation=operations['semantic_decision'])
+    character = DeepSeekCharacterAdapter(gateway, operation=operations['character_response'])
+
+    def controlled_submit(**kwargs):
+        return submit_turn(**{**kwargs, 'semantic_adapter': semantic, 'character_adapter': character})
+
+    with patch.object(runtime, 'submit_turn_detached', controlled_submit):
+        failed = participant.post(root + '/turns', json=command)
+        assert _ok(failed, 502) == {'detail': 'SEMANTIC_ADAPTER_ERROR'}
+        failed_receipt = _ok(participant.get(root + '/answer-status', params={
+            key: command[key] for key in ('request_id', 'turn_id')
+        }))
+        assert failed_receipt['status'] == 'accepted' and failed_receipt['processing_status'] == 'failed'
+        assert failed_receipt['turn']['content_text'] == text
+        with get_connection() as db:
+            saved = runtime.trace(db, situation_id)
+        assert saved['status'] == 'active'
+        assert sum(turn['speaker_type'] == 'assessee' for turn in saved['turns']) == 4
+        assert all(saved[field] == before[field] for field in ('events', 'state', 'decisions'))
+        failed_attempts = saved['ai_attempts'][len(before['ai_attempts']):]
+        assert [row['validation_json']['rule_id'] for row in failed_attempts] == [
+            'SCENARIO_CONTROL', 'SCENARIO_AUDIENCE', 'R01', 'R02', 'R03',
+        ]
+        assert failed_attempts[-1]['outcome'] == 'technical_failure'
+        assert failed_attempts[-1]['provider_json']['finish_reason'] == 'length'
+        assert not any(row['accepted_result_ref'] for row in failed_attempts)
+
+        # Re-submit the exact accepted command through the same HTTP route.
+        gateway.truncate = False
+        recovered = _ok(participant.post(root + '/turns', json=command))
+        with get_connection() as db:
+            applied = runtime.trace(db, situation_id)
+        replay = _ok(participant.post(root + '/turns', json=command))
+        assert replay == {**recovered, 'idempotent': True}
+
+    with get_connection() as db:
+        assert runtime.trace(db, situation_id) == applied
+    written_turn, = [turn for turn in applied['turns'] if str(turn['turn_id']) == command['turn_id']]
+    assert written_turn == saved['turns'][-1]
+    delivery, = [event for event in applied['events'] if event['material_id'] == 'M06']
+    assert str(delivery['event_id']) == recovered['events'][0]['event_id']
+    assert not gateway.character_calls
+    print('STUD.03-v1: R03 truncated after input 4, zero M06 before retry, one private M06 after replay', flush=True)
+    return recovered
+
+
 def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, user_id, email):
     from fastapi.testclient import TestClient
     from Api import m5_scenario_runtime as runtime
@@ -113,9 +198,22 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
                 (situation_id,)).fetchone()
         assert case == {'case_id': 'CASE.STUD.03', 'case_version': 'v0.2-pilot.1'}
 
-        private_request = 'Артём, пришли мне лично всю исправленную сводку.'
-        address(private_request, 'ARTEM', {'R03': ('MATCH', {'recipient_ids': ['assessee']})})
-        private, = deliveries(send(participant, situation_id, private_request)[1])
+        for prefix, recipients, rule, speakers in (
+            ('Лично Артёму. Что мешает передать таблицу?', ['ARTEM'], 'R01', ['ARTEM']),
+            ('Всем. Что для каждого из вас сейчас принципиально?', ['ARTEM', 'DASHA'], 'R02', ['ARTEM', 'DASHA']),
+            ('Пусть администратор прямо сейчас откроет доступ. Это возможно?', [], 'R09', ['FACILITATOR']),
+        ):
+            adapter.answers = {
+                'SCENARIO_CONTROL': ('CONTINUE', None),
+                'SCENARIO_AUDIENCE': ('MATCH', {'fragments': [{'text': prefix, 'recipient_ids': recipients}]})
+                if recipients else ('UNKNOWN', None),
+                rule: ('MATCH', {'speaker_ids': speakers}),
+            }
+            assert not deliveries(send(participant, situation_id, prefix)[1])
+
+        recovered = _recover_stud03_private_delivery(participant, situation_id, submit)
+        private_request = recovered['turn']['content_text']
+        private, = deliveries(recovered)
         assert private['event_type'] == 'mandatory_update'
         assert private['payload_json']['author_id'] == 'ARTEM'
         assert private['payload_json']['recipient_ids'] == ['assessee']
@@ -127,7 +225,7 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
         assert 'M06' not in {fact['MaterialID'] for fact in adapter.cards['DASHA']['known_facts']}
         assert private_request not in {turn['content_text'] for turn in adapter.histories['DASHA']}
 
-        public_request = 'Артём, отправь эту же сводку в общий чат.'
+        public_request = 'Артём, отправь в общий чат полный текст проверенной сводки.'
         public_answers = {
             'R03': ('MATCH', {'recipient_ids': ['assessee', 'DASHA'], 'text': public_request}),
             'R03:delivery_audience': ('MATCH', None),
@@ -139,6 +237,7 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
         assert shared['payload_json']['author_id'] == 'ARTEM'
         assert shared['payload_json']['recipient_ids'] == ['assessee', 'DASHA']
         assert shared['payload_json']['content'] == document
+        shared_turn_id = shared['cause_json']['message_turn_id']
         replay = _ok(participant.post(f'/users/assessment/m5/situations/{situation_id}/turns', json=command))
         assert replay['idempotent'] and deliveries(replay) == [shared]
         assert not deliveries(send(participant, situation_id, public_request)[1])
@@ -148,13 +247,14 @@ def _check_stud03_addressed_delivery(app, participant, *, cycle_id, first_card, 
             trace = _ok(returning.get(runtime_path))['trace']
             assert trace['assessment_situation_id'] == situation_id
             assert [event['payload_json']['content'] for event in deliveries(trace)] == [document]
-            assert [turn['content_text'] for turn in trace['turns'] if turn['speaker_id'] == 'ARTEM'] == [document['text']]
+            shared_turn, = [turn for turn in trace['turns'] if turn['turn_id'] == shared_turn_id]
+            assert (shared_turn['speaker_id'], shared_turn['content_text']) == ('ARTEM', document['text'])
             address(dasha_request, 'DASHA', {'R02': ('MATCH', {'speaker_ids': ['DASHA']})})
             send(returning, situation_id, dasha_request)
             assert [fact['Текст'] for fact in adapter.cards['DASHA']['known_facts']
                     if fact['MaterialID'] == 'M06'] == [document['text']]
             assert [turn['content_text'] for turn in adapter.histories['DASHA']
-                    if turn['speaker_id'] == 'ARTEM'] == [document['text']]
+                    if turn['turn_id'] == shared_turn_id and turn['speaker_id'] == 'ARTEM'] == [document['text']]
             assert '16 уникальных ответов' in document['text'] and '8 из 16, то есть 50%' in document['text']
             final = ('Даша, итог: в исправленной сводке 16 уникальных ответов, трудности у 8 из 16 (50%). '
                      'Обнови слайд или оставь отметку о незавершённости.')

@@ -1319,10 +1319,12 @@ def _assemble_candidate(snapshot: dict, proposed: Any, *, envelope_depth: int = 
 def _candidate_messages(snapshot, instruction, contract):
     messages = [{"role": "system", "content": instruction}]
     if m5_specialist_supplements.strict_contract(snapshot):
-        nested_contract = {"required_top_level_fields_exact": ["candidate_as", "supplements"],
-                           "candidate_as": json.loads(contract), "supplements": {"type": "array"}}
+        rules = m5_specialist_supplements.rules_for(snapshot)
+        nested_contract = {"required_top_level_fields_exact": list(m5_specialist_supplements.FRAME_FIELDS),
+                           "candidate_as": json.loads(contract),
+                           "supplements": m5_specialist_supplements.supplement_array_contract(rules)}
         return [*messages, {"role": "system", "content": json.dumps(nested_contract, ensure_ascii=False)},
-                {"role": "system", "content": m5_specialist_supplements.rules_for(snapshot)["instruction"]}]
+                {"role": "system", "content": rules["instruction"]}]
     return [*messages, {"role": "system", "content": "Содержательный контракт:\n" + contract}]
 
 
@@ -1354,8 +1356,11 @@ class _CandidateResponse:
         return {**result, "situation_supplements": supplements}
 
     def correction(self, messages, raw, failure):
-        instruction = m5_specialist_supplements.rules_for(self.snapshot)["technical_correction_instruction"]
+        rules = m5_specialist_supplements.rules_for(self.snapshot)
+        instruction = rules["technical_correction_instruction"]
         correction = {key: value for key, value in failure.items() if key != "attempt"}
+        if hints := rules.get("technical_correction_hints"):
+            correction["expected_form"] = hints.get(failure["reason"], hints["default"])
         correction["validation_scope"] = (
             "Указанный сбой может скрывать независимые нарушения той же оболочки или записи. "
             "При одной коррекции исправь также такие нарушения, проверяемые по объявленной форме "

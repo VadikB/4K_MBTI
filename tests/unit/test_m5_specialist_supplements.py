@@ -286,7 +286,7 @@ def test_strict_source_does_not_transfer_duration_between_two_named_subjects(str
     strict_candidate["Материалы"][0]["Текст"] = material
     item = {**row({"kind": "organization_context", "path": "/organization_context/business_processes",
                    "quote": "контрольный срок 12 месяцев"}), "quote": material}
-    with pytest.raises(supplements.SupplementReceiptError, match="SOURCE_QUOTE_NOT_VERBATIM"):
+    with pytest.raises(supplements.SupplementReceiptError, match="SOURCE_FACT_MISMATCH"):
         bind_sources(strict_snapshot, strict_candidate, [item])
 
 

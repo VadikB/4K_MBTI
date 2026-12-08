@@ -246,7 +246,7 @@ def test_participant_completes_short_specialist_route_and_gets_supported_report(
         )
         pinned_policy = pinned["execution_manifest_json"]["runtime_refs"]["specialist_preparation_policy_ref"]
         assert pinned_policy == plan["specialist_preparation_policy_ref"]
-        assert pinned_policy["version"] == "1.3"
+        assert pinned_policy["version"] == "1.4"
         coverage = plan["route_coverage"]
         assert len(coverage["battery_cases"]) == 9
         assert [(row["case_id"], row["case_version"]) for row in coverage["selected_cases"]] == SHORT_ROUTE

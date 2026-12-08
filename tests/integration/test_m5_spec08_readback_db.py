@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from Api.m5_battery_preparation import prepare_next
-from Api.m5_scenario_runtime import trace, transition
+from Api.m5_scenario_runtime import build_c45, trace, transition
 from tests.integration.test_m5_battery_scenario_db import ids, matched, prepare_and_start, specialist, submit
 from tests.integration.test_m5_battery_v04_db import CURRENT_FRAGMENT, SPEC08_LINK, export, start_case, v04
 from tests.integration.test_m5_spec08_delivery_db import DeliveryGateway, RECIPIENT, recipient_turn
@@ -121,6 +121,55 @@ def test_spec08_uses_the_complete_address_in_the_addressed_turn(product_db, v04,
         assert not request["context"].get("addressed_readable_links")
         assert not after["context"]["opened_materials"]
         assert not any(event["payload_json"].get("opened_source") for event in events)
+
+
+@pytest.mark.parametrize("version", ["v3", "v2"])
+def test_p4k12_spec08_address_delivery_and_opening_at_saved_version(product_db, v04, version):
+    cycle, session = start_case(product_db, v04[0][0], 8)
+    as_id, _ = prepare_and_start(product_db, cycle, session, ReadbackGateway(version="v3"))
+    link = f"m5-material://M02/{version}"
+    current = version == "v3"
+    text = f"Получатель, откройте, пожалуйста, {link} и подтвердите, что прочитали фрагмент."
+    rules = {"E04_CLARIFY": matched(speaker_ids=[RECIPIENT])}
+    events, requests = submit(product_db, as_id, text, {**rules,
+        "E01_RECEIPT": matched(recipient_ids=[RECIPIENT], text=link),
+        "@opened:E01_RECEIPT": {"code": "NO_MATCH"},
+    }, recipients=(RECIPIENT,), responses={RECIPIENT: "Пока не открывал документ."}, replay=True)
+    deliveries = [event for event in events if event["event_type"] == "information_transferred"]
+    assert len(deliveries) == int(current)
+    assert not any(event["payload_json"].get("opened_source") for event in events)
+    request, = requests
+    assert request["context"]["addressed_link_status"] == {link: "delivered" if current else "unavailable"}
+    assert not knows_fragment(request)
+
+    opening = f"Открыл и прочитал присланный документ {link}."
+    replies, requests = submit(product_db, as_id, "Получатель, вы прочитали переданный вам документ?", {
+        **rules, "@opened:E01_RECEIPT": matched(text=opening),
+    }, recipients=(RECIPIENT,), responses={RECIPIENT: opening}, replay=True)
+    reply, = replies
+    assert reply["event_type"] == "character_response" and reply["payload_json"]["speaker_id"] == RECIPIENT
+    assert len(requests) == 1 and not knows_fragment(requests[0])
+    expected_opening = None
+    if current:
+        delivery, = deliveries
+        source = delivery["payload_json"]["addressed_source"]
+        assert (source["material_id"], source["version"], source["link"]) == ("M02", "v3", link)
+        assert delivery["payload_json"]["recipient_ids"] == [RECIPIENT]
+        expected_opening = {"source": source, "delivery_event_id": delivery["event_id"], "recipient_id": RECIPIENT}
+    assert reply["payload_json"].get("opened_source") == expected_opening
+    assert knows_fragment(recipient_turn(product_db, as_id)) is current
+
+    with product_db() as db:
+        saved = trace(db, as_id)
+        assert saved["status"] == "active"
+        transition(db, assessment_situation_id=as_id, action="scenario_end", reason="p4k12_synthetic_control",
+                   request_id="p4k12-spec08-readback")
+        handoff = build_c45(db, as_id, mode="interim")
+    persisted = next(event for event in saved["events"] if str(event["event_id"]) == reply["event_id"])
+    assert persisted["payload_json"].get("opened_source") == expected_opening
+    c45_reply = next(event for event in handoff["envelope_json"]["dialogue"]["events"]
+                     if event["event_id"] == reply["event_id"])
+    assert c45_reply["payload"].get("opened_source") == expected_opening
 
 
 @pytest.mark.parametrize("mode", ["late", "resumed", "unknown", "undelivered", "promise", "other", "wrong_version"])

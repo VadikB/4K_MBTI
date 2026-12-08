@@ -120,7 +120,7 @@ class C2TransportGateway(RoutingGateway):
         return result
 
 
-@pytest.mark.parametrize("recovery", ["success", "second_network_failure", "local_preflight"])
+@pytest.mark.parametrize("recovery", ["success", "legacy_audience", "second_network_failure", "local_preflight"])
 def test_spec06_resumes_saved_c2_after_network_failure(product_db, v04, monkeypatch, recovery):
     cycle, session = start_case(product_db, v04[0][0], 6)
     as_id, saved = prepare_and_start(product_db, cycle, session, V04Gateway())
@@ -135,8 +135,19 @@ def test_spec06_resumes_saved_c2_after_network_failure(product_db, v04, monkeypa
             operation = db.execute("SELECT * FROM m5_turn_operations WHERE request_id=%s", (submit["request_id"],)).fetchone()
             return runtime.can_retry_saved_battery_turn(db, situation=situation, operation=operation)
 
-    with pytest.raises(m5_addressed_scenario.SemanticTurnError, match="SEMANTIC_ADAPTER_ERROR"):
-        runtime.submit_turn_detached(**submit)
+    with monkeypatch.context() as prior:
+        if recovery == "legacy_audience":
+            make_request = DeepSeekSemanticAdapter._request
+
+            def without_routing_context(self, rule, text, context):
+                state = context["state"]
+                if rule["rule_id"] == "SCENARIO_AUDIENCE":
+                    state = {key: value for key, value in state.items() if key != "audience_routing"}
+                return make_request(self, rule, text, {**context, "state": state})
+
+            prior.setattr(DeepSeekSemanticAdapter, "_request", without_routing_context)
+        with pytest.raises(m5_addressed_scenario.SemanticTurnError, match="SEMANTIC_ADAPTER_ERROR"):
+            runtime.submit_turn_detached(**submit)
     assert retry_allowed()
     assert not gateway.character_calls
     gateway.calls.clear()

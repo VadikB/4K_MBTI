@@ -380,7 +380,7 @@ def test_p4k05_turnover_task_reaches_the_actual_generator(release_db, candidate_
         catalog = cycle["catalog_ref_json"]
         runtime = cycle["execution_manifest_json"]["runtime_refs"]
         assert (catalog["version"], catalog["package_version"]) == ("1.4.6", "0.10-pilot.1")
-        assert runtime["specialist_preparation_policy_ref"]["version"] == "1.3"
+        assert runtime["specialist_preparation_policy_ref"]["version"] == "1.4"
         assert runtime["situation_review"] == {"mode": "standard", "version": "1"}
         result = connection.execute("SELECT error_message FROM product_cycle_preparation_operations WHERE id=%s",
                                     (job["id"],)).fetchone()
@@ -484,6 +484,7 @@ def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, can
     confirmed = {**first, "quote": "горизонт 12 месяцев",
                  "source": {"kind": "participant_answer", "path": "/user_context/decision_situations",
                             "quote": "горизонт 12 месяцев"}}
+    confirmed_horizon = "Для расчёта затрат принят горизонт 12 месяцев."
     from tests.context_case_review_fixture import context_reply, fragment
     from tests.spec02_v010_fixture import MUTATIONS
 
@@ -509,7 +510,7 @@ def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, can
                                    repaired_supplements=[confirmed])
     gateway.initial_documents["M01"] += " Для учебного сравнения затрат задан горизонт 6 месяцев."
     gateway.repaired_documents = {**gateway.repaired_documents,
-                                  "M01": PACKETS["hr"]["M01"] + " Для расчёта затрат принят горизонт 12 месяцев."}
+                                  "M01": PACKETS["hr"]["M01"] + " " + confirmed_horizon}
     monkeypatch.setattr(deepseek_gateway, "DeepSeekGateway", lambda **_: gateway)
     app = FastAPI()
     app.include_router(routes.router)
@@ -518,7 +519,7 @@ def test_repair_uses_confirmed_source_and_closes_pending_deficit(release_db, can
         client.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(participant))
         assignment = create_assignment(administrator, organization, participant)
         acquaintance = confirm_profile(client, participant, {
-            "answer_1": tasks, "answer_2": profile["decision_situations"] + " Для расчёта беру горизонт 12 месяцев.",
+            "answer_1": tasks, "answer_2": profile["decision_situations"] + " " + confirmed_horizon,
             "answer_3": profile["constraints_and_interactions"],
         })
         monkeypatch.setattr(routes, "has_superadmin_access", lambda _connection, user: user.id == admin)
