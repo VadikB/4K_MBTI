@@ -17,7 +17,7 @@ CLAUSE_BOUNDARY = re.compile(rf"[\n;!?]+|\.(?=\s|$)|,\s*(?=(?:но|однако|
 _AUTHORIZATION_EVENT = r"(?:одобрен|согласован|разрешен|утвержден|подтвержден|визирован|санкционирован|согласи|допуск|авторизаци)\w*"
 _AUTHORIZATION = re.compile(rf"\b{_AUTHORIZATION_EVENT}\b", re.I)
 _ATTACHED_CONDITION = (
-    rf"(?:(?:(?:не\s+)?{_COMPARATIVE}|до|к)\s+(?=[+-]?\d)|"
+    rf"(?:не\s+{_COMPARATIVE}\b|(?:{_COMPARATIVE}|до|к)\s+(?=[+-]?\d)|"
     r"(?:только|лишь|исключительно)\s+(?:до|к|после|перед|если|при|без|с|в|по)\b|"
     rf"(?:после|до|перед|без|с|по)\s+{_AUTHORIZATION_EVENT}\b(?=(?:\s+\w+)?\s*(?:$|[.,!?;])))"
 )
