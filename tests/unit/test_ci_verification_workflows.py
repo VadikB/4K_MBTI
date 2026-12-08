@@ -6,6 +6,8 @@ CI = (ROOT / ".github/workflows/backend-tests.yml").read_text(encoding="utf-8")
 FULL = (ROOT / ".github/workflows/full-verification.yml").read_text(encoding="utf-8")
 PLAYWRIGHT_CI = (ROOT / "tests/browser/playwright.ci.config.mjs").read_text(encoding="utf-8")
 BROWSER_OUTPUT = (ROOT / "tests/browser/fixtures/run-evidence.mjs").read_text(encoding="utf-8")
+BROWSER_RECEIPT = (ROOT / "tests/browser/fixtures/run-receipt.mjs").read_text(encoding="utf-8")
+BROWSER_LAUNCHER = "node tests/browser/fixtures/run-receipt.mjs"
 
 
 def test_pull_request_ci_contains_only_fast_jobs() -> None:
@@ -61,8 +63,8 @@ def test_full_verification_parallelizes_integration_and_browser_runtime() -> Non
     for shard in ("1/4", "2/4", "3/4", "4/4"):
         assert f'shard: "{shard}"' in FULL
     assert "BROWSER_SUITE: runtime" in FULL
-    assert "--fully-parallel" in FULL
-    assert "--shard=${{ matrix.shard }}" in FULL
+    assert f"run: {BROWSER_LAUNCHER} --shard=${{{{ matrix.shard }}}}" in FULL
+    assert "'--fully-parallel', ...args" in BROWSER_RECEIPT
 
 
 def test_full_verification_preserves_required_aggregate_check() -> None:
@@ -84,13 +86,14 @@ def test_browser_lanes_keep_all_specs_and_separate_evidence() -> None:
     assert '...baseConfig' in PLAYWRIGHT_CI
     assert "process.env.GITHUB_ACTIONS === 'true'" in BROWSER_OUTPUT
     assert "evidencePath('.test-stand/browser-output')" in BROWSER_OUTPUT
-    assert "publication: evidencePath(publicDir)" in BROWSER_OUTPUT
+    assert "publication: evidencePath(browserPublication)" in BROWSER_OUTPUT
     assert "if: always()\n        uses: actions/upload-artifact@v4" in FULL
     for path in ('run-status.json', 'run-receipt.json', 'browser-results.json'):
         assert f'.test-stand/browser-public/{path}' in FULL
     for path in ('.test-stand/browser-output/', '.test-stand/browser-results.json'):
         assert path not in FULL
-    assert "--config tests/browser/playwright.ci.config.mjs" in FULL
+    assert f"run: {BROWSER_LAUNCHER}\n" in FULL
+    assert "'--config', 'tests/browser/playwright.ci.config.mjs'" in BROWSER_RECEIPT
     assert "full-verification-browser-${{ matrix.lane }}" in FULL
     assert "playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" in FULL
 
