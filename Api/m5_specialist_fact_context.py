@@ -14,6 +14,17 @@ _LIMITS = {
 _COMPARATIVE = "(?:" + "|".join(_LIMITS.values()) + ")"
 _LIMIT_DIRECTION = {word: direction for direction, alternatives in _LIMITS.items() for word in alternatives.split("|")}
 CLAUSE_BOUNDARY = re.compile(rf"[\n;!?]+|\.(?=\s|$)|,\s*(?=(?:но|однако|зато)\b(?!\s+не\s+{_COMPARATIVE}\b))", re.I)
+_AUTHORIZATION_EVENT = r"(?:одобрен|согласован|разрешен|утвержден|подтвержден|визирован|санкционирован|согласи|допуск|авторизаци)\w*"
+_AUTHORIZATION = re.compile(rf"\b{_AUTHORIZATION_EVENT}\b", re.I)
+_ATTACHED_CONDITION = (
+    rf"(?:(?:(?:не\s+)?{_COMPARATIVE}|до|к)\s+(?=[+-]?\d)|"
+    r"(?:только|лишь|исключительно)\s+(?:до|к|после|перед|если|при|без|с|в|по)\b|"
+    rf"(?:после|до|перед|без|с|по)\s+{_AUTHORIZATION_EVENT}\b(?=(?:\s+\w+)?\s*(?:$|[.,!?;])))"
+)
+_BOUND_CLAUSE_BOUNDARY = re.compile(
+    rf"[\n;!?]+|\.(?=\s|$)|,\s*(?=(?:но|однако|зато)\b(?!\s+{_ATTACHED_CONDITION}))", re.I,
+)
+_BOUND_COORDINATION = re.compile(rf",\s*(?:но|однако|зато)\s+(?={_ATTACHED_CONDITION})", re.I)
 _NOT = rf"не(?!\s+(?:только|{_COMPARATIVE})\b)"
 _PREPOSED_NOT = re.compile(rf"\b(?:{_NOT}|ни|нет)(?:\s+\w+){{0,3}}\s*$", re.I)
 _POSTPOSED_NOT = re.compile(rf"^\s+(?:\w+\s+){{0,2}}{_NOT}\s+\w", re.I)
@@ -95,13 +106,18 @@ _PROFILE_TRANSFER = _decision_transfer(r"мне", r"(?:мной|мною)", r"м
 
 
 @dataclass(frozen=True)
+class _NumericCondition:
+    direction: str
+    value: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class FactScope:
     anchors: frozenset[str]
     referents: frozenset[tuple[str, ...]]
     limits: frozenset[tuple[str, tuple[str, ...]]]
-    before: tuple[str, ...]
-    after: tuple[str, ...]
-    claim_limits: frozenset[tuple[str, tuple[str, ...]]]
+    before: tuple[str | _NumericCondition, ...]
+    after: tuple[str | _NumericCondition, ...]
     has_temporal_adjunct: bool
 
 
@@ -162,9 +178,9 @@ def _orthographic_spans(value, quote):
             yield words[index].start(), words[index + len(pattern) - 1].end()
 
 
-def _clause_context(value, start, end):
-    before = CLAUSE_BOUNDARY.split(value[:start])[-1]
-    after = "" if value[start:end].rstrip().endswith((".", "!", "?", ";")) else CLAUSE_BOUNDARY.split(
+def _clause_context(value, start, end, *, boundary=CLAUSE_BOUNDARY):
+    before = boundary.split(value[:start])[-1]
+    after = "" if value[start:end].rstrip().endswith((".", "!", "?", ";")) else boundary.split(
         value[end:], maxsplit=1)[0]
     return before, after
 
@@ -200,6 +216,7 @@ _GENERIC_STEMS = frozenset(_stem(word) for word in _SCOPE_NOISE)
 _CLAIM_RELATIONS = frozenset(_stem(word) for word in {
     "без", "включая", "где", "для", "или", "как", "когда", "между", "над", "перед", "под", "после", "пока",
     "при", "совместно", "среди", "также", "только", "через", "что", "чтобы",
+    "необходимо", "нужно", "полагается", "следует", "требуется",
 })
 _CLAIM_GRAMMAR = (_GENERIC_STEMS - _CLAIM_RELATIONS) | frozenset(_stem(word) for word in {
     "вы", "мне", "поручено", "разрешено", "самостоятельно", "я",
@@ -210,14 +227,20 @@ _TEMPORAL_ADJUNCT = re.compile(
     r"\s*(?:перед\s+[а-яё-]+(?:нием|тием|[чк]ей|[чк]ой)|после\s+[а-яё-]+(?:ния|тия|[чк]и))"
     r"(?:\s+(?![а-яё-]*(?:ли|[аиоуыя]ла)\b)[а-яё-]{2,}(?:[аяыи]|ей|ев|ов))?\s*[.!?]?\s*", re.I,
 )
+_NUMERIC_UNIT_BOUNDARY = "(?:" + "|".join(sorted(_QUALIFIER_LEADS | {"а", "и", "из", "или", "либо", "но", "не", "чем"})) + ")"
+_NUMERIC_CONDITION = re.compile(
+    rf"\b(?P<inclusive>не\s+)?(?P<compare>{_COMPARATIVE})\s+"
+    rf"(?P<value>\d{{1,2}}:\d{{2}}|[+-]?\d+(?:[.,]\d+)*(?:\s*[%‰°]|\s+(?!{_NUMERIC_UNIT_BOUNDARY}\b)[^\W\d_]+)?)",
+    re.I,
+)
 
 
 def _terms(text):
     return {_stem(word) for word in _TERM.findall(_orthographic(text).casefold())} - _GENERIC_STEMS
 
 
-def _claim_anchors(text):
-    words = fact_tokens(_QUALIFIER.sub(" ", text))
+def _claim_terms(text):
+    words = fact_tokens(text)
     terms = tuple(_stem(word) for word in words)
     # A framing preposition is neutral only with a neutral complement, as in «в задаче».
     framing = {index for index, (term, following) in enumerate(zip(terms, terms[1:]))
@@ -225,13 +248,40 @@ def _claim_anchors(text):
     # Normalize verb forms for the instruction while retaining noun cases that identify participant roles.
     return tuple(verb.group(1) if (verb := _VERB_INFLECTION.fullmatch(word)) else word
                  for index, (word, term) in enumerate(zip(words, terms))
-                 if term not in _CLAIM_GRAMMAR and index not in framing)
+                 if (term not in _CLAIM_GRAMMAR or word in _LIMIT_DIRECTION) and index not in framing)
+
+
+def _claim_anchors(text):
+    text = _orthographic(text).casefold()
+    anchors = []
+    end = 0
+    for constraint in _NUMERIC_CONDITION.finditer(text):
+        anchors.extend(_claim_terms(text[end:constraint.start()]))
+        direction = _LIMIT_DIRECTION[constraint["compare"]]
+        if not constraint["inclusive"]:
+            direction = "greater_than" if direction == "at_most" else "less_than"
+        # Keep each bound beside the surrounding action/object tokens, including repeated bounds.
+        anchors.append(_NumericCondition(direction, fact_tokens(constraint["value"])))
+        end = constraint.end()
+    anchors.extend(_claim_terms(text[end:]))
+    return tuple(anchors)
 
 
 def _claim_antecedent(text):
     # «Не вправе утверждать бюджет, а только сверяю ...» contains a separate prohibition.
     clauses = _CONTRASTED_ACTION.split(text)
     return clauses[-1] if len(clauses) > 1 and _is_prohibition(clauses[-2]) else text
+
+
+def _bound_context(value, start, end):
+    # Keep a restrictive tail with the action it limits. Independent contrasts still end the clause.
+    before, after = _clause_context(value, start, end, boundary=_BOUND_CLAUSE_BOUNDARY)
+    return _claim_antecedent(_BOUND_COORDINATION.sub(" ", before)), _BOUND_COORDINATION.sub(" ", after)
+
+
+def _ordinary_sequence(text):
+    # Authorization changes when an action is allowed. It is part of the proof for the action.
+    return _TEMPORAL_ADJUNCT.fullmatch(text) is not None and _AUTHORIZATION.search(_orthographic(text)) is None
 
 
 def _referents(text):
@@ -257,7 +307,7 @@ def fact_scopes(value: str, evidence: str, *, cited_text=None, orthographic=Fals
     for (start, end), before, after in supported_spans(value, evidence, orthographic=orthographic):
         if not any(lower <= start and end <= upper for lower, upper in ranges):
             continue
-        claim_before, claim_after = _claim_antecedent(before), after
+        claim_before, claim_after = _bound_context(value, start, end)
         before = _FACT_COORDINATION.split(before)[-1]
         after = _FACT_COORDINATION.split(after, maxsplit=1)[0]
         clause = before + value[start:end] + after
@@ -270,8 +320,7 @@ def fact_scopes(value: str, evidence: str, *, cited_text=None, orthographic=Fals
         limits = _limits(clause)
         qualifiers = _terms(" ".join(match.group() for match in _QUALIFIER.finditer(clause)))
         scopes.append(FactScope(frozenset(anchors - qualifiers), referents, limits, _claim_anchors(claim_before),
-                                _claim_anchors(claim_after), _limits(claim_before + value[start:end] + claim_after),
-                                _TEMPORAL_ADJUNCT.fullmatch(claim_after) is not None))
+                                _claim_anchors(claim_after), _ordinary_sequence(claim_after)))
     return tuple(scopes)
 
 
@@ -287,16 +336,21 @@ def _same_scope(first, second, *, allow_unmarked_referent):
     return len(common) >= min(2, smaller) and len(common) * 2 >= smaller
 
 
+def _same_bound_context(source, material, *, preserve_conditions):
+    if preserve_conditions or any(isinstance(token, _NumericCondition) for token in material):
+        return source == material
+    return tuple(token for token in source if not isinstance(token, _NumericCondition)) == material
+
+
 def _same_bound_claim(source, material, *, preserve_conditions):
     # A shared predicate or ending cannot make up for a replaced object.
-    if source.before != material.before or not material.claim_limits <= source.claim_limits:
+    if not _same_bound_context(source.before, material.before, preserve_conditions=preserve_conditions):
         return False
-    if preserve_conditions:
-        return source.after == material.after and source.claim_limits == material.claim_limits
-    return (
-        source.after == material.after
-        or (not source.after and material.has_temporal_adjunct)
-        or (not material.after and source.has_temporal_adjunct)
+    if _same_bound_context(source.after, material.after, preserve_conditions=preserve_conditions):
+        return True
+    return not preserve_conditions and (
+        (material.has_temporal_adjunct and _same_bound_context(source.after, (), preserve_conditions=False))
+        or (source.has_temporal_adjunct and not material.after)
     )
 
 
