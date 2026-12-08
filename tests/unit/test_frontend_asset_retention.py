@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,9 +12,16 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "retain_previous_fron
 DEPLOY_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "deploy_test_remote.sh"
 
 
-def _run_retention(current: Path, previous: Path, days: int = 14) -> None:
+def _run_retention(current: Path, previous: Path, *, active=(), retained=()) -> None:
+    def fingerprints(paths):
+        return {f"web/dist/{path.name}": {
+            "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest(),
+        } for path in paths}
+
+    manifest = previous.parent / "previous.json"
+    manifest.write_text(json.dumps({"assets": fingerprints(active), "retained": fingerprints(retained)}))
     subprocess.run(
-        ["sh", str(SCRIPT), str(current), str(previous), str(days)],
+        ["sh", str(SCRIPT), str(current), str(previous), "14", str(manifest)],
         check=True,
         capture_output=True,
         text=True,
@@ -29,7 +38,7 @@ def test_previous_hashed_chunk_is_retained_without_replacing_current_entrypoint(
     (previous / "main.js").write_text("previous entrypoint", encoding="utf-8")
     (previous / "admin-dashboard-OLDABCDE.js").write_text("old chunk", encoding="utf-8")
 
-    _run_retention(current, previous)
+    _run_retention(current, previous, active=[previous / "admin-dashboard-OLDABCDE.js"])
 
     assert (current / "main.js").read_text(encoding="utf-8") == "current entrypoint"
     assert (current / "admin-dashboard-NEWABCDE.js").read_text(encoding="utf-8") == "new chunk"
@@ -46,7 +55,7 @@ def test_expired_hashed_chunk_is_removed(tmp_path: Path) -> None:
     old_timestamp = time.time() - 16 * 24 * 60 * 60
     os.utime(expired, (old_timestamp, old_timestamp))
 
-    _run_retention(current, previous)
+    _run_retention(current, previous, retained=[expired])
 
     assert not (current / expired.name).exists()
 
@@ -68,8 +77,6 @@ def test_deploy_refuses_unknown_checkout_before_touching_git_or_service(tmp_path
 
 
 def test_active_manifest_starts_retention_when_a_chunk_is_replaced(tmp_path: Path) -> None:
-    import json
-
     current = tmp_path / "current"
     previous = tmp_path / "previous"
     current.mkdir()
@@ -85,9 +92,11 @@ def test_active_manifest_starts_retention_when_a_chunk_is_replaced(tmp_path: Pat
     recent = previous / "recent-12345678.js"
     recent.write_text("retained")
     os.utime(recent, (cutoff + 60, cutoff + 60))
-    manifest = tmp_path / "active.json"
-    manifest.write_text(json.dumps({"assets": {f"web/dist/{name}": {}}}))
-    subprocess.run(["sh", str(SCRIPT), str(current), str(previous), "14", str(manifest)], check=True)
+    unknown = previous / "unknown-12345678.js"
+    unknown.write_text("not from a previous build")
+    _run_retention(current, previous, active=[old], retained=[expired, recent])
+    assert not (current / unknown.name).exists()
+    assert unknown.read_text() == "not from a previous build"
     assert (current / name).read_bytes() == old.read_bytes()
     assert (current / name).stat().st_mtime > cutoff
     assert (current / recent.name).stat().st_mtime == recent.stat().st_mtime

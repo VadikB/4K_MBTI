@@ -25,7 +25,7 @@ def read_asset(root, name):
     return path.read_bytes()
 
 
-def collect(root, *, allow_retained=False):
+def collect(root, source, *, allow_retained=False):
     assets = {}
     pending = {"/"}
     while pending:
@@ -48,26 +48,46 @@ def collect(root, *, allow_retained=False):
     extras = physical - known
     if extras and not allow_retained:
         raise ValueError(f"Лишние файлы frontend: {', '.join(sorted(extras))}")
+    retained = {}
     for extra in sorted(extras):
         if not CHUNK.fullmatch(Path(extra).name):
             raise ValueError(f"Неизвестный файл frontend: {extra}")
-        read_asset(root, extra)
-    return assets
+        data = read_asset(root, extra)
+        if not previous_build_asset(root, source, extra, data):
+            raise ValueError(f"Файл не подтверждён предыдущими сборками Git: {extra}")
+        retained[extra] = fingerprint(data)
+    return assets, retained
 
 
 def command(root, *args):
     return subprocess.check_output(args, cwd=root)
 
 
-def compare_git(root, source, assets):
+def previous_build_asset(root, source, name, data):
+    blob = subprocess.check_output(["git", "hash-object", "--stdin"], cwd=root, input=data).strip()
+    changes = command(root, "git", "log", "--full-history", "--format=%H", source, "--", name)
+    for commit in changes.decode().splitlines():
+        tree_entry = command(root, "git", "ls-tree", "-z", commit, "--", name)
+        metadata, _, _ = tree_entry.partition(b"\t")
+        mode, _, object_id = metadata.partition(b" blob ")
+        if mode in (b"100644", b"100755") and object_id == blob:
+            return True
+    return False
+
+
+def compare_git(root, source, assets, lock, version):
     paths = command(root, "git", "ls-tree", "-r", "--name-only", "-z", source, "--", "web/dist").decode().split("\0")
     expected = {p for p in paths if p}
     actual = {name for name in assets if name.startswith("web/dist/")}
     if expected != actual:
         raise ValueError(f"Набор web/dist отличается от Git: {sorted(expected ^ actual)}")
-    for name in sorted(expected):
-        if fingerprint(command(root, "git", "show", f"{source}:{name}")) != assets[name]:
-            raise ValueError(f"Сборка отличается от Git: {name}")
+    for name, actual_fingerprint in sorted({**assets, "package-lock.json": lock}.items()):
+        result = subprocess.run(["git", "show", f"{source}:{name}"], cwd=root, capture_output=True)
+        if result.returncode or fingerprint(result.stdout) != actual_fingerprint:
+            raise ValueError(f"Содержимое отличается от Git: {name}")
+    git_version = tomllib.loads(command(root, "git", "show", f"{source}:pyproject.toml").decode())["project"]["version"]
+    if version != git_version:
+        raise ValueError("Версия pyproject.toml отличается от Git")
 
 
 def main():
@@ -87,14 +107,17 @@ def main():
         version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
         if f'/web/dist/main.js?v={version}"'.encode() not in read_asset(root, "web/index.html"):
             raise ValueError("HTML не ссылается на JS-бандл версии checkout")
-        assets = collect(root, allow_retained=args.allow_retained)
+        assets, retained = collect(root, args.source, allow_retained=args.allow_retained)
+        lock = fingerprint(read_asset(root, "package-lock.json"))
         if args.compare_git:
-            compare_git(root, args.source, assets)
+            compare_git(root, args.source, assets, lock, version)
         result = {
             "schema_version": 1, "source_sha": args.source, "version": version,
-            "lock_sha256": fingerprint(read_asset(root, "package-lock.json"))["sha256"],
+            "lock_sha256": lock["sha256"],
             "assets": assets,
         }
+        if args.allow_retained:
+            result["retained"] = retained
         if args.record_tools:
             result["tools"] = {
                 "node": command(root, "node", "--version").decode().strip(),
@@ -103,10 +126,13 @@ def main():
             }
         if args.verify:
             previous = json.loads(args.verify.read_text())
-            if any(previous.get(key) != value for key, value in result.items()):
+            keys = result.keys() - {"retained"}
+            if "retained" in previous:
+                keys.add("retained")
+            if any(previous.get(key) != result.get(key) for key in keys):
                 raise ValueError("Состав или содержимое frontend не соответствует манифесту")
         if args.verify_test_http:
-            for name, expected in assets.items():
+            for name, expected in {**assets, **retained}.items():
                 pathname = "/" if name == "web/index.html" else f"/{name}"
                 served = command(root, "curl", "-fsS", "--noproxy", "*", "--max-time", "10",
                                  f"http://127.0.0.1:8002{pathname}")
