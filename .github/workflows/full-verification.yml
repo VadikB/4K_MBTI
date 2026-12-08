@@ -182,17 +182,13 @@ jobs:
         if: matrix.shard == ''
         env:
           BROWSER_SUITE: fast
-        run: xvfb-run -a npx playwright test --config tests/browser/playwright.ci.config.mjs
+        run: node tests/browser/fixtures/run-receipt.mjs
 
       - name: Browser acceptance — runtime shard ${{ matrix.shard }}
         if: matrix.shard != ''
         env:
           BROWSER_SUITE: runtime
-        run: >-
-          xvfb-run -a npx playwright test
-          --config tests/browser/playwright.ci.config.mjs
-          --fully-parallel
-          --shard=${{ matrix.shard }}
+        run: node tests/browser/fixtures/run-receipt.mjs --shard=${{ matrix.shard }}
 
       - name: Check browser run writes
         if: always()

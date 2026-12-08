@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -230,4 +231,161 @@ test('CI publication excludes state and logs after create or destroy failures', 
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
+});
+
+function receiptProbe(files, run) {
+  const parent = path.join(root, '.test-stand');
+  fs.mkdirSync(parent, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(parent, 'receipt-probe-'));
+  const env = { ...process.env, GITHUB_ACTIONS: 'true', BROWSER_SUITE: 'fast', GITHUB_RUN_ATTEMPT: '3' };
+  const helperDir = 'tests/browser/fixtures';
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', dir, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const write = (name, data) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), data);
+  };
+  try {
+    git('init', '-q');
+    write('.gitignore', '.test-stand/\nnode_modules\n');
+    for (const name of [`${helperDir}/run-evidence.mjs`, `${helperDir}/run-receipt.mjs`, 'scripts/run_evidence.py']) {
+      write(name, fs.readFileSync(path.join(root, name)));
+    }
+    fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'));
+    for (const [name, data] of Object.entries(files)) write(name, data);
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'probe');
+    run({ dir, env, write, helperDir });
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+}
+
+const probeConfig = extra => `
+  import { defineConfig } from '@playwright/test';
+  import { browserOutput } from './fixtures/run-evidence.mjs';
+  export default defineConfig({ ...browserOutput(), testDir: '.', testMatch: 'probe.spec.mjs',
+    workers: 1, ${extra} });
+`;
+const probeConfigName = 'tests/browser/playwright.ci.config.mjs';
+const probeSpecName = 'tests/browser/probe.spec.mjs';
+const runProbe = ({ dir, env }, args = []) => spawnSync(process.execPath, [
+  'node_modules/@playwright/test/cli.js', 'test', '-c', probeConfigName, ...args,
+], { cwd: dir, env, encoding: 'utf8' });
+
+function launchProbe({ env, dir, write, helperDir }) {
+  write('bin/xvfb-run', '#!/bin/sh\nshift\nexec "$@"\n');
+  fs.chmodSync(path.join(dir, 'bin/xvfb-run'), 0o700);
+  return spawnSync(process.execPath, [`${helperDir}/run-receipt.mjs`], {
+    cwd: dir, env: { ...env, PATH: `${dir}/bin${path.delimiter}${env.PATH}` }, encoding: 'utf8',
+  });
+}
+
+function publicReport({ dir }, result) {
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr, /CONTROL_SECRET/);
+  const output = path.join(dir, '.test-stand/browser-public');
+  assert.deepEqual(fs.readdirSync(output).sort(), ['browser-results.json', 'run-receipt.json', 'run-status.json']);
+  const read = name => {
+    const raw = fs.readFileSync(path.join(output, name), 'utf8');
+    assert.doesNotMatch(raw, /CONTROL_SECRET|https:\/\/private\.invalid|\b(?:snippet|stack|stdout|stderr)\b/);
+    return JSON.parse(raw);
+  };
+  assert.equal(read('run-status.json').status, 'failed');
+  const receipt = read('run-receipt.json');
+  assert.equal(receipt.outcome, 'FAIL');
+  assert.deepEqual(receipt.files.map(file => file.path), ['run-status.json', 'browser-results.json']);
+  for (const file of receipt.files) {
+    assert.equal(file.sha256, createHash('sha256').update(fs.readFileSync(path.join(output, file.path))).digest('hex'));
+  }
+  return read('browser-results.json');
+}
+
+test('compact CI diagnostics identify unexpected tests, retries and hooks without raw values', () => {
+  receiptProbe({
+    [probeConfigName]: probeConfig('retries: 1'),
+    [probeSpecName]: `import { test, expect } from '@playwright/test';
+const control = ['CONTROL', 'SECRET'].join('_');
+test('Static assertion', ({}, info) => {
+  console.error(control);
+  if (info.retry === 0) expect(control).toBe('synthetic expected');
+  throw new Error('https://private.invalid/' + control);
+});
+test(\`Dynamic case \${control}\`, () => { throw control; });
+test.describe('setup probe', () => {
+  test.beforeEach(() => { throw new Error(control); });
+  test('Setup case', () => {});
+});
+test.describe('teardown probe', () => {
+  test.afterEach(() => { throw new Error(control); });
+  test('Teardown case', () => {});
+});
+test('Expected failure', () => { test.fail(); throw new Error(control); });
+test('Unexpected pass', () => { test.fail(); });
+`,
+  }, fixture => {
+    const override = runProbe(fixture, ['--reporter=list']);
+    assert.equal(override.status, 1);
+    assert.doesNotMatch(override.stdout + override.stderr, /CONTROL_SECRET/);
+    const report = publicReport(fixture, launchProbe(fixture));
+    assert.equal(report.status, 'failed');
+    assert.deepEqual(report.run_errors, []);
+    assert.deepEqual(report.failures.map(failure => failure.title), [
+      'Static assertion', 'Static assertion', 'Dynamic case […]', 'Dynamic case […]',
+      'Setup case', 'Setup case', 'Teardown case', 'Teardown case', 'Unexpected pass', 'Unexpected pass',
+    ]);
+    const first = report.failures[0];
+    assert.match(first.id, /^[a-f0-9]{20}-[a-f0-9]{20}$/);
+    assert.equal(first.id, report.failures[1].id);
+    assert.deepEqual(first.location, { file: probeSpecName, line: 3 });
+    assert.equal(first.status, 'failed');
+    assert.ok(Number.isInteger(first.duration_ms) && first.duration_ms >= 0);
+    assert.equal(first.attempt, 1);
+    assert.equal(report.failures[1].attempt, 2);
+    assert.deepEqual(first.errors, [{ phase: 'test', category: 'assertion',
+      location: { file: probeSpecName, line: 5 }, reason: 'expectation-not-met' }]);
+    assert.equal(report.failures[2].errors[0].category, 'thrown-value');
+    assert.equal(report.failures[4].errors[0].phase, 'setup');
+    assert.equal(report.failures[6].errors[0].phase, 'teardown');
+    assert.equal(report.failures[8].errors[0].category, 'unexpected-pass');
+  });
+});
+
+for (const stage of ['setup', 'teardown', 'setup-cleanup']) {
+  test(`CI diagnostics classify global ${stage} without copying errors`, () => {
+    const hookFile = 'tests/browser/global-hook.mjs';
+    const hook = stage === 'setup-cleanup'
+      ? "export default function () { return () => { throw new Error('CONTROL_SECRET'); }; }"
+      : "export default function () { console.error('CONTROL_SECRET'); throw new Error('CONTROL_SECRET'); }";
+    const option = stage === 'teardown' ? 'globalTeardown' : 'globalSetup';
+    receiptProbe({
+      [probeConfigName]: probeConfig(`${option}: './global-hook.mjs'`),
+      [probeSpecName]: "import { test } from '@playwright/test'; test('Smoke', () => {});",
+      [hookFile]: hook,
+    }, fixture => {
+      const report = publicReport(fixture, launchProbe(fixture));
+      assert.deepEqual(report.failures, []);
+      assert.equal(report.run_errors.length, 1);
+      const error = report.run_errors[0];
+      assert.deepEqual(error.location, { file: hookFile, line: 1 });
+      assert.equal(error.phase, stage === 'setup' ? 'setup' : 'teardown');
+      assert.equal(error.category, 'exception');
+      assert.equal(error.attempt, 3);
+    });
+  });
+}
+
+test('CI launcher publishes FAIL for config errors before the reporter starts', () => {
+  receiptProbe({
+    [probeConfigName]: "throw new Error('CONTROL_SECRET in config');",
+    [probeSpecName]: "import { test } from '@playwright/test'; test('Smoke', () => {});",
+  }, fixture => {
+    const report = publicReport(fixture, launchProbe(fixture));
+    assert.equal(report.tests, 0);
+    assert.deepEqual(report.failures, []);
+    assert.deepEqual(report.run_errors.map(({ phase, category, reason }) => [phase, category, reason]),
+      [['startup', 'launcher', 'report-unavailable']]);
+  });
 });

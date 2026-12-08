@@ -7,10 +7,10 @@ const reporter = fileURLToPath(new URL('./run-receipt.mjs', import.meta.url));
 const runner = fileURLToPath(new URL('../../../scripts/run_evidence.py', import.meta.url));
 const python = process.env.BROWSER_PYTHON || 'python3';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const publicDir = path.join(root, '.test-stand/browser-public');
+export const browserPublication = path.join(root, '.test-stand/browser-public');
 
 function run(...args) {
-  return execFileSync(python, ['-B', runner, ...args], { encoding: 'utf8' }).trim();
+  return execFileSync(python, ['-B', runner, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
 export function evidenceDirectory(task, requested) {
@@ -39,7 +39,7 @@ export function writeProgress(directory, requested, key) {
 
 export function privateStandPath(info, target) {
   const resolved = evidencePath(target);
-  const reserved = [publicDir, info.project.outputDir].map(folder => path.resolve(folder));
+  const reserved = [browserPublication, info.project.outputDir].map(folder => path.resolve(folder));
   if (reserved.some(folder => resolved === folder || resolved.startsWith(folder + path.sep))) {
     throw new Error('Каталог стенда должен находиться вне вывода Playwright и публикации CI.');
   }
@@ -61,8 +61,11 @@ function checkOverrides() {
       throw new Error(`Playwright ${option} запрещён. Используйте P4K_EVIDENCE_ROOT.`);
     }
     if (['--reporter', '--add-reporter'].includes(option)
-        && !(inline ?? argv[index + 1] ?? '').split(',').every(name => ['line', 'list', 'dot'].includes(name))) {
-      throw new Error(`Playwright ${option} поддерживает только line, list и dot.`);
+        && (process.env.GITHUB_ACTIONS === 'true'
+            || !(inline ?? argv[index + 1] ?? '').split(',').every(name => ['line', 'list', 'dot'].includes(name)))) {
+      throw new Error(process.env.GITHUB_ACTIONS === 'true'
+        ? `Playwright ${option} запрещён в CI.`
+        : `Playwright ${option} поддерживает только line, list и dot.`);
     }
   }
   for (const [name, value] of Object.entries(process.env)) {
@@ -80,7 +83,7 @@ export function browserOutput(parent) {
     return {
       updateSnapshots: 'none',
       outputDir: evidencePath('.test-stand/browser-output'),
-      reporter: [[reporter, { publication: evidencePath(publicDir) }]],
+      reporter: [[reporter, { publication: evidencePath(browserPublication) }]],
     };
   }
   // Playwright evaluates the config again in workers. Reuse the parent run.
