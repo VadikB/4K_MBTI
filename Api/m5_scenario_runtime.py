@@ -819,8 +819,17 @@ class _ResumeSemanticAdapter:
             request["rule"] = rule
         if checkpoint["input_checksum"] != checksum(request):
             raise ValueError(SAVED_DECISION_MISMATCH)
-        return self.reader.restore_decision(rule=rule, text=text, turn_id=turn_id,
-                                            context=context, checkpoint=checkpoint)
+        try:
+            return self.reader.restore_decision(rule=rule, text=text, turn_id=turn_id,
+                                                context=context, checkpoint=checkpoint)
+        except ValueError as exc:
+            if (str(exc) != SAVED_DECISION_MISMATCH or rule["rule_id"] != "SCENARIO_AUDIENCE"
+                    or "audience_routing" not in context["state"]):
+                raise
+            # An in-flight turn may have a verified audience request from before the routing context.
+            legacy_state = {key: value for key, value in context["state"].items() if key != "audience_routing"}
+            return self.reader.restore_decision(rule=rule, text=text, turn_id=turn_id,
+                                                context={**context, "state": legacy_state}, checkpoint=checkpoint)
 
 
 def can_retry_saved_battery_turn(connection, *, situation: dict, operation: dict) -> bool:

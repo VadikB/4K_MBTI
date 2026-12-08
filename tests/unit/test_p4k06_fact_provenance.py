@@ -58,7 +58,7 @@ def test_named_object_links_both_source_binding_and_participant_priority(strict_
             supplements.bind_sources(strict_snapshot, strict_candidate, [organization])
     else:
         for item in (organization, participant):
-            with pytest.raises(supplements.SupplementReceiptError, match="SOURCE_QUOTE_NOT_VERBATIM"):
+            with pytest.raises(supplements.SupplementReceiptError, match="SOURCE_FACT_MISMATCH"):
                 supplements.bind_sources(strict_snapshot, strict_candidate, [item])
         context["business_processes"] = statement
         assert supplements.bind_sources(strict_snapshot, strict_candidate, [organization]) == [organization]

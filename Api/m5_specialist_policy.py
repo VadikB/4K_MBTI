@@ -9,10 +9,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCY = "m5_specialist_preparation_policy"
 POLICY_ID = "specialist-preparation"
-POLICY_VERSION = "1.3"
+POLICY_VERSION = "1.4"
 RULES_PATHS = {version: f"assessment_definitions/planning/specialist_preparation/{version}/rules.json"
-               for version in ("1.0", "1.1", "1.2", "1.3")}
+               for version in ("1.0", "1.1", "1.2", "1.3", "1.4")}
 STRICT_SUPPLEMENT_PROTOCOL = "strict-envelope-v1"
+SAME_CLAIM_SOURCE_BINDING = "same-claim-v1"
 ERROR = "M5_SPECIALIST_PREPARATION_POLICY_INVALID"
 
 
@@ -33,11 +34,11 @@ def _read(root: Path, version: str) -> dict:
         **({"selection": "ranked_contribution"} if version != "1.0" else {}),
     }:
         raise ValueError(ERROR)
-    if version in {"1.2", "1.3"} and set(rules.get("work_task_protocol", {})) != {
+    if version in {"1.2", "1.3", "1.4"} and set(rules.get("work_task_protocol", {})) != {
         "selection_instruction", "repair_instruction", "verify_instruction", "criteria",
     }:
         raise ValueError(ERROR)
-    if version == "1.3":
+    if version in {"1.3", "1.4"}:
         supplements = rules.get("supplements")
         if (not isinstance(supplements, dict)
                 or supplements.get("response_protocol") != STRICT_SUPPLEMENT_PROTOCOL
@@ -45,6 +46,15 @@ def _read(root: Path, version: str) -> dict:
                 or not correction.strip()
                 or not isinstance(markers := supplements.get("training_condition_markers"), list)
                 or not markers or any(not isinstance(marker, str) or not marker.strip() for marker in markers)):
+            raise ValueError(ERROR)
+    if version == "1.4":
+        hints = supplements.get("technical_correction_hints")
+        profile_fit = rules.get("profile_fit")
+        if (not isinstance(profile_fit, dict) or profile_fit.get("fragment_selection") != "zero_based_indices"
+                or supplements.get("source_binding") != SAME_CLAIM_SOURCE_BINDING
+                or not isinstance(hints, dict) or not hints
+                or any(not isinstance(text, str) or not text.strip() for text in hints.values())
+                or "default" not in hints):
             raise ValueError(ERROR)
     rules["ref"] = {"id": POLICY_ID, "version": version,
                     "path": path, "checksum": sha256(data).hexdigest()}
