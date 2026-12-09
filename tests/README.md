@@ -3,7 +3,7 @@
 ## Бесплатная регрессия готовности auth-формы AC18
 
 ```sh
-npx playwright test tests/browser/auth-r03.spec.mjs \
+npm run test:browser -- tests/browser/auth-r03.spec.mjs \
   --grep 'AC18 auth readiness|AC18 failure capture' --workers=1
 ```
 
@@ -36,12 +36,13 @@ PostgreSQL или real-provider PATH. Свежие subprocess не читают 
 
 Новая собственная localhost PostgreSQL16, без `.env`, почты и LLM. Задать
 `STAND_ADMIN_URL` (maintenance `postgres`) и `TEST_DATABASE_URL` (другая изолированная
-test/pytest БД, не DB_NAME) только этого экземпляра. Команды из корня checkout:
+test/pytest БД, не DB_NAME) только этого экземпляра. Команды из корня checkout после `npm ci --include=dev`.
 
 ```sh
+npm run build:web
 PYTHON_DOTENV_DISABLED=1 PYTHONPATH=. .venv/bin/python -m pytest -q -s \
   --run-integration tests/integration/test_path_admin_contract_owned_stand.py
-BROWSER_PYTHON=.venv/bin/python npx playwright test \
+BROWSER_PYTHON=.venv/bin/python npm run test:browser -- \
   tests/browser/path-admin-contract.spec.mjs --workers=1
 ```
 

@@ -1,16 +1,24 @@
 {
   "scripts": {
+    "prepreview:reports": "npm run build:web",
     "preview:reports": "node scripts/reports-ui-preview.mjs",
     "build:web": "node scripts/build_web.mjs",
     "dev:web": "node scripts/build_web.mjs --watch",
+    "prestart:web": "npm run build:web",
+    "start:web": ".venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18000 --reload",
     "bump:version": "./.venv/bin/python scripts/prepare_release.py",
     "ready:prepare": "python3.12 scripts/prepare_ready_release.py",
+    "pretest:backend": "npm run build:web",
     "test:backend": ".venv/bin/python -m pytest -m \"not integration and not e2e and not llm\"",
+    "pretest:backend:http": "npm run build:web",
     "test:backend:http": ".venv/bin/python -m pytest -m e2e tests/e2e",
+    "pretest:backend:integration": "npm run build:web",
     "test:backend:integration": ".venv/bin/python -m pytest --run-integration -m integration",
+    "pretest:backend:coverage": "npm run build:web",
     "test:backend:coverage": ".venv/bin/python -m pytest -m \"not integration and not e2e and not llm\" --cov=Api --cov-report=term-missing",
     "lint:dead": "knip",
     "lint:js": "eslint web/js/*.js web/js/**/*.js",
+    "pretest:browser": "npm run build:web",
     "test:browser": "playwright test"
   },
   "devDependencies": {

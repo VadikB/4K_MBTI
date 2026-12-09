@@ -19,8 +19,7 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 dist/
-!web/dist/
-!web/dist/**
+/web/dist/
 build/
 logs/
 *.dump

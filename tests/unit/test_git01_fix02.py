@@ -212,3 +212,42 @@ def test_scenario_replay_refuses_changed_inputs_without_provider(monkeypatch, tm
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['completed'] == 0
     assert summary['errors'][0]['error'] == 'SAVED_RESULT_UNVERIFIED'
+
+
+def test_clean_guard_accepts_only_frontend_bytes_in_the_build_receipt(monkeypatch, tmp_path):
+    from hashlib import sha256
+    import subprocess
+
+    repo = tmp_path.resolve() / "repo"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init", "-q")
+    (repo / ".gitignore").write_text("/web/dist/\n/docs/hidden.json\n")
+    git("add", ".gitignore")
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "commit", "-qm", "ignore")
+    base = git("rev-parse", "HEAD")
+    dist = repo / "web/dist"
+    dist.mkdir(parents=True)
+    names = ("web/dist/main.js", "web/dist/owned-ABCDEFGH.js")
+    for name in names:
+        (repo / name).write_bytes(b"build")
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps({"schema_version": 1, "source_sha": base,
+        "assets": {name: {"bytes": 5, "sha256": sha256(b"build").hexdigest()} for name in names}}))
+
+    monkeypatch.setattr(guard, "ROOT", repo)
+    assert sorted(guard.unexpected_writes()) == list(names)
+    assert guard.unexpected_writes(receipt) == []
+    (repo / names[0]).unlink()
+    (repo / names[1]).write_bytes(b"modified")
+    (dist / "foreign-ABCDEFGH.js").write_bytes(b"build")
+    (repo / "docs").mkdir()
+    (repo / "docs/hidden.json").write_text("foreign")
+    assert set(guard.unexpected_writes(receipt)) == {
+        *names, "web/dist/foreign-ABCDEFGH.js", "docs/hidden.json",
+    }
+    git("add", "-f", "web/dist/foreign-ABCDEFGH.js")
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "commit", "-qm", "forced bundle")
+    assert list(guard.changed_artifacts(base)) == ["web/dist/foreign-ABCDEFGH.js"]

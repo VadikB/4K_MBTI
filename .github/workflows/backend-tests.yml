@@ -58,10 +58,10 @@ jobs:
       - name: Build frontend
         run: npm run build:web
 
-      - name: Verify committed frontend build
+      - name: Verify generated frontend build
         run: |
           python scripts/frontend_manifest.py --source "$(git rev-parse HEAD)" --compare-git --record-tools > "$RUNNER_TEMP/frontend-manifest.json"
-          git diff --exit-code -- web/dist
+          test -z "$(git ls-files -- web/dist)"
 
       - name: Frontend regression tests
         run: node --test tests/frontend/*.test.mjs
@@ -71,7 +71,7 @@ jobs:
 
       - name: Check frontend run writes
         if: always()
-        run: python scripts/check_run_artifacts.py --clean
+        run: python scripts/check_run_artifacts.py --clean --frontend-manifest "$RUNNER_TEMP/frontend-manifest.json"
 
   pytest:
     if: github.event_name == 'pull_request'
@@ -122,9 +122,6 @@ jobs:
             "httpx2" \
             "uvicorn>=0.30.0"
 
-      - name: Unit tests
-        run: python -m pytest -m "not integration and not e2e and not llm"
-
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -134,14 +131,19 @@ jobs:
         run: npm ci --include=dev
 
       - name: Build frontend
-        run: npm run build:web
+        run: |
+          npm run build:web
+          python scripts/frontend_manifest.py --source "$(git rev-parse HEAD)" --compare-git > "$RUNNER_TEMP/frontend-manifest.json"
+
+      - name: Unit tests
+        run: python -m pytest -m "not integration and not e2e and not llm"
 
       - name: HTTP contract smoke tests
         run: python -m pytest -m e2e tests/e2e
 
       - name: Check backend run writes
         if: always()
-        run: python scripts/check_run_artifacts.py --clean
+        run: python scripts/check_run_artifacts.py --clean --frontend-manifest "$RUNNER_TEMP/frontend-manifest.json"
 
   deploy-test:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
