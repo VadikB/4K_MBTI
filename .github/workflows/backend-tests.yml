@@ -71,7 +71,7 @@ jobs:
 
       - name: Check frontend run writes
         if: always()
-        run: python scripts/check_run_artifacts.py --clean
+        run: python scripts/check_run_artifacts.py --clean --frontend-manifest "$RUNNER_TEMP/frontend-manifest.json"
 
   pytest:
     if: github.event_name == 'pull_request'
@@ -131,7 +131,9 @@ jobs:
         run: npm ci --include=dev
 
       - name: Build frontend
-        run: npm run build:web
+        run: |
+          npm run build:web
+          python scripts/frontend_manifest.py --source "$(git rev-parse HEAD)" --compare-git > "$RUNNER_TEMP/frontend-manifest.json"
 
       - name: Unit tests
         run: python -m pytest -m "not integration and not e2e and not llm"
@@ -141,7 +143,7 @@ jobs:
 
       - name: Check backend run writes
         if: always()
-        run: python scripts/check_run_artifacts.py --clean
+        run: python scripts/check_run_artifacts.py --clean --frontend-manifest "$RUNNER_TEMP/frontend-manifest.json"
 
   deploy-test:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

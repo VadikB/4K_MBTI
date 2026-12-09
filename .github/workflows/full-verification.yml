@@ -69,7 +69,9 @@ jobs:
         run: npm ci --include=dev
 
       - name: Build frontend
-        run: npm run build:web
+        run: |
+          npm run build:web
+          python scripts/frontend_manifest.py --source "$(git rev-parse HEAD)" --compare-git > "$RUNNER_TEMP/frontend-manifest.json"
 
       - name: Integration tests
         shell: bash
@@ -88,7 +90,7 @@ jobs:
 
       - name: Check integration run writes
         if: always()
-        run: python scripts/check_run_artifacts.py --clean
+        run: python scripts/check_run_artifacts.py --clean --frontend-manifest "$RUNNER_TEMP/frontend-manifest.json"
 
   browser:
     if: github.event.pull_request.draft == false
@@ -162,7 +164,9 @@ jobs:
         run: npm ci --include=dev
 
       - name: Build frontend
-        run: npm run build:web
+        run: |
+          npm run build:web
+          python scripts/frontend_manifest.py --source "$(git rev-parse HEAD)" --compare-git > "$RUNNER_TEMP/frontend-manifest.json"
 
       - name: Install Chromium system dependencies
         run: npx playwright install-deps chromium
@@ -192,7 +196,7 @@ jobs:
 
       - name: Check browser run writes
         if: always()
-        run: python scripts/check_run_artifacts.py --clean
+        run: python scripts/check_run_artifacts.py --clean --frontend-manifest "$RUNNER_TEMP/frontend-manifest.json"
 
       - name: Browser evidence (no credentials or auth traces)
         if: always()

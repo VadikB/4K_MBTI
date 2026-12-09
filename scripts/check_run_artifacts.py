@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -69,12 +70,37 @@ def is_evidence(path, blob):
     return False
 
 
-def unexpected_writes():
+def verified_frontend_build(receipt):
+    manifest = json.loads(receipt.read_text())
+    if (manifest.get('schema_version') != 1
+            or manifest.get('source_sha') != git('rev-parse', 'HEAD').decode().strip()
+            or 'web/dist/main.js' not in manifest['assets']):
+        raise ValueError('Манифест сборки не соответствует checkout')
+    accepted = set()
+    changed = []
+    for name, expected in manifest['assets'].items():
+        if not name.startswith('web/dist/'):
+            continue
+        if not re.fullmatch(r'web/dist/(?:main|[\w-]+-[A-Z0-9]{8})\.js', name):
+            raise ValueError('Манифест содержит неожиданный путь web/dist')
+        path = ROOT / name
+        if path.resolve() == path and path.is_file():
+            data = path.read_bytes()
+            if expected == {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}:
+                accepted.add(name)
+                continue
+        changed.append(name)
+    return accepted, changed
+
+
+def unexpected_writes(frontend_manifest=None):
     changed = paths(git('status', '--porcelain=v1', '-z', '-uall', '--no-renames'))
     protected = ('.github', 'Api', 'assessment_definitions', 'docs', 'scripts', 'tests', 'web')
     ignored = paths(git('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', *protected))
-    return changed + [name for name in ignored
-                      if not (PurePosixPath(name).suffix == '.pyc' and '__pycache__' in PurePosixPath(name).parts)]
+    accepted, modified_build = verified_frontend_build(frontend_manifest) if frontend_manifest else (set(), [])
+    return changed + sorted(set(modified_build) | {name for name in ignored
+        if name not in accepted
+        and not (PurePosixPath(name).suffix == '.pyc' and '__pycache__' in PurePosixPath(name).parts)})
 
 
 def changed_artifacts(base):
@@ -87,6 +113,9 @@ def changed_artifacts(base):
         if PurePosixPath(name).suffix.casefold() in BINARY_SUFFIXES:
             historical.add(metadata.split()[2])
     for path in changed:
+        if path.startswith('web/dist/'):
+            yield path
+            continue
         entry = git('ls-tree', '-z', 'HEAD', '--', ':(literal)' + path)
         if not entry:
             continue
@@ -136,11 +165,17 @@ def main():
     action.add_argument('--base')
     action.add_argument('--clean', action='store_true')
     action.add_argument('--doctor', choices=('architect', 'methodologist', 'product'))
+    parser.add_argument('--frontend-manifest', type=Path, help='Манифест, созданный сборкой до прогона')
     args = parser.parse_args()
+    if args.frontend_manifest and not args.clean:
+        parser.error('--frontend-manifest требует --clean')
     if args.doctor:
         return doctor(args.doctor)
     if args.clean:
-        unexpected = unexpected_writes()
+        try:
+            unexpected = unexpected_writes(args.frontend_manifest)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.exit(1, f'Проверка манифеста сборки: {error}\n')
         message = 'Незапланированная запись после прогона'
     else:
         unexpected = list(changed_artifacts(args.base))
