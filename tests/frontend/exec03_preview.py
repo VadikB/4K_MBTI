@@ -78,9 +78,10 @@ os.environ.clear()
 os.environ.update(env)
 from scripts.test_stand import check_port
 check_port(state['port'])
-files = subprocess.check_output(['git', 'ls-files', 'Api', 'web/js', 'web/dist',
+files = subprocess.check_output(['git', 'ls-files', 'Api', 'web/js',
     'scripts/p3-a-preview.py', 'tests/frontend/exec03_preview.py',
     'tests/frontend/exec03-send-recovery.spec.mjs'], cwd=ROOT, text=True).splitlines()
+files.extend(str(asset.relative_to(ROOT)) for asset in sorted((ROOT / "web/dist").glob("*.js")))
 identity = {'fixture': 'exec03_r1_technical_gateway/1', 'run_id': state['run_id'],
     'provider_mode': state['provider_mode'], 'qa_orchestration': False,
     'parameter_receipts': state.get('exec03_parameter_receipts'),

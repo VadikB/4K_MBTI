@@ -20,6 +20,33 @@ class Assets(HTMLParser):
         if tag == 'link' and attrs.get('rel') == 'stylesheet': self.urls.append(attrs['href'])
 
 
+def linked_assets(pathname, data):
+    if pathname == '/' or pathname.endswith(('.js', '.css')):
+        text = data.decode('utf-8')
+    else:
+        return []
+    if pathname == '/':
+        parser = Assets()
+        parser.feed(text)
+        return parser.urls
+    if pathname.endswith('.js'):
+        return re.findall(r'''["']((?:/web/dist/|\./)[^"'\s]+\.js)["']''', text)
+    return re.findall(r'''url\(["']?([^\s)'";]+)''', text)
+
+
+def verify_manifest(result, manifest, expected_source):
+    if manifest.get("schema_version") != 1 or manifest.get("source_sha") != expected_source:
+        raise ValueError("Манифест frontend относится к другому SHA")
+    if result["backend_version"] != manifest.get("version"):
+        raise ValueError("Версия backend не совпадает с манифестом frontend")
+    served = {
+        ("web/index.html" if asset["path"] == "/" else asset["path"].lstrip("/")):
+        {"bytes": asset["bytes"], "sha256": asset["sha256"]}
+        for asset in result["assets"]
+    }
+    if served != manifest.get("assets"):
+        raise ValueError("Раздаваемые файлы не совпадают с манифестом frontend")
+
 def inspect(base, refs):
     origin = urlparse(base).netloc
     if urlparse(base).scheme != 'https': raise ValueError('Verified HTTPS required')
@@ -41,15 +68,7 @@ def inspect(base, refs):
             for url, data, item in executor.map(fetch, batch):
                 observed[url] = item
                 pathname = urlparse(url).path
-                text = data.decode('utf-8') if pathname == '/' or pathname.endswith(('.js', '.css')) else ''
-                links = []
-                if pathname == '/':
-                    parser = Assets(); parser.feed(text); links = parser.urls
-                elif pathname.endswith('.js'):
-                    links = re.findall(r'''["']((?:/web/dist/|\./)[^"'\s]+\.js)["']''', text)
-                elif pathname.endswith('.css'):
-                    links = re.findall(r'''url\(["']?([^\s)'";]+)''', text)
-                for link in links:
+                for link in linked_assets(pathname, data):
                     candidate = urljoin(url, link)
                     if urlparse(candidate).netloc == origin and urlparse(candidate).path.startswith('/web/'):
                         pending.add(candidate)
@@ -71,10 +90,26 @@ def inspect(base, refs):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', required=True)
-    parser.add_argument('--ref', action='append', required=True)
+    parser.add_argument('--ref', action='append', default=[])
+    parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--manifest-sha256')
+    parser.add_argument('--source-sha')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if not args.ref and not args.manifest:
+        parser.error('Укажите --ref или доверенный --manifest')
+    if args.manifest and not (args.manifest_sha256 and args.source_sha):
+        parser.error('--manifest требует --manifest-sha256 и --source-sha')
+    manifest = None
+    if args.manifest:
+        payload = args.manifest.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != args.manifest_sha256:
+            parser.error('Не совпадает SHA-256 доверенного манифеста')
+        manifest = json.loads(payload)
     result = inspect(args.url, args.ref)
+    if manifest is not None:
+        verify_manifest(result, manifest, args.source_sha)
+        result["matching_manifest_source"] = args.source_sha
     rendered = json.dumps(result, ensure_ascii=False, indent=2) + '\n'
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

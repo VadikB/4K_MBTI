@@ -66,16 +66,17 @@ npm run ready:prepare -- --candidate 2.0.53
 
 ## Сборка frontend
 
-В проекте используется `npm` и локальный `esbuild` из `node_modules`. `bun` для сборки не нужен.
-
-Единый порядок для локального Макбука и сервера:
+Используйте Node 22 и зависимости из `package-lock.json`. После клонирования
+или изменения lock-файла:
 
 ```bash
-npm install
+npm ci --include=dev
 npm run build:web
 ```
 
-`npm install` нужен только после первого клонирования или изменения `package-lock.json`. После правок в `web/js` достаточно выполнить `npm run build:web`, чтобы обновить `web/dist/main.js` и связанные chunk-файлы.
+Сборка создаёт отсутствующий `web/dist`. После изменений в `web/js` повторите
+`npm run build:web`. Для запуска с пересборкой при изменениях используйте
+`npm run dev:web`. Читать документацию и исходные материалы можно без Node.
 
 ## Локальный запуск
 
@@ -242,8 +243,6 @@ npm run build:web
 npm run dev:web
 ```
 
-Если `bun` недоступен, можно временно собрать через локальный `esbuild`, но штатный путь проекта — `npm run build:web`.
-
 CSS из `web/styles` подключается напрямую, обычно достаточно обновить страницу. Для обхода кеша удобно добавлять query string:
 
 ```text
@@ -397,7 +396,8 @@ npm run build:web
 git add web/dist web/index.html web/js web/styles
 ```
 
-`web/dist` хранится в git, поэтому серверу достаточно `git pull` и restart.
+На этапе GIT-04A `web/dist` хранится в Git. Штатный deploy-test собирает
+точный коммит в изолированном каталоге и проверяет комплект перед переключением.
 
 ## Версия
 

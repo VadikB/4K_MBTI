@@ -158,3 +158,25 @@ def test_ready_preflight_rejects_stale_branch(monkeypatch):
     monkeypatch.setattr(prepare_ready_release, "git", lambda *args: values[args])
     with pytest.raises(ValueError, match="based on stale origin/main"):
         prepare_ready_release.refresh_and_require_current_base("origin/main")
+
+
+def test_https_identity_accepts_only_the_expected_manifest_release():
+    from check_https_release import verify_manifest
+
+    source = "a" * 40
+    html = {"bytes": 14, "sha256": "b" * 64}
+    bundle = {"bytes": 16, "sha256": "c" * 64}
+    expected = {"schema_version": 1, "source_sha": source, "version": "2.1.122",
+                "assets": {"web/index.html": html, "web/dist/main.js": bundle}}
+    result = {"backend_version": "2.1.122",
+              "assets": [{"path": "/", **html}, {"path": "/web/dist/main.js", **bundle}]}
+    verify_manifest(result, expected, source)
+    with pytest.raises(ValueError, match="SHA"):
+        verify_manifest(result, expected, "d" * 40)
+    with pytest.raises(ValueError, match="Версия"):
+        verify_manifest({**result, "backend_version": "2.1.121"}, expected, source)
+    with pytest.raises(ValueError, match="файлы"):
+        verify_manifest({**result, "assets": result["assets"][:1]}, expected, source)
+    result["assets"][1]["sha256"] = "e" * 64
+    with pytest.raises(ValueError, match="файлы"):
+        verify_manifest(result, expected, source)

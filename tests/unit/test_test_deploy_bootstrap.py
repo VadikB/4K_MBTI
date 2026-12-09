@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import os
+import shutil
+import shlex
 from pathlib import Path
 import subprocess
 import sys
+import time
 import textwrap
 
 import pytest
@@ -40,14 +43,29 @@ def stand(tmp_path: Path) -> dict:
     (repo / ".gitignore").write_text(".venv/\n.public-origin.json\n", encoding="utf-8")
     (repo / "scripts").mkdir()
     (repo / "web/dist").mkdir(parents=True)
+    (repo / "web/fonts").mkdir()
+    (repo / "web/fonts/test.woff2").write_bytes(b"synthetic font")
+    (repo / "web/style.css").write_text('@font-face{src:url("./fonts/test.woff2")}')
+    stylesheet = '<link rel="stylesheet" href="/web/style.css">'
     (repo / "scripts/retain_previous_frontend_assets.sh").write_bytes(
         (ROOT / "scripts/retain_previous_frontend_assets.sh").read_bytes()
     )
     # This stale script cannot deploy anything. Bootstrap must load the new Git blob.
     (repo / "scripts/deploy_test_remote.sh").write_text("exit 71\n", encoding="utf-8")
     (repo / "pyproject.toml").write_text('[project]\nversion = "2.0.31"\n', encoding="utf-8")
-    (repo / "web/dist/main.js").write_text("old-entrypoint", encoding="utf-8")
-    (repo / "web/dist/old-HASH.js").write_text("old-hashed-chunk", encoding="utf-8")
+    (repo / "package-lock.json").write_text("{}")
+    (repo / "requirements.txt").write_text("synthetic==1\n")
+    (repo / "web/index.html").write_text(stylesheet + '<script src="/web/dist/main.js?v=2.0.31"></script>')
+    (repo / "web/dist/main.js").write_text(
+        'import "/web/dist/real-12345678.js"; import "/web/dist/older-12345678.js";'
+    )
+    (repo / "web/dist/real-12345678.js").write_text("historical chunk")
+    (repo / "web/dist/older-12345678.js").write_text("another historical chunk")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Earlier frontend build")
+    git(repo, "rm", "-q", "web/dist/real-12345678.js", "web/dist/older-12345678.js")
+    (repo / "web/dist/main.js").write_text('import "/web/dist/old-ABCDEFGH.js";', encoding="utf-8")
+    (repo / "web/dist/old-ABCDEFGH.js").write_text("old-hashed-chunk", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Old test deployment")
     old = git(repo, "rev-parse", "HEAD")
@@ -57,9 +75,13 @@ def stand(tmp_path: Path) -> dict:
     (repo / "Api/public_origin.py").write_bytes((ROOT / "Api/public_origin.py").read_bytes())
     (repo / "scripts/configure_public_origin.py").write_bytes((ROOT / "scripts/configure_public_origin.py").read_bytes())
     (repo / "scripts/deploy_test_remote.sh").write_text(source, encoding="utf-8")
+    for name in ("frontend_manifest.py", "check_https_release.py", "retain_previous_frontend_assets.sh"):
+        (repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    (repo / "requirements.txt").write_text("synthetic==2\n")
+    (repo / "web/index.html").write_text(stylesheet + '<script src="/web/dist/main.js?v=2.0.34"></script>')
     (repo / "pyproject.toml").write_text('[project]\nversion = "2.0.34"\n', encoding="utf-8")
     (repo / "web/dist/main.js").write_text("checked-entrypoint", encoding="utf-8")
-    git(repo, "rm", "-q", "web/dist/old-HASH.js")
+    git(repo, "rm", "-q", "web/dist/old-ABCDEFGH.js")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "CI-checked candidate")
     target = git(repo, "rev-parse", "HEAD")
@@ -78,12 +100,37 @@ def stand(tmp_path: Path) -> dict:
     fakebin = tmp_path / "bin"
     log = tmp_path / "commands.log"
     env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}",
-               SYNTHETIC_DEPLOY_LOG=str(log), SYNTHETIC_ONCE=str(tmp_path / "once"))
-    executable(repo / ".venv/bin/pip", "#!/bin/sh\nexit 0\n")
-    (repo / ".venv/bin/python").symlink_to(sys.executable)
+               SYNTHETIC_DEPLOY_LOG=str(log), SYNTHETIC_ONCE=str(tmp_path / "once"),
+               SYNTHETIC_TMP_GIT=str(repo), SYNTHETIC_OLD=old, TMPDIR=str(tmp_path))
+    executable(repo / ".venv/bin/pip", """
+        #!/bin/sh
+        printf 'pip %s\\n' "$*" >> "$SYNTHETIC_DEPLOY_LOG"
+        case "$1" in
+          download)
+            [ "${SYNTHETIC_PYPI_FAIL:-0}" = 0 ] || exit 23
+            for directory do :; done
+            touch "$directory/synthetic-2-py3-none-any.whl"
+            ;;
+          install)
+            test "$2" = --no-index || exit 24
+            printf new > "$SYNTHETIC_TMP_GIT/.venv/runtime"
+            ;;
+          *) exit 25 ;;
+        esac
+    """)
+    (repo / ".venv/runtime").write_text("old")
+    env["SYNTHETIC_REAL_GIT"] = shutil.which("git")
+    executable(fakebin / "git", """
+        #!/bin/sh
+        if [ "$1" = fetch ] && [ "${SYNTHETIC_GITHUB_FAIL:-0}" = 1 ]; then exit 26; fi
+        exec "$SYNTHETIC_REAL_GIT" "$@"
+    """)
+    executable(fakebin / "node", "#!/bin/sh\nprintf 'tool-version\\n'\n")
+    executable(repo / ".venv/bin/python", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
     executable(fakebin / "npm", """
         #!/bin/sh
         printf 'npm %s\\n' "$*" >> "$SYNTHETIC_DEPLOY_LOG"
+        if [ "$1" = ci ] && [ "${SYNTHETIC_NPM_FAIL:-0}" = 1 ]; then exit 24; fi
         if [ "$*" = 'run build:web' ] && [ "${SYNTHETIC_BUILD_FAIL:-0}" = 1 ] && [ ! -e "$SYNTHETIC_ONCE" ]; then
           touch "$SYNTHETIC_ONCE"
           exit 1
@@ -94,15 +141,33 @@ def stand(tmp_path: Path) -> dict:
         test "$*" = '-n systemctl restart agent4k-test.service' || exit 99
         printf 'sudo %s\\n' "$*" >> "$SYNTHETIC_DEPLOY_LOG"
     """)
+    executable(fakebin / "sleep", "#!/bin/sh\nexit 0\n")
     executable(fakebin / "curl", """
         #!/bin/sh
-        case "$*" in
-          *users/version*)
-            .venv/bin/python -c 'import json,tomllib,os; print(json.dumps({"version": tomllib.load(open("pyproject.toml","rb"))["project"]["version"], "public_origin": os.getenv("SYNTHETIC_SMOKE_ORIGIN", "https://test.4k-assistant.ru")}))'
+        for url do :; done
+        phase=previous
+        if [ "$(git rev-parse HEAD)" != "$SYNTHETIC_OLD" ]; then
+          phase=target
+        elif grep -q '^sudo ' "$SYNTHETIC_DEPLOY_LOG" 2>/dev/null; then
+          phase=rollback
+        fi
+        printf 'curl %s %s\n' "$phase" "$url" >> "$SYNTHETIC_DEPLOY_LOG"
+        case "$url" in
+          */users/version)
+            .venv/bin/python -c 'import json,tomllib,os,sys; print(json.dumps({"version": "0.0.0" if sys.argv[1] == "rollback" and os.getenv("SYNTHETIC_ROLLBACK_FAIL") == "version" else tomllib.load(open("pyproject.toml","rb"))["project"]["version"], "public_origin": os.getenv("SYNTHETIC_SMOKE_ORIGIN", "https://test.4k-assistant.ru") if sys.argv[1] == "target" else ("https://wrong.example.com" if sys.argv[1] == "rollback" and os.getenv("SYNTHETIC_ROLLBACK_FAIL") == "origin" else "https://previous.example.com")}))' "$phase"
             ;;
-          *web/dist/main.js*)
-            if [ "${SYNTHETIC_SMOKE_FAIL:-0}" = 1 ]; then exit 1; fi
-            cat web/dist/main.js
+          */health/ready)
+            if [ "$phase" = rollback ] && [ "${SYNTHETIC_ROLLBACK_FAIL:-}" = database ]; then
+              printf '{"status":"ready","database":"unavailable"}'
+            else
+              printf '{"status":"ready","database":"ready"}'
+            fi
+            ;;
+          http://127.0.0.1:8002/) cat web/index.html ;;
+          */web/*)
+            if [ "$phase" = target ] && [ "${SYNTHETIC_SMOKE_FAIL:-0}" = 1 ]; then exit 1; fi
+            if [ "$phase" = rollback ] && [ "${SYNTHETIC_ROLLBACK_FAIL:-}" = static ]; then printf 'corrupted static'; exit; fi
+            cat "${url#http://127.0.0.1:8002/}"
             ;;
           *) exit 98 ;;
         esac
@@ -136,13 +201,30 @@ def test_bootstrap_uses_checked_git_script_not_stale_checkout(stand: dict) -> No
     assert result.returncode == 0, result.stderr
     assert git(stand["repo"], "rev-parse", "HEAD") == stand["target"]
     assert (stand["repo"] / "web/dist/main.js").read_text() == "checked-entrypoint"
-    assert (stand["repo"] / "web/dist/old-HASH.js").read_text() == "old-hashed-chunk"
+    assert (stand["repo"] / "web/dist/old-ABCDEFGH.js").read_text() == "old-hashed-chunk"
     assert stand["future"] not in result.stdout
     assert '"origin": "https://test.4k-assistant.ru"' in (stand["repo"] / ".public-origin.json").read_text()
     ledger = stand["repo"] / ".runtime/deletion-ledger/deletion-intents.jsonl"
     assert ledger.is_file()
     assert ledger.stat().st_mode & 0o777 == 0o600
     assert f"DELETION_LEDGER_PATH={ledger}" in (stand["repo"] / ".env").read_text()
+
+
+def test_deploy_accepts_system_temp_directory_alias(stand: dict) -> None:
+    parent = stand["repo"].parent
+    alias = parent / "temp-alias"
+    temp = parent / "temp-physical"
+    temp.mkdir()
+    alias.symlink_to(temp, target_is_directory=True)
+    fakebin = Path(stand["env"]["PATH"].split(os.pathsep)[0])
+    mktemp = shlex.quote(shutil.which("mktemp"))
+    executable(fakebin / "mktemp", f'#!/bin/sh\nexec {mktemp} -d "$SYNTHETIC_TEMP_ALIAS/deploy.XXXXXX"\n')
+
+    result = run_deploy(stand, stand["target"], bootstrap=True, SYNTHETIC_TEMP_ALIAS=str(alias))
+
+    assert result.returncode == 0, result.stderr
+    assert git(stand["repo"], "rev-parse", "HEAD") == stand["target"]
+    assert not list(temp.iterdir())
 
 
 @pytest.mark.parametrize("previous", [None, '{"schema_version":1,"mode":"public","origin":"https://old.example.com"}'])
@@ -165,14 +247,50 @@ def test_effective_origin_mismatch_rolls_back_public_config_without_touching_dot
         assert config.read_text() == previous
 
 
-@pytest.mark.parametrize("failure", ["SYNTHETIC_BUILD_FAIL", "SYNTHETIC_SMOKE_FAIL"])
-def test_bootstrap_failure_rolls_back_to_original_not_candidate(stand: dict, failure: str) -> None:
+@pytest.mark.parametrize("failure", ["SYNTHETIC_NPM_FAIL", "SYNTHETIC_BUILD_FAIL", "SYNTHETIC_PYPI_FAIL", "SYNTHETIC_GITHUB_FAIL"])
+def test_preflight_failure_does_not_switch_or_restart(stand: dict, failure: str) -> None:
     result = run_deploy(stand, stand["target"], bootstrap=True, **{failure: "1"})
-    assert result.returncode == 1
+    assert result.returncode != 0
+    assert git(stand["repo"], "rev-parse", "HEAD") == stand["old"]
+    assert (stand["repo"] / ".venv/runtime").read_text() == "old"
+    assert not stand["log"].exists() or "sudo" not in stand["log"].read_text()
+    assert (stand["repo"] / "web/dist/old-ABCDEFGH.js").is_file()
+    assert git(stand["repo"], "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_post_switch_failure_rolls_back_without_network(stand: dict) -> None:
+    result = run_deploy(stand, stand["target"], bootstrap=True, SYNTHETIC_SMOKE_FAIL="1")
+    assert result.returncode == 1, result.stderr
     assert f'rolling back to {stand["old"]}' in result.stderr
     assert git(stand["repo"], "rev-parse", "HEAD") == stand["old"]
-    assert (stand["repo"] / "web/dist/main.js").read_text() == "old-entrypoint"
-    assert 'sudo -n systemctl restart agent4k-test.service' in stand["log"].read_text()
+    assert (stand["repo"] / ".venv/runtime").read_text() == "old"
+    assert (stand["repo"] / "web/dist/old-ABCDEFGH.js").is_file()
+    commands = stand["log"].read_text().splitlines()
+    assert commands.count("npm ci --include=dev") == commands.count("npm run build:web") == 1
+    assert commands.count("sudo -n systemctl restart agent4k-test.service") == 2
+    assert sum(line.startswith("pip download ") for line in commands) == 1
+    assert sum(line.startswith("pip install --no-index ") for line in commands) == 1
+    assert "curl rollback http://127.0.0.1:8002/health/ready" in commands
+    assert "curl rollback http://127.0.0.1:8002/users/version" in commands
+    assert "curl rollback http://127.0.0.1:8002/web/fonts/test.woff2" in commands
+    assert "Rollback verified" in result.stderr
+    assert not list(Path(stand["env"]["TMPDIR"]).glob("*/previous.json"))
+
+
+@pytest.mark.parametrize("failure", ["database", "version", "origin", "static"])
+def test_failed_rollback_verification_keeps_private_backups(stand: dict, failure: str) -> None:
+    result = run_deploy(stand, stand["target"], bootstrap=True,
+                        SYNTHETIC_SMOKE_FAIL="1", SYNTHETIC_ROLLBACK_FAIL=failure)
+    assert result.returncode == 1, result.stderr
+    assert "Rollback verified" not in result.stderr
+    marker = "Rollback incomplete; recovery snapshot retained in private directory "
+    assert marker in result.stderr
+    backup = Path(result.stderr.split(marker)[-1].splitlines()[0])
+    assert backup.stat().st_mode & 0o777 == 0o700
+    assert (backup / "previous.json").is_file()
+    assert (backup / "previous-dist/old-ABCDEFGH.js").read_text() == "old-hashed-chunk"
+    assert (backup / "previous-venv/runtime").read_text() == "old"
+    assert git(stand["repo"], "rev-parse", "HEAD") == stand["old"]
 
 
 @pytest.mark.parametrize("smoke_failure", [False, True])
@@ -249,3 +367,50 @@ def test_commit_outside_main_is_rejected(stand: dict) -> None:
     assert result.returncode != 0
     assert git(stand["repo"], "rev-parse", "HEAD") == stand["old"]
     assert not stand["log"].exists()
+
+
+@pytest.mark.parametrize("path", ["web/index.html", "web/style.css", "web/fonts/test.woff2", "package-lock.json"])
+def test_compare_git_checks_each_manifest_input(stand: dict, path: str) -> None:
+    repo = stand["repo"]
+    git(repo, "switch", "--detach", stand["target"])
+    args = [sys.executable, "scripts/frontend_manifest.py", "--source", stand["target"], "--compare-git"]
+    subprocess.run(args, cwd=repo, check=True, capture_output=True)
+    changed = repo / path
+    changed.write_bytes(changed.read_bytes() + b" ")
+    result = subprocess.run(args, cwd=repo, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert path in result.stderr
+
+
+@pytest.mark.parametrize("foreign", ["expired-12345678.js", "recent-12345678.js", "real-12345678.js"])
+def test_deploy_refuses_unproven_dist_chunk_even_if_name_looks_generated(stand: dict, foreign: str) -> None:
+    repo = stand["repo"]
+    file = repo / "web/dist" / foreign
+    file.write_text("owner file")
+    if foreign.startswith("expired"):
+        old = time.time() - 15 * 86400
+        os.utime(file, (old, old))
+    result = run_deploy(stand, stand["target"], bootstrap=True)
+    assert result.returncode != 0, result.stderr
+    assert foreign in result.stderr
+    assert file.read_text() == "owner file"
+    assert git(repo, "rev-parse", "HEAD") == stand["old"]
+    assert "sudo" not in stand["log"].read_text()
+
+
+def test_deploy_expires_only_verified_historical_chunks(stand: dict) -> None:
+    repo = stand["repo"]
+    recent = repo / "web/dist/real-12345678.js"
+    recent.write_text("historical chunk")
+    expired = repo / "web/dist/older-12345678.js"
+    expired.write_text("another historical chunk")
+    old = time.time() - 15 * 86400
+    os.utime(expired, (old, old))
+
+    result = run_deploy(stand, stand["target"], bootstrap=True)
+
+    assert result.returncode == 0, result.stderr
+    assert git(repo, "rev-parse", "HEAD") == stand["target"]
+    assert recent.read_text() == "historical chunk"
+    assert not expired.exists()
+    assert (repo / "web/dist/old-ABCDEFGH.js").read_text() == "old-hashed-chunk"

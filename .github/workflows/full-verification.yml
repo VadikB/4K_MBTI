@@ -60,6 +60,17 @@ jobs:
             "httpx2" \
             "uvicorn>=0.30.0"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --include=dev
+
+      - name: Build frontend
+        run: npm run build:web
+
       - name: Integration tests
         shell: bash
         run: |
@@ -148,7 +159,10 @@ jobs:
           cache: npm
 
       - name: Install browser test dependencies
-        run: npm ci
+        run: npm ci --include=dev
+
+      - name: Build frontend
+        run: npm run build:web
 
       - name: Install Chromium system dependencies
         run: npx playwright install-deps chromium
@@ -168,17 +182,13 @@ jobs:
         if: matrix.shard == ''
         env:
           BROWSER_SUITE: fast
-        run: xvfb-run -a npx playwright test --config tests/browser/playwright.ci.config.mjs
+        run: node tests/browser/fixtures/run-receipt.mjs
 
       - name: Browser acceptance — runtime shard ${{ matrix.shard }}
         if: matrix.shard != ''
         env:
           BROWSER_SUITE: runtime
-        run: >-
-          xvfb-run -a npx playwright test
-          --config tests/browser/playwright.ci.config.mjs
-          --fully-parallel
-          --shard=${{ matrix.shard }}
+        run: node tests/browser/fixtures/run-receipt.mjs --shard=${{ matrix.shard }}
 
       - name: Check browser run writes
         if: always()
