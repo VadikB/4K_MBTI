@@ -8,6 +8,13 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export async function startAdminProgramPreview({ root = process.cwd(), port = 18944, adapter = null } = {}) {
+  try {
+    await fs.access(path.join(root, 'web/dist/main.js'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const build = spawnSync('npm', ['run', 'build:web'], { cwd: root, stdio: 'inherit' });
+    if (build.status !== 0) throw new Error('Не удалось собрать frontend для локального просмотра.');
+  }
   const sourcePaths = ['web/index.html', 'web/js/screens/admin/organizations.js', 'web/js/wiring.js',
     'web/js/entries/admin-organizations.js', 'web/styles/screens/admin-organizations.css',
     'web/js/config.js', ...(await fs.readdir(path.join(root, 'web/dist'))).map((name) => 'web/dist/' + name)];

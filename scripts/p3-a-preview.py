@@ -27,6 +27,11 @@ FIXTURE = "p3-a-saved-public-as/1"
 STATES = ("long", "short", "paused", "continue", "delayed", "unknown", "restored")
 
 
+def ensure_frontend():
+    if not (ROOT / "web/dist/main.js").is_file():
+        subprocess.run(["npm", "run", "build:web"], cwd=ROOT, check=True)
+
+
 def source_identity(state):
     files = [ROOT / item for item in ("scripts/p3-a-preview.py", "web/index.html",
         "web/styles/screens/interview.css", "web/js/screens/interview.js", "web/js/wiring.js")]
@@ -354,6 +359,7 @@ def main():
                     "turn_ids": [row["turn_id"] for row in turns]})
         print(json.dumps({"run_id": state["run_id"], "scope": "owned synthetic PostgreSQL readback", "situations": records}, indent=2))
     elif args.action == "serve":
+        ensure_frontend()
         state = read_state(path)
         check_port(state["port"])
         os.execve(sys.executable, [sys.executable, __file__, "_serve", "--state", str(path)], fixture_environment(state))

@@ -70,6 +70,7 @@ if args.action == '_parameters':
 state = preview.read_state(path)
 if state.get('p3_a_return_profile') != 'r1':
     raise ValueError('EXEC03_R1_SNAPSHOT_REQUIRED')
+preview.ensure_frontend()
 env = preview.fixture_environment(state)
 # Enable the existing deterministic response contract without switching product
 # usage_scope to QA. The saved assessment R1 policy/budget stays unchanged.

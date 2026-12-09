@@ -48,8 +48,8 @@ git pull --ff-only
 ./scripts/setup_git_hooks.sh
 ```
 
-После этого `git commit` проверяет формат staged diff и не позволяет
-закоммитить изменения `web/js` без пересобранного `web/dist`.
+После этого `git commit` проверяет формат staged diff и отклоняет попадание
+собранного `web/dist` в индекс.
 
 Каноническая подготовка PATCH-кандидата перед `Ready for review` сначала обновляет
 `origin/main` и остановится, если рабочая ветка основана на устаревшем commit:
@@ -215,9 +215,14 @@ pg_restore -h localhost -p 5432 -U app_user -d agent4k dump_file.dump
 ### 4. Backend
 
 ```bash
-source .venv/bin/activate
-uvicorn main:app --host 127.0.0.1 --port 18000 --reload
+npm ci --include=dev
+npm run start:web
 ```
+
+`npm run start:web` сначала собирает frontend и запускает приложение
+на http://127.0.0.1:18000. Для локального синтетического просмотра отчётов
+методологом или продуктологом используйте `npm run preview:reports` после
+установки Node- и Python-зависимостей.
 
 Swagger:
 
@@ -393,11 +398,13 @@ curl -fsS http://pilot.4k-assistant.ru/users/version
 
 ```bash
 npm run build:web
-git add web/dist web/index.html web/js web/styles
+git add web/index.html web/js web/styles
 ```
 
-На этапе GIT-04A `web/dist` хранится в Git. Штатный deploy-test собирает
-точный коммит в изолированном каталоге и проверяет комплект перед переключением.
+`web/dist` исключён из Git. Штатный deploy-test собирает точный коммит
+в изолированном каталоге и сверяет комплект по манифесту до переключения и
+после запуска. Квитанция подтверждённого выпуска в `.runtime/frontend-release.json`
+сохраняет происхождение чанков, доступных старым вкладкам в течение 14 дней.
 
 ## Версия
 
@@ -451,7 +458,7 @@ PR. При параллельных ветках обновите ветку о�
 - `web/index.html` — основная HTML-страница.
 - `web/js/` — модульный frontend.
 - `web/styles/` — стили.
-- `web/dist/` — собранный frontend, хранится в git.
+- `web/dist/` — локально сгенерированный frontend, исключён из Git.
 
 ## Логи
 

@@ -69,7 +69,22 @@ staged=1
 manifest_script="$stage/scripts/frontend_manifest.py"
 runtime_python="$project_dir/.venv/bin/python"
 "$runtime_python" "$manifest_script" --root "$stage" --source "$deploy_commit" --compare-git --record-tools > "$transaction/target.json"
-"$runtime_python" "$manifest_script" --root "$project_dir" --source "$previous_commit" --compare-git --allow-retained --verify-test-http > "$transaction/previous.json"
+release_receipt="$project_dir/.runtime/frontend-release.json"
+check_receipt_path() {
+  test ! -L "$project_dir/.runtime" && test ! -L "$release_receipt" &&
+    { test ! -e "$project_dir/.runtime" || test -d "$project_dir/.runtime"; } &&
+    { test ! -e "$release_receipt" || test -f "$release_receipt"; }
+}
+check_receipt_path || { echo "Frontend release receipt path must be physical" >&2; exit 1; }
+previous_tracked_dist="$(git ls-files -- web/dist)"
+set --
+if [ -z "$previous_tracked_dist" ]; then
+  test -s "$release_receipt" || { echo "Successful frontend release receipt is missing" >&2; exit 1; }
+  "$runtime_python" -c 'import json,sys; sys.exit(not isinstance(json.load(open(sys.argv[1])).get("retained"), dict))' "$release_receipt"
+  set -- --verify "$release_receipt"
+fi
+"$runtime_python" "$manifest_script" --root "$project_dir" --source "$previous_commit" \
+  --compare-git --allow-retained --verify-test-http "$@" > "$transaction/previous.json"
 previous_origin="$(curl -fsS --noproxy '*' --max-time 10 "$health_url" |
   "$runtime_python" -c '
 import json, sys
@@ -84,7 +99,8 @@ diff -qr web/dist "$transaction/previous-dist"
 sh "$stage/scripts/retain_previous_frontend_assets.sh" \
   "$stage/web/dist" "$transaction/previous-dist" 14 "$transaction/previous.json"
 "$runtime_python" "$manifest_script" --root "$stage" --source "$deploy_commit" \
-  --allow-retained --verify "$transaction/target.json" >/dev/null
+  --allow-retained --verify "$transaction/target.json" --retained-from "$transaction/previous.json" --record-tools \
+  > "$transaction/target-live.json"
 for file in .public-origin.json .env; do
   if [ -f "$file" ]; then cp "$file" "$transaction/$file"; fi
 done
@@ -167,7 +183,7 @@ rollback() {
   done
   if [ -d web/dist ]; then mv web/dist "$transaction/failed-dist" || exit 1; fi
   if [ -n "$(git ls-files -- web/dist)" ]; then git restore --worktree -- web/dist || exit 1; fi
-  git switch --detach "$previous_commit" || exit 1
+  git switch --no-overwrite-ignore --detach "$previous_commit" || exit 1
   # Git may restore tracked assets, but only the preserved directory also
   # contains the still-valid resources for previously open tabs.
   if [ -d web/dist ]; then mv web/dist "$transaction/rollback-replaced-dist" || exit 1; fi
@@ -191,15 +207,19 @@ test -z "$(git status --porcelain --untracked-files=no)"
 "$runtime_python" "$manifest_script" --root "$project_dir" --source "$previous_commit" \
   --allow-retained --verify "$transaction/previous.json" >/dev/null
 trap rollback HUP INT TERM
-remove_retained_assets || rollback
-git switch main || rollback
-git merge --ff-only "$deploy_commit" || rollback
+if [ -n "$previous_tracked_dist" ]; then
+  remove_retained_assets || rollback
+else
+  mv web/dist "$transaction/replaced-dist" || rollback
+fi
+git switch --no-overwrite-ignore main || rollback
+git merge --ff-only --no-overwrite-ignore "$deploy_commit" || rollback
 test "$(git rev-parse HEAD)" = "$deploy_commit" || rollback
 
 if [ -d web/dist ]; then mv web/dist "$transaction/replaced-dist" || rollback; fi
 mv "$stage/web/dist" web/dist || rollback
 "$runtime_python" "$manifest_script" --root "$project_dir" --source "$deploy_commit" \
-  --allow-retained --verify "$transaction/target.json" >/dev/null || rollback
+  --allow-retained --verify "$transaction/target-live.json" >/dev/null || rollback
 
 .venv/bin/python scripts/configure_public_origin.py --origin "$test_origin" --root "$project_dir" || rollback
 # The test ledger is PII-free and survives Git fast-forwards and web cleanup.
@@ -236,6 +256,17 @@ else
   sudo -n systemctl restart "$service_name" || rollback
 fi
 
-check_running_release "$target_release" "$test_origin" "$deploy_commit" "$transaction/target.json" || rollback
+check_running_release "$target_release" "$test_origin" "$deploy_commit" "$transaction/target-live.json" || rollback
+
+# Commit the receipt only after HTTP verification. Until then rollback keeps
+# the receipt of the previous release, including a legacy release without one.
+trap '' HUP INT TERM
+check_receipt_path || rollback
+mkdir -p "$project_dir/.runtime" || rollback
+receipt_tmp="$(mktemp "$project_dir/.runtime/.frontend-release.XXXXXXXX")" || rollback
+if ! cat "$transaction/target-live.json" > "$receipt_tmp" || ! mv -f "$receipt_tmp" "$release_receipt"; then
+  rm -f "$receipt_tmp"
+  rollback
+fi
 
 echo "Test deployment completed: $(git rev-parse HEAD)"

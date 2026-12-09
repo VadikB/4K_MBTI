@@ -25,7 +25,7 @@ def read_asset(root, name):
     return path.read_bytes()
 
 
-def collect(root, source, *, allow_retained=False):
+def collect(root, source, *, allow_retained=False, provenance=None):
     assets = {}
     pending = {"/"}
     while pending:
@@ -53,9 +53,14 @@ def collect(root, source, *, allow_retained=False):
         if not CHUNK.fullmatch(Path(extra).name):
             raise ValueError(f"Неизвестный файл frontend: {extra}")
         data = read_asset(root, extra)
-        if not previous_build_asset(root, source, extra, data):
-            raise ValueError(f"Файл не подтверждён предыдущими сборками Git: {extra}")
-        retained[extra] = fingerprint(data)
+        checksum = fingerprint(data)
+        if provenance is None:
+            owned = previous_build_asset(root, source, extra, data)
+        else:
+            owned = provenance.get(extra) == checksum
+        if not owned:
+            raise ValueError(f"Файл не подтверждён предыдущими сборками: {extra}")
+        retained[extra] = checksum
     return assets, retained
 
 
@@ -79,9 +84,12 @@ def compare_git(root, source, assets, lock, version):
     paths = command(root, "git", "ls-tree", "-r", "--name-only", "-z", source, "--", "web/dist").decode().split("\0")
     expected = {p for p in paths if p}
     actual = {name for name in assets if name.startswith("web/dist/")}
-    if expected != actual:
+    if expected and expected != actual:
         raise ValueError(f"Набор web/dist отличается от Git: {sorted(expected ^ actual)}")
-    for name, actual_fingerprint in sorted({**assets, "package-lock.json": lock}.items()):
+    if not expected:
+        command(root, "git", "check-ignore", "--no-index", "-q", "--", "web/dist/main.js")
+    tracked_assets = {name: checksum for name, checksum in assets.items() if expected or name not in actual}
+    for name, actual_fingerprint in sorted({**tracked_assets, "package-lock.json": lock}.items()):
         result = subprocess.run(["git", "show", f"{source}:{name}"], cwd=root, capture_output=True)
         if result.returncode or fingerprint(result.stdout) != actual_fingerprint:
             raise ValueError(f"Содержимое отличается от Git: {name}")
@@ -97,6 +105,7 @@ def main():
     parser.add_argument("--compare-git", action="store_true")
     parser.add_argument("--allow-retained", action="store_true")
     parser.add_argument("--verify", type=Path, help="Сверить состав и SHA со снимком")
+    parser.add_argument("--retained-from", type=Path, help="Подтверждённый манифест предыдущего выпуска")
     parser.add_argument("--record-tools", action="store_true")
     parser.add_argument("--verify-test-http", action="store_true", help="Сверить раздачу локального TEST на 8002")
     args = parser.parse_args()
@@ -107,7 +116,14 @@ def main():
         version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
         if f'/web/dist/main.js?v={version}"'.encode() not in read_asset(root, "web/index.html"):
             raise ValueError("HTML не ссылается на JS-бандл версии checkout")
-        assets, retained = collect(root, args.source, allow_retained=args.allow_retained)
+        previous = json.loads(args.verify.read_text()) if args.verify else {}
+        provenance = previous.get("retained")
+        if args.retained_from:
+            if not args.allow_retained or provenance is not None:
+                raise ValueError("Для переноса чанков требуется отдельный манифест предыдущего выпуска")
+            receipt = json.loads(args.retained_from.read_text())
+            provenance = {**receipt["assets"], **receipt["retained"]}
+        assets, retained = collect(root, args.source, allow_retained=args.allow_retained, provenance=provenance)
         lock = fingerprint(read_asset(root, "package-lock.json"))
         if args.compare_git:
             compare_git(root, args.source, assets, lock, version)
@@ -125,7 +141,6 @@ def main():
                 "esbuild": command(root, "node", "-p", "require('esbuild').version").decode().strip(),
             }
         if args.verify:
-            previous = json.loads(args.verify.read_text())
             keys = result.keys() - {"retained"}
             if "retained" in previous:
                 keys.add("retained")
