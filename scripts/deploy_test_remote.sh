@@ -265,7 +265,7 @@ check_receipt_path || rollback
 mkdir -p "$project_dir/.runtime" || rollback
 receipt_tmp="$(mktemp "$project_dir/.runtime/.frontend-release.XXXXXXXX")" || rollback
 if ! cat "$transaction/target-live.json" > "$receipt_tmp" || ! mv -f "$receipt_tmp" "$release_receipt"; then
-  rm -f "$receipt_tmp"
+  rm -f "$receipt_tmp" || :
   rollback
 fi
 

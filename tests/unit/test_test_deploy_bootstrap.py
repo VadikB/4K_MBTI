@@ -244,7 +244,10 @@ def test_deploy_accepts_system_temp_directory_alias(stand: dict) -> None:
     alias.symlink_to(temp, target_is_directory=True)
     fakebin = Path(stand["env"]["PATH"].split(os.pathsep)[0])
     mktemp = shlex.quote(shutil.which("mktemp"))
-    executable(fakebin / "mktemp", f'#!/bin/sh\nexec {mktemp} -d "$SYNTHETIC_TEMP_ALIAS/deploy.XXXXXX"\n')
+    executable(fakebin / "mktemp", f'''#!/bin/sh
+        if [ "$1" = -d ]; then exec {mktemp} -d "$SYNTHETIC_TEMP_ALIAS/deploy.XXXXXX"; fi
+        exec {mktemp} "$@"
+    ''')
 
     result = run_deploy(stand, stand["target"], bootstrap=True, SYNTHETIC_TEMP_ALIAS=str(alias))
 
@@ -562,3 +565,26 @@ def test_generated_live_release_requires_matching_successful_receipt(stand: dict
     assert git(repo, "rev-parse", "HEAD") == stand["target"]
     assert "sudo" not in stand["log"].read_text()
     assert (repo / "web/dist/first-12345678.js").read_text() == "first generated chunk"
+
+
+@pytest.mark.parametrize("stand", [True], indirect=True)
+def test_receipt_publication_failure_rolls_back_even_when_temp_cleanup_fails(stand: dict) -> None:
+    fakebin = Path(stand["env"]["PATH"].split(os.pathsep)[0])
+    mv = shlex.quote(shutil.which("mv"))
+    rm = shlex.quote(shutil.which("rm"))
+    executable(fakebin / "mv", f'''#!/bin/sh
+        case "$*" in *".runtime/frontend-release.json") exit 1 ;; esac
+        exec {mv} "$@"
+    ''')
+    executable(fakebin / "rm", f'''#!/bin/sh
+        case "$*" in *".runtime/.frontend-release."*) exit 1 ;; esac
+        exec {rm} "$@"
+    ''')
+
+    result = run_deploy(stand, stand["target"], bootstrap=True)
+
+    repo = stand["repo"]
+    assert result.returncode == 1 and f"Rollback verified: {stand['old']}" in result.stderr, result.stderr
+    assert git(repo, "rev-parse", "HEAD") == stand["old"]
+    assert not (repo / ".runtime/frontend-release.json").exists()
+    assert (repo / "web/dist/old-ABCDEFGH.js").read_text() == "old-hashed-chunk"
