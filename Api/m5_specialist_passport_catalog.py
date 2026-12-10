@@ -7,6 +7,8 @@ import json
 import re
 from pathlib import Path
 
+from Api.m5_case_type_catalog import CaseTypeCatalog, load_case_type_catalog
+
 
 CATALOG_PATH = "assessment_definitions/cases/competencies_4k/specialist-passports/1.0.0"
 CATALOG_ID = "specialist-pilot"
@@ -42,6 +44,15 @@ def load_catalog(directory: Path) -> dict:
         entries = manifest["cases"]
         if not isinstance(entries, list) or not entries:
             raise ValueError("каталог не содержит версий кейсов")
+        binding = manifest["case_type_binding"]
+        if binding["status"] == "confirmed":
+            case_types = load_case_type_catalog()
+            if binding["definition_ref"] != case_types.ref.model_dump():
+                raise ValueError("неверная ссылка на справочник CaseType")
+        elif binding["status"] == "open":
+            case_types = None
+        else:
+            raise ValueError("неверный статус привязки CaseType")
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise M5SpecialistPassportCatalogError(f"{label} / manifest.json: {exc}") from exc
 
@@ -52,8 +63,12 @@ def load_catalog(directory: Path) -> dict:
             key = (case["ref"]["id"], case["ref"]["version"])
             if key in cases:
                 raise ValueError(f"повтор версии {key[0]}@{key[1]}")
+            if case_types is not None:
+                case_binding = entry["case_type_binding"]
+                _validate_case_type_binding(case_binding, case_types, case["passport"], key[0])
+                case["case_type_binding"] = case_binding
             cases[key] = case
-        except (OSError, KeyError, TypeError, ValueError) as exc:
+        except (OSError, KeyError, IndexError, TypeError, ValueError) as exc:
             name = entry.get("name") if isinstance(entry, dict) else None
             raise M5SpecialistPassportCatalogError(f"{label} / {name or 'cases'}: {exc}") from exc
 
@@ -102,6 +117,48 @@ def _load_entry(directory: Path, entry: dict) -> dict:
         "ref": {"id": case_id, "version": case_version, "checksum": checksum, "source_entry": source_entry},
         "passport": passport,
     }
+
+
+def _validate_case_type_binding(binding: dict, catalog: CaseTypeCatalog, passport: dict, case_id: str) -> None:
+    types = binding["types"]
+    if not isinstance(types, list) or not all(isinstance(item, dict) for item in types):
+        raise ValueError("неверный список функций CaseType")
+    ids = [item["id"] for item in types]
+    catalog.validate(ids, case_id=case_id, pointer="/case_type_binding/types")
+    if len(ids) != len(set(ids)):
+        raise ValueError("повтор CaseType в привязке")
+    if len(ids) > 1 and not _has_text(binding.get("relationship")):
+        raise ValueError("отсутствует связь между функциями CaseType")
+    for item in types:
+        for field in ("function", "participant_action", "preservation_check"):
+            if not _has_text(item.get(field)):
+                raise ValueError(f"{item['id']}: отсутствует {field}")
+        refs = item["passport_refs"]
+        if not isinstance(refs, list) or not refs:
+            raise ValueError(f"{item['id']}: отсутствует основание в паспорте")
+        for pointer in refs:
+            try:
+                _resolve_passport_pointer(passport, pointer)
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise ValueError(f"{item['id']}: неверная ссылка на паспорт {pointer!r}") from exc
+
+
+def _has_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _resolve_passport_pointer(passport: dict, pointer: str) -> None:
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        raise ValueError("expected a JSON Pointer")
+    value = passport
+    for token in pointer[1:].split("/"):
+        key = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, list):
+            if not re.fullmatch(r"0|[1-9][0-9]*", key):
+                raise ValueError("invalid array index")
+            value = value[int(key)]
+        else:
+            value = value[key]
 
 
 def _validate_links(passport: dict) -> None:

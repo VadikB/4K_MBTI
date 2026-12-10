@@ -92,6 +92,7 @@ def build_specialist_passport_input(
         "case": {"CaseID": case_id, "Version": case_version, "Паспорт": passport},
         "generator_input": generator_input,
         "server": {
+            **({"case_type_binding": source["case_type_binding"]} if "case_type_binding" in source else {}),
             "opening": opening,
             "events": events,
             "completion": completion,

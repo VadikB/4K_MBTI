@@ -2,6 +2,7 @@ import hashlib
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from shutil import copytree
 from types import SimpleNamespace
 
 import pytest
@@ -37,6 +38,17 @@ CASES = (
     ("CASE.SPEC.08", "v0.8", ["P00", "M01", "M02", "M03"], 4),
     ("CASE.SPEC.09", "v0.8", ["P00", "M01", "M02", "M03"], 5),
 )
+CASE_TYPES = {
+    "CASE.SPEC.01": ("CT02", "CT16"),
+    "CASE.SPEC.02": ("CT08", "CT15", "CT10", "CT17"),
+    "CASE.SPEC.03": ("CT04", "CT05", "CT03", "CT17"),
+    "CASE.SPEC.04": ("CT01", "CT12", "CT14"),
+    "CASE.SPEC.05": ("CT13", "CT12"),
+    "CASE.SPEC.06": ("CT03", "CT05"),
+    "CASE.SPEC.07": ("CT06", "CT09", "CT12"),
+    "CASE.SPEC.08": ("CT04", "CT03", "CT17"),
+    "CASE.SPEC.09": ("CT03", "CT15", "CT10"),
+}
 
 
 def _cycle(program, catalog, *, role="specialist_expert"):
@@ -112,6 +124,11 @@ def test_specialist_preparation_reads_each_selected_passport(passport_cycle, cas
         {key: goal[key] for key in ("Место", "Условие")} for goal in goals["Наблюдаемость"]
     ]
     server = snapshot["server"]
+    binding = loaded["case_type_binding"]
+    assert tuple(item["id"] for item in binding["types"]) == CASE_TYPES[case_id]
+    assert binding["relationship"]
+    assert server["case_type_binding"] == binding
+    assert "case_type_binding" not in body
     assert server["opening"]["recipients"] == start["Получатели первоначальной выдачи"]
     assert server["events"] == scenario["События"]
     assert server["completion"] == scenario["Завершение"]
@@ -149,6 +166,41 @@ def test_specialist_catalog_has_required_target_coverage(passport_cycle):
     ]
     assert len(pairs) == len(set(pairs)) == 55
     assert len({indicator_id for _, indicator_id in pairs}) == 39
+
+
+@pytest.mark.parametrize(("field", "invalid", "message"), [
+    ("id", "CT99", "M5_CASE_TYPE_UNKNOWN"),
+    ("participant_action", " ", "отсутствует participant_action"),
+    ("preservation_check", "", "отсутствует preservation_check"),
+    ("passport_refs", ["/Сценарий/События/999"], "неверная ссылка на паспорт"),
+])
+def test_invalid_case_type_binding_fails_catalog_loading(tmp_path, field, invalid, message):
+    directory = copytree(manifest.ROOT / passport_catalog.CATALOG_PATH, tmp_path / "catalog")
+    manifest_path = directory / "manifest.json"
+    value = json.loads(manifest_path.read_bytes())
+    value["cases"][0]["case_type_binding"]["types"][0][field] = invalid
+    manifest_path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(passport_catalog.M5SpecialistPassportCatalogError, match=message):
+        passport_catalog.load_catalog(directory)
+
+
+def test_case_type_binding_requires_the_exact_case_version():
+    directory = manifest.ROOT / passport_catalog.CATALOG_PATH
+    with pytest.raises(passport_catalog.M5SpecialistPassportCatalogError, match=r"CASE\.SPEC\.03@v0\.6"):
+        passport_catalog.load_passport(directory, "CASE.SPEC.03", "v0.6")
+
+
+def test_archived_open_catalog_loads_without_case_type_binding(tmp_path):
+    directory = copytree(manifest.ROOT / passport_catalog.CATALOG_PATH, tmp_path / "catalog")
+    manifest_path = directory / "manifest.json"
+    value = json.loads(manifest_path.read_bytes())
+    value["case_type_binding"]["status"] = "open"
+    value["case_type_binding"].pop("definition_ref")
+    for entry in value["cases"]:
+        entry.pop("case_type_binding")
+    manifest_path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    loaded = passport_catalog.load_passport(directory, "CASE.SPEC.03", "v0.7")
+    assert "case_type_binding" not in loaded
 
 
 def test_next_preparation_worker_uses_the_passport_input_before_legacy_io(passport_cycle, monkeypatch):
