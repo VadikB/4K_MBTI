@@ -33,13 +33,23 @@ def build_specialist_passport_input(
             or (cycle.get("catalog_ref_json") is not None and cycle["catalog_ref_json"] != catalog)):
         raise ValueError("M5_SPECIALIST_PASSPORT_BINDING_INVALID")
     source = load_passport(directory, case_id, case_version)
+    if refs["profile_ref"]["checksum"] != (profile_checksum or checksum(profile)):
+        raise ValueError("PRODUCT_CYCLE_PREPARATION_PROFILE_SCOPE_CHANGED")
+    return assemble_specialist_passport_input(source, program=program, catalog=catalog, role=role,
+        profile=profile, operation_id=operation_id, profile_checksum=profile_checksum,
+        profile_sources=profile_sources)
+
+
+def assemble_specialist_passport_input(source: dict, *, program: dict, catalog: dict, role: dict,
+        profile: dict, operation_id: str, profile_checksum: str | None = None,
+        profile_sources: dict | None = None) -> dict:
+    """Use a persisted source as well as a verified filesystem passport."""
     passport = source["passport"]
+    case_id, case_version = source["ref"]["id"], source["ref"]["version"]
     header = passport["Шапка"]
     if role.get("code") != ROLE_CODE or ROLE_LABEL not in header["Допустимые базовые роли"]:
         raise missing(case_id, case_version, "Шапка/Допустимые базовые роли")
     actual_profile_checksum = profile_checksum or checksum(profile)
-    if refs["profile_ref"]["checksum"] != actual_profile_checksum:
-        raise ValueError("PRODUCT_CYCLE_PREPARATION_PROFILE_SCOPE_CHANGED")
 
     scenario = passport["Сценарий"]
     start = scenario["Старт"]

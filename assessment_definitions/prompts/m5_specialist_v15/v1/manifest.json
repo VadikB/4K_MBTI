@@ -1,0 +1,24 @@
+{
+  "id": "m5-specialist-v15",
+  "version": "1.0.0",
+  "status": "draft",
+  "source": "Постановки №03Б и №04 от владельца, 11.12.2026; паспорт и CaseType из закреплённого каталога",
+  "artifacts": [
+    {
+      "name": "character.md",
+      "sha256": "cc45b19429a8698e10bad10a0e45f0d909bfa0049d4954bac51da86255f063f7"
+    },
+    {
+      "name": "dialogue.md",
+      "sha256": "3e16c7b47d80a78e19303a92a4c7d4621e28cb383ff2dfb5b6408a6fb166a8b6"
+    },
+    {
+      "name": "generation.md",
+      "sha256": "6ed38b8d6eb1d9f6d3de116527b3fdab17c2ee6325615d06f86ffaa70c92f800"
+    },
+    {
+      "name": "review.md",
+      "sha256": "eb00f6f34ef956b5060e5a55d874c07d0b1f4af426ca75971670d455179c20fb"
+    }
+  ]
+}

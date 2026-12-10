@@ -299,21 +299,26 @@ def read_state(connection, *, user_id: int) -> dict:
     assignment_id = int(binding['assignment_id']) if binding else None
     assessment = connection.execute('SELECT name FROM assessment_configurations WHERE id=%s',
         (binding['assessment_configuration_id'],)).fetchone() if binding else None
+    execution = ((binding.get('specialist_preparation_binding_json') or {}).get('assignment_execution')
+                 if binding else None)
     from Api.product_cycle_preparation_queue import latest_scope_operation
     return {
         "readiness": readiness,
         "assignment_id": assignment_id,
+        "assignment_execution": execution,
         "assessment_name": assessment["name"] if assessment else None,
         "state": state,
         "mandatory_complete": mandatory_complete(readiness, state),
         "late_readiness": late,
-        "assigned_timing": resolve_display_timing(connection, personalized_profile_id=profile_id),
+        "assigned_timing": ({"status": "resolved", "time_budget_seconds": execution['budget_minutes'] * 60,
+                            "sources": {"program": "specialist_pilot@2.3"}} if execution else
+                            resolve_display_timing(connection, personalized_profile_id=profile_id)),
         "prepared_plan": _prepared_plan_snapshot(connection, personalized_profile_id=profile_id,
-            assignment_id=assignment_id),
+            assignment_id=assignment_id) if not execution else None,
         "preparation_operation": latest_scope_operation(connection, user_id=user_id, profile_id=profile_id,
             assignment_ref=readiness['assignment_ref'], questionnaire_revision_id=readiness.get('questionnaire_revision_id'),
             assignment_id=assignment_id)
-            if profile_id is not None else None,
+            if profile_id is not None and not execution else None,
         "competency_explanation": _competency_explanation(connection, user_id=user_id, readiness=readiness,
             profile_id=profile_id),
         "onboarding": _onboarding_progress(connection, user_id=user_id),
@@ -682,7 +687,9 @@ def preparation_scope(connection, *, user_id: int, profile_id: int | None = None
     return {'personalized_profile_id': effective_id, 'profile_checksum': profile['checksum'],
             'organization_id': readiness['organization_id'], 'assignment_ref': readiness['assignment_ref'],
             'questionnaire_revision_id': readiness['questionnaire_revision_id'],
-            **({'assignment_id': int(binding['assignment_id'])} if binding else {})}
+            **({'assignment_id': int(binding['assignment_id'])} if binding else {}),
+            **({'assignment_execution': binding['specialist_preparation_binding_json']['assignment_execution']}
+               if binding and (binding.get('specialist_preparation_binding_json') or {}).get('assignment_execution') else {})}
 
 
 def accept_consent(connection, *, user_id: int, version: int) -> dict:

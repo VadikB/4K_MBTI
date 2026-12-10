@@ -160,6 +160,10 @@ let passiveDashboardEntry = false;
 let dashboardEntryCycleId = null;
 
 const readinessStep = () => {
+  if (model?.assignment_execution && model?.late_readiness?.status === 'ready_to_prepare') {
+    return { status: 'ready', title: 'Оценка готова к началу', body: paragraph('Ваш профиль сохранён. Можно перейти к ситуациям.'),
+      button: 'Перейти к оценке', action: 'specialist_start' };
+  }
   const hasObservation = Boolean(model?.preparation_operation?.preparation);
   let status = preparationView(model, hasObservation && ['read', 'network', 'service'].includes(preparationError?.kind) ? null : preparationError);
   if (dashboardEntryCycleId && model?.prepared_plan?.cycle_id !== dashboardEntryCycleId && status === 'ready') status = 'conflict';
@@ -570,6 +574,7 @@ const beginPreparation = ({ retry = false } = {}) => {
         try { localOperation = JSON.parse(window.sessionStorage.getItem(operationKey()) || 'null'); }
         catch { localOperation = null; }
       }
+      if (model.assignment_execution) { renderOnboarding(); return; }
       if (model.late_readiness?.status !== 'ready_to_prepare') { renderOnboarding(); return; }
       let accepted = model.preparation_operation || localOperation;
       if (retry && model.preparation_operation?.retry_allowed !== true) { renderOnboarding(); return; }
@@ -627,6 +632,7 @@ const beginPreparation = ({ retry = false } = {}) => {
 export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false, expectedCycleId = null } = {}) => {
   passiveDashboardEntry = Boolean(readOnlyEntry); dashboardEntryCycleId = expectedCycleId;
   closeDialog();
+  onboardingNext.hidden = false;
   generation += 1; preparationTask?.controller.abort(); busy = false; progressTail = Promise.resolve();
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   reviewMode = Boolean(requestedReview); errorMessage = ''; notice = ''; preparationError = null; startReadbackAdmitted = false;
@@ -659,6 +665,7 @@ export const goBackInOnboarding = () => {
 };
 
 const advance = async (override = null) => {
+  let specialistStarted = false;
   if (loading || busy) return;
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   captureInput();
@@ -732,6 +739,16 @@ const advance = async (override = null) => {
         if (!isCurrent(owner, epoch, run)) return;
         await interview.startAssessmentInterview({ preparedCycleId: cycleId });
       } else startReadbackAdmitted = true;
+    } else if (step.action === 'specialist_start') {
+      const { runAssignmentAssessment } = await import('../specialist-interview.js');
+      onboardingTitle.textContent = 'Рабочая ситуация';
+      onboardingDescription.textContent = '';
+      onboardingNext.hidden = true;
+      specialistStarted = true;
+      await runAssignmentAssessment({ container: featureList, assignmentId: model.assignment_id,
+        profileId: model.late_readiness.personalized_profile_id,
+        isCurrent: () => isCurrent(owner, epoch, run) && state.currentScreen === 'onboarding' });
+      return;
     } else if (step.action === 'start') {
       startReadbackAdmitted = false;
       const cycleId = model.prepared_plan?.cycle_id;
@@ -750,6 +767,7 @@ const advance = async (override = null) => {
     }
     persistAssessmentContext();
   } catch (error) {
+    if (step.action === 'specialist_start') { specialistStarted = false; onboardingNext.hidden = false; }
     if (isCurrent(owner, epoch, run)) {
       errorMessage = ['refresh', 'retry'].includes(step.action) && model?.preparation_operation?.preparation ? '' : acquaintanceErrorMessage(error);
       const refusalStatus = error.status || error.cause?.status;
@@ -766,7 +784,7 @@ const advance = async (override = null) => {
       }
     }
   } finally {
-    if (isCurrent(owner, epoch, run)) { busy = false; if (state.currentScreen === 'onboarding') renderOnboarding({ focus: true }); }
+    if (isCurrent(owner, epoch, run)) { busy = false; if (state.currentScreen === 'onboarding' && !specialistStarted) renderOnboarding({ focus: true }); }
   }
 };
 

@@ -216,7 +216,9 @@ def resolve_configuration_catalog(connection, *, configuration_id: int, usage_sc
     ref = {
         "db_id": int(row["id"]), "id": row["catalog_id"], "version": row["catalog_version"],
         "checksum": row["manifest_checksum"], "package_db_id": int(row["package_db_id"]),
-        "package_checksum": row["package_checksum"], "m2_checksum": row["manifest_json"]["dependencies"]["m2"],
+        "package_checksum": row["package_checksum"], "m2_checksum": (row["catalog_manifest"]["m2_checksum"]
+                        if row["manifest_json"].get("id") == specialist_passports.PACKAGE_ID
+                        else row["manifest_json"]["dependencies"]["m2"]),
         "organization_id": row["organization_id"], "usage_scope": row["usage_scope"],
     }
     if (ref["id"], ref["version"]) == (specialist_passports.CATALOG_ID, specialist_passports.CATALOG_VERSION):
@@ -254,6 +256,9 @@ def publication_plan(
     if package is None:
         raise ValueError("M5_PACKAGE_NOT_FOUND")
     selected = sorted(set(int(value) for value in case_version_ids))
+    if package["package_id"] == "m5-specialist-passports":
+        from Api.specialist_publication import publication_plan as passport_plan
+        return passport_plan(connection, package, selected, usage_scope)
     diagnostic = package["manifest_json"].get("diagnostic_only") is True
     if diagnostic and (usage_scope != "qa" or organization_id is None or not selected):
         raise ValueError("M5_DIAGNOSTIC_CATALOG_REQUIRES_SCOPED_QA")

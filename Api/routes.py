@@ -7098,6 +7098,8 @@ def prepare_owned_assessment_cycle(payload: ProductCycleStartRequest, request: R
                 profile_id=payload.personalized_profile_id)
             if scope:
                 preparation_request.update(scope)
+                if scope.get('assignment_execution'):
+                    raise ValueError('ASSIGNMENT_ASSESSMENT_REQUIRED')
         operation = product_cycle_preparation_queue.enqueue(
             operation_id=payload.idempotency_key,
             user_id=int(user.id),
@@ -9609,3 +9611,104 @@ def record_m7_clarification_outcome(decision_id:UUID,payload:ClarificationOutcom
             result=m7_clarification.record_outcome(connection,decision_id=str(decision_id),request_id=payload.request_id,outcome=payload.outcome)
             connection.commit();return result
     except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+
+class AssignmentAssessmentOpenRequest(BaseModel):
+    personalized_profile_id: int
+
+
+class AssignmentAssessmentSubmission(BaseModel):
+    request_id: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1)
+
+
+@router.post('/assessment/assignments/{assignment_id}/open')
+def open_assignment_assessment(assignment_id: int, payload: AssignmentAssessmentOpenRequest, request: Request):
+    from Api import specialist_assessment
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Сессия не найдена.')
+    try:
+        with get_connection() as connection:
+            result = specialist_assessment.open_assignment(connection, assignment_id=assignment_id,
+                user_id=int(user.id), profile_id=payload.personalized_profile_id)
+            connection.commit()
+            return result
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.get('/assessment/started/{assessment_id}')
+def read_assignment_assessment(assessment_id: UUID, request: Request):
+    from Api import specialist_assessment, specialist_preparation
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Сессия не найдена.')
+    try:
+        with get_connection() as connection:
+            result = specialist_assessment.present(connection, assessment_id=assessment_id, user_id=int(user.id))
+            connection.commit()
+        specialist_preparation.schedule_next(get_connection, assessment_id=assessment_id, user_id=int(user.id))
+        return result
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+
+
+@router.post('/assessment/started/{assessment_id}/situations/{as_id}/submit')
+def submit_assignment_assessment(assessment_id: UUID, as_id: UUID,
+                                 payload: AssignmentAssessmentSubmission, request: Request):
+    from Api import specialist_assessment, specialist_preparation
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Сессия не найдена.')
+    try:
+        with get_connection() as connection:
+            result = specialist_assessment.complete(connection, assessment_id=assessment_id, as_id=as_id,
+                user_id=int(user.id), request_id=payload.request_id, content=payload.content)
+            connection.commit()
+        specialist_preparation.schedule_next(get_connection, assessment_id=assessment_id, user_id=int(user.id))
+        return result
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+class AssignmentAssessmentTurn(AssignmentAssessmentSubmission):
+    recipients: list[str] = Field(default_factory=list)
+
+
+@router.post('/assessment/started/{assessment_id}/situations/{as_id}/prepare')
+def prepare_assignment_situation(assessment_id: UUID, as_id: UUID, request: Request):
+    from Api import specialist_assessment, specialist_preparation
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Сессия не найдена.')
+    try:
+        specialist_preparation.prepare(get_connection, assessment_id=assessment_id, as_id=as_id, user_id=int(user.id))
+        specialist_preparation.schedule_next(get_connection, assessment_id=assessment_id, user_id=int(user.id))
+        with get_connection() as connection:
+            result = specialist_assessment.present(connection, assessment_id=assessment_id, user_id=int(user.id))
+            connection.commit()
+            return result
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post('/assessment/started/{assessment_id}/situations/{as_id}/turns')
+def turn_assignment_situation(assessment_id: UUID, as_id: UUID, payload: AssignmentAssessmentTurn, request: Request):
+    from Api import specialist_dialogue
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Сессия не найдена.')
+    try:
+        return specialist_dialogue.turn(get_connection, assessment_id=assessment_id, as_id=as_id,
+            user_id=int(user.id), request_id=payload.request_id, content=payload.content, recipients=payload.recipients)
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
