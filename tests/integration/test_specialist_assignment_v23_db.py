@@ -89,6 +89,10 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
             organization_context_version_id=old_profile['organization_context_version_id'],
             user_context_version_id=old_profile['user_context_version_id'],
             role_profile_version_id=old_profile['role_profile_version_id'])
+    def forbid_current_prompt_lookup():
+        raise AssertionError('Оценка должна использовать опубликованный снимок prompts.')
+
+    monkeypatch.setattr(specialist_preparation, 'prompt_snapshot', forbid_current_prompt_lookup)
     for module in (routes, sessions, auth_service):
         monkeypatch.setattr(module, 'get_connection', release_db)
     auth_service.auth_service.ensure_schema()

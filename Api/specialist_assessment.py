@@ -127,7 +127,6 @@ def open_assignment(connection, *, assignment_id, user_id, profile_id):
     route = [bank[(ref['id'], ref['version'])] for ref in execution['route']]
     if sum(row['content_json']['passport']['Шапка']['Примерное время прохождения, мин'] for row in route) > execution['budget_minutes']:
         raise ValueError('ASSIGNMENT_BUDGET_EXCEEDED')
-    from Api.specialist_preparation import prompt_snapshot
     snapshot = {
         'program': {'id': program['id'], 'code': program['code'], 'version': program['version'],
                     'checksum': program['definition_checksum']},
@@ -137,7 +136,7 @@ def open_assignment(connection, *, assignment_id, user_id, profile_id):
         'profile': {'id': profile_id, 'checksum': profile['checksum'], 'content': profile['content_json']},
         'role': {'code': 'specialist_expert', 'version_id': binding['role_profile_version_id']},
         'execution': execution,
-        'preparation_prompts': prompt_snapshot(),
+        'preparation_prompts': program['source_refs_json']['as_preparation'],
     }
     assessment_id = uuid4()
     connection.execute('''INSERT INTO specialist_assessments

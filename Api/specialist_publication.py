@@ -94,13 +94,15 @@ def publish(connection, *, publisher, baseline_configuration_id, role_id, route,
         raise ValueError('SPECIALIST_GENERATION_ATTEMPT_LIMIT_INVALID')
     execution = {'generation_attempt_limit': generation_attempt_limit, 'schema_version': 1, 'route': route, 'budget_minutes': budget_minutes,
                  'catalog': {'id': 'specialist-pilot', 'version': '1.4.7'}}
+    from Api.specialist_preparation import prompt_snapshot
+    preparation_prompts = prompt_snapshot()
     program = assessment_programs.publish_definition(connection, program={
         'code': 'specialist_pilot', 'version': '2.3', 'name': baseline['name'],
         'assignment_ref': 'specialist-pilot', 'mode': 'dialogue',
         'assessment_configuration_id': config['id'], 'catalog_version_id': catalog['catalog_db_id'],
         'source_refs_json': {**{key: config[key] for key in (
             'methodology_version_id', 'scenario_version_id', 'prompt_bundle_checksum')},
-            'assignment_execution': execution}}, role_ids=[role_id], publisher_user_id=publisher)
+            'assignment_execution': execution, 'as_preparation': preparation_prompts}}, role_ids=[role_id], publisher_user_id=publisher)
     return {'program_id': program['id'], 'program_version': program['version'],
             'configuration_id': config['id'], 'catalog_db_id': catalog['catalog_db_id'],
             'catalog_version': '1.4.7', 'package_db_id': package_id}
