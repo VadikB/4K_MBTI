@@ -199,7 +199,7 @@ def create_plan(connection, *, personalized_profile_id: int, selected_skills: li
                            "resolution_checksum":resolved["resolved_checksum"]},usage_scope=usage_scope,
         program_ref={key: program[key] for key in ("code", "version")} if admission else None,
         **({"specialist_policy_ref": specialist_policy["ref"]} if specialist_policy is not None else {}),
-        catalog_ref=(catalog_ref if catalog_ref.get("battery_pilot") else
+        catalog_ref=(catalog_ref if "package_version" in catalog_ref else
                      {key:catalog_ref[key] for key in ("id","version","checksum","package_checksum","m2_checksum","db_id")}))
     session=create_session(connection,cycle_id=str(cycle["cycle_id"]),created_by=created_by)
     total=sum(x["planned_max_minutes"]*60 for x in route)

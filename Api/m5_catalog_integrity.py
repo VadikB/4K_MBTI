@@ -186,6 +186,8 @@ def resolve_profile_base_role(connection, *, role_profile_version_id: int) -> di
 
 
 def resolve_configuration_catalog(connection, *, configuration_id: int, usage_scope: str) -> dict[str, Any]:
+    from Api import m5_specialist_passport_catalog as specialist_passports
+
     has_binding = connection.execute(
         "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() "
         "AND table_name='assessment_configurations' AND column_name='catalog_version_id'"
@@ -217,6 +219,12 @@ def resolve_configuration_catalog(connection, *, configuration_id: int, usage_sc
         "package_checksum": row["package_checksum"], "m2_checksum": row["manifest_json"]["dependencies"]["m2"],
         "organization_id": row["organization_id"], "usage_scope": row["usage_scope"],
     }
+    if (ref["id"], ref["version"]) == (specialist_passports.CATALOG_ID, specialist_passports.CATALOG_VERSION):
+        if ((row["manifest_json"].get("id"), row["manifest_json"].get("version")) != (
+                specialist_passports.PACKAGE_ID, specialist_passports.PACKAGE_VERSION)
+                or checksum(row["catalog_manifest"]) != row["manifest_checksum"]):
+            raise ValueError("M5_SPECIALIST_PASSPORT_BINDING_INVALID")
+        ref["package_version"] = specialist_passports.PACKAGE_VERSION
     if row["catalog_manifest"].get("diagnostic_only") is True:
         ref.update(diagnostic_only=True, package_version=row["manifest_json"]["version"],
                    runtime_rule_ref=row["catalog_manifest"]["runtime_rule_ref"])

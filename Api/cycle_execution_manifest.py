@@ -227,7 +227,24 @@ def build_manifest(
     root: Path = ROOT,
     dependencies: Mapping[str, str] = DEFAULT_DEPENDENCIES,
 ) -> tuple[dict[str, Any], str]:
-    if catalog_ref and (catalog_ref.get("diagnostic_only") is True or catalog_ref.get("battery_pilot") is True):
+    from Api import m5_specialist_passport_catalog as specialist_passports
+
+    specialist_passport_program = (program_ref is not None and
+        (program_ref.get("code"), program_ref.get("version")) ==
+        (specialist_passports.PROGRAM_CODE, specialist_passports.PROGRAM_VERSION))
+    specialist_passport_catalog = (catalog_ref is not None and
+        (catalog_ref.get("id"), catalog_ref.get("version")) ==
+        (specialist_passports.CATALOG_ID, specialist_passports.CATALOG_VERSION))
+    if specialist_passport_program or specialist_passport_catalog:
+        if (not specialist_passport_program or not specialist_passport_catalog
+                or catalog_ref.get("package_version") != specialist_passports.PACKAGE_VERSION
+                or selected_role_ref.get("code") != "specialist_expert"
+                or any(catalog_ref.get(key) for key in ("battery_pilot", "diagnostic_only", "scenario_ref"))
+                or specialist_policy_ref is not None or project_role is not None):
+            raise ValueError("M5_SPECIALIST_PASSPORT_BINDING_INVALID")
+        dependencies = {key: value for key, value in dependencies.items() if key != "m5_functional_as"}
+        dependencies["m5_specialist_passport_catalog"] = specialist_passports.CATALOG_PATH
+    elif catalog_ref and (catalog_ref.get("diagnostic_only") is True or catalog_ref.get("battery_pilot") is True):
         from Api.m5_battery_contract import PILOT_CASE_SUFFIX
 
         pilot = catalog_ref.get("battery_pilot") is True
@@ -301,6 +318,7 @@ def build_manifest(
             "target_set_checksum": target_set_checksum,
             "parameter_sources": dict(parameter_sources),
             "catalog_ref": dict(catalog_ref) if catalog_ref else None,
+            **({"program_ref": dict(program_ref)} if specialist_passport_program else {}),
             **({"situation_review": dict(situation_review)} if situation_review is not None else {}),
             **({"project_role": deepcopy(dict(project_role))} if project_role is not None else {}),
             **({"specialist_preparation_policy_ref": dict(specialist_policy_ref)}
