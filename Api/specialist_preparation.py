@@ -137,10 +137,12 @@ def prepare(factory, *, assessment_id, as_id, user_id, gateway=None):
         owner = assessment.owned(connection, assessment_id, user_id)
         row = connection.execute('''SELECT *,preparation_lease>NOW() AS lease_active FROM specialist_assessment_situations
             WHERE assessment_id=%s AND as_id=%s FOR UPDATE''', (assessment_id, as_id)).fetchone()
-        if not row or row['ordinal'] not in (owner['position'], owner['position'] + 1):
+        if not row:
             raise ValueError('AS_PREPARATION_OUTSIDE_CURRENT_AND_NEXT')
         if row['status'] in ('admitted', 'completed'):
             return
+        if row['ordinal'] not in (owner['position'], owner['position'] + 1):
+            raise ValueError('AS_PREPARATION_OUTSIDE_CURRENT_AND_NEXT')
         if row['preparation_token'] and row['lease_active']:
             return
         connection.execute('''UPDATE specialist_assessment_situations SET status='preparing',

@@ -78,7 +78,7 @@ export const runAssignmentAssessment = async ({ container, assignmentId, profile
       try {
         const pending = JSON.parse(window.sessionStorage.getItem(pendingKey) || 'null') || {
           path: base + (final ? '/submit' : '/turns'), body: { request_id: createOperationId(), content: editor.value,
-            ...(!final ? { recipients: recipient.value ? [recipient.value] : (situation.actors || []).map((actor) => actor.id) } : {}) },
+            recipients: recipient.value ? [recipient.value] : (situation.actors || []).map((actor) => actor.id) },
         };
         window.sessionStorage.setItem(pendingKey, JSON.stringify(pending));
         assessment = await request(pending.path, pending.body);

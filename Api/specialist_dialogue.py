@@ -46,9 +46,9 @@ def completion_valid(source, completion, history):
     return True
 
 
-def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipients, gateway=None):
+def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipients, final=False, gateway=None):
     gateway = gateway or DeepSeekGateway(operation_max_attempts=1)
-    request_hash = checksum({'as_id': str(as_id), 'content': content, 'recipients': recipients})
+    request_hash = checksum({'as_id': str(as_id), 'content': content, 'recipients': recipients, 'final': final})
     token = str(uuid4())
     with factory() as connection:
         owner = assessments.owned(connection, assessment_id, user_id)
@@ -74,7 +74,7 @@ def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipie
         if previous and (previous['text'] != content or previous['recipients'] != recipients):
             raise ValueError('ASSESSMENT_COMMAND_CONFLICT')
         if previous is None:
-            item = event(kind='participant', author='participant', recipients=recipients, text=content)
+            item = event(kind='final_submission' if final else 'participant', author='participant', recipients=recipients, text=content)
             item['id'] = request_id
             history = history + [item]
         situation['history_json'] = history
@@ -85,7 +85,7 @@ def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipie
         connection.commit()
     try:
         payload = {'phase': 'events', 'source': situation['source_json'],
-                   'candidate': situation['admitted_json'], 'history': history}
+                   'candidate': situation['admitted_json'], 'history': history, 'final_submission': final}
         trace = call(gateway, prompts, 'dialogue.md', payload, f'{as_id}:turn:{request_id}', live=True)
         decision = json.loads(trace['assistant'])
         if not isinstance(decision, dict) or not isinstance(decision.get('events'), list):
@@ -118,7 +118,7 @@ def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipie
         history = history + deliveries
         situation['history_json'] = history
         responses = []
-        for actor in decision.get('speakers', []):
+        for actor in ([] if final else decision.get('speakers', [])):
             if actor not in actors:
                 raise ValueError('ASSESSMENT_SPEAKER_UNKNOWN')
             response = call(gateway, prompts, 'character.md', {
@@ -132,10 +132,14 @@ def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipie
             responses.append(response)
             history.append(event(kind='character', author=actor, recipients=['participant'], text=text))
         # The completion decision includes the actual colleague reply when one was needed.
-        completion_trace = call(gateway, prompts, 'dialogue.md', {**payload, 'phase': 'completion', 'history': history},
-                                f'{as_id}:completion:{request_id}', live=True)
-        completion = json.loads(completion_trace['assistant'])['completion']
-        ended = completion_valid(situation['source_json'], completion, history)
+        if final:
+            completion_trace = {'source': 'explicit_submission'}
+            completion = {'ended': True, 'reason': 'explicit_submission', 'evidence': content}
+        else:
+            completion_trace = call(gateway, prompts, 'dialogue.md', {**payload, 'phase': 'completion', 'history': history},
+                                    f'{as_id}:completion:{request_id}', live=True)
+            completion = json.loads(completion_trace['assistant'])['completion']
+        ended = final or completion_valid(situation['source_json'], completion, history)
     except Exception as exc:
         with factory() as connection:
             connection.execute("""UPDATE specialist_assessment_situations
@@ -156,8 +160,9 @@ def turn(factory, *, assessment_id, as_id, user_id, request_id, content, recipie
             (json.dumps(history), json.dumps([{'request_id': request_id, 'decision': trace,
                 'responses': responses, 'completion': completion_trace}]), as_id))
         if ended:
-            participant_turns = [item for item in history if item['author'] == 'participant']
-            completion = {**completion, 'final_turn_id': history[-1]['id'],
+            participant_turns = [item for item in history if item['author'] == 'participant'
+                                 and item['kind'] in ('participant', 'final_submission')]
+            completion = {**completion, 'final_turn_id': request_id if final else history[-1]['id'],
                           'last_participant_turn_id': participant_turns[-1]['id'],
                           'explicit_submission_turn_id': request_id if completion.get('reason') == 'explicit_submission' else None}
             assessments.finish(connection, assessment_id=assessment_id, as_id=as_id,

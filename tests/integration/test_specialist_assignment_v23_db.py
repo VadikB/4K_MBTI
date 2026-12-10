@@ -169,9 +169,19 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
             submit_path = f"/users/assessment/started/{opened['assessment_id']}/situations/{situation['as_id']}/submit"
             submission = {'request_id': f'v23-final-{ordinal}', 'content': ('Коллеге рекомендую B с проверкой. Заказчику: проверка продолжается, следующий шаг — согласование.'
                 if situation['case_id'] == 'CASE.SPEC.02' else 'Сдаю имеющийся частичный результат.')}
+            if finish_author != 'route_only' and situation['case_id'] == 'CASE.SPEC.03':
+                submission.update(content='Передаю M04 полностью. Сдаю частичный результат.', recipients=['C1'])
             submitted = client.post(submit_path, json=submission)
             assert submitted.status_code == 200, submitted.text
             assert client.post(submit_path, json=submission).json() == submitted.json()
+            if finish_author != 'route_only' and situation['case_id'] == 'CASE.SPEC.03':
+                with release_db() as connection:
+                    stored = connection.execute('SELECT history_json,completion_json FROM specialist_assessment_situations WHERE as_id=%s',
+                                                (situation['as_id'],)).fetchone()
+                    assert stored['completion_json']['last_participant_turn_id'] == submission['request_id']
+                    final_turn = next(index for index, row in enumerate(stored['history_json']) if row['id'] == submission['request_id'])
+                    assert any(row.get('material_id') == 'M04' and row['recipients'] == ['C1']
+                               for row in stored['history_json'][final_turn+1:])
         assert submitted.json()['status'] == 'awaiting_report'
         with release_db() as connection:
             jobs = connection.execute('SELECT * FROM specialist_assessment_analysis_jobs').fetchall()

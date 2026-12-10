@@ -95,6 +95,11 @@ class PassportGateway:
                     'next_action': {'established': True, 'turn_id': first['id'], 'evidence': first['text']},
                     'disagreement': {'established': True, 'turn_id': last['id'], 'evidence': last['text']}}
             result = {'completion': completion}
+        elif payload.get('final_submission'):
+            result = {'events': [], 'speakers': [], 'completion': {'ended': False}}
+            if 'Передаю M04 полностью' in payload['history'][-1]['text']:
+                result['events'] = [{'id': 'E02_TRANSFER', 'author': 'participant', 'recipients': ['C1'],
+                                     'materials': ['M04'], 'text': '', 'evidence': payload['history'][-1]['text']}]
         else:
             result = {'events': self.events, 'speakers': self.speakers, 'completion': {'ended': False}}
         return SimpleNamespace(content=json.dumps(result, ensure_ascii=False), sent={'messages': messages},

@@ -9618,6 +9618,7 @@ class AssignmentAssessmentOpenRequest(BaseModel):
 
 
 class AssignmentAssessmentSubmission(BaseModel):
+    recipients: list[str] = Field(default_factory=list)
     request_id: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1)
 
@@ -9664,6 +9665,19 @@ def submit_assignment_assessment(assessment_id: UUID, as_id: UUID,
     if user is None:
         raise HTTPException(401, detail='Сессия не найдена.')
     try:
+        with get_connection() as connection:
+            specialist_assessment.owned(connection, assessment_id, int(user.id))
+            row = connection.execute('SELECT admitted_json FROM specialist_assessment_situations WHERE as_id=%s AND assessment_id=%s',
+                                     (as_id, assessment_id)).fetchone()
+            dialogue = row and row['admitted_json'] and row['admitted_json']['body']['actors']
+            connection.commit()
+        if dialogue:
+            from Api import specialist_dialogue
+            result = specialist_dialogue.turn(get_connection, assessment_id=assessment_id, as_id=as_id,
+                user_id=int(user.id), request_id=payload.request_id, content=payload.content,
+                recipients=payload.recipients, final=True)
+            specialist_preparation.schedule_next(get_connection, assessment_id=assessment_id, user_id=int(user.id))
+            return result
         with get_connection() as connection:
             result = specialist_assessment.complete(connection, assessment_id=assessment_id, as_id=as_id,
                 user_id=int(user.id), request_id=payload.request_id, content=payload.content)
