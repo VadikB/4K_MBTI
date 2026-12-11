@@ -177,7 +177,7 @@ def close_collection(c,row,at,reason):
     if current and current['presented_at'] and current['state']!='closed':
         close_case(c,row,current,at,reason)
     c.execute("""UPDATE assessment_work SET state='cancelled',finished_at=%s
-        WHERE assessment_id=%s AND kind<>'m6' AND state IN ('queued','running','failed')""",(at,row['assessment_id']))
+        WHERE assessment_id=%s AND kind NOT IN ('m6','m6_indicator') AND state IN ('queued','running','failed')""",(at,row['assessment_id']))
     c.execute("""UPDATE assessment_situations SET state='cancelled' WHERE assessment_id=%s
         AND presented_at IS NULL AND state<>'cancelled'""",(row['assessment_id'],))
     stats=clock_state(c,row,at)
@@ -274,7 +274,7 @@ def command(c,identity,owner,request_id,request,*,at=None):
         close_collection(c,row,at,'participant_finished')
     elif kind=='retry':
         require(situation is not None,'ASSESSMENT_CASE_NOT_FOUND')
-        failed=c.execute("SELECT * FROM assessment_work WHERE assessment_id=%s AND state='failed' ORDER BY created_at LIMIT 1",
+        failed=c.execute("SELECT * FROM assessment_work WHERE assessment_id=%s AND state='failed' AND kind NOT IN ('m6','m6_indicator') ORDER BY created_at LIMIT 1",
                          (row['assessment_id'],)).fetchone()
         require(failed is not None,'ASSESSMENT_NOT_RETRYABLE')
         c.execute("UPDATE assessment_work SET state='queued',error_code=NULL,payload=payload||%s::jsonb WHERE id=%s",

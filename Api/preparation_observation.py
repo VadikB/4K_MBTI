@@ -30,8 +30,8 @@ OWNERS = {
     'first': 'Api/assessment/worker.py:apply / Api/assessment/runtime.py:prepare',
     'next': 'Api/assessment/worker.py:apply / Api/assessment/runtime.py:prepare_position',
     'checking': 'Api/assessment/validation.py:review / Api/assessment/worker.py:apply',
-    'answers': 'Api/m10_orchestration.py:_queue_outbox/_queue_assessment; Api/m6_worker_v2.py; Api/m6_assessment_worker_v2.py',
-    'results': 'Api/m6_cycle_aggregation_repository.py:create_substantive_detached; Api/m8_results.py:create_results',
+    'answers': 'Api/assessment/m6.py:process; Api/assessment/worker.py:Dispatcher',
+    'results': 'Api/m8_results.py:create_results',
     'report': 'Api/m8_results.py:create_report_detached / Api/m8_descriptive_report.py',
 }
 

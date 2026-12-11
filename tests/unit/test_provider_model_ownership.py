@@ -25,7 +25,7 @@ class UnitPortProbe:
 
 
 @pytest.mark.parametrize("legacy", [None, "", "deepseek-chat", "synthetic-env-model"])
-def test_fresh_process_defaults_and_new_m6_snapshots_use_contract_not_env(legacy):
+def test_fresh_process_defaults_use_contract_not_env(legacy):
     env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR") if key in os.environ}
     env.update(PYTHON_DOTENV_DISABLED="1", DB_POOL_MIN_SIZE="0", PYTHONPATH=str(ROOT))
     if legacy is not None:
@@ -34,13 +34,9 @@ def test_fresh_process_defaults_and_new_m6_snapshots_use_contract_not_env(legacy
 from Api.config import settings
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.llm.provider_contract import load_provider_contract
-from Api.m6_package import load_mechanism as evidence
-from Api.m6_assessment_package import load_mechanism as assessment
 c = load_provider_contract()
 assert settings.deepseek_model == c['model']
 assert DeepSeekGateway(api_keys=[]).model == c['model']
-assert evidence('m6_evidence/1.0.0')['operation']['model'] == c['model']
-assert assessment('m6_indicator_assessment/1.0.0')['operation']['model'] == c['model']
 print('CONTRACT_MODEL_PASS')
 """
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,

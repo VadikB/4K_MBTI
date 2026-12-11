@@ -24,24 +24,7 @@ def ensure_schema(connection):
         connection.execute(f'DROP TRIGGER IF EXISTS immutable_m7_clarification ON {table}')
         connection.execute(f'CREATE TRIGGER immutable_m7_clarification BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION prevent_m7_clarification_change()')
 
-def existing(connection,as_db_id,key,request_hash):
-    row=connection.execute("SELECT decision_id,request_hash FROM m7_clarification_keys WHERE assessment_situation_db_id=%s AND key=%s",(as_db_id,key)).fetchone()
-    if not row:return None
-    if row['request_hash']!=request_hash:raise ValueError('IDEMPOTENCY_CONFLICT')
-    return read(connection,row['decision_id'])
 
-def save(connection,*,as_db_id,c54_revision_id,key,request_hash,status,input_value,mechanism,question,explanation,trace,created_by):
-    prior=connection.execute("SELECT id FROM m7_clarification_decisions WHERE assessment_situation_db_id=%s AND c54_revision_id=%s",
-        (as_db_id,UUID(c54_revision_id))).fetchone()
-    if prior:
-        connection.execute('INSERT INTO m7_clarification_keys VALUES(%s,%s,%s,%s)',(as_db_id,key,request_hash,prior['id']))
-        return read(connection,prior['id'])
-    did=uuid4();row=connection.execute("""INSERT INTO m7_clarification_decisions
-        (id,assessment_situation_db_id,c54_revision_id,status,input_json,input_checksum,mechanism_json,mechanism_checksum,question_json,explanation_json,trace_json,created_by)
-        VALUES(%s,%s,%s,%s,%s::jsonb,%s,%s::jsonb,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s) RETURNING *""",
-        (did,as_db_id,UUID(c54_revision_id),status,json.dumps(input_value,ensure_ascii=False),checksum(input_value),json.dumps(mechanism) if mechanism else None,
-         mechanism.get('snapshot_checksum') if mechanism else None,json.dumps(question,ensure_ascii=False) if question else None,json.dumps(explanation,ensure_ascii=False),json.dumps(trace,ensure_ascii=False),created_by)).fetchone()
-    connection.execute('INSERT INTO m7_clarification_keys VALUES(%s,%s,%s,%s)',(as_db_id,key,request_hash,did));return dict(row)
 
 def read(connection,decision_id):
     row=connection.execute("""SELECT d.*,q.question_turn_id,q.sequence_no AS question_sequence,r.outcome AS response_outcome,r.request_id AS response_request_id,

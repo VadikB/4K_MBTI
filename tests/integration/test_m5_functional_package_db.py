@@ -17,7 +17,6 @@ from Api.m5_catalog_integrity import publication_plan
 from Api.m5_package import digest, json_bytes
 from Api.m5_storage import M5ImportConflict, import_package, package_readback
 from Api.m5_runtime_rules import import_runtime_rule_version, load_runtime_rule_package, resolve_runtime_rules
-from Api.m6_input_resolver import resolve as resolve_m6_input
 from scripts.build_m5_sales_package import build_execution_rules
 from scripts.build_m5_functional_package import OUTPUT
 from scripts import plan_specialist_program_release as release

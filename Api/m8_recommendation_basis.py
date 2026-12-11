@@ -6,8 +6,8 @@ from uuid import UUID
 
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.m6_contracts import validate_analysis
-from Api.m6_assessment_contracts import validate_assessment
+from Api.assessment.legacy_m6_evidence import validate_analysis
+from Api.assessment.legacy_m6_assessment import validate_assessment
 
 
 def _verified(value, digest):

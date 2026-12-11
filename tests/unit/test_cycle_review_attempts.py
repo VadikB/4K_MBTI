@@ -7,7 +7,6 @@ import pytest
 from Api import cycle_review_capture as capture
 from Api.cycle_review_html import _model_calls, _verified_messages
 from Api.llm.contracts import LlmResponse
-from Api.m6_validation_retry import call_and_validate
 from Api.m8_descriptive_report import _validated_response
 
 
@@ -69,27 +68,3 @@ def test_m8_correction_links_exact_attempt_and_uses_the_receipt(journal):
     assert first[2][0]["code"] == "M8_DESCRIPTION_FORMAT_INVALID"
     assert second[2] == [{"status": "accepted", "kind": "m8_validation"}]
     assert _verified_messages(second[1]) == second[0]["scope"]["messages"]
-
-
-def test_m6_validation_retry_binds_rejected_and_accepted_attempts(journal, monkeypatch):
-    def call(gateway, messages, *, routing_key, capture_refs, **_kwargs):
-        raw = capture.invoke(gateway, messages, role="m6", routing_key=routing_key, capture_refs=capture_refs)
-        return raw, {"identity_status": "sent_matches_snapshot"}
-
-    def validate(value):
-        if not value:
-            raise ValueError("M6_TEST_REJECTED")
-        return value
-
-    monkeypatch.setattr("Api.m6_validation_retry._call_with_trace", call)
-    responses = iter(("{}", '{"ok": true}'))
-    gateway = SimpleNamespace(chat=lambda *_args, **_kwargs: next(responses))
-    with capture.observing({"run_no": "run"}, None):
-        result, _ = call_and_validate(gateway=gateway, messages=[{"role": "system", "content": "rule"},
-                {"role": "user", "content": "{}"}], operation={}, routing_key="m6:test", validate=validate,
-                max_attempts=2, retry_instruction="проверь формат")
-    first, second = _model_calls({"events": journal})
-    assert result["ok"] is True
-    assert second[0]["scope"]["retry_of_attempt_id"] == first[0]["id"]
-    assert first[2][0]["status"] == "rejected"
-    assert second[2] == [{"attempt_no": 2, "status": "accepted"}]

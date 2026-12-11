@@ -5,7 +5,6 @@ from Api.assessment_prompt_resolver import (
     load_active_prompt_bundle,
     prompt_resolver,
 )
-from Api.communication_agent import CommunicationAgent
 from Api.deepseek_client import DeepSeekClient
 
 
@@ -93,59 +92,10 @@ def test_interviewer_prompt_is_resolved_from_session_snapshot() -> None:
 
 
 
-@pytest.mark.unit
-def test_assessment_agent_config_is_resolved_from_session_snapshot() -> None:
-    agent = CommunicationAgent()
-
-    class NoDatabaseLookup:
-        def execute(self, *_args, **_kwargs):
-            raise AssertionError("active prompt tables must not be read")
-
-    config = agent._load_agent_prompt_profile(NoDatabaseLookup(), PROMPT_SNAPSHOT)
-    assert config["profile"]["prompt_version"] == 4
-    assert config["rules"][0]["rule_code"] == "frozen"
 
 
-@pytest.mark.unit
-def test_missing_snapshotted_agent_config_never_falls_back_to_database() -> None:
-    agent = CommunicationAgent()
-
-    class NoDatabaseLookup:
-        def execute(self, *_args, **_kwargs):
-            raise AssertionError("snapshotted evaluator must not read active prompt tables")
-
-    with pytest.raises(MissingSnapshottedEvaluatorConfig, match="communication"):
-        agent._load_agent_prompt_profile(NoDatabaseLookup(), {"prompts": {}})
 
 
-@pytest.mark.unit
-def test_legacy_call_without_snapshot_can_use_active_prompt_profile() -> None:
-    class Result:
-        def __init__(self, statement: str) -> None:
-            self.statement = statement
-
-        def fetchone(self):
-            return {
-                "agent_code": "communication",
-                "agent_name": "Communication",
-                "competency_name": "Коммуникация",
-                "purpose_prompt": "purpose",
-                "rationale_prompt": "rationale",
-                "evidence_prompt": "evidence",
-                "red_flag_prompt": "red flags",
-                "prompt_version": 1,
-            }
-
-        def fetchall(self):
-            return []
-
-    class ActivePromptConnection:
-        def execute(self, statement, *_args):
-            return Result(statement)
-
-    config = CommunicationAgent()._load_agent_prompt_profile(ActivePromptConnection(), None)
-
-    assert config["profile"]["prompt_version"] == 1
 
 
 @pytest.mark.unit
@@ -167,3 +117,16 @@ def test_case_generation_prefers_type_specific_frozen_instruction() -> None:
         PROMPT_SNAPSHOT,
         case_type_code="F99",
     ) == "Frozen generic case instruction"
+
+
+@pytest.mark.unit
+def test_saved_agent_config_is_resolved_without_an_executor():
+    config=prompt_resolver.assessment_agent_config(PROMPT_SNAPSHOT,agent_code='communication',required=True)
+    assert config['profile']['prompt_version']==4
+    assert config['rules'][0]['rule_code']=='frozen'
+
+
+@pytest.mark.unit
+def test_missing_saved_agent_config_never_uses_current_tables():
+    with pytest.raises(MissingSnapshottedEvaluatorConfig,match='communication'):
+        prompt_resolver.assessment_agent_config({'prompts':{}},agent_code='communication',required=True)

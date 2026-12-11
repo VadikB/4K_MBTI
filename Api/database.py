@@ -4946,7 +4946,7 @@ def ensure_core_schema() -> None:
                     FOREIGN KEY (catalog_version_id) REFERENCES m5_catalogs(id) ON DELETE RESTRICT;
             EXCEPTION WHEN duplicate_object THEN NULL; END $$
         """)
-        from Api.m6_repository import ensure_schema as ensure_m6_schema
+        from Api.assessment.legacy_m6 import ensure_schema as ensure_m6_schema
         ensure_m6_schema(connection)
         from Api.assessment.processing_history import ensure_schema as ensure_m10_orchestration_schema
         ensure_m10_orchestration_schema(connection)

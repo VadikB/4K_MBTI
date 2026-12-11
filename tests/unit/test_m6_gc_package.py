@@ -6,8 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from Api.m6_contracts import validate_analysis
-from Api.m6_input_resolver import normalize
+from Api.assessment.legacy_m6_evidence import validate_analysis
 from Api.assessment_configuration import definition_checksum
 
 pytestmark = pytest.mark.unit
@@ -19,14 +18,6 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def test_frozen_package_dependencies_and_content():
-    manifest = read(PACKAGE / 'manifest.json')
-    for record in manifest['sources'] + manifest['local_dependencies']:
-        assert hashlib.sha256((ROOT / record['path']).read_bytes()).hexdigest() == record['sha256'], record['path']
-    for record in manifest['files']:
-        assert hashlib.sha256((PACKAGE / record['path']).read_bytes()).hexdigest() == record['sha256'], record['path']
-    assert manifest['approved_gc_count'] == 0
-    assert manifest['real_llm_runs'] == 0
 
 
 def test_full_m2_criteria_match_extracted_original_cells():
@@ -43,75 +34,10 @@ def test_full_m2_criteria_match_extracted_original_cells():
         assert {f'L{i}': values[col] for i, col in enumerate('IJKL')} == criterion['levels']
 
 
-@pytest.mark.parametrize('path', sorted((PACKAGE / 'technical').glob('*.json')), ids=lambda p: p.stem)
-def test_technical_inputs(path):
-    fixture = read(path)
-    value = fixture['input']
-    def run():
-        if fixture['kind'] == 'normalize':
-            return normalize(**value)
-        return validate_analysis(value['analysis'], value['material'])
-    if fixture['expected'] == 'PASS':
-        result = run()
-        if fixture['kind'] == 'normalize':
-            assert result == fixture['material']
-    elif fixture['expected'] == 'ValidationError':
-        with pytest.raises(ValidationError):
-            run()
-    else:
-        with pytest.raises(ValueError, match=fixture['expected']):
-            run()
 
 
-def test_legacy_character_response_keeps_its_bound_document():
-    from Api.m5_case_runtime import checksum
-    from Api.m6_input_resolver_v2 import normalize as normalize_saved_handoff
-
-    value = read(PACKAGE / 'candidates/character.json')['resolver_input']
-    handoff = value['handoff']
-    envelope = handoff['envelope_json']
-    document_id = 'CASE-TDISC-01-D3'
-    delivery = next(item for item in envelope['dialogue']['events'] if item['material_id'] == document_id)
-    reference = next(item for item in envelope['presented_materials'] if item['event_id'] == delivery['event_id'])
-    reply = next(item for item in envelope['dialogue']['turns'] if item['sequence_no'] == 7)
-    trigger = next(item for item in envelope['dialogue']['turns'] if item['sequence_no'] == 4)
-    reply['sequence_no'], delivery['sequence_no'] = delivery['sequence_no'], reply['sequence_no']
-    reply['created_at'], delivery['created_at'] = delivery['created_at'], reply['created_at']
-    delivery.update(event_type='character_response',
-                    cause={'character_turn_id': reply['turn_id'], 'trigger_turn_id': trigger['turn_id']},
-                    payload={'speaker_id': reply['speaker_id'], 'response': reply['content']})
-    reference.update(event_type=delivery['event_type'], sequence_no=delivery['sequence_no'],
-                     available_at=delivery['created_at'])
-    handoff['envelope_checksum'] = checksum(envelope)
-
-    normalized = normalize_saved_handoff(**value)
-    source = next(item for item in value['row']['execution_payload_json']['materials'] if item['material_id'] == document_id)
-    assert source['participant_payload']
-    assert normalized == normalize(**value)
-    assert {'material_id': document_id, 'event_id': delivery['event_id'], 'available_sequence': delivery['sequence_no'],
-            'content': source['participant_payload']} in normalized['materials']
 
 
-@pytest.mark.parametrize('path', sorted((PACKAGE / 'candidates').glob('*.json')), ids=lambda p: p.stem)
-def test_candidate_references_not_semantics(path):
-    candidate = read(path)
-    material = candidate['material']
-    assert candidate['status'] == 'CANDIDATE'
-    assert candidate['expert_card']['approved_at'] is None
-    assert len(material['indicator_targets']) == 9
-    assert set(candidate['review_scope'] + candidate['unreviewed_targets']) == {x['indicator_id'] for x in material['indicator_targets']}
-    assert material['indicator_targets'] == candidate['as_snapshot']['indicator_targets']
-    if candidate['resolver_input']:
-        assert normalize(**candidate['resolver_input']) == material
-    payload = {k: v for k, v in material.items() if k != 'material_revision'}
-    assert definition_checksum(payload) == material['material_revision']['material_sha256']
-    validate_analysis(candidate['draft_analysis'], material)
-    assert all(m['material_id'] != 'CASE-TDISC-01-D2' for m in material['materials'])
-    if candidate['resolver_input']:
-        first_user = min(t['sequence_no'] for t in material['turns'] if t['speaker_type'] == 'assessee')
-        d3 = next(m for m in material['materials'] if m['material_id'] == 'CASE-TDISC-01-D3')
-        end = next(e['sequence_no'] for e in material['events'] if e['event_type'] == 'scenario_completed')
-        assert first_user < d3['available_sequence'] < end
 
 
 def test_paraphrase_authorship_and_temporal_contrasts_have_different_inputs():

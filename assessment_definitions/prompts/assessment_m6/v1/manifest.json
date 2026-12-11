@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "assessment-m6",
+  "version": "1.0.0",
+  "status": "draft",
+  "owner": "PM-05",
+  "source": {
+    "archive_sha256": "542a57aa19fc7ecfc6c884ebf5dd5651e40bd743cfa775a33c1bcff7355cbdb6",
+    "docx_sha256": "64db8ffb3374160ad0306a06fc011ec8265882c903a8983a62f1546bbfab963c",
+    "version": "M6 v1.9 WORKING CURRENT=NO",
+    "sections": [
+      "M6.1",
+      "M6.2",
+      "M6.3",
+      "M6.4"
+    ]
+  },
+  "artifacts": [
+    {
+      "name": "prompt.md",
+      "sha256": "046622e5094d8cbbdf93e6c49cf1ca06388882b976825f6fe014748a127b1838"
+    },
+    {
+      "name": "request.txt",
+      "sha256": "4be44ee3b2face7e4e2f8ddd8433e430caae44f4f5442ac0574886fb39269924"
+    },
+    {
+      "name": "source-m6-v1.9.txt",
+      "sha256": "984aa842d91aebf0316c55e9721bda3ef4274b08f82c5028f7529de0894d8e9d"
+    }
+  ]
+}

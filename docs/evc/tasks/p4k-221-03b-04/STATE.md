@@ -529,3 +529,134 @@ PASS (exit 0):
 Разрешение владельца на squash merge уже есть; после review и зелёного CI проверить
 актуальную базу и выполнить merge без удаления веток. Автовыкладка выключена до №07.
 №05 не начат; его вход и сохранённые задания перечислены выше.
+
+## №05 · Начало
+
+№04 принят владельцем для b382ee3a; финальные [CI](https://github.com/VadikB/4K_MBTI/actions/runs/48826762332)
+и [Full verification](https://github.com/VadikB/4K_MBTI/actions/runs/48826762358) PASS,
+PR #350 MERGED, main efd7bd460e7c115c484bfa1a6286f329d1706d76, версия 2.2.1.
+Workflow main 48832707588 SKIPPED, выкладки не было.
+
+Прямое поручение: №05 v3, целевая версия 2.2.2; branch/pr/merge разрешены после
+приёмки и CI, deploy=false до №07. Новая ветка codex/p4k-222-05 создана от актуального
+origin/main efd7bd46, отдельное дерево USER_WORKTREES/p4k-222-05.
+[Границы/источники/план/проверки/откат](task05.md). Активный шаг: frozen М6 input,
+JSON результата пары и обработчик общего P3. Старые оценочные исполнители подлежат
+физическому удалению в этом PR, история и независимые расчёты сохраняются.
+
+### №05 · Реализация и адресные проверки
+
+Созданы m6_input/m6_result/m6 в Api/assessment и внешний prompt assessment_m6/v1
+с полной транскрипцией приложенной М6 v1.9 WORKING и её исходным DOCX SHA.
+Событие m6 из №04 атомарно создаёт все пары; m6_indicator использует общий ресурс
+Dispatcher, P3 и последовательность внутри AS. Принятые записи immutable; retry
+только failed-пары с прежним source/input checksum. Source включает фактическую
+историю одной закрытой AS, реальные аудитории/выдачи/конец и Problems, одну полную
+цель М5 и один критерий реально опубликованного М2. Анкета/identity/самооценка
+не передаются. Сервер не отсеивает условные цели и не рассчитывает уровень сам.
+
+Физически удалены старые Evidence/IA/admission workers/services/repair, M10 очереди
+этого стыка, Session analysis queue, universal/legacy competency executors и shadow
+write-запуск, оценочные ASK/package, их write endpoints, obsolete flags и prompts.
+Поддержаны только DDL/чтение прежних результатов в legacy_m6/legacy_analysis и
+проверки сохранённых форматов; старые исполнители не восстановлены. Независимое
+числовое ядро и прежние читаемые отчётные данные оставлены до соответствующего №06.
+
+PASS: 18 первых unit нового контракта; 22 PostgreSQL/HTTP проверки нового М6,
+проведения №04 и обычного назначения Specialist/STUD (p4k05-db3.log); дополнительно
+9 новых DB-проверок M6 (p4k05-db4.log): 55 пар/39 IDs, SPEC.06=5, AS1 при AS2,
+P1→P2→P2 review→P3, один wire request на пару, неудачная цитата/retry,
+просроченный claim raw-only, partial expiry/unpresented, superadmin HTTP.
+Это controlled provider / stock gateway с mock HTTP, не real LLM и не методологический PASS.
+
+Frontend lint/build и 300 tests PASS. Штатный ready:prepare --candidate 2.2.2 PASS
+от актуального efd7bd46; номер присвоен однократно, deploy && false сохранён.
+Первые unit FAIL локализованы: оставшиеся тесты удалённых путей/ссылки на старые
+prompt packages; эти потребители приведены к read-only или удалены вместе с этапом.
+Следующий прогон: 1195 PASS, 8 FAIL только запрета sandbox на ps собственных процессов;
+полный набор повторяется с нужным доступом к собственным тестовым процессам.
+Итоговые backend/HTTP/integration/CI и человеческая приёмка №05 пока не завершены.
+
+### №05 · Контрольная точка и сохранённый результат №04
+
+Кодовая контрольная точка a6524f27529cd4ff1131a000861f60f4ee6a4c10 (2.2.2).
+Full backend — 1254 PASS (p4k05-backend2.log); integration — 231 PASS
+(p4k05-integration1.log), после этого сняты ещё два неиспользуемых прежних Session
+result writers, повтор итогового кандидата следует ниже. HTTP после перевода
+shadow-fixture на read-only — 199 PASS (p4k05-http2.log); harness — 77 PASS.
+Исторические Evidence и C-54 с цитатами/снимками/попытками прочитаны после повторного
+DDL через legacy_m6 без запуска прежнего алгоритма (p4k05-history2.log, 1 PASS).
+
+В исходных двух owned test-БД использованы прежние Assessment, AS1 и её work ID №04.
+AS1 анализировалась при active AS2; затем AS2 частично сдана, сбор окончен, остаток
+маршрута сохранён для покрытия, непредъявленные AS не получили результатов.
+Специальное новое назначение вместо сохранённого не создавалось; исходные plan и
+closed-AS1 checksums проверены неизменными. Оба комплекта ready_for_total=true.
+
+- Specialist: Assessment 349922ba-831b-4b93-91fe-86f7160bbd4e,
+  БД p4k_03_handoff_test_37475e2e; 2 closed AS, 13 expected/accepted pairs,
+  4 пары AS1 разобраны при active AS2. Исходная AS1
+  795e958f-b2b6-4baa-927a-abb298e5c13c, прежний closed checksum
+  0b468e80279c7a9bb033e076aec9343f59af8d752d82ad47e6dc0b4157fb66aa.
+- STUD: Assessment a058311f-4a54-47b1-a074-ce29b00383b1,
+  БД p4k_03_handoff_test_010fe244; 2 closed AS, 15 expected/accepted pairs,
+  8 пар AS1 разобраны при active AS2. Исходная AS1
+  351ca41c-0a46-413b-b99b-42a7b9ac668a, прежний closed checksum
+  308d1574a698ed2a7fc7091e2e13061034de573d287bd8b73357419b99aab9c4.
+
+Первая выгрузка полного input/messages/raw/result/readiness в
+/private/tmp/p4k05-handoff-zfwv0pif (mode 0700), scope
+SYNTHETIC_CONTRACT_ONLY_CONTROLLED_PROVIDER_NO_METHODOLOGICAL_PASS.
+Принятые результаты сохраняются; последующее расширение диагностической проекции
+цели/критерия в JSON для №06 не вызывает их пересчёта. Финальная выгрузка/хеши ниже.
+[Контракт передачи №06](m6-contract.md). Платных/внешних LLM не было.
+
+### №05 · Итоговый локальный кандидат
+
+Код f1173ac9d54e2ef8e59235896f8c5aeb0a80c0df, версия 2.2.2.
+После удаления последних старых writers: npm run test:backend — 1250 PASS,
+431 deselected (p4k05-backend-final.log); npm run test:backend:integration —
+230 PASS, 1451 deselected (p4k05-integration-final.log). HTTP — 199 PASS,
+frontend — 300 PASS, lint/build PASS; browser real HTTP/PG — 4 PASS,
+Assessment/history targeted browser — 8 PASS, harness — 77 PASS.
+Frontend manifest --compare-git --record-tools PASS, 85 assets; release gate,
+artifact guard и git diff --check PASS. Логи находятся в /private/tmp/p4k05-*.
+
+Финальная read-only выгрузка для №06: /private/tmp/p4k05-final-handoff-ubjz_jnu
+(mode 0700), export code f1173ac9; принятые результаты a6524f27 не пересчитывались.
+- p4k_03_handoff_test_37475e2e.json (Specialist): SHA256
+  d9297b71686b71a2736712f52d016802a729cd2943f9cde84338fdb07503f0b9.
+- p4k_03_handoff_test_010fe244.json (STUD): SHA256
+  4f0e6d9bed3f8e77603b6c27edf17cbfadc8fcc15195ac93eb1db048f26668e3.
+Обе выгрузки содержат frozen input, цели/критерии, messages/raw/results,
+checksums, готовность и доказательство AS1 при AS2. Исходные AS1/plan сохранены.
+БД PostgreSQL 55439 и рабочие деревья сохраняются для №06 и review.
+
+[Итоговый отчёт №05](report05.md). Следующий шаг — Ready PR, полный CI точного
+head и человеческая приёмка №05; затем уже разрешённый squash merge.
+Автовыкладка отключена до №07; реальный LLM не запускался.
+
+### №05 · PR и передача на приёмку
+
+[PR #351](https://github.com/VadikB/4K_MBTI/pull/351), исходный кандидат
+4594873d7ffe80b28074c50534dfef1347fcbd76. На момент записи:
+[быстрый CI](https://github.com/VadikB/4K_MBTI/actions/runs/48844571202) —
+frontend/pytest PASS, deploy-test SKIPPED;
+[Full verification](https://github.com/VadikB/4K_MBTI/actions/runs/48844571415) —
+integration и runtime 1/3/4 PASS, fast browser и runtime 2 ещё выполняются
+(runtime 2 устанавливает системные зависимости Chromium). Это не полный PASS.
+
+Следующий коммит меняет только STATE/report и передаётся на человеческую приёмку
+№05; CI полного окончательного head обязателен заново, результаты — в PR #351.
+Слияние поручено владельцем, но ждёт приёмки и полного зелёного CI точного head.
+Перед merge повторно проверить origin/main, номер и совпадение head; squash,
+без удаления веток. После merge main синхронизировать в дереве p4k-221-04.
+Автовыкладка остаётся выключенной до №07. №06 не начинается в этой задаче.
+
+Частный архив /private/tmp/p4k05-review-archive-dk3rb4_b (0700): 71 файл,
+полные трассы/логи/manifest, browser screenshot/receipts, recovery.json с веткой,
+SHA, путями и причинами сохранения; SHA256 всех файлов проверены.
+Tracked/index чисты до этой записи. Игнорируемые .test-stand сохранены в архив;
+кэши воспроизводимы, .venv/node_modules — ссылки на частные зависимости.
+Рабочее дерево нужно открытому PR и №06; исходные test-БД и предыдущие деревья
+сохранены. Согласия на снятие дерева нет, worktree remove не выполнялся.

@@ -50,7 +50,6 @@ M5_SPEC02_FACT_RULE_PATHS = (
 )
 M5_SPEC02_M02_SLOT_RULE_PATHS = (M5_SPEC02_FACT_RULES_V11, M5_SPEC02_FACT_RULES_V12, M5_SPEC02_FACT_RULES)
 M5_SPEC02_MATERIAL_RULES_DEPENDENCY = "m5_spec02_material_rules"
-M6_FINAL_ASSESSMENT_DEPENDENCY = "m6_final_indicator_assessment"
 PROJECT_ROLE_PROMPT = "assessment_definitions/prompts/m5_educational_role_interactions/v1/prompt.md"
 BATTERY_CASE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization/0.7"
 BATTERY_RULE_PACKAGE = "assessment_definitions/cases/competencies_4k/functional-personalization-runtime/1.5.0"
@@ -104,14 +103,9 @@ DEFAULT_DEPENDENCIES: dict[str, str] = {
     "m5_semantic_decision": "assessment_definitions/prompts/m5_semantic_decision/v2",
     "m5_character_response": "assessment_definitions/prompts/m5_character_response/v2",
     "m5_technical_c45": "assessment_definitions/prompts/m5_technical_c45/v1",
-    "m6_evidence": "assessment_definitions/prompts/m6_evidence/v1.0.4",
-    "m6_indicator_assessment": "assessment_definitions/prompts/m6_indicator_assessment/v1.0.1",
-    M6_FINAL_ASSESSMENT_DEPENDENCY: "assessment_definitions/prompts/m6_indicator_assessment/v1.0.2",
-    "m6_substantive_admission": "assessment_definitions/prompts/m6_substantive_admission/v2",
     "m6_cycle_aggregation": "assessment_definitions/aggregation/m6_cycle_aggregation/v1",
     "m7_cycle_plan": "assessment_definitions/planning/m7_cycle_plan/v1",
     "m7_return_integration": "assessment_definitions/planning/m7_return_integration/v2",
-    "m7_clarification": "assessment_definitions/prompts/m7_assessment_clarification/v1",
     "m8_descriptive_report": "assessment_definitions/prompts/m8_descriptive_report/v2",
     "m8_report_projection": "assessment_definitions/reports/m8_basic_report/v1_5",
     "m8_recommendations": "assessment_definitions/recommendations/m8/v1_2",
@@ -125,7 +119,6 @@ LEGACY_V1_COMPATIBILITY: dict[str, str] = {
     "m5_semantic_decision": "assessment_definitions/prompts/m5_semantic_decision/v2",
     "m5_character_response": "assessment_definitions/prompts/m5_character_response/v2",
     "m5_technical_c45": "assessment_definitions/prompts/m5_technical_c45/v1",
-    "m7_clarification": "assessment_definitions/prompts/m7_assessment_clarification/v1",
 }
 
 

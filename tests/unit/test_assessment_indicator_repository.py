@@ -6,7 +6,6 @@ from Api.assessment_evaluator_contracts import (
     CompetencyIndicatorEvaluationOutput,
     IndicatorAssessmentOutput,
 )
-from Api.assessment_indicator_repository import AssessmentIndicatorResultRepository
 
 
 def input_data() -> CompetencyIndicatorEvaluationInput:
@@ -137,29 +136,3 @@ def test_contract_rejects_output_status_without_assessments() -> None:
             status="evaluated",
             indicator_assessments=[],
         )
-
-
-@pytest.mark.unit
-def test_repository_upserts_assessment_and_replaces_evidence() -> None:
-    connection = RecordingConnection()
-    AssessmentIndicatorResultRepository().save(connection=connection, input_data=input_data(), output=output())
-
-    assert len(connection.calls) == 3
-    assert "INSERT INTO session_indicator_assessments" in connection.calls[0][0]
-    assert "ON CONFLICT (session_id, methodology_version_id, indicator_code)" in connection.calls[0][0]
-    assert "DELETE FROM session_case_indicator_evidence" in connection.calls[1][0]
-    assert "INSERT INTO session_case_indicator_evidence" in connection.calls[2][0]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("invalid_output", "message"),
-    [(output(case_id=999), "case outside"), (output(indicator_code="K1.I99"), "indicator outside")],
-)
-def test_repository_rejects_references_outside_input(invalid_output, message) -> None:
-    connection = RecordingConnection()
-    with pytest.raises(ValueError, match=message):
-        AssessmentIndicatorResultRepository().save(
-            connection=connection, input_data=input_data(), output=invalid_output,
-        )
-    assert connection.calls == []

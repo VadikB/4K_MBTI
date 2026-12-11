@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from Api.m6_admission_contracts import OPPORTUNITY_NOT_ARISEN
+OPPORTUNITY_NOT_ARISEN = 'M6_ADMISSION_OPPORTUNITY_NOT_ARISEN'  # historical data tag
 
 LEVELS = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
 
