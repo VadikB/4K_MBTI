@@ -134,6 +134,7 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
             if finish_author != 'route_only':
                 if ordinal == 0 and finish_author != 'exhausted':
                     gateway.block_case = 'CASE.SPEC.02'
+                    gateway.speakers = ['C1']
                 prepared = client.post(f"/users/assessment/started/{opened['assessment_id']}/situations/{situation['as_id']}/prepare")
                 assert prepared.status_code == 200, prepared.text
                 if finish_author == 'exhausted':
@@ -149,7 +150,7 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
                         with ThreadPoolExecutor(max_workers=1) as live_worker:
                             pending = live_worker.submit(client.post,
                                 f"/users/assessment/started/{opened['assessment_id']}/situations/{situation['as_id']}/turns",
-                                json={'request_id': 'live-during-next-preparation', 'content': 'Уточню рабочие условия.', 'recipients': ['C1']})
+                                json={'request_id': 'live-during-next-preparation', 'content': 'Что вы вкладываете в слово «быстрее»?', 'recipients': ['C1']})
                             with specialist_preparation.provider_queue.condition:
                                 assert specialist_preparation.provider_queue.condition.wait_for(
                                     lambda: bool(specialist_preparation.provider_queue.waiters), timeout=3)

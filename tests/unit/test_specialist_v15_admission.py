@@ -61,3 +61,40 @@ def test_ct17_admission_requires_all_checks_and_actual_quote():
 def test_missing_start_material_has_concrete_finding():
     source = load_catalog(ROOT / CATALOG_PATH)['cases']['CASE.SPEC.01', 'v0.11']
     assert any('Стартовые' in finding for finding in candidate_errors(source, {'body': {'opening': ['P00']}}))
+
+
+def test_after_reply_event_uses_the_actual_colleague_turn():
+    from Api.specialist_dialogue import apply_events
+    packet = {'body': {'events': [{'id': 'E1', 'authors': ['C2'], 'recipients': ['participant'], 'materials': ['M']}]},
+              'items': {'M': {'text': 'Контрольный закрытый материал.'}}}
+    history = [{'id': 'own', 'author': 'participant', 'text': 'Предлагаю порядок работы.'},
+               {'id': 'reply', 'author': 'C1', 'text': 'Согласен выполнить свою часть.'}]
+    result = apply_events(packet, [{'id': 'E1', 'author': 'C2', 'recipients': ['participant'],
+        'materials': ['M'], 'evidence_turn_id': 'reply', 'evidence': history[1]['text']}],
+        history, 'own', history[0]['text'], ['C1'])
+    assert len(history) == 2
+    assert result[-1]['author'] == 'C2'
+    assert result[-1]['recipients'] == ['participant']
+    assert result[-1]['material_id'] == 'M'
+
+
+def test_transfer_cannot_change_the_participants_recipient():
+    import pytest
+    from Api.specialist_dialogue import apply_events
+    packet = {'body': {'events': [{'id': 'E1', 'authors': ['participant'], 'recipients': ['C1','C2'], 'materials': ['M']}]},
+              'items': {'M': {'text': 'Контрольный материал.'}}}
+    history = [{'id': 'own', 'author': 'participant', 'text': 'Передаю C1.'}]
+    with pytest.raises(ValueError, match='ASSESSMENT_EVENT_DELIVERY_INVALID'):
+        apply_events(packet, [{'id': 'E1', 'author': 'participant', 'recipients': ['C2'], 'materials': ['M'],
+            'evidence': history[0]['text']}], history, 'own', history[0]['text'], ['C1'])
+
+
+def test_automatic_document_is_not_issued_after_explicit_submission():
+    import pytest
+    from Api.specialist_dialogue import apply_events
+    packet = {'body': {'events': [{'id': 'E1', 'authors': ['C2'], 'recipients': ['participant'], 'materials': ['M']}]},
+              'items': {'M': {'text': 'Контрольный материал.'}}}
+    history = [{'id': 'own', 'author': 'participant', 'text': 'Сдаю имеющийся результат.'}]
+    with pytest.raises(ValueError, match='ASSESSMENT_EVENT_AFTER_EXPLICIT_SUBMISSION'):
+        apply_events(packet, [{'id': 'E1', 'author': 'C2', 'recipients': ['participant'], 'materials': ['M'],
+            'evidence': history[0]['text']}], history, 'own', history[0]['text'], [], final=True)

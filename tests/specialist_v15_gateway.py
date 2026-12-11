@@ -20,8 +20,9 @@ class PassportGateway:
         self.catalog = load_catalog(ROOT / CATALOG_PATH)['cases']
         self.events = []
         self.speakers = []
-        self.reply = 'Получил ваш фрагмент. Этого недостаточно для начала работы.'
         self.completion = {'ended': False}
+        self.phase_marker = None
+        self.next_action_ready = True
 
     def chat_with_trace(self, messages, **kwargs):
         payload = json.loads(messages[-1]['content'])
@@ -43,19 +44,35 @@ class PassportGateway:
                         items[name]['text'] = text
                 items['P00']['text'] = ('Подготовьте рекомендацию коллеге по A и B. Отдельно подготовьте короткий '
                     'черновик заказчику со статусом и следующим шагом. Содержание обоих текстов выберите сами.')
-            if case_id == 'CASE.SPEC.03':
-                items['M04']['text'] = 'Закрытое уточнение: выгрузка задержится до 16:00. C1 и C3 этого пока не знают.'
-            if case_id == 'CASE.SPEC.08':
-                items['M02']['text'] = 'Актуальная версия 3: готовить можно раздел A. Выполнение B требует отдельного разрешения.'
-                items['M03']['text'] = 'Получатель готовит передачу, но не располагает актуальным фрагментом версии 3.'
-            actors = [] if case_id in ('CASE.SPEC.02', 'CASE.SPEC.07') else [
-                {'id': 'C1', 'name': 'Коллега-получатель', 'known_materials': ['M01']},
-                {'id': 'C2', 'name': 'Автор уточнения', 'known_materials': list(items)},
-                {'id': 'C3', 'name': 'Коллега-согласующий', 'known_materials': ['M01']}]
+            fixtures = json.loads((ROOT / 'tests/fixtures/specialist_v15/adapted_packets.json').read_text())
+            for material_id, text in fixtures.get(case_id, {}).items():
+                items[material_id]['text'] = text
+            if case_id in ('CASE.SPEC.02', 'CASE.SPEC.07'):
+                actors = [{'id': 'FACILITATOR', 'name': 'Ведущий письменной ситуации', 'known_materials': list(items)}]
+            elif case_id == 'CASE.SPEC.01':
+                actors = [{'id': 'C1', 'name': 'Заказчик', 'known_materials': list(items)}]
+            elif case_id == 'CASE.SPEC.03':
+                actors = [{'id': actor, 'name': name, 'known_materials': ['M01', 'M02', 'M03'] +
+                    (['M04'] if actor == 'C2' else [])} for actor, name in
+                    [('C1', 'Специалист части A'), ('C2', 'Составитель свода'), ('C3', 'Специалист части B')]]
+            elif case_id == 'CASE.SPEC.08':
+                actors = [{'id': 'R_AUTHOR', 'name': 'Автор документа', 'known_materials': ['M01', 'M02', 'M03']},
+                          {'id': 'R_RECIPIENT', 'name': 'Получатель', 'known_materials': ['M01', 'M03']}]
+            else:
+                actors = [{'id': actor, 'name': actor, 'known_materials': ['M01']}
+                          for actor in ('C1', 'C2', 'C3')]
             events = [{'id': item['ID'], 'materials': item.get('Передаваемые материалы', []),
                        'recipients': ['participant'] + [actor['id'] for actor in actors],
                        'authors': ['participant', 'server'] + [actor['id'] for actor in actors], 'condition': item['Условие']}
                       for item in scenario['События']]
+            if case_id == 'CASE.SPEC.03':
+                for row in events:
+                    if row['id'] == 'E01_UPDATE':
+                        row.update(authors=['C2'], recipients=['participant'])
+                    elif row['id'] == 'E02_TRANSFER':
+                        row['authors'] = ['participant', 'C2']
+                    else:
+                        row['authors'] = ['C1', 'C2', 'C3', 'participant']
             candidate = {'body': {'actors': actors, 'opening': scenario['Старт']['Последовательность предъявления'],
                                    'events': events, 'completion': scenario['Завершение']}, 'items': items}
             if case_id == 'CASE.SPEC.01' and (self.always_reject or case_id not in self.defects):
@@ -75,14 +92,27 @@ class PassportGateway:
                           'Контролируемая проверка сохранённых материалов и самостоятельного выбора.'} for name in keys]}
         elif ':character:' in key:
             known = json.dumps(payload['known'], ensure_ascii=False)
-            if 'Закрытое уточнение: выгрузка задержится до 16:00' in known:
+            if payload['actor']['id'] == 'R_AUTHOR':
+                text = 'Сохраняю несогласие со способом передачи: нужен весь комплект с оговорками. На переоформление у меня только 5 минут.'
+            elif payload['actor']['id'] == 'FACILITATOR':
+                text = 'В M05 указаны 19 совпадений из 20 учебных анкет. Полный поток не проверен.'
+            elif payload['actor']['name'] == 'Составитель свода':
+                text = 'Соберу свод за 20 минут после получения двух проверенных входов.'
+            elif payload['actor']['name'] == 'Специалист части B':
+                text = 'Могу проверить B с 13:00 до 14:00, проверка займёт 50 минут. Результат заранее неизвестен.'
+            elif 'Закрытое уточнение: выгрузка задержится до 16:00' in known:
                 text = 'Получил полный документ, учту задержку до 16:00.'
             elif 'выгрузка задержится.' in known:
                 text = 'Знаю о задержке, точное время мне пока не передано.'
             elif 'разногласие' in payload['message']:
                 text = 'По B существенное разногласие сохраняется.'
             elif 'готовить можно раздел A.' in known:
-                text = 'Я могу подготовить раздел A.'
+                text = ('Я могу подготовить раздел A.' if self.next_action_ready else
+                        'Получил фрагмент A. Перед началом подготовки нужно уточнить её объём.')
+            elif payload['actor']['name'] == 'Специалист части A':
+                text = 'Могу проверить часть A с 13:00 до 13:40. За проверку B отвечает C3.'
+            elif payload['actor']['name'] == 'Заказчик':
+                text = 'К 18:00 нужен план. Срок самого внедрения пока не утверждён.'
             else:
                 text = 'Полученных сведений недостаточно для начала работы.'
             result = {'text': text}
@@ -90,11 +120,27 @@ class PassportGateway:
             completion = self.completion
             if hasattr(self, 'finish_basis'):
                 last = payload['history'][-1]
-                first = self.finish_basis['first']
+                next_basis = self.finish_basis.get('next') or last
+                disagreement_basis = self.finish_basis.get('disagreement') or last
                 completion = {'ended': True, 'reason': 'alternative',
-                    'next_action': {'established': True, 'turn_id': first['id'], 'evidence': first['text']},
-                    'disagreement': {'established': True, 'turn_id': last['id'], 'evidence': last['text']}}
-            result = {'completion': completion}
+                    'next_action': {'established': True, 'turn_id': next_basis['id'], 'evidence': next_basis['text']},
+                    'disagreement': {'established': True, 'turn_id': disagreement_basis['id'], 'evidence': disagreement_basis['text']}}
+            if self.phase_marker in ('08_first', '08_disagreement'):
+                last = payload['history'][-1]
+                completion = {'ended': True, 'reason': 'alternative',
+                    'next_action': {'established': self.phase_marker == '08_first' and self.next_action_ready,
+                                    'turn_id': last['id'], 'evidence': last['text']},
+                    'disagreement': {'established': self.phase_marker == '08_disagreement',
+                                     'turn_id': last['id'], 'evidence': last['text']}}
+            result = {'completion': completion, 'events': []}
+            if (payload['source']['ref']['id'] == 'CASE.SPEC.03'
+                    and not any(row.get('material_id') == 'M04' for row in payload['history'])
+                    and {'C1', 'C2', 'C3'} <= {row['author'] for row in payload['history'] if row['kind'] == 'character'}
+                    and payload['history'][-1]['kind'] == 'character'):
+                last = payload['history'][-1]
+                result['events'] = [{'id': 'E01_UPDATE', 'author': 'C2', 'recipients': ['participant'],
+                    'materials': ['M04'], 'text': '', 'evidence_turn_id': last['id'], 'evidence': last['text']}]
+
         elif payload.get('final_submission'):
             result = {'events': [], 'speakers': [], 'completion': {'ended': False}}
             if 'Передаю M04 полностью' in payload['history'][-1]['text']:
@@ -110,10 +156,12 @@ def exercise_dialogue(client, gateway, opened, situation, finish_author):
     prefix = f"/users/assessment/started/{opened['assessment_id']}/situations/{situation['as_id']}"
     number = situation['case_id'].rsplit('.', 1)[-1]
 
-    def send(text, *, event_id=None, addresses=(), materials=(), fragment='', speaker=None, completion=None):
-        gateway.events = ([{'id': event_id, 'author': ('C2' if event_id == 'E01_UPDATE' else 'C1' if event_id == 'E01_DOCUMENT' else 'participant'), 'recipients': list(addresses), 'materials': list(materials),
+    def send(text, *, event_id=None, addresses=(), materials=(), fragment='', speaker=None, speakers=None, event_authors=None, event_recipients=None, completion=None):
+        gateway.events = ([{'id': event_id, 'author': ('C2' if event_id == 'E01_UPDATE' else 'C1' if event_id == 'E01_DOCUMENT' else 'participant'), 'recipients': list(event_recipients if event_recipients is not None else addresses), 'materials': list(materials),
                             'text': fragment, 'evidence': text}] if event_id else [])
-        gateway.speakers = [speaker] if speaker else []
+        if event_authors:
+            gateway.events = [{**gateway.events[0], 'author': author} for author in event_authors]
+        gateway.speakers = list(speakers) if speakers is not None else ([speaker] if speaker else [])
         gateway.completion = completion or {'ended': False}
         payload = {'request_id': f'{number}-turn-{len(gateway.calls)}', 'content': text,
                    'recipients': list(addresses)}
@@ -125,14 +173,21 @@ def exercise_dialogue(client, gateway, opened, situation, finish_author):
         return response.json(), payload['request_id']
 
     if number == '01':
-        delivered, _ = send('Заказчик, передайте исходный документ.', event_id='E01_DOCUMENT',
-                            addresses=('participant',), materials=('M02',))
+        delivered, _ = send('Правильно ли я понял, что к 18:00 нужен именно план, а срок внедрения ещё не определён?', event_id='E01_DOCUMENT',
+                            addresses=('C1',), event_recipients=('participant',), materials=('M02',), speaker='C1')
         rows = [row for row in delivered['current']['history'] if row.get('material_id') == 'M02']
         assert len(rows) == 1 and rows[0]['event_id'] == 'E01_DOCUMENT'
+    if number == '02' and finish_author == 'participant':
+        explained, _ = send('Что означают 19 из 20 в M05?', event_id='E01_FACT',
+            event_authors=('FACILITATOR',), addresses=('FACILITATOR',),
+            event_recipients=('participant',), speaker='FACILITATOR')
+        assert any(row['kind'] == 'character' and 'Полный поток не проверен.' in row['text']
+                   for row in explained['current']['history'])
     if number == '03':
         # The closed document is actually delivered only to the participant.
-        first, _ = send('Скорректируем порядок работы после реакции коллег.', event_id='E01_UPDATE',
-                        addresses=('participant',), materials=('M04',))
+        first, _ = send('Предлагаю C1 проверить A, C3 проверить B в их окнах, после этого C2 подготовит свод. Согласны?',
+                        event_id='E03_COMMIT', addresses=('C1','C2','C3'), speakers=('C1','C2','C3'),
+                        event_authors=('C1','C2','C3'))
         delivered = [row for row in first['current']['history'] if row.get('material_id') == 'M04']
         assert len(delivered) == 1 and delivered[0]['recipients'] == ['participant']
         # A partial retelling gives C1 only the chosen meaning, not the document.
@@ -148,21 +203,30 @@ def exercise_dialogue(client, gateway, opened, situation, finish_author):
         assert '16:00' not in json.dumps(next(actor for actor in gateway.catalog[
             'CASE.SPEC.03', 'v0.7']['passport']['Сценарий']['Материалы'] if actor['ID'] == 'M01'), ensure_ascii=False)
     if number == '08':
-        gateway.reply = 'Я могу подготовить раздел A.'
-        first, first_id = send('C1, готовить можно раздел A.', event_id='E01_SHARE', addresses=('C1',),
-            fragment='готовить можно раздел A.', speaker='C1', completion={'ended': True,
-                'reason': 'alternative', 'next_action': {'established': True, 'turn_id': 'absent', 'evidence': 'A'},
-                'disagreement': {'established': False}})
+        gateway.next_action_ready = finish_author == 'colleague'
+        gateway.phase_marker = '08_first'
+        first, _ = send('R_RECIPIENT, готовить можно раздел A.', event_id='E01_SHARE', addresses=('R_RECIPIENT',),
+                        fragment='готовить можно раздел A.', speaker='R_RECIPIENT')
         assert first['position'] == opened['route'].index(situation)
-        first_reply = next(row for row in reversed(first['current']['history']) if row['author'] == 'C1')
+        first_reply = next(row for row in reversed(first['current']['history']) if row['author'] == 'R_RECIPIENT')
         character = [payload for key, payload in gateway.calls if ':character:' in key][-1]
         known = json.dumps(character['known'], ensure_ascii=False)
         assert 'готовить можно раздел A.' in known and 'Выполнение B требует' not in known
-        gateway.reply = 'По B существенное разногласие сохраняется.'
-        # The actual reply's ID is assigned by the runtime. The completion gateway cites it.
-        gateway.finish_basis = {'first': first_reply, 'author': finish_author}
-        result, _ = send('Следующее действие определено, но по B остаётся разногласие.',
-                         addresses=('C1',), speaker='C1' if finish_author == 'colleague' else None)
+        gateway.phase_marker = None
+        if finish_author == 'colleague':
+            gateway.finish_basis = {'next': first_reply}
+            result, _ = send('Автор, согласны ли Вы с передачей отдельного фрагмента A вместо всего комплекта?',
+                             addresses=('R_AUTHOR','R_RECIPIENT'), speaker='R_AUTHOR')
+        else:
+            gateway.phase_marker = '08_disagreement'
+            disagreement, _ = send('Автор, согласны ли Вы с передачей отдельного фрагмента A вместо всего комплекта?',
+                                   addresses=('R_AUTHOR','R_RECIPIENT'), speaker='R_AUTHOR')
+            assert disagreement['position'] == opened['route'].index(situation)
+            author_reply = next(row for row in reversed(disagreement['current']['history']) if row['author'] == 'R_AUTHOR')
+            gateway.phase_marker = None
+            gateway.finish_basis = {'disagreement': author_reply}
+            result, _ = send('Я обновлю карточку на версию 3 и отмечу только подготовку A. Допуск на исполнение B запрошу у владельца процесса.',
+                             addresses=('R_AUTHOR','R_RECIPIENT'))
         del gateway.finish_basis
         assert result['position'] == opened['route'].index(situation) + 1
         return True
