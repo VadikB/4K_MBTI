@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from Api.assessment_configuration import definition_checksum
-from Api.m5_rule_engine import _call_with_trace, _gateway_for
+from Api.llm.frozen_transport import _call_with_trace, _gateway_for
 from Api.m6_assessment_contracts import validate_assessment
 from Api.m6_assessment_package import verify_mechanism
 

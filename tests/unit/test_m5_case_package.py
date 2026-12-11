@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from Api.assessment_case_contracts import CaseVersionV2
-from Api.m5_case_runtime import build_assessment_situation, build_c34_envelope, checksum
+from Api.m5_case_runtime import checksum
 from scripts.build_m5_case_package import OUTPUT, build_package, verify_directory, write_package
 
 pytestmark = pytest.mark.unit
@@ -65,45 +65,3 @@ def test_contract_rejects_changed_target_set_and_duplicate_indicator():
     case["indicator_targets"].append(copy.deepcopy(case["indicator_targets"][0]))
     with pytest.raises(ValidationError, match="Duplicate Case IndicatorID"):
         CaseVersionV2.model_validate(case)
-
-
-def test_working_case_is_visible_for_qa_but_not_admitted():
-    case = package()["cases"][0]
-    policy = json.loads((OUTPUT / "admission-policy.json").read_text())
-    situation, execution = build_assessment_situation(
-        assessment_situation_id="AS.QA.001", cycle_ref=refs(), session_ref=refs(), case_value=case, profile_ref=refs(),
-        profile_snapshot={"base_role": case["base_role"]}, methodology_refs=[refs()],
-        substitutions=[], qa_evidence=evidence(), policy=policy,
-    )
-    assert situation["indicator_targets"] == case["indicator_targets"]
-    assert execution["indicator_targets"] == case["indicator_targets"]
-    assert situation["admission"]["code"] == "CASE_NOT_ADMITTED"
-    with pytest.raises(ValueError, match="AS_NOT_ADMITTED"):
-        build_c34_envelope(situation)
-
-
-def test_c34_contains_same_exact_targets_after_admission():
-    case = copy.deepcopy(package()["cases"][0])
-    case["status"] = "FROZEN"
-    policy = json.loads((OUTPUT / "admission-policy.json").read_text())
-    situation, _ = build_assessment_situation(
-        assessment_situation_id="AS.FROZEN.001", cycle_ref=refs(), session_ref=refs(), case_value=case, profile_ref=refs(),
-        profile_snapshot={"base_role": case["base_role"]}, methodology_refs=[refs()],
-        substitutions=[], qa_evidence=evidence(), policy=policy,
-    )
-    envelope = build_c34_envelope(situation)
-    assert envelope["indicator_ids"] == [x["indicator_id"] for x in case["indicator_targets"]]
-    assert envelope["participant_payload_checksum"] == checksum(situation["participant_payload"])
-
-
-def test_case04_unresolved_decision_blocks_even_a_frozen_case():
-    case = copy.deepcopy(next(x for x in package()["cases"] if x["case_id"] == "CASE-TDISC-04"))
-    case["status"] = "FROZEN"
-    policy = json.loads((OUTPUT / "admission-policy.json").read_text())
-    situation, _ = build_assessment_situation(
-        assessment_situation_id="AS.CASE04", cycle_ref=refs(), session_ref=refs(), case_value=case, profile_ref=refs(),
-        profile_snapshot={"base_role": case["base_role"]}, methodology_refs=[refs()],
-        substitutions=[], qa_evidence=evidence(), policy=policy,
-    )
-    assert situation["admission"]["code"] == "CASE_NOT_ADMITTED"
-    assert any(x.startswith("unresolved:") for x in situation["admission"]["reasons"])

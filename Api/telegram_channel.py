@@ -514,11 +514,28 @@ def read_channel_state(connection, *, assignment_ref: str) -> dict:
     assignment_id = context["assessment_assignment_id"]
     assessment = read_assignment(connection, assignment_id=assignment_id,
         owner_user_id=int(context["recipient_user_id"])) if assignment_id else None
-    if assessment and assessment["status"] == "planned":
-        return {**base, "cycle_id": None, "assessment": assessment,
-                "state": "planned", "progress": {"status": "planned",
-                "completed": 0, "required": len(assessment["route"]),
-                "remaining": len(assessment["route"]), "next_available_at": None}}
+    if assessment and assessment['status']!='awaiting_profile':
+        from Api.assessment import runtime as execution
+        view=execution.read(connection,assessment['assessment_id'],int(context['recipient_user_id']))
+        situation=view['current_situation']
+        revision=int(checksum({'state':view['state'],'position':view['position'],
+            'situation_id':situation['situation_id'] if situation else None,
+            'revision':situation['revision'] if situation else 0,
+            'history_count':len(situation['history']) if situation else 0,
+            'pending':view['pending_action']})[:7],16)
+        commands=[]
+        if view['state']=='planned':commands=['prepare']
+        elif view['state'] in {'ready','preparing','waiting','between'}:commands=['start' if view['position']==0 else 'next']
+        elif view['state']=='active' and not view['pending_action']:commands=['turn','submit']
+        if view['pending_action'] and view['pending_action']['state']=='failed' or situation and situation['state']=='failed':commands=['retry']
+        if view['state']!='collection_closed':commands.append('finish')
+        action={'action_id':_channel_action_id(assignment_ref,revision,'assessment_command',checksum(commands)),
+            'type':'assessment_command','presentation':{'participant_payload':view,'trace':None,
+                'input':{'kind':'assessment_command','required':True,'commands':commands}}} if commands else None
+        return {**base,'cycle_id':None,'assessment':assessment,'runtime':view,'revision':revision,
+            'state':'action_required' if action else 'waiting_for_result','next_action':action,
+            'progress':{'status':view['state'],'completed':view['position'],'required':view['planned_total'],
+                        'remaining':max(0,view['planned_total']-view['position']),'next_available_at':None}}
     if base["cycle_id"]:
         return {**base, "state": "historical"}
     return _read_acquaintance_channel_state(connection, assignment_ref=assignment_ref,
@@ -590,7 +607,14 @@ def _apply_channel_action(
                 "cycle_id": cycle_id,
                 "input": action_input,
             }
-            if not cycle_id:
+            if action_type=='assessment_command':
+                allowed=action['presentation']['input']['commands']
+                if action_input.get('command') not in allowed:raise ValueError('ACTION_INPUT_INVALID')
+                execution['assessment_id']=state['assessment']['assessment_id']
+                execution['assessment_revision']=(state['runtime']['current_situation'] or {}).get('revision')
+                execution['assessment_position']=state['runtime']['position']
+                execution['situation_id']=(state['runtime']['current_situation'] or {}).get('situation_id')
+            elif not cycle_id:
                 payload = action["presentation"]["participant_payload"] or {}
                 if action_type == "acquaintance_consent":
                     if action_input.get("kind") != "confirm":
@@ -629,7 +653,17 @@ def _apply_channel_action(
     user_id = int(execution["user_id"])
     runtime_ref = str(execution["runtime_assignment_ref"])
     cycle_id = execution.get("cycle_id")
-    if not cycle_id:
+    if action_type=='assessment_command':
+        from Api.assessment import runtime as runner
+        with connection_factory() as connection:
+            value=execution['input'];identity=execution['assessment_id']
+            if value['command']=='prepare':runner.prepare(connection,identity,user_id)
+            else:runner.command(connection,identity,user_id,'telegram:'+idempotency_key,{
+                'kind':value['command'],'expected_position':execution['assessment_position'],'situation_id':execution['situation_id'],'expected_revision':execution['assessment_revision'],
+                'text':value.get('text',''),**({'recipients':value['recipients']} if 'recipients' in value else {})})
+        from Api.assessment.worker import dispatcher
+        dispatcher.notify()
+    elif not cycle_id:
         with connection_factory() as connection:
             readiness = acquaintance.early_readiness(connection, user_id=user_id)
             if readiness.get("assignment_ref") != runtime_ref:
@@ -662,7 +696,7 @@ def _apply_channel_action(
     else:
         raise ValueError("ACTION_NOT_CURRENT")
 
-    if not cycle_id:
+    if not cycle_id and action_type!='assessment_command':
         refresh(connection_factory, assignment_ref)
     with connection_factory() as connection:
         result = read_channel_state(connection, assignment_ref=assignment_ref)

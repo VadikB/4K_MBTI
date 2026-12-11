@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "assessment-case",
+  "version": "1.0.0",
+  "status": "draft",
+  "owner": "PM-03/PM-04",
+  "source": "P4K_2.2_Execution_03-07_v3_2026-12-11 / 04_AS_Dialogue_Priority_Time.md",
+  "artifacts": [
+    {
+      "name": "character.md",
+      "sha256": "31024bc6203f4a39e237810fdf3b95adbb9838ba1815032452261eb42366f8de"
+    },
+    {
+      "name": "dialogue.md",
+      "sha256": "df1d66ba974546486d4cdf96fa739327bcaab7e0d827fcad43a7d0faf5b129e7"
+    },
+    {
+      "name": "generation.md",
+      "sha256": "d241c3a9be9a1a5dd2d7b75d6d293f8c7505299d714850fde198c8cee8815226"
+    },
+    {
+      "name": "requests.json",
+      "sha256": "0b124f00b1bb2136827697f248a64243fcf6d22ce26553046e5ac50b685d53ff"
+    },
+    {
+      "name": "review.md",
+      "sha256": "5e330bec36716d6719b79fc6448c7f15cd1bea30e6e6add460b4c4f7ec62eb20"
+    }
+  ]
+}

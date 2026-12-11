@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from Api.m5_case_runtime import checksum
-from Api.m5_functional_generation_service import checksum as candidate_checksum
+from Api.assessment.legacy_json import checksum as candidate_checksum
 
 ROOT = Path(__file__).resolve().parents[1]
 FUNCTIONAL = ROOT / 'assessment_definitions/cases/competencies_4k/functional-personalization/0.5'

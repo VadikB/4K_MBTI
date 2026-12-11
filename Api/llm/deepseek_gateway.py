@@ -15,6 +15,7 @@ from Api.config import settings
 from Api.database import pause_thread_connections_for_external_io
 from Api.llm.contracts import LlmCapacityError, LlmGatewayError, LlmMessage, LlmResponse
 from Api.llm.provider_contract import GATEWAY_VERSION, load_provider_contract
+from Api.llm.priority import shared_slots, owns_slot
 
 
 logger = logging.getLogger("agent4k.deepseek.gateway")
@@ -90,7 +91,7 @@ class DeepSeekGateway:
         self.operation_timeout_seconds = operation_timeout_seconds
         self._operation_budgets = {}
         self._operation_lock = threading.Lock()
-        self.request_slots = threading.BoundedSemaphore(max(1, settings.deepseek_max_concurrency))
+        self.request_slots = shared_slots(max(1, settings.deepseek_max_concurrency))
 
     def operation_budget(self, operation_id):
         # This gateway is the existing operation/run context. Never renew an
@@ -149,6 +150,7 @@ class DeepSeekGateway:
         thinking: dict[str, str] | None = None,
         response_format: dict[str, str] | None = None,
         operation_budget: OperationBudget | None = None,
+        transport_attempts_limit: int | None = None,
     ) -> LlmResponse:
         if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1":
             raise RuntimeError("SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN")
@@ -168,7 +170,8 @@ class DeepSeekGateway:
         queue_timeout = max(0.1, settings.deepseek_queue_timeout_seconds)
         if operation_budget is not None:
             queue_timeout = min(queue_timeout, operation_budget.remaining_seconds())
-        slot_acquired = self.request_slots.acquire(timeout=queue_timeout)
+        reserved = owns_slot(self.request_slots)
+        slot_acquired = reserved or self.request_slots.acquire(timeout=queue_timeout)
         queue_wait_ms = round((time.perf_counter() - queue_started_at) * 1000, 2)
         if not slot_acquired:
             logger.warning(
@@ -206,7 +209,11 @@ class DeepSeekGateway:
         transport_attempts: list[dict[str, object]] = []
         request_started_at = time.perf_counter()
         try:
-            for api_key in self.get_key_chain(routing_key, messages):
+            key_chain=self.get_key_chain(routing_key,messages)
+            if transport_attempts_limit is not None:
+                if transport_attempts_limit<1:raise ValueError('TRANSPORT_ATTEMPTS_LIMIT_INVALID')
+                key_chain=key_chain[:transport_attempts_limit]
+            for api_key in key_chain:
                 attempt_started_at = time.perf_counter()
                 req = request.Request(
                     url=f"{self.base_url}/chat/completions",
@@ -296,7 +303,8 @@ class DeepSeekGateway:
             raise LlmGatewayError("DeepSeek request failed: no available API keys", sent=sent,
                                   provider={"transport_attempts": transport_attempts})
         finally:
-            self.request_slots.release()
+            if not reserved:
+                self.request_slots.release()
 
     def preflight(self, *, response_format: str = "text") -> dict[str, object]:
         contract = load_provider_contract()

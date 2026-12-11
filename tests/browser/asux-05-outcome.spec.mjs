@@ -214,38 +214,11 @@ async function captureOfflineComparison(page) {
   }
 }
 
-test('05.3 closing a Cycle, lost read, expiry, processing failure and access denial', async ({ page }, info) => {
+test('05.3 historical collection: lost read, expiry, processing failure and access denial', async ({ page }, info) => {
   const run = await fixture(page);
-  run.journey = { next_action: 'resume_assessment',
-    assessment: { runtime_kind: 'cycle', cycle_id: B, status: 'in_progress' } };
-  const cycleRoute = '/users/assessment/m7/cycles/' + B;
-  const closure = delayed();
-  run.handlers[cycleRoute + '/return-state'] = (route) => route.fulfill({ json: { cycle_id: B, allowed_action: 'connected' } });
-  run.handlers['/users/assessment/cycles/' + B + '/runtime'] = (route) => route.fulfill({ json: {
-    cycle_id: B, status: { collection_status: 'active', remaining_seconds: 1200 }, between_situations: true,
-    participant_progress: { planned_total: 8, last_completed_position_no: 2 },
-    next_preparation_after: 'as-closed',
-    preparation_operation: { operation_id: 'next:as-closed', status: 'completed',
-      decision_status: 'NO_ADMISSIBLE_CASE' },
-    route: { positions: [], progress: { total_positions: 8, completed_positions: 2 } },
-    situations: [], trace: { turns: [], events: [] },
-  } });
-  run.handlers[cycleRoute + '/completion'] = async (route) => {
-    expect(route.request().method()).toBe('POST');
-    expect(route.request().postDataJSON().idempotency_key).toBe('complete-after:as-closed');
-    await closure.promise;
-    await route.fulfill({ json: { cycle_id: B, states: { cycle: 'collection_closed' } } });
-  };
   run.status[B] = (route) => route.abort('failed');
-  await page.goto(preview.base + '/?screen=interview');
-  await expect(outcomeTitle(page)).toHaveText('Проверяем завершение оценки');
-  await expect(outcomeButton(page, 'Проверить состояние')).toBeDisabled();
-  expect(run.calls).not.toContain('POST ' + cycleRoute + '/next');
-  expect(run.calls).not.toContain('GET ' + statusPath(B));
-  closure.release();
-  await expect(outcomeTitle(page)).toHaveText('Готовим результат');
+  await openOutcome(page,B);
   await expect(notice(page)).toContainText('Не удалось обновить состояние');
-  expect(run.calls).toContain('GET ' + statusPath(B));
   run.status[B] = { ...waiting, close_reason: 'calendar_deadline', route_progress: { completed: 2, total: 8 } };
   await outcomeButton(page, 'Повторить проверку').click();
   await expect(outcomeTitle(page)).toHaveText('Время оценки закончилось');
@@ -274,7 +247,7 @@ test('05.3 closing a Cycle, lost read, expiry, processing failure and access den
   await expect(outcomeTitle(page)).toHaveText('Нет доступа к этой оценке');
   await expect(outcomeButton(page, 'Посмотреть результат')).toBeHidden();
   await expect(outcomeButton(page, 'Открыть отчёт с ограничениями')).toBeHidden();
-  expect(run.calls.filter((call) => call.startsWith('POST '))).toEqual(['POST ' + cycleRoute + '/completion']);
+  expect(run.calls.filter((call) => call.startsWith('POST '))).toEqual([]);
   expect(run.calls).not.toContain('GET ' + statusPath(A));
   await test.step('return to B after viewing A, then confirm and open the current report', async () => {
     run.journey = { next_action: 'show_dashboard', report_status: 'ready',

@@ -27,9 +27,9 @@ STAGES = {
 OWNERS = {
     'queued': 'Api/product_cycle_preparation_queue.py:ProductCyclePreparationQueue._claim',
     'plan': 'Api/m10_product_flow.py:prepare / Api/m7_cycle_planner.py:create_plan',
-    'first': 'Api/m5_functional_generation_service.py:prepare / Api/m10_product_flow.py:_prepare_next',
-    'next': 'Api/m5_functional_generation_service.py:prepare / Api/m10_product_flow.py:prepare_next_situation',
-    'checking': 'Api/m5_functional_generation_service.py:test_candidate / Api/m7_cycle_planner.py:attach_functional_generated_as',
+    'first': 'Api/assessment/worker.py:apply / Api/assessment/runtime.py:prepare',
+    'next': 'Api/assessment/worker.py:apply / Api/assessment/runtime.py:prepare_position',
+    'checking': 'Api/assessment/validation.py:review / Api/assessment/worker.py:apply',
     'answers': 'Api/m10_orchestration.py:_queue_outbox/_queue_assessment; Api/m6_worker_v2.py; Api/m6_assessment_worker_v2.py',
     'results': 'Api/m6_cycle_aggregation_repository.py:create_substantive_detached; Api/m8_results.py:create_results',
     'report': 'Api/m8_results.py:create_report_detached / Api/m8_descriptive_report.py',

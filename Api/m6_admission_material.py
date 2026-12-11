@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from uuid import UUID
 
-from Api import m5_addressed_scenario, m5_battery_scenario
+from Api.assessment import legacy_scenario_history as m5_battery_scenario
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
 from Api.m6_contracts import validate_analysis
@@ -17,7 +17,7 @@ def _verified(value, digest):
 
 
 def _unavailable_opportunity(connection, execution, material, indicator):
-    addressed = m5_addressed_scenario.scenario_contract(execution)
+    addressed = m5_battery_scenario.addressed_contract(execution)
     if addressed:
         conditional = addressed['required_observability']
     else:

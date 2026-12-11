@@ -123,13 +123,8 @@ export const openAdminAssessmentDashboard = async () => {
     return;
   }
   if (journey?.next_action === 'resume_assessment') {
-    if (state.assessmentRuntimeKind === 'cycle' && state.productCycleId) {
-      const { loadInterview } = await import('../../screen-loaders.js');
-      (await loadInterview()).openInterview();
-      return;
-    }
-    const { loadAiWelcome } = await import('../../screen-loaders.js');
-    (await loadAiWelcome()).openPrechat();
+    const { loadAssessmentRun } = await import('../../screen-loaders.js');
+    await (await loadAssessmentRun()).openAssignedAssessment();
     return;
   }
   if (['show_processing', 'show_assessment_error'].includes(journey?.next_action)) {

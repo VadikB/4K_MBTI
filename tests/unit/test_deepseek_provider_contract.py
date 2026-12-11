@@ -79,3 +79,18 @@ def test_preflight_discloses_presence_not_secret_and_contract_is_versioned():
     assert preflight["ready"] is True and preflight["secret_configured"] is True
     assert preflight["contract_version"] == contract["version"]
     assert ': "secret"' not in json.dumps(preflight)
+
+
+def test_assessment_step_releases_capacity_after_one_transport_attempt(monkeypatch):
+    calls=[]
+    def fail(*args,**kwargs):
+        calls.append(1)
+        raise TimeoutError('synthetic timeout')
+    monkeypatch.setattr('Api.llm.deepseek_gateway.request.urlopen',fail)
+    gateway=DeepSeekGateway(api_keys=['synthetic-one','synthetic-two'])
+    with pytest.raises(LlmGatewayError) as failure:
+        gateway.chat_with_trace([{'role':'user','content':'Synthetic request'}],transport_attempts_limit=1)
+    assert len(calls)==1
+    assert len(failure.value.provider['transport_attempts'])==1
+    assert gateway.request_slots.acquire(blocking=False)
+    gateway.request_slots.release()

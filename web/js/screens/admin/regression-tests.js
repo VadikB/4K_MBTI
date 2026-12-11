@@ -217,53 +217,9 @@ export const loadAdminRegressionTests = async () => {
   return data;
 };
 
-export const runAdminRegressionTests = async () => {
-  setButtonsDisabled(true);
-  setStatus('Запускаем smoke-регрессию...', 'muted');
-  try {
-    const response = await fetch('/users/admin/regression-tests/run', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    const data = await readApiResponse(response, 'Не удалось запустить регрессионные тесты.');
-    state.adminRegressionTests = {
-      ...(state.adminRegressionTests || {}),
-      last_run: data,
-    };
-    persistAssessmentContext();
-    renderAdminRegressionTests();
-    setStatus(data.summary || 'Smoke-регрессия завершена.', data.status === 'passed' ? 'success' : 'error');
-  } catch (error) {
-    setStatus(error.message || 'Не удалось запустить регрессионные тесты.', 'error');
-  } finally {
-    setButtonsDisabled(false);
-  }
-};
 
-export const runAdminOfflineRegressionTests = async () => {
-  setButtonsDisabled(true);
-  setStatus('Запускаем offline-регрессию без LLM...', 'muted');
-  try {
-    const response = await fetch('/users/admin/regression-tests/run-offline', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    const data = await readApiResponse(response, 'Не удалось запустить offline-регрессию.');
-    state.adminRegressionTests = {
-      ...(state.adminRegressionTests || {}),
-      last_run: data,
-    };
-    persistAssessmentContext();
-    renderAdminRegressionTests();
-    setStatus(data.summary || 'Offline-регрессия завершена.', data.status === 'passed' ? 'success' : 'error');
-  } catch (error) {
-    setStatus(error.message || 'Не удалось запустить offline-регрессию.', 'error');
-  } finally {
-    setButtonsDisabled(false);
-  }
-};
+
+
 
 export const runAdminTechnicalRegressionTests = async () => {
   setButtonsDisabled(true);
@@ -289,31 +245,7 @@ export const runAdminTechnicalRegressionTests = async () => {
   }
 };
 
-export const runAdminFullRegressionTests = async () => {
-  setButtonsDisabled(true);
-  setStatus('Запускаем полный регрессионный прогон. Это может занять несколько минут...', 'muted');
-  startRegressionPolling();
-  try {
-    const response = await fetch('/users/admin/regression-tests/run-full', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    const data = await readApiResponse(response, 'Не удалось запустить полный регрессионный прогон.');
-    state.adminRegressionTests = {
-      ...(state.adminRegressionTests || {}),
-      last_run: data,
-    };
-    persistAssessmentContext();
-    renderAdminRegressionTests();
-    setStatus(data.summary || 'Полный регрессионный прогон завершен.', data.status === 'passed' ? 'success' : 'error');
-  } catch (error) {
-    setStatus(error.message || 'Не удалось запустить полный регрессионный прогон.', 'error');
-  } finally {
-    stopRegressionPolling();
-    setButtonsDisabled(false);
-  }
-};
+
 
 export const cleanupAdminRegressionTests = async () => {
   setButtonsDisabled(true);

@@ -34,8 +34,6 @@ export {
   assignAdminOrganizationAssessment,
   cancelAdminOrganizationAssessment,
   revokeAdminOrganizationMemberInvitation,
-  prepareAdminOrganizationMemberAssessment,
-  prepareAdminOrganizationAssessments,
   importAdminOrganizationMembers,
   previewAdminOrganizationQuestionnaire,
   confirmAdminOrganizationQuestionnaire,

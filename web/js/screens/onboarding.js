@@ -1,14 +1,11 @@
-import { preparationHtml, renderPreparation } from '../preparation-status.js';
+import { renderPreparation } from '../preparation-status.js';
 import { state, persistAssessmentContext, setCurrentScreen } from '../state.js';
-import { stepBadgeLabel, onboardingTitle, onboardingDescription, featureList,
-  onboardingVisual, onboardingNext, onboardingSkip, onboardingStepBackButton, onboardingPanel } from '../dom.js';
+import { stepBadgeLabel, onboardingTitle, onboardingDescription, featureList, onboardingVisual, onboardingNext, onboardingSkip, onboardingStepBackButton, onboardingPanel } from '../dom.js';
 import { hideAllPanels, syncUrlState, openAcquaintanceWaiting } from '../router.js';
 import { readApiResponse, createOperationId, fetchWithDeadline as fetch } from '../api.js';
-import { prepareProductCycle, waitForProductCyclePreparation } from '../product-cycle-preparation.js';
-import { hasPendingPreparedStart, readPendingPreparedStart } from '../product-cycle-start.js';
-import { participantReportAudience, preparationFailureMessage, readinessPresentation, readinessIcon } from '../readiness-presentation.js';
+import { participantReportAudience, readinessIcon, waitingPresentation } from '../readiness-presentation.js';
 import { acquaintanceErrorMessage } from '../acquaintance-errors.js';
-import { hasOptionalAnswers, resumeOnboardingIndex, onboardingScopeKey, preparationView } from '../onboarding-flow.js';
+import { hasOptionalAnswers, resumeOnboardingIndex, onboardingScopeKey } from '../onboarding-flow.js';
 import { openParticipantReplies } from '../components/participant-appeals.js';
 
 const repliesLink = onboardingPanel?.querySelector('#onboarding-appeals');
@@ -25,7 +22,6 @@ let loading = false;
 let errorMessage = '';
 let notice = '';
 let preparationError = null;
-let startReadbackAdmitted = false;
 let preparationTask = null;
 let generation = 0;
 let dialogState = null;
@@ -134,16 +130,6 @@ const timing = () => {
 const processHtml = () => {
   const effective = timing();
   const hours = Number(effective?.calendar_window_seconds || 0) / 3600;
-  const returnPolicy = model?.prepared_plan?.plan?.return_policy_snapshot ||
-    model?.prepared_plan?.return_policy_snapshot || effective?.return_policy_snapshot;
-  let returnCopy = '';
-  if (returnPolicy?.resume_mode === 'same_assessment_situation') {
-    returnCopy = '\n\nПосле перерыва вы продолжите ту же незавершённую ситуацию. Чтобы вернуться к работе, нажмите „Продолжить“.';
-  } else if (returnPolicy?.resume_mode === 'replace_assessment_situation') {
-    returnCopy = '\n\nПосле перерыва незавершённая ситуация будет заменена по правилам этой оценки. Завершённые ситуации повторять не потребуется.';
-  } else if (returnPolicy) {
-    returnCopy = '\n\nПорядок возврата определяется сохранёнными правилами этой оценки и будет показан при продолжении.';
-  }
   const actions = [
     'Прочитайте ситуацию и опишите, как будете действовать. Поясните своё решение.',
     'В некоторых ситуациях есть виртуальный собеседник. Если не хватает информации, можно задать ему вопрос.',
@@ -153,50 +139,22 @@ const processHtml = () => {
   return '<ol class="onboarding-process">' + actions.map((text) => '<li>' + escape(text) + '</li>').join('') + '</ol>' +
     '<p class="onboarding-summary-note">Перед началом вы увидите число ситуаций и доступное время на выполнение. Сейчас время оценки ещё не идёт.</p>' +
     paragraph('Во время перерыва между завершёнными ситуациями время выполнения не расходуется, а общий срок завершения продолжает идти. ' +
-      (returnCopy ? returnCopy.trim() : 'Порядок возврата к незавершённой ситуации определяется правилами назначенной оценки.')) +
+      'При возвращении в открытую ситуацию сохраняются её материалы и ответы. Время отсутствия внутри открытой ситуации расходует бюджет.') +
     (hours > 0 ? paragraph(`Завершить оценку нужно в течение ${hours} ч. после её начала.`) : '');
 };
 let passiveDashboardEntry = false;
 let dashboardEntryCycleId = null;
 
 const readinessStep = () => {
-  if (model?.assigned_assessment?.status === 'planned') {
-    return { title: 'План оценки сохранён', description: 'Прохождение пока недоступно.', status: 'planned' };
+  const assigned=model?.assigned_assessment;
+  if (assigned && assigned.status!=='awaiting_profile') return {title:'Оценка назначена',
+    description:'Ситуаций в плане: '+assigned.route.length+'. '+Math.ceil(assigned.timing.time_budget_seconds/60)+' мин на ответы. План и профиль закреплены.',
+    button:'Перейти к оценке',action:'assessment_run'};
+  if (!preparationError && model?.late_readiness?.status !== 'ready_to_prepare') {
+    const step = waitingPresentation(model?.late_readiness);
+    return {...step, body:paragraph(step.detail), status:'organization', action:'refresh'};
   }
-  const hasObservation = Boolean(model?.preparation_operation?.preparation);
-  let status = preparationView(model, hasObservation && ['read', 'network', 'service'].includes(preparationError?.kind) ? null : preparationError);
-  if (dashboardEntryCycleId && model?.prepared_plan?.cycle_id !== dashboardEntryCycleId && status === 'ready') status = 'conflict';
-  const step = readinessPresentation(status, {
-    retryAllowed: model?.preparation_operation?.retry_allowed === true,
-    noAvailableSituations: model?.preparation_operation?.error?.code === 'ASSESSMENT_NO_AVAILABLE_SITUATIONS',
-    pendingStart: hasPendingPreparedStart(model?.prepared_plan?.cycle_id), readbackAdmitted: startReadbackAdmitted,
-  });
-  if (status === 'preparing' && model?.preparation_operation?.operation_id) step.button = 'Проверить состояние';
-  const failureMessage = status === 'failed' ? preparationFailureMessage(model.preparation_operation?.error) : '';
-  let body = step.detail ? paragraph(step.detail) : '';
-  if (status === 'ready' && !hasPendingPreparedStart(model?.prepared_plan?.cycle_id)) {
-    const plan = model.prepared_plan.plan;
-    const caseCount = plan.route.length;
-    const caseLabel = { one: 'ситуация в плане', few: 'ситуации в плане', many: 'ситуаций в плане' };
-    const caseCountForm = new Intl.PluralRules('ru-RU').select(caseCount);
-    body = '<div class="onboarding-metrics"><div><strong>' +
-      caseCount + '</strong><span>' + caseLabel[caseCountForm] + '</span></div><div><strong>' +
-      Math.ceil(plan.time_budget_seconds / 60) + ' мин</strong><span>на ответы</span></div></div>' +
-      paragraph('Первая ситуация готова к открытию.') +
-      '<p class="onboarding-deadline">Завершить оценку нужно в течение ' +
-      plan.calendar_window_seconds / 3600 + ' ч. после её начала. Время на ответы начнётся после нажатия «Приступить к оценке».</p>' +
-      (plan.participant_notice ? paragraph(plan.participant_notice) : '');
-    if (model.assessment_name) body = '<p class="onboarding-assessment-name">' + escape(model.assessment_name) + '</p>' + body;
-  } else {
-    if (status === 'failed' && !hasObservation) {
-      body = '<p class="onboarding-failure-reason">' + escape(failureMessage || 'Не удалось подготовить оценку.') + '</p>' + body;
-    }
-    if (model?.preparation_operation?.preparation) body += preparationHtml(model.preparation_operation.preparation);
-    else if (status === 'preparing') body += '<p class="onboarding-live" role="status"><span class="onboarding-spinner" aria-hidden="true"></span>' +
-      'Подготовка выполняется</p>';
-    if (step.timeNotice) body += '<p class="onboarding-time-notice">Время выполнения ещё не идёт.</p>';
-  }
-  return { ...step, body, status, failureMessage };
+  return {title:'Готовность к оценке',description:preparationError ? 'Не удалось проверить готовность. Повторите проверку.' : 'Проверяем профиль и назначение оценки.',button:'Проверить готовность',action:'refresh'};
 };
 
 const steps = () => {
@@ -583,38 +541,7 @@ const beginPreparation = ({ retry = false } = {}) => {
         renderOnboarding();
         return;
       }
-      if (model.late_readiness?.status !== 'ready_to_prepare') { renderOnboarding(); return; }
-      let accepted = model.preparation_operation || localOperation;
-      if (retry && model.preparation_operation?.retry_allowed !== true) { renderOnboarding(); return; }
-      if (accepted?.status === 'failed' && !retry) { renderOnboarding(); return; }
-      if (model.prepared_plan && (!accepted || accepted.status === 'completed')) { renderOnboarding(); return; }
-      const callbacks = { signal: controller.signal, isCurrent: current,
-        onRequested: (operation) => { if (current()) storeOperation(operation); },
-        onStatus: (operation) => {
-          if (!current()) return;
-          preparationError = null; errorMessage = '';
-          const previous = model.preparation_operation;
-          storeOperation(operation);
-          if (state.onboardingIndex !== readinessIndex()) return;
-          if (previous?.status !== operation.status || previous?.preparation?.reference !== operation.preparation?.reference) {
-            renderOnboarding();
-          } else {
-            renderPreparation(featureList, model.preparation_operation.preparation, { failureMessage: preparationFailureMessage(operation.error) });
-          }
-        },
-      };
-      // A lost command response has an operation ID: reconcile it through owned GET,
-      // never send another preparation command merely because the page reloaded.
-      const prepared = accepted && !retry
-        ? await waitForProductCyclePreparation(accepted, callbacks)
-        : await prepareProductCycle({ personalized_profile_id: model.late_readiness.personalized_profile_id,
-          idempotency_key: !retry && accepted?.operation_id || createOperationId(), selected_skills: ['K1', 'K2', 'K3', 'K4'],
-        }, callbacks);
-      if (!current()) return;
-      state.assessmentRuntimeKind = 'cycle'; state.productCycleId = prepared.plan.cycle_id;
-      persistAssessmentContext();
-      await loadAcquaintance();
-      if (current()) renderOnboarding();
+      renderOnboarding();
     } catch (error) {
       if (!current() || ['PreparationWaitStopped', 'StaleApiResponseError'].includes(error.name)) return;
       if (error.status === 409) {
@@ -642,7 +569,7 @@ export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedRev
   closeDialog();
   generation += 1; preparationTask?.controller.abort(); busy = false; progressTail = Promise.resolve();
   const owner = identity(), epoch = state.identityEpoch, run = generation;
-  reviewMode = Boolean(requestedReview); errorMessage = ''; notice = ''; preparationError = null; startReadbackAdmitted = false;
+  reviewMode = Boolean(requestedReview); errorMessage = ''; notice = ''; preparationError = null;
   setCurrentScreen('onboarding'); hideAllPanels(); onboardingPanel.classList.remove('hidden');
   state.onboardingShown = true; state.onboardingIndex = Number(currentStep || 0);
   // Preserve navigation intent even if reload happens while the first GET is pending.
@@ -684,9 +611,8 @@ const advance = async (override = null) => {
       const journey = await loadUserJourneyState({ allowAdmin: true });
       if (!isCurrent(owner, epoch, run)) return;
       if (journey?.next_action !== 'show_onboarding') {
-        const { loadInterview } = await import('../screen-loaders.js');
-        const interview = await loadInterview();
-        if (isCurrent(owner, epoch, run)) await interview.handleAssessmentEntryClick();
+        const { openAssignedAssessment } = await import('./assessment-run.js');
+        if (isCurrent(owner,epoch,run)) await openAssignedAssessment();
         return;
       }
       await loadAcquaintance();
@@ -723,41 +649,14 @@ const advance = async (override = null) => {
       await loadAcquaintance();
       if (!isCurrent(owner, epoch, run)) return;
       if (model.readiness.status !== 'ready') { openAcquaintanceWaiting(model.readiness); return; }
-      if (step.action === 'refresh' && model.preparation_operation?.operation_id) {
-        const operation = await readApiResponse(await fetch('/users/assessment/cycles/preparation/' +
-          encodeURIComponent(model.preparation_operation.operation_id), { credentials: 'same-origin' }), 'Не удалось проверить готовность.');
-        if (!isCurrent(owner, epoch, run)) return;
-        storeOperation(operation);
-        if (operation.status === 'completed') await loadAcquaintance();
-        if (!isCurrent(owner, epoch, run)) return;
-      }
+      if (model.mandatory_complete) await beginPreparation();
       if (!model.mandatory_complete) state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
       else if (step.action === 'retry' && model.preparation_operation?.retry_allowed === true) void beginPreparation({ retry: true });
-      preparationError = null; startReadbackAdmitted = false;
-    } else if (step.action === 'check_start') {
-      const cycleId = model.prepared_plan?.cycle_id;
-      if (!cycleId) throw new Error('Подготовленный цикл пока недоступен. Проверьте готовность.');
-      const readback = await readPendingPreparedStart(cycleId);
-      if (!readback) throw new Error('Состояние старта не найдено. Обновите готовность.');
-      if (readback.started) {
-        const { loadInterview } = await import('../screen-loaders.js');
-        const interview = await loadInterview();
-        if (!isCurrent(owner, epoch, run)) return;
-        await interview.startAssessmentInterview({ preparedCycleId: cycleId });
-      } else startReadbackAdmitted = true;
-    } else if (step.action === 'start') {
-      startReadbackAdmitted = false;
-      const cycleId = model.prepared_plan?.cycle_id;
-      if (!cycleId) throw new Error('Подготовленный цикл пока недоступен. Проверьте готовность.');
-      const finalStep = readinessIndex();
-      const progress = model.onboarding;
-      if (progress?.status !== 'completed' || progress.current_step !== finalStep) {
-        await saveProgress('completed', finalStep);
-      }
-      const { loadInterview } = await import('../screen-loaders.js');
-      const interview = await loadInterview();
-      if (!isCurrent(owner, epoch, run)) return;
-      await interview.startAssessmentInterview({ preparedCycleId: cycleId });
+      preparationError = null;
+    } else if (step.action === 'assessment_run') {
+      const { openAssessmentRun } = await import('./assessment-run.js');
+      await openAssessmentRun(model.assigned_assessment.assessment_id);
+      return;
     } else {
       await saveProgress('in_progress', state.onboardingIndex + 1); state.onboardingIndex += 1;
     }

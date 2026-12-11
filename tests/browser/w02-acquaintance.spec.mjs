@@ -187,7 +187,7 @@ for (const width of [1440, 390, 320]) {
     await expect(page.locator('#onboarding-title')).toHaveText('Как будет проходить оценка');
     await expect(page.locator('#feature-list ol li')).toHaveCount(4);
     await expect(page.locator('#feature-list')).toContainText('48 ч.');
-    await expect(page.locator('#feature-list')).toContainText('будет заменена');
+    await expect(page.locator('#feature-list')).toContainText('Время отсутствия внутри открытой ситуации расходует бюджет');
     await expect(page.locator('#feature-list .onboarding-summary-note')).toContainText('Перед началом');
     await expect(page.locator('#onboarding-actions button:visible')).toHaveText(['Завершить знакомство']);
     await page.reload();

@@ -152,53 +152,6 @@ for (const width of [1440, 390, 320]) {
         await expect(page.getByRole('progressbar', { name: 'Завершено ситуаций' })).toHaveCount(0);
       }
       if (width !== 320) {
-        // Opening the selected active Cycle preserves the existing explicit return barrier.
-        await page.locator('#assessment-action-button').click();
-        const returnCard = page.locator('.interview-return-card');
-        await expect(returnCard.getByRole('heading')).toHaveText('Продолжим оценку?');
-        await expect(returnCard).toContainText('Вы остановились на ситуации 3 из 8.');
-        await expect(page.locator('#interview-timer-badge')).toContainText('20:00');
-        await expect(returnCard.getByRole('button', { name: 'Продолжить' })).toBeInViewport();
-        await expect(page.locator('#interview-textarea')).toBeDisabled();
-        if (evidence) await page.screenshot({ path: path.join(evidence, `assessment-return-${width}.png`) });
-        expect(run.calls.filter((call) => call.pathname.endsWith('/runtime'))).toEqual([]);
-        await page.goto(`${base}/?screen=dashboard`);
-        await expect(page.locator('#dashboard-panel')).toBeVisible();
-        // A ready card opens the saved ready screen. Entry and logo/link return are reads.
-        run.card.status = 'prepared'; run.card.journey_state = 'ready'; run.card.current_position_no = null;
-        run.card.action = 'open_readiness'; run.card.button_label = 'Приступить к оценке'; run.card.status_label = 'Готова к началу';
-        await page.locator('#dashboard-refresh-button').evaluate((button) => button.click());
-        await expect(page.locator('#current-assessments')).toContainText('Готова к началу');
-        await page.locator('#assessment-action-button').click();
-        await expect(page.locator('#onboarding-title')).toHaveText('Ваши кейсы подготовлены');
-        await expect(page.locator('.onboarding-metrics')).toContainText('8');
-        await expect(page.locator('#feature-list')).toContainText('Сохранённый методологический notice.');
-        await page.getByRole('button', { name: 'Мои оценки', exact: true }).click();
-        await expect(page.locator('#dashboard-panel')).toBeVisible();
-        // A card cannot open another assignment's ready plan after a scope change.
-        run.model.prepared_plan.cycle_id = 'different-cycle';
-        run.model.prepared_plan.start_readiness.cycle_id = 'different-cycle';
-        await page.locator('#assessment-action-button').click();
-        await expect(page.locator('#onboarding-title')).toHaveText('Состояние оценки изменилось');
-        await page.locator('#onboarding-home').click();
-        await expect(page.locator('#dashboard-panel')).toBeVisible();
-        // Returning to a preparing card must also avoid resolve/prepare commands.
-        run.model.prepared_plan = null; run.model.preparation_operation = { operation_id: 'owned-op', status: 'queued' };
-        run.card.journey_state = 'preparing'; run.card.status_label = 'Оценка готовится';
-        await page.locator('#dashboard-refresh-button').evaluate((button) => button.click());
-        await expect(page.locator('#current-assessments')).toContainText('Оценка готовится');
-        await page.locator('#assessment-action-button').click();
-        await expect(page.locator('#onboarding-title')).toHaveText('Готовим вашу оценку');
-        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-        // Read-only history and return must not create a missing preparation operation.
-        run.model.preparation_operation = null; run.journey.next_action = 'show_onboarding';
-        await page.locator('#onboarding-view-history').click();
-        await page.locator('#onboarding-next').click();
-        await expect(page.locator('#onboarding-title')).toHaveText('Готовим вашу оценку');
-        await page.locator('#onboarding-home').click();
-        await expect(page.locator('#dashboard-panel')).toBeVisible();
-      }
-      if (width !== 320) {
         run.dashboard.current_assessments = [];
         await page.locator('#dashboard-refresh-button').evaluate((button) => button.click());
         await expect(page.locator('#current-assessments')).toContainText('Пока нет назначенных оценок');

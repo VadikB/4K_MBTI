@@ -25,7 +25,7 @@ def collect_fixture(state_path):
         pass
     from Api.database import get_connection
     from Api.llm.deepseek_gateway import DeepSeekGateway
-    from Api.m5_functional_generation_service import checksum
+    from Api.assessment.legacy_json import checksum
     assert not DeepSeekGateway().enabled, 'EXPORT_REGRESSION_MUST_HAVE_NO_PROVIDER_KEYS'
     operation_id = str(uuid4())
     candidate = {'CaseID': 'CASE.SPEC.02', 'CaseVersion': 'v0.6', 'synthetic': True}

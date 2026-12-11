@@ -20,7 +20,6 @@ from Api.educational_project_organization_routes import router as educational_pr
 from Api.routes import router as users_router
 from Api.integration_assessment_configuration_routes import router as integration_configurations_router
 from Api.telegram_channel_routes import router as telegram_channel_router
-from Api.assessment_preparation_queue import assessment_preparation_queue
 from Api.assessment_analysis_queue import assessment_analysis_queue
 from Api.system_logging import configure_application_logging, configure_database_logging, write_system_log
 from Api.web_session_service import web_session_service
@@ -29,6 +28,8 @@ from Api.m5_generation_lab import ensure_lab_schema
 app = FastAPI(title="Agent_4K API", docs_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(users_router)
+from Api.assessment.routes import router as assessment_router
+app.include_router(assessment_router)
 app.include_router(integration_configurations_router)
 app.include_router(telegram_channel_router)
 app.include_router(educational_project_router)
@@ -79,7 +80,8 @@ if os.getenv("AGENT4K_ENABLE_SCREEN_PREVIEWS") == "1":
 
 @app.on_event("startup")
 def start_background_workers() -> None:
-    assessment_preparation_queue.start()
+    from Api.assessment.worker import dispatcher
+    dispatcher.start()
     assessment_analysis_queue.start()
     from Api import m6_worker_v2 as m6_worker
     from Api.m10_test_gateway import enabled as browser_test_gateway_enabled
@@ -89,7 +91,8 @@ def start_background_workers() -> None:
 
 @app.on_event("shutdown")
 def stop_background_workers() -> None:
-    assessment_preparation_queue.stop()
+    from Api.assessment.worker import dispatcher
+    dispatcher.stop()
     assessment_analysis_queue.stop()
     from Api import m6_worker_v2 as m6_worker
     m6_worker.stop()
@@ -207,7 +210,7 @@ def readiness() -> dict:
         "llm_enabled": bool(settings.deepseek_api_keys),
         "gateway_mode": "synthetic" if os.getenv("AGENT4K_BROWSER_TEST_GATEWAY") == "1" else "provider",
         "llm_max_concurrency_per_worker": settings.deepseek_max_concurrency,
-        "assessment_queue": assessment_preparation_queue.stats(),
+        "assessment_queue": __import__("Api.assessment.worker",fromlist=["dispatcher"]).dispatcher.stats(),
         "analysis_queue": assessment_analysis_queue.stats(),
     }
 

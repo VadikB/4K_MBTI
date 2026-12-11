@@ -6,7 +6,7 @@ persisted Turn, never to a polling/time revision. No typing history is retained.
 from datetime import datetime, timezone
 
 from Api.assessment.history import read_cycle
-from Api.m5_scenario_runtime import _as_row
+from Api.assessment.legacy_situation_history import _as_row
 
 
 def ensure_schema(connection):

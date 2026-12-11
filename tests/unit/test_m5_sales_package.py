@@ -7,7 +7,6 @@ import pytest
 from pydantic import ValidationError
 
 from Api.assessment_case_contracts import CaseVersionV3
-from Api.m5_case_runtime import build_assessment_situation
 from Api.m5_package import verify_package_directory
 from scripts.build_m5_sales_package import OUTPUT, build_execution_rules, build_package, write_package
 
@@ -103,42 +102,6 @@ def test_participant_presentations_keep_sales_as_provenance_and_exact_start_mate
     assert "M04" not in expected["CASE.SPEC.03"]
 
 
-def test_runtime_materializes_sales_as_and_only_declared_organization_substitution():
-    case = copy.deepcopy(next(item for item in package()["cases"] if item["case_id"] == "CASE.SPEC.02"))
-    policy = {
-        "allowed_case_statuses": ["WORKING"],
-        "required_evidence_scopes": ["case_format", "case_dialogue", "assessment_situation"],
-    }
-    evidence = [
-        {"scope": scope, "result": "PASS", "artifact_ref": f"qa/{scope}", "checksum": "b" * 64}
-        for scope in policy["required_evidence_scopes"]
-    ]
-    ref = {"id": "fixture", "version": "1", "checksum": "a" * 64}
-    substitution = {
-        "slot": "organization_name", "value": "Компания заказчика",
-        "source_path": "organization_context.name", "source_checksum": "a" * 64,
-    }
-    situation, _ = build_assessment_situation(
-        assessment_situation_id="AS.SALES.QA.02", cycle_ref=ref, session_ref=ref,
-        case_value=case, profile_ref=ref,
-        profile_snapshot={"base_role": case["base_role"], "organization_context": {
-            "name": "Компания заказчика", "organization_name_usage_rules": "можно использовать",
-        }},
-        methodology_refs=[ref], substitutions=[substitution], qa_evidence=evidence, policy=policy,
-    )
-    payload = situation["participant_payload"]
-    assert payload["assessment_situation_id"] == case["participant_presentation"]["assessment_situation_id"]
-    assert "Компания заказчика" in payload["introduction"]
-    assert "author_case" not in payload
-    with pytest.raises(ValueError, match="ORGANIZATION_NAME_SUBSTITUTION_FORBIDDEN"):
-        build_assessment_situation(
-            assessment_situation_id="AS.SALES.QA.02.BLOCKED", cycle_ref=ref, session_ref=ref,
-            case_value=case, profile_ref=ref,
-            profile_snapshot={"base_role": case["base_role"], "organization_context": {
-                "name": "Компания заказчика", "organization_name_usage_rules": "не использовать название",
-            }},
-            methodology_refs=[ref], substitutions=[substitution], qa_evidence=evidence, policy=policy,
-        )
 
 
 def test_contract_rejects_foreign_indicator_hierarchy_and_fake_source_checksum():

@@ -45,6 +45,9 @@ def ensure_schema(connection) -> None:
     connection.execute("""CREATE TRIGGER assessment_plan_immutable BEFORE UPDATE ON assessments
         FOR EACH ROW EXECUTE FUNCTION prevent_assessment_plan_change()""")
 
+    from Api.assessment.storage import ensure_schema as ensure_runtime_schema
+    ensure_runtime_schema(connection)
+
 
 def schema_available(connection) -> bool:
     row = connection.execute("SELECT to_regclass(current_schema()||'.assessments') AS relation").fetchone()

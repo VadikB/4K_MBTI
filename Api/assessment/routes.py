@@ -1,0 +1,109 @@
+"""HTTP-адаптер единого Assessment. Владение определяется только сессией."""
+from typing import Literal
+from uuid import UUID
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from Api import database
+from Api.assessment import runtime, storage as db, problems
+from Api.assessment.validation import require
+
+router=APIRouter(prefix='/users/assessment')
+
+class Command(BaseModel):
+    request_id: str=Field(min_length=1,max_length=160)
+    kind: Literal['start','next','turn','submit','finish','retry']
+    expected_position: int=Field(ge=0)
+    situation_id: UUID | None=None
+    expected_revision: int | None=None
+    turn_id: UUID | None=None
+    text: str=Field(default='',max_length=100000)
+    recipients: list[str] | None=Field(default=None,max_length=100)
+
+class Draft(BaseModel):
+    expected_version: int=Field(ge=0)
+    text: str=Field(max_length=100000)
+    recipients: list[str]=Field(default_factory=list,max_length=100)
+
+class Problem(BaseModel):
+    cause_key: str=Field(min_length=1,max_length=160)
+    requirement: str=Field(min_length=1,max_length=10000)
+    premise: str=Field(min_length=1,max_length=10000)
+    consequence: str=Field(min_length=1,max_length=10000)
+    sources_checked: list[str]=Field(min_length=1,max_length=100)
+    history_ids: list[UUID]=Field(min_length=1,max_length=100)
+
+
+def owner(request):
+    from Api.routes import SESSION_COOKIE_NAME, web_session_service
+    token=request.cookies.get(SESSION_COOKIE_NAME)
+    user=web_session_service.get_user_by_token(token) if token else None
+    if user is None:raise HTTPException(401,detail='Сессия не найдена. Войдите заново.')
+    return user
+
+
+def invoke(request,identity,operation,*args,**kwargs):
+    user=owner(request)
+    try:
+        with database.get_connection() as c:
+            closed=False
+            try:result=operation(c,identity,int(user.id),*args,**kwargs)
+            except runtime.CollectionClosed as exc:result=exc.result;closed=True
+        if closed:return JSONResponse(status_code=409,content={'detail':'ASSESSMENT_COLLECTION_CLOSED','runtime':result})
+        from Api.assessment.worker import dispatcher
+        dispatcher.notify()
+        return result
+    except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
+    except (ValueError,TypeError) as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+@router.get('/{assessment_id}/runtime')
+def read(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.read)
+
+@router.post('/{assessment_id}/runtime/prepare')
+def prepare(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.prepare)
+
+@router.post('/{assessment_id}/runtime/commands')
+def command(assessment_id:UUID,payload:Command,request:Request):
+    value=payload.model_dump(mode='json',exclude={'request_id'},exclude_none=True)
+    return invoke(request,assessment_id,runtime.command,payload.request_id,value)
+
+@router.put('/{assessment_id}/runtime/{situation_id}/draft')
+def draft(assessment_id:UUID,situation_id:UUID,payload:Draft,request:Request):
+    return invoke(request,assessment_id,runtime.draft,situation_id,value=payload.model_dump())
+
+@router.post('/{assessment_id}/runtime/{situation_id}/problems',status_code=201)
+def register_problem(assessment_id:UUID,situation_id:UUID,payload:Problem,request:Request):
+    from Api.routes import _require_superadmin
+    user=owner(request)
+    try:
+        with database.get_connection() as c:
+            _require_superadmin(c,user)
+            row=db.assessment(c,assessment_id)
+            situation=c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s AND assessment_id=%s',
+                                (situation_id,assessment_id)).fetchone()
+            require(situation is not None,'ASSESSMENT_CASE_NOT_FOUND')
+            history={x['id']:x for x in db.history(c,situation_id)}
+            require(all(str(x) in history for x in payload.history_ids),'AS_PROBLEM_HISTORY_NOT_FOUND')
+            finding=payload.model_dump(mode='json',exclude={'history_ids'})
+            finding.update(kind='technical_defect',evidence=[history[str(x)] for x in payload.history_ids])
+            problems.record(c,row,dict(situation),finding,phase='superadmin',at=db.now(c),
+                            turn_id=str(payload.history_ids[-1]),outcome='reported_after_close' if situation['state']=='closed' else 'reported')
+            problems.reconcile(c)
+        return {'recorded':True,'situation_id':str(situation_id),'cause_key':payload.cause_key}
+    except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
+    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+@router.get('/{assessment_id}/review')
+def review_assessment(assessment_id:UUID,request:Request):
+    from Api.routes import _require_superadmin
+    user=owner(request)
+    try:
+        with database.get_connection() as c:
+            _require_superadmin(c,user)
+            row=db.assessment(c,assessment_id)
+            situations=c.execute('''SELECT situation_id,position,case_id,case_version,state,presented_at,closed_at,
+                close_reason,final_checksum,input_json->'passport' AS passport,admission_json
+                FROM assessment_situations WHERE assessment_id=%s ORDER BY position''',(assessment_id,)).fetchall()
+            return db.encoded({'assessment_id':assessment_id,'assignment_id':row['assignment_id'],'state':row['status'],
+                'situations':[{**dict(x),'history':db.history(c,x['situation_id'])} for x in situations]})
+    except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
