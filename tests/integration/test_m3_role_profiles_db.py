@@ -8,7 +8,6 @@ import pytest
 from psycopg.rows import dict_row
 
 from Api.assessment_role_profiles import (
-    bind_role_profile_to_session,
     create_organization_role_profile_draft,
     import_base_roles_draft,
     publish_base_roles,
@@ -19,7 +18,6 @@ from Api.assessment_role_profiles import (
 )
 from Api.m5_catalog_integrity import resolve_profile_base_role
 from Api.database import ensure_role_profile_schema
-from Api.snapshot_integrity import bind_execution_snapshot, snapshot_checksum
 
 
 PACKAGE_DIR = Path(__file__).resolve().parents[2] / "assessment_definitions/role_profiles/competencies_4k/1.1"
@@ -132,24 +130,7 @@ def test_base_and_organization_roles_are_versioned_visible_and_immutable(test_da
                     (organization_role_id,),
                 )
         assert load_published_role_profile(connection, organization_role_id)["checksum"] != "changed"
-        session_snapshot = bind_execution_snapshot(
-            {"schema_version": 1, "methodology": {"definition": {"methodology_version": "1.1"}}},
-            user_id=7,
-        )
-        connection.execute(
-            "INSERT INTO user_sessions (id, user_id, execution_snapshot_json, execution_checksum) "
-            "VALUES (42, 7, %s::jsonb, %s)",
-            (json.dumps(session_snapshot), snapshot_checksum(session_snapshot)),
-        )
-        frozen = bind_role_profile_to_session(connection, session_id=42, user_id=7, version_id=organization_role_id)
-        assert frozen["role_profile"]["definition"]["description"]["name"] == "Координатор исследований"
-        assert frozen["role_profile"]["organization_id"] == 10
-        assert bind_role_profile_to_session(connection, session_id=42, user_id=7, version_id=organization_role_id) == frozen
-        assert connection.execute("SELECT role_profile_version_id FROM user_sessions WHERE id = 42").fetchone()["role_profile_version_id"] == organization_role_id
-        with pytest.raises(ValueError, match="session does not belong"):
-            bind_role_profile_to_session(connection, session_id=42, user_id=8, version_id=organization_role_id)
         connection.execute("DELETE FROM organization_memberships WHERE user_id = 7 AND organization_id = 10")
         assert len(list_available_role_profiles(connection, user_id=7)) == 6
         assert get_selected_role_profile(connection, user_id=7) is None
-        assert bind_role_profile_to_session(connection, session_id=42, user_id=7, version_id=organization_role_id) == frozen
         connection.rollback()

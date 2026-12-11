@@ -801,3 +801,182 @@ Tracked/index до этой записи чисты. Игнорируемые .t
 снимки/receipt сохранены, кэши воспроизводимы, .venv/node_modules — частные symlinks.
 Неясные окружения не удалялись. Дерево и локальная/удалённая ветки сохранены:
 открытый PR и данные нужны №07, согласия владельца на снятие дерева нет.
+
+## №07 · Начало
+
+№06 принят владельцем для b68e780e; CI 48857116093 и Full verification 48857116112
+PASS, PR #352 MERGED, main d931b3d35672aa078a80edf142bdf1a6cce17f2f,
+версия 2.2.3. Main workflow 48865643110 SKIPPED, выкладки не было.
+
+Поручение №07: 2.2.4, отдельная ветка codex/p4k-224-07 от свежего main d931b3d3,
+штатный LLM и TEST publish/deploy прямо разрешены после приёмки/CI.
+[План/источники/проверки/откат](task07.md). Active: аудит и owned synthetic путь.
+TEST публично 2.1.124. DNS 178.236.26.203. Два SSH read-only запроса завершились
+banner timeout, ни одна удалённая команда не исполнилась. Вопрос о доступе задан
+владельцу; remote inventory/deploy/publish ждут доступа. Локальная работа продолжается.
+
+### №07 — приёмочный кандидат 2.2.4, локальная проверка
+
+В codex/p4k-224-07 реализованы адресные исправления фактического real-LLM прогона:
+технический repair context/new prompt v2 с сохранением v1 snapshots, exact unique
+quote offsets и offline revalidate без изменения raw М6, устранён deadlock двух
+AS в priority queue. Удалены старые draft writers/Session role binding/context
+replacement scheduler; история сохранена. Защищённая TEST-публикация Specialist
+подготовлена через lifecycle №03; обезличенная read-only inventory ещё не исполнена.
+Подробности/границы/evidence в report07.md, источники и полномочия — task07.md.
+
+Оба native owned synthetic пути со штатным DeepSeek deepseek-flash дошли до
+Total/Report/PDF: Specialist Assessment 7718db68-f77e-484c-9d15-4cdd7d0984b7,
+М6 13/13; STUD 468c400d-62d2-49ec-a421-b2daa1c0df64, М6 15/15. Платно предъявлены
+по две AS; полные маршруты/ветвления опираются на controlled регрессии №03–06.
+Сохранены raw отказы и explicit resumes, нет заявления о первоначальном PASS.
+Полный локальный набор/PR/CI/человеческая приёмка ещё не завершены.
+
+Автовыкладка остаётся выключенной: преждевременный restore отклонён автоматическим
+approval review и отменён. Restore — только после приёмки и успешного CI.
+TEST по HTTPS=2.1.124; SSH по данному владельцем IP 178.236.26.203 и mws_key
+останавливается до auth на banner. Remote inventory/deploy/publication NOT_RUN;
+пользователю передан запрос восстановить доступ. До remote gate merge не выполнен.
+
+### №07 — локальный минимум завершён, 12.12.2026
+
+Кодовая точка 2f6e4104, 2.2.4: backend 1261 PASS; integration 240 PASS без skips;
+HTTP 195 PASS + revalidate ACL 2 PASS; frontend 300 PASS; browser 8 PASS;
+native report/radar/PDF — 6 viewport PASS, все 10 PDF-страниц отрисованы/осмотрены.
+Дополнены и пройдены полные controlled маршруты STUD5 и Specialist9 до нового
+Total и штатного отчёта/PDF (2 PASS). Старые Cycle/расчёт не создаются.
+Ready/release/artifact/build/diff gates PASS. Подробные команды и ранние FAIL /
+исправленные причины — report07.md. Платные прогоны остаются по две AS, 13/13 и
+15/15 М6; frozen raw история и собственные БД сохранены.
+
+Следующий этап — Ready PR, полный CI его актуального head. Автовыкладка всё ещё
+выключена; включать только после человеческой приёмки и успешного CI, затем
+проверить новый head перед merge. Merge также ожидает реальную read-only сверку
+прежних назначений и решения по непереносимым refs, если они обнаружатся.
+Повторный SSH через mws_key/178.236.26.203 опять banner timeout до auth; общий
+TEST не изменён. Не выдавать HTTPS health 2.1.124 за выкладку нового кандидата.
+Дерево/ветка нужны открытому этапу №07 и будущему выпуску, удалять их нельзя;
+владелец не давал согласия на снятие worktree. Root checkout не изменялся.
+
+### №07 — Ready PR #353
+
+[PR #353](https://github.com/VadikB/4K_MBTI/pull/353) создан от main d931b3d3,
+первый head 70b7312dfa5287e17ace43874acdcb2e0aa6a737, 2.2.4. Локальный минимум
+и полный controlled путь обеих программ выполнены; реальные LLM/owned evidence
+описаны в report07.md. Текущий head/checks — [GitHub checks](https://github.com/VadikB/4K_MBTI/pull/353/checks).
+CI / Full verification запускаются для каждого нового head; результат прежнего
+head не заменяет проверку последнего. Этот последующий commit — только фиксация
+PR/передачи состояния, без изменения проверенного исполнения.
+
+Слияние, включение deploy-test, публикация и shared TEST smoke не выполнены.
+Нужны работающий SSH, обезличенная сверка/решения по обнаруженным refs,
+человеческая приёмка №07 и зелёный полный CI актуального head. Приёмка №06
+не распространяется автоматически на №07. CONTRIBUTING требует отдельной
+человеческой приёмки конкретного результата; агент её не присваивает.
+Данный владельцем SSH key/IP использован; повторный timeout был до авторизации.
+Управляющие документы не ослаблялись, раннее изменение deploy guard отменено.
+Ветка и worktree сохранены для открытого PR/выпуска; индекс/дерево проверяются
+при передаче, игнорируемые .venv/node_modules links и caches не удаляются.
+
+### №07 — полный CI кодового кандидата успешен
+
+Head 19acfc32e128b40b28c7f8f98542bc3d2a743bb5 прошёл:
+[CI 48875977210](https://github.com/VadikB/4K_MBTI/actions/runs/48875977210) SUCCESS,
+[Full verification 48875977220](https://github.com/VadikB/4K_MBTI/actions/runs/48875977220) SUCCESS.
+frontend, pytest, integration, browser fast, все четыре runtime shard и итоговый
+full-verification — SUCCESS. deploy-test на PR SKIPPED, как предусмотрено workflow;
+это не доказательство выкладки. Base по GitHub остаётся d931b3d3, PR OPEN/Ready,
+autoMergeRequest=null. Локальный индекс и дерево чисты, ветка сохранена.
+После этой документационной записи полный CI нового head проверяется отдельно;
+нельзя объявлять будущий SHA проверенным по этим run IDs.
+
+Частная проверенная копия передачи: /private/tmp/p4k07-review-archive-k9nd9r4r,
+SHA256.json, Git bundle и RECOVERY.md; сохранены source evidence/логи/owned cookies,
+в Git секретов/сырых диалогов нет. Игнорируемые .test-stand browser receipts также
+сохранены с проверкой хешей; .venv/node_modules links и caches оставлены.
+Worktree нужен открытому PR/выпуску и не снимался; remote/local ветки не удалялись.
+
+Следующий безопасный шаг — работающий SSH → read-only inventory. Её switch_gate
+относится к Cycle/назначениям, не заменяет просмотр legacy_session_statuses и
+истории. При незавершённых отдельных Session получить конкретные хешированные
+технические refs без текстов/владельцев и согласовать их судьбу; по одним нулевым
+Cycle нельзя объявлять отсутствие старых исполнений. Далее — человеческая
+приёмка конкретного №07, восстановление штатного deploy guard отдельным commit,
+полный CI этого head, squash merge, точный SHA TEST и publication/readback обеих
+программ. Пока SSH banner timeout, перечисленные remote шаги NOT_RUN.
+
+### №07 — SSH доступен; фактическая обезличенная сверка TEST
+
+Head a20db9546df89de6a13147c3ae3b370e7246c6bc также прошёл полный CI:
+[CI 48878180409](https://github.com/VadikB/4K_MBTI/actions/runs/48878180409) SUCCESS,
+[Full verification 48878180398](https://github.com/VadikB/4K_MBTI/actions/runs/48878180398) SUCCESS.
+Все обязательные jobs, включая full-verification, зелёные; PR deploy-test SKIPPED.
+
+SSH с mws_key к 178.236.26.203 при ConnectTimeout=45 выполнен успешно. Ранее
+зафиксированные banner timeout остаются историей; текущий blocker — не доступ.
+Причина прежних коротких таймаутов не устанавливалась. TEST checkout main,
+SHA 9ec43e8e4cdd802d59374971759564c64f82f019, tracked status чистый;
+agent4k-test.service active/running, sudo read-only service check успешен.
+В проверенных старых work queues только completed/failed/applied, без running/pending.
+
+Выполнены только READ ONLY queries, без users, email, анкет, текстов профилей,
+диалогов или ключей. На TEST: 16 назначений (15 active / 1 revoked), 14 Cycle
+(6 calculated / 6 prepared / 2 collection_closed), 14 Cycle Session, 13 AS,
+user_sessions=0. Сохранены метаданные/checksums 14 Cycle, 13 AS, 6 result revisions
+и 4 reports для последующего сравнения неизменности истории.
+
+Требуют диспозиции 9 active назначений: 7 не начали проведение (5 prepared Cycle
+без AS и started_at, 2 без Cycle), 2 закрыли сбор, но не завершили старый расчёт.
+У этих двух — три закрытые AS старых версий, четыре собственных хода; тексты не
+читались. Ещё один prepared Cycle относится к уже revoked назначению и не входит
+в эти 9 active. Существующие ID, статусы, источники и история пока не изменены.
+
+Владельцу задан отдельный вопрос: сохранить все 9 только как историю без переноса,
+смены статусов и автоматического переназначения либо сначала адресно перенести
+7 неначатых, отдельно оставив 2 с собранным материалом историей. Ответа ещё нет;
+истечение времени не является согласованием. Для 7 возможный перенос требует
+явного контракта новой программы/плана с сохранением Assignment ID/профиля;
+для 2 нельзя подменять зафиксированные AS новым body+items или новым расчётом.
+Штатный cancel защищён ASSIGNMENT_ALREADY_STARTED; обход этого guard SQL запрещён.
+Это стоп-условие №07/AGENTS о данных до переключения, а не повторный запрос допуска
+на уже порученные PR/merge/deploy/публикацию.
+
+Приватные technical refs и план выбора: /private/tmp/p4k07-test-inventory-summary.md;
+inventory JSON SHA256 1bbf53d0dc38a316cddb57abe054340ecec6762e5179e8eb7f7142390f2d0a51,
+history metadata SHA256 7eaec2df1cb5986a81695762d5209548fd7f7ee30e052752863014c65715da57.
+Исходные файлы 0600 вне Git и сохраняются в recovery archive. В Git — только
+обезличенные агрегаты/хеши. Remote application/config/DB не изменялись.
+После этой документационной записи CI нового head проверяется отдельно.
+Человеческая приёмка №07, restore deploy, merge и TEST release/publication ещё NOT_RUN.
+
+### №07 — решение владельца по прежним назначениям, 12.12.2026
+
+Прямое решение владельца в чате: «Оставляем все девять старых назначений в истории.
+Сохраняем собранные материалы, результаты и существующие отчёты».
+Перенос/отмена/смена статусов и автоматическое создание замены не выполняются.
+Прежние Assignment/Cycle/AS/Profile IDs, snapshots, материалы, ответы, числовые
+результаты и отчёты сохраняются; старый исполнитель не возобновляется.
+Для сквозной проверки владелец явно поручил создать новые назначения.
+Стоп-условие о диспозиции 9 назначений закрыто этим решением; после выкладки
+сравнить ранее сохранённые технические checksums истории до/после.
+
+Полный CI head d8d2b2b47972813a4137a80909b49b9346329b7d SUCCESS:
+CI48881053027 / Full48881052943, все обязательные checks включая full-verification.
+Далее — человеческое review/приёмка конкретного №07, предусмотренное CONTRIBUTING;
+поручение продолжить и решение по данным не выдаются за уже полученное review.
+Восстановление штатной автовыкладки выполняется после приёмки и успешного CI,
+затем новый CI, squash merge, штатный deploy на TEST, publication/readback и
+новые synthetic назначения Specialist/STUD с подтверждением штатного LLM.
+Production/pilot не затрагиваются. Автовыкладка пока остаётся отключённой.
+
+### №07 — человеческая приёмка и восстановление штатной автовыкладки
+
+Владелец прямо подтвердил review/приёмку PR #353 head
+55d62310365ef4e8d526d72e9bc6c7c9e0a6d40a и разрешил восстановление автовыкладки,
+CI итогового head, merge, TEST, публикацию программ и новые назначения обеих программ.
+Полный CI этого head SUCCESS: CI48886924153 / Full48886924155.
+Условие deploy-test восстановлено к штатному push/main без `&& false`;
+SSH host pin, проверки release/SHA, bootstrap/deploy/rollback и остальные guards
+не меняются. Этот завершающий workflow commit получает собственный полный CI;
+merge только после его SUCCESS. Дополнительного разрешения на уже порученные
+операции не требуется. Старые девять назначений и их данные не переписываются.

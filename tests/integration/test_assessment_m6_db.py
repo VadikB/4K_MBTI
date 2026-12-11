@@ -132,6 +132,26 @@ def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed):
         assert packet['ready_for_total'] and packet['accepted_pairs']==55 and len(packet['closed_as'])==9
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts a JOIN assessment_work w ON w.id=a.work_id WHERE w.kind=\'m6_indicator\'').fetchone()['n']==55
         assert len({x['result_json']['result']['indicator_id'] for a in packet['closed_as'] for x in a['records']})==39
+    # №07: all nine closed AS reach the existing report service through new Total.
+    from Api.assessment import total,report,results
+    from tests.assessment_report_fixture import ControlledReportGateway
+    from datetime import datetime,timezone
+    with connect() as c:
+        saved=total.register(c,identity)
+        assert saved['results']['partial_result']['plan_completed']
+        assert total.register(c,identity)['revision_id']==saved['revision_id']
+        queued=c.execute("SELECT id,priority FROM assessment_work WHERE kind='report'").fetchone()
+        assert queued['priority']==3
+        job=worker.claim(c,queued['id'],at=datetime.now(timezone.utc))
+    report.process(connect,job,gateway=ControlledReportGateway())
+    with connect() as c:
+        published=results.latest_report(c,identity)
+        assert published['results_revision_id']==saved['revision_id']
+        assert published['c67']['descriptive']['status']=='ready'
+        assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
+        assert c.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n']==0
+        from Api.m8_results import render_pdf
+        assert render_pdf(published).startswith(b'%PDF')
 
 
 def test_bad_quote_retries_only_one_pair_and_keeps_source_and_accepted_records(assessed):
@@ -155,6 +175,36 @@ def test_bad_quote_retries_only_one_pair_and_keeps_source_and_accepted_records(a
         for r in c.execute('SELECT * FROM assessment_m6_results').fetchall():
             if str(r['pair_id']) in ready:assert r['result_checksum']==ready[str(r['pair_id'])]
         assert c.execute('SELECT input_checksum FROM assessment_m6_pairs WHERE id=%s',(first['id'],)).fetchone()['input_checksum']==first['input_checksum']
+
+
+def test_offline_revalidation_uses_latest_actual_response_without_provider_or_history_change(assessed,monkeypatch):
+    from Api.assessment import m6_result
+    connect,identity,_,_,_=assessed
+    close_current(assessed);fanout(connect)
+    native=m6_result.align_fragments
+    def old_offsets(value,source):return value,[]
+    def incorrect_offsets(request,job):
+        value=evaluate(request,job);decoded=json.loads(value['content'])
+        decoded['fragments'][0]['end']=900;value['content']=json.dumps(decoded);return value
+    monkeypatch.setattr(m6_result,'align_fragments',old_offsets)
+    pairs(connect,incorrect_offsets)
+    monkeypatch.setattr(m6_result,'align_fragments',native)
+    with connect() as c:
+        failed=c.execute("SELECT * FROM assessment_work WHERE kind='m6_indicator' AND state='failed' ORDER BY created_at,id LIMIT 1").fetchone()
+        pair=m6.pair(c,dict(failed));source=checksum(db.encoded(pair))
+        before=c.execute('SELECT * FROM assessment_llm_attempts WHERE work_id=%s ORDER BY created_at,id',(failed['id'],)).fetchall()
+        m6.retry(c,identity,failed['id'],revalidate=True)
+        job=worker.claim(c,failed['id'],at=T)
+    def forbidden(*_):raise AssertionError('No network during revalidation')
+    worker.process(connect,job,forbidden)
+    with connect() as c:
+        assert checksum(db.encoded(m6.pair(c,job)))==source
+        attempts=c.execute('SELECT * FROM assessment_llm_attempts WHERE work_id=%s ORDER BY created_at,id',(failed['id'],)).fetchall()
+        assert attempts[:-1]==before and attempts[-1]['disposition']=='applied'
+        assert attempts[-1]['response_json']['replay']=={'attempt_id':str(before[-1]['id']),'network_call':False}
+        result=c.execute('SELECT result_json FROM assessment_m6_results WHERE pair_id=%s',(pair['id'],)).fetchone()['result_json']
+        assert result['fragment_alignment'] and result['accepted_response_ref']['attempt_id']==str(before[-1]['id'])
+        assert result['result']==json.loads(before[-1]['response_json']['content'])|{'fragments':result['result']['fragments']}
 
 
 def test_partial_expiry_analyzes_presented_case_but_not_unpresented_prefetch(assessed):

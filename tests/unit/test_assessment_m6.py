@@ -98,3 +98,26 @@ def test_lost_recording_sequence_is_technical_not_zero_fragments():
         {'id':str(uuid4()),'sequence_no':1,'kind':'opened','situation_id':sid},
         {'id':str(uuid4()),'sequence_no':3,'kind':'closed','situation_id':sid}]}
     with pytest.raises(ValueError,match='M6_RECORDING_INCOMPLETE'):m6_input.recording(final,[])
+
+
+def test_unique_exact_quote_offsets_are_mechanical_and_audited():
+    value=source();result=answer(value);result['fragments'][0].update(start=2,end=900)
+    original=deepcopy(result)
+    aligned,audit=m6_result.align_fragments(result,value)
+    assert result==original
+    assert m6_result.validate(aligned,value)==answer(value)
+    assert audit==[{'fragment_index':0,'turn_id':result['fragments'][0]['turn_id'],
+        'strategy':'unique_exact_quote','provider_start':2,'provider_end':900,'start':0,'end':13}]
+    assert m6_result.align_fragments(aligned,value)==(aligned,[])
+
+
+def test_ambiguous_or_foreign_quote_cannot_be_aligned():
+    value=source();result=answer(value);result['fragments'][0].update(start=2,end=900)
+    value['as']['recording']['history'][1]['text']+=' Это гипотеза.'
+    with pytest.raises(ValueError,match='QUOTE_MISMATCH'):m6_result.align_fragments(result,value)
+    result['fragments'][0]['quote']='Чужой текст'
+    with pytest.raises(ValueError,match='QUOTE_MISMATCH'):m6_result.align_fragments(result,value)
+    result['fragments'][0].update(turn_id=value['as']['recording']['history'][2]['id'],quote='Это гипотеза.')
+    aligned,audit=m6_result.align_fragments(result,value)
+    assert audit==[]
+    with pytest.raises(ValueError,match='NOT_PARTICIPANT'):m6_result.validate(aligned,value)

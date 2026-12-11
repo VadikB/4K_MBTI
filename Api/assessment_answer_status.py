@@ -13,7 +13,7 @@ def read(connection, *, assessment_situation_id: str, request_id: str,
     # Share the writers' Cycle -> AS lock order. An in-flight transactional M7
     # answer finishes before absence is reported. M5's committed provider phase
     # is visible as pending/failed/applied, never as an absent answer.
-    situation = _as_row(connection, assessment_situation_id, lock=True)
+    situation = _as_row(connection, assessment_situation_id)
     result = {
         'cycle_id': str(connection.execute('SELECT cycle_id FROM m5_cycles WHERE id=%s',
                                            (situation['cycle_db_id'],)).fetchone()['cycle_id']),

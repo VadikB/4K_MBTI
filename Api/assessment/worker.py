@@ -32,14 +32,21 @@ def context(c,job):
     source=situation['input_json'];kind=job['kind'];payload=job['payload']
     require(checksum(source)==situation['input_checksum'],'AS_INPUT_CHECKSUM_MISMATCH')
     if kind=='prepare':return messages(source,'generation',previous_error=payload.get('repair'))
-    if kind=='review':return messages(source,'review',candidate=payload['candidate'])
-    if kind=='dialogue':return messages(source,'dialogue',candidate=situation['generated_json'],
-                                      history=db.history(c,situation['situation_id']),action=payload)
+    if kind=='review':return messages(source,'review',candidate=payload['candidate'],previous_error=payload.get('repair'))
+    if kind=='dialogue':
+        body=situation['generated_json']['body']
+        constraints={'respondent_ids_already_completed':payload.get('responded',[]),
+            'eligible_respondent_ids':[a['id'] for a in body['actors'] if a['active']
+                and a['id'] in payload.get('recipients',[]) and a['id'] not in payload.get('responded',[])],
+            'event_bindings':[{'id':e['id'],'kind':e['kind'],'items':e['items'],
+                'fragments':{} if e['kind']=='reveal' else 'exact_actual_transferred_text_only'} for e in body['events']]}
+        return messages(source,'dialogue',candidate=situation['generated_json'],
+            history=db.history(c,situation['situation_id']),action={**payload,'execution_constraints':constraints},previous_error=payload.get('repair'))
     actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
     # Ни паспорт целиком, ни закрытые материалы других адресатов сюда не попадают.
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
         history=runtime.visible_history(c,situation,actor['id']),
-        visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']})
+        visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))
 
 
 def finish_operation(c,row,situation,job,at):
@@ -187,14 +194,14 @@ def process(connect,job,provider,*,at=None):
                     if error:raise ValueError(error)
                     value=decode_json(response['content'])
                     apply(c,row,situation,job,value,when)
-                    c.execute("UPDATE assessment_work SET state='completed',finished_at=%s WHERE id=%s",(when,job['id']))
+                    c.execute("UPDATE assessment_work SET state='completed',finished_at=%s,error_code=NULL WHERE id=%s",(when,job['id']))
                 disposition='applied'
             except Exception as exc:
                 retry_priority=3 if error is not None or job['kind'] in {'dialogue','character'} or isinstance(exc,json.JSONDecodeError) else 2
                 error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
                 terminal=job['attempt']>=job['payload'].get('max_attempts',MAX_ATTEMPTS)
                 c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=NULL,priority=%s WHERE id=%s",('failed' if terminal else 'queued',error,retry_priority,job['id']))
-                if job['kind']=='prepare' and not terminal:
+                if not terminal:
                     c.execute('UPDATE assessment_work SET payload=payload||%s::jsonb WHERE id=%s',(db.dump({'repair':{'technical_error':error}}),job['id']))
                 if terminal:
                     if situation['presented_at'] is None:c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",(situation['situation_id'],))
@@ -294,7 +301,10 @@ class Dispatcher:
             try:
                 for row in self.sync():
                     key=str(row['id'])
-                    if not self.slots.take(key):break
+                    # Durable creation order may differ from the shared pool's
+                    # FIFO order after another AS unblocks its next M6 pair.
+                    # A blocked first row must not hide a later eligible ticket.
+                    if not self.slots.take(key):continue
                     try:
                         with database.get_connection() as c:job=claim(c,row['id'])
                     except Exception:

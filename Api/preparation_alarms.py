@@ -278,40 +278,8 @@ def save_context_review(connection, *, attempt_token, scope, order, receipt=None
           scope["operation_id"], str(attempt_token)))
 
 
-def context_binding_for_position(connection, *, cycle_id, position_id):
-    return connection.execute("""
-        SELECT observed.id, observed.scope_json->'context_case_scope' AS scope, op.id AS order_id, op.attempts
-        FROM m7_route_position_as_history h
-        JOIN m7_route_assignments assigned ON assigned.assessment_situation_db_id=h.assessment_situation_db_id
-        JOIN preparation_observations observed ON observed.source='cycle'
-             AND observed.scope_json->'context_case_scope'->>'decision_id'=assigned.decision_id::text
-             AND observed.scope_json->'context_case_scope'->>'cycle_id'=%s
-        JOIN product_cycle_preparation_operations op ON op.operation_id=observed.operation_id
-        WHERE h.position_id=%s AND h.ordinal=1
-        ORDER BY observed.id DESC LIMIT 1
-    """, (str(cycle_id), position_id)).fetchone()
 
 
-def schedule_context_replacement(connection, *, cycle_id, position_id, ordinal, situation_id, review):
-    binding = context_binding_for_position(connection, cycle_id=cycle_id, position_id=position_id)
-    if not binding or not review or binding["scope"]["versions"]["rules"] != review["rule"]:
-        return
-    scope = binding["scope"]
-    order = [binding["order_id"], binding["attempts"], 2 * ordinal + 4]
-    at = datetime.now(timezone.utc).isoformat()
-    events = []
-    if review.get("findings"):
-        events.append({**scope, "order": order, "at": at, "receipt": review})
-    selected = {"checksum": review["candidate_checksum"], "verified": review["status"] != "technical_error",
-                "cause_keys": [finding["key"] for finding in review.get("findings", [])], "replacement": True}
-    events.append({**scope, "order": [*order[:-1], order[-1] + 1],
-                   "at": at, "selected": selected, "situation_id": situation_id})
-    connection.execute("""
-        UPDATE preparation_observations
-        SET scope_json=scope_json || jsonb_build_object('context_case_events',
-            COALESCE(scope_json->'context_case_events', '[]'::jsonb) || %s::jsonb)
-        WHERE id=%s
-    """, (json.dumps(events, ensure_ascii=False), binding["id"]))
 
 
 def schedule(connection, *, operation_id, events):
