@@ -12,7 +12,6 @@ from Api.m8_report_package import load_package as load_report_package
 from Api.typst_pdf_renderer import render_typst_report
 from Api.cycle_execution_manifest import resolve_cycle_dependency
 
-RESULTS_VERSION = "m8-results/1.0.0"
 REPORT_TEMPLATE_VERSION = "m8-basic-report/1.5.0"
 ALLOWED_AUDIENCES = {"assessee", "customer", "methodology_qa"}
 
@@ -60,20 +59,6 @@ def _integrity(value: dict, digest: str) -> None:
         raise ValueError("CHECKSUM_MISMATCH")
 
 
-def _skill_catalog() -> dict[str, dict]:
-    from Api.m6_aggregation_package import M2
-    source = json.loads(M2.read_bytes())
-    result = {}
-    for competency in source["competencies"]:
-        for skill in competency["skills"]:
-            result[skill["id"]] = {
-                "skill_id": skill["id"],
-                "skill_name": skill.get("name") or skill["id"],
-                "skill_description": skill.get("function") or skill.get("place_in_logic") or "",
-                "competency_id": competency["id"],
-                "competency_name": competency.get("name") or competency["id"],
-            }
-    return result
 
 
 def _comparison(skill: dict, target: dict | None) -> dict:
@@ -418,7 +403,8 @@ def create_report(connection, *, results_revision_id: str, audience: str, key: s
 def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                            target_profile: dict | None, created_by: int, gateway=None,
                            connection_factory=None, service_recovery: bool = False,
-                           claim_cycle_db_id: int | None = None, claim_token=None) -> dict:
+                           claim_cycle_db_id: int | None = None, claim_token=None,
+                           claim_work_id=None, claim_work_token=None) -> dict:
     """Generate and validate descriptive content outside the DB transaction."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
@@ -472,6 +458,11 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                 (claim_cycle_db_id, claim_token)).fetchone()
             if not claimed:
                 raise ValueError("M10_REPORT_CLAIM_LOST")
+        if claim_work_id is not None:
+            claimed=connection.execute("""SELECT 1 FROM assessment_work WHERE id=%s AND state='running'
+                AND attempt_token=%s AND lease_until>clock_timestamp() FOR UPDATE""",
+                (claim_work_id,claim_work_token)).fetchone()
+            if not claimed:raise ValueError('ASSESSMENT_REPORT_CLAIM_LOST')
         current = read_results_revision(connection, results_revision_id)
         if checksum({"revision_id": current["revision_id"], "results": current["results"]}) != frozen_checksum:
             raise ValueError("M8_RESULTS_REVISION_CHANGED")

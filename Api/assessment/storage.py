@@ -157,7 +157,7 @@ def history(c, situation_id):
 
 
 def enqueue(c, row, *, kind, key, payload, situation_id=None, action_id=None):
-    priority = {'dialogue':1,'character':1,'prepare':2,'review':2,'m6':3,'m6_indicator':3}[kind]
+    priority = {'dialogue':1,'character':1,'prepare':2,'review':2,'m6':3,'m6_indicator':3,'report':3}[kind]
     result = c.execute('''INSERT INTO assessment_work(id,assessment_id,situation_id,action_id,kind,priority,work_key,payload)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(work_key) DO NOTHING RETURNING *''',
         (uuid4(),row['assessment_id'],situation_id,action_id,kind,priority,key,dump(payload))).fetchone()

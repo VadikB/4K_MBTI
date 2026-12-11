@@ -15,7 +15,7 @@ from Api.llm.priority import shared_slots, reserved_slot, using_priority
 from Api.m5_case_runtime import checksum
 
 logger=logging.getLogger(__name__)
-KINDS=('prepare','review','dialogue','character','m6_indicator')
+KINDS=('prepare','review','dialogue','character','m6_indicator','report')
 MAX_ATTEMPTS=3
 
 
@@ -159,6 +159,10 @@ def apply(c,row,situation,job,value,at):
 
 
 def process(connect,job,provider,*,at=None):
+    if job['kind']=='report':
+        from Api.assessment import report
+        report.process(connect,job)
+        return
     """Внешний вызов между транзакциями; исходный ответ фиксируется даже после отмены."""
     if job['kind']=='m6_indicator':
         from Api.assessment import m6
@@ -226,6 +230,8 @@ class Dispatcher:
             with database.get_connection() as c:
                 from Api.assessment import m6
                 m6.fanout_pending(c)
+                from Api.assessment import total
+                total.pending(c)
                 active=c.execute("SELECT assessment_id FROM assessments WHERE started_at IS NOT NULL AND status<>'collection_closed' ORDER BY assessment_id").fetchall() if maintenance else []
                 for item in active:
                     row=db.assessment(c,item['assessment_id']);runtime.expire(c,row,db.now(c))
@@ -267,14 +273,22 @@ class Dispatcher:
             raise LlmGatewayError('AS_PROVIDER_IDENTITY_MISMATCH',sent=sent,provider=result.provider,response_content=result.content)
         return {'content':result.content,'provider':result.provider,'sent':result.sent}
     def run_job(self,job):
+        # M8 делает несколько штатных запросов (генерация/валидация). Каждый
+        # самостоятельно входит в общий pool с P3, позволяя P1/P2 между ними.
+        report_job=job['kind']=='report'
+        if report_job:self.slots.release()
         try:
-            with reserved_slot(self.slots),using_priority(job['priority']):process(database.get_connection,job,self.provider)
+            if report_job:
+                with using_priority(job['priority']):process(database.get_connection,job,self.provider)
+            else:
+                with reserved_slot(self.slots),using_priority(job['priority']):process(database.get_connection,job,self.provider)
         except Exception:
             logger.exception('Assessment work failed id=%s',job['id'])
         finally:
             try:self.sync()
             except Exception:logger.exception('Assessment queue refresh failed')
-            self.slots.release();self.wake.set()
+            if not report_job:self.slots.release()
+            self.wake.set()
     def run(self):
         while not self.stop_event.is_set():
             try:

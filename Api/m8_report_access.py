@@ -174,7 +174,8 @@ def _assessment_customer_source() -> str:
             AND COALESCE(report.c67_json->'processing'->>'status','')<>'failed' THEN 'ready'
             WHEN EXISTS(SELECT 1 FROM assessment_work w WHERE w.assessment_id=a.assessment_id
                         AND w.kind IN ('m6','m6_indicator','report') AND w.state='failed')
-              OR EXISTS(SELECT 1 FROM assessment_result_failures f WHERE f.assessment_id=a.assessment_id)
+              OR EXISTS(SELECT 1 FROM assessment_result_failures f WHERE f.assessment_id=a.assessment_id
+                    AND NOT EXISTS(SELECT 1 FROM m8_results saved WHERE saved.assessment_id=a.assessment_id))
               THEN 'failed' ELSE 'preparing' END AS status,
         report.id AS report_id,TRUE AS is_assessment,a.program_definition_id
         FROM assessments a

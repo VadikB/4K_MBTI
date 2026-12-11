@@ -134,3 +134,35 @@ def retry_m6(assessment_id:UUID,work_id:UUID,request:Request):
         return result
     except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
     except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+
+@router.post('/{assessment_id}/report/retry')
+def retry_report(assessment_id:UUID,request:Request):
+    from Api.routes import _require_superadmin
+    from Api.assessment import report
+    user=owner(request)
+    try:
+        with database.get_connection() as c:
+            _require_superadmin(c,user)
+            result=report.retry(c,assessment_id)
+        from Api.assessment.worker import dispatcher
+        dispatcher.notify()
+        return result
+    except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
+    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+
+@router.post('/{assessment_id}/total/retry')
+def retry_total(assessment_id:UUID,request:Request):
+    from Api.routes import _require_superadmin
+    from Api.assessment import total
+    user=owner(request)
+    try:
+        with database.get_connection() as c:
+            _require_superadmin(c,user)
+            result=total.retry(c,assessment_id)
+        from Api.assessment.worker import dispatcher
+        dispatcher.notify()
+        return result
+    except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
+    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc

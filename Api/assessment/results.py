@@ -21,11 +21,15 @@ def ensure_schema(c):
     c.execute('ALTER TABLE m8_results ALTER COLUMN cycle_db_id DROP NOT NULL')
     c.execute('ALTER TABLE m8_results ADD COLUMN IF NOT EXISTS assessment_id UUID REFERENCES assessments(assessment_id)')
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS m8_results_assessment ON m8_results(assessment_id)')
+    c.execute('ALTER TABLE m8_results DROP CONSTRAINT IF EXISTS m8_results_one_source')
+    c.execute('ALTER TABLE m8_results ADD CONSTRAINT m8_results_one_source CHECK(num_nonnulls(cycle_db_id,assessment_id)=1)')
     c.execute('ALTER TABLE m8_result_revisions ALTER COLUMN calculation_id DROP NOT NULL')
     c.execute('ALTER TABLE m8_result_revisions ALTER COLUMN c46_revision_id DROP NOT NULL')
     c.execute("""CREATE TABLE IF NOT EXISTS assessment_result_failures (
         assessment_id UUID PRIMARY KEY REFERENCES assessments(assessment_id), error_code TEXT NOT NULL,
         occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())""")
+    c.execute('ALTER TABLE assessment_result_failures ADD COLUMN IF NOT EXISTS retry_requested BOOLEAN NOT NULL DEFAULT FALSE')
+    c.execute("ALTER TABLE assessment_result_failures ADD COLUMN IF NOT EXISTS errors_json JSONB NOT NULL DEFAULT '[]'")
 
 
 def logical(c, identity):
@@ -182,7 +186,7 @@ def status(c, identity):
     failed=c.execute("""SELECT kind,error_code FROM assessment_work WHERE assessment_id=%s
         AND state='failed' AND kind IN ('m6','m6_indicator','report') ORDER BY created_at LIMIT 1""",
         (row['assessment_id'],)).fetchone()
-    calculation_failed=c.execute('SELECT error_code FROM assessment_result_failures WHERE assessment_id=%s',
+    calculation_failed=c.execute('SELECT error_code FROM assessment_result_failures WHERE assessment_id=%s AND NOT EXISTS(SELECT 1 FROM m8_results r WHERE r.assessment_id=assessment_result_failures.assessment_id)',
                                  (row['assessment_id'],)).fetchone()
     failure='report' if failed and failed['kind']=='report' else 'm6' if failed else 'calculation' if calculation_failed else None
     ready=bool(report)
@@ -208,3 +212,11 @@ def report_scope(c, report_id):
         JOIN m8_results r ON r.id=rr.results_id JOIN assessments a ON a.assessment_id=r.assessment_id
         JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
         WHERE p.id=%s''',(UUID(str(report_id)),)).fetchone()
+
+
+def public_result(saved):
+    """Owner API returns numeric facts, never hidden passports or prompt snapshots."""
+    keys=('assessment_id','results_version','subject_user_id','display_snapshot','time','collection',
+          'assessed_skill_profile','competencies','coverage','coverage_context','limitations','partial_result','processing','algorithm')
+    return {**{k:v for k,v in saved.items() if k!='results'},
+            'results':{k:deepcopy(saved['results'][k]) for k in keys if k in saved['results']}}

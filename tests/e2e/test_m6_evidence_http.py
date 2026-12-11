@@ -55,9 +55,9 @@ def test_all_m6_endpoints_require_admin(client):
         aggregation={'idempotency_key':'aggregate','expected_composition_checksum':'a'*64,
             'admission_mechanism_version':'m6-admission-manual/1.0','decisions':[],
             'synthetic_material_confirmed':True}
-        assert http.post('/users/admin/m6-cycles/'+cycle+'/calculations',json=aggregation).status_code==expected
+        assert http.post('/users/admin/m6-cycles/'+cycle+'/calculations',json=aggregation).status_code==404
         assert http.get('/users/admin/m6-cycles/'+cycle+'/calculations/latest').status_code==expected
-        assert http.post('/users/admin/m8-cycles/'+cycle+'/results',json={'idempotency_key':'r','calculation_id':str(uuid4()),'synthetic_material_confirmed':True}).status_code==expected
+        assert http.post('/users/admin/m8-cycles/'+cycle+'/results',json={'idempotency_key':'r','calculation_id':str(uuid4()),'synthetic_material_confirmed':True}).status_code==404
         assert http.post('/users/admin/m8-reports',json={'idempotency_key':'p','results_revision_id':str(uuid4()),'audience':'assessee'}).status_code==expected
         assert http.get('/users/admin/m8-reports/'+str(uuid4())).status_code==expected
         assert http.get('/users/admin/m8-reports/'+str(uuid4())+'/pdf').status_code==expected
@@ -67,33 +67,14 @@ def test_all_m6_endpoints_require_admin(client):
 
 
 
-def test_m6_cycle_aggregation_admin_contract(client):
-    http,monkeypatch=client;http.cookies.set(routes.SESSION_COOKIE_NAME,'admin')
-    cycle_id=str(uuid4());calculation_id=str(uuid4())
-    scope = {'usage_scope':'qa'}
-    @contextmanager
-    def connection():
-        yield SimpleNamespace(commit=lambda:None, execute=lambda *a:SimpleNamespace(fetchone=lambda:scope))
-    monkeypatch.setattr(routes,'get_connection',connection)
-    monkeypatch.setattr(routes.m6_cycle_aggregation_repository,'create',lambda *_args,**kwargs:{'id':calculation_id,'c56':{'contract':'C-56'}})
-    monkeypatch.setattr(routes.m6_cycle_aggregation_repository,'read_latest_for_cycle',lambda *_args:{'id':calculation_id,'c56':{'contract':'C-56'}})
-    payload={'idempotency_key':'aggregate','expected_composition_checksum':'a'*64,
-        'admission_mechanism_version':'m6-admission-manual/1.0','decisions':[],
-        'synthetic_material_confirmed':True}
-    response=http.post(f'/users/admin/m6-cycles/{cycle_id}/calculations',json=payload)
-    assert response.status_code==201 and response.json()['c56']['contract']=='C-56'
-    assert http.get(f'/users/admin/m6-cycles/{cycle_id}/calculations/latest').json()['id']==calculation_id
-    scope['usage_scope']='assessment'
-    assert http.post(f'/users/admin/m6-cycles/{cycle_id}/calculations',json=payload).status_code==409
 
 
 def test_m8_results_c67_and_pdf_contract(client):
     http,monkeypatch=client;http.cookies.set(routes.SESSION_COOKIE_NAME,'admin')
     cycle_id=str(uuid4());results_revision=str(uuid4());report_id=str(uuid4())
-    monkeypatch.setattr(routes.m8_results,'create_results',lambda *_args,**kwargs:{'revision_id':results_revision,'revision_no':1})
     monkeypatch.setattr(routes.m8_results,'create_report_detached',lambda *_args,**kwargs:{'id':report_id,'audience':'assessee','c67':{'contract':'C-67'}})
     result=http.post(f'/users/admin/m8-cycles/{cycle_id}/results',json={'idempotency_key':'r','calculation_id':str(uuid4()),'synthetic_material_confirmed':True})
-    assert result.status_code==201 and result.json()['revision_no']==1
+    assert result.status_code==404
     report=http.post('/users/admin/m8-reports',json={'idempotency_key':'p','results_revision_id':results_revision,'audience':'assessee'})
     assert report.status_code==201 and report.json()['c67']['contract']=='C-67'
 

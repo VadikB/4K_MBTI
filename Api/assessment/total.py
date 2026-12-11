@@ -1,0 +1,165 @@
+"""Закрытый Assessment + полный принятый М6 → одна неизменяемая ревизия M8."""
+from collections import defaultdict
+from copy import deepcopy
+from uuid import UUID,uuid4
+from Api.assessment import storage as db,m6,results,aggregation,m6_input
+from Api.assessment.validation import require
+from Api.m5_case_runtime import checksum
+
+
+def register(c,identity):
+    row=db.assessment(c,identity)
+    if results.logical(c,identity):return results.latest(c,identity)
+    packet=m6.collection(c,identity)
+    if not packet['ready_for_total']:return None
+    require(checksum(row['collection_json'])==row['collection_checksum'],'TOTAL_COLLECTION_CHANGED')
+    criteria=m6_input.resolve_criteria(c,row)
+    require(bool(criteria),'TOTAL_M2_EMPTY')
+    any_criterion=next(iter(criteria.values()))
+    definition=c.execute('SELECT definition_json FROM assessment_methodology_versions WHERE id=%s',
+                         (any_criterion['ref']['methodology_version_id'],)).fetchone()['definition_json']
+    hierarchy=[];catalog={}
+    for competency in definition['competencies']:
+        for skill in competency['skills']:
+            hierarchy.append({'skill_id':skill['id'],'components':[{'component_id':component['id'],
+                'indicator_ids':[i['id'] for i in component['indicators']]} for component in skill['components']]})
+            catalog[skill['id']]={'skill_name':skill.get('name') or skill['id'],
+                'skill_description':skill.get('function') or skill.get('place_in_logic') or '',
+                'competency_id':competency['id'],'competency_name':competency.get('name') or competency['id']}
+    observations=[]
+    for situation in packet['closed_as']:
+        for record in situation['records']:
+            pair=c.execute('SELECT input_json,input_checksum FROM assessment_m6_pairs WHERE id=%s',(UUID(record['id']),)).fetchone()
+            require(checksum(pair['input_json'])==pair['input_checksum']==record['input_checksum'],'TOTAL_INPUT_CHANGED')
+            source=pair['input_json'];value=record['result_json']; outcome=value['result']
+            require(source['criterion']==criteria[record['indicator_id']],'TOTAL_CRITERION_CHANGED')
+            from Api.assessment.m6_result import validate
+            validate(outcome,source)
+            observations.append({'revision_id':record['id'],'assessment_situation_id':situation['as_id'],
+                'indicator_id':record['indicator_id'],'level':outcome['level'],'outcome':outcome['outcome'],
+                'opportunity':outcome['opportunity']['status'],'input_checksum':record['input_checksum'],
+                'result_checksum':record['result_checksum'],'source_checksum':situation['source_checksum'],
+                'm6_result':value,'criterion':deepcopy(source['criterion'])})
+    planned=sorted({t['indicator_id'] for item in row['plan_json']['route'] for t in item['targets']})
+    package=aggregation.load_package()
+    calculated=aggregation.calculate(hierarchy=hierarchy,observations=observations,
+        planned_indicator_ids=planned,composition_version=any_criterion['ref']['definition_checksum'],package=package)
+    dependencies=results.freeze_report_dependencies()
+    from Api.m8_report_package import load_package
+    template=load_package(results.ROOT/dependencies['paths']['report'])['template']
+    positions=c.execute('SELECT position,situation_id,state,presented_at,closed_at,close_reason FROM assessment_situations WHERE assessment_id=%s ORDER BY position',
+                        (row['assessment_id'],)).fetchall()
+    actual={x['position']:dict(x) for x in positions};route=[]
+    for index,item in enumerate(row['plan_json']['route']):
+        situation=actual.get(index,{})
+        route.append({'position':index,'case':item['case'],'target_ids':[t['indicator_id'] for t in item['targets']],
+            'as_id':str(situation['situation_id']) if situation else None,
+            'presented_at':situation.get('presented_at'),'closed_at':situation.get('closed_at'),
+            'state':situation.get('state','not_presented'),
+            'reason':situation.get('close_reason') or (row['close_reason'] if not situation.get('presented_at') else None)})
+    partial=_partial(row,route,calculated,template)
+    skills=[]
+    for skill in calculated['skill_outcomes']:
+        item={**catalog[skill['skill_id']],**skill,'comparison':{'status':'NO_TARGET_REQUIREMENT'}}
+        item['presentation']=_presentation(item,planned,template,route)
+        skills.append(item)
+    groups=defaultdict(list)
+    for skill in skills:groups[(skill['competency_id'],skill['competency_name'])].append(skill['skill_id'])
+    program=c.execute('SELECT name FROM assessment_program_definitions WHERE id=%s',(row['program_definition_id'],)).fetchone()
+    limitations=[x['message'] for x in partial['limitation_reasons']]
+    result_id,revision_id=uuid4(),uuid4()
+    payload=db.encoded({'schema_version':1,'results_version':'assessment-results/1.0.0',
+        'assessment_id':str(identity),'subject_user_id':row['owner_user_id'],'organization_id':row['organization_id'],
+        'profile_ref':{k:row['plan_json']['profile'][k] for k in ('id','checksum')},
+        'personalized_profile_snapshot':{'ref':{k:row['plan_json']['profile'][k] for k in ('id','checksum')},
+                                         'content':row['plan_json']['profile']['content']},
+        'display_snapshot':{'program_name':program['name']},'role_ref':row['plan_json']['role'],
+        'composition_checksum':row['collection_checksum'],'plan_checksum':row['plan_checksum'],
+        'plan':row['plan_json'],'collection_snapshot':row['collection_json'],'actual_route':route,
+        'result_ref':{'id':str(revision_id),'assessment_id':str(identity),'rule':package['ref']},
+        'goal':None,'sessions':[],'assessment_situations':packet['closed_as'],
+        'time':{**row['plan_json']['timing'],'elapsed_seconds':row['elapsed_seconds']},
+        'collection':{'status':'closed','reason':row['close_reason'],'closed_at':row['closed_at']},
+        'full_target_set':[{'indicator_id':i} for i in criteria],'planned_target_set':[{'indicator_id':i} for i in planned],
+        'assessed_skill_profile':skills,'competencies':[{'competency_id':k[0],'competency_name':k[1],
+            'skill_ids':v,'score':None} for k,v in sorted(groups.items())],
+        'coverage':calculated['coverage'],'coverage_context':_coverage_context(criteria,planned,calculated),
+        'indicator_contributions':calculated['indicator_contributions'],'observations':observations,
+        'non_numeric_observations':calculated['non_numeric_observations'],
+        'confidence':{'kind':'qualitative','m6_bases_preserved':True},'reliability':{'status':'not_verified','protocol_ref':None},
+        'limitations':limitations,'processing':{'status':'completed','stage':'assessment_total','message':'Обработка завершена.','allowed_actions':[]},
+        'partial_result':partial,'target_profile':None,'sources':{'m2':any_criterion['ref'],'m6':'assessment-m6-result/1'},
+        'algorithm':package['ref'],'calculation_rule':package,'report_dependencies':dependencies})
+    c.execute('INSERT INTO m8_results(id,assessment_id) VALUES(%s,%s)',(result_id,row['assessment_id']))
+    c.execute('''INSERT INTO m8_result_revisions(id,results_id,revision_no,composition_checksum,payload_json,
+        payload_checksum,reason,created_by) VALUES(%s,%s,1,%s,%s::jsonb,%s,'assessment_total',%s)''',
+        (revision_id,result_id,row['collection_checksum'],db.dump(payload),checksum(payload),row['owner_user_id']))
+    db.enqueue(c,row,kind='report',key=f'report:{revision_id}',payload={'results_revision_id':str(revision_id)})
+    return results.read(c,revision_id)
+
+
+def _partial(row,route,result,template):
+    planned=len(route);presented=sum(bool(x['presented_at']) for x in route);closed=sum(bool(x['closed_at']) for x in route)
+    completed=sum(bool(x['closed_at']) and x['reason'] in {'explicit_submission','clear_submission','passport_alternative'} for x in route)
+    complete=planned>0 and completed==planned
+    full=result['coverage']['full_m2']['indicator_assessments'];plan=result['coverage']['cycle_plan']['indicator_assessments']
+    codes=[]
+    if plan['denominator']<full['denominator']:codes.append('plan_scope')
+    if not complete:codes.append('collection_incomplete')
+    if plan['numerator']<plan['denominator']:codes.append('observation_missing')
+    text=template['partial_result']
+    return {'contract_version':'m8-partial-result/1.1.0','is_incomplete':not complete,'plan_completed':complete,
+        'plan_scope_limited':'plan_scope' in codes,'observation_limited':'observation_missing' in codes,
+        'context_limited':False,'source_limited':False,'technical_failure':False,'close_reason':row['close_reason'],
+        'progress':{'completed':completed,'closed':closed,'planned':planned,'presented':presented,'interrupted':presented-completed,
+            'not_presented':planned-presented,'formula':'submitted AS / immutable Assessment plan route'},
+        'plan_revision_id':row['plan_checksum'],
+        'limitation_reasons':[{'code':x,'message':text['reasons'][x]} for x in codes],
+        'messages':{'title':text.get('completed_title','Оценка завершена') if complete else text['incomplete_title'],
+                    'confirmed':text['confirmed'],'not_inferred':text['not_inferred']}}
+
+
+def _presentation(skill,planned,template,route):
+    copy=template['skill_result'];required={i for c in skill['components'] for i in c['required_indicator_ids']}
+    included={i for c in skill['components'] for i in c['included_indicator_ids']};codes=[]
+    if required-set(planned):codes.append('plan_scope')
+    if skill['outcome']=='partial_score':codes.append('partial_composition')
+    if skill['outcome']=='no_result':codes.append('no_justified_result')
+    return {'outcome':skill['outcome'],'label':copy['outcomes'][skill['outcome']],
+        'reasons':[{'code':x,'message':copy['reasons'][x]} for x in codes],
+        'source_reason_codes':[],'required_indicator_ids':sorted(required),'included_indicator_ids':sorted(included),
+        'missing_indicator_ids':sorted(required-included),'planned_indicator_ids':sorted(required&set(planned)),
+        'remaining_plan_relevant':bool(required & {i for position in route if not position['closed_at'] for i in position['target_ids']})}
+
+
+def _coverage_context(criteria,planned,result):
+    return {'contract_version':'m8-coverage-context/1.0.0','not_a_score':True,
+        'cycle_plan':{'numerator':len(planned),'denominator':len(criteria),'ratio':len(planned)/len(criteria) if criteria else None},
+        'actual_trajectory':result['coverage']['full_m2'],
+        'result_sufficiency':{'skill_outcomes':[{'skill_id':s['skill_id'],'outcome':s['outcome']} for s in result['skill_outcomes']]}}
+
+
+def pending(c):
+    rows=c.execute("""SELECT a.assessment_id FROM assessments a WHERE a.status='collection_closed'
+        AND NOT EXISTS(SELECT 1 FROM m8_results r WHERE r.assessment_id=a.assessment_id)
+        AND NOT EXISTS(SELECT 1 FROM assessment_result_failures f WHERE f.assessment_id=a.assessment_id AND NOT f.retry_requested)
+        ORDER BY a.assessment_id""").fetchall()
+    for row in rows:
+        try:
+            with c.transaction():register(c,row['assessment_id'])
+        except (ValueError,KeyError,OSError) as exc:
+            code=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+            c.execute('''INSERT INTO assessment_result_failures(assessment_id,error_code,errors_json)
+                VALUES(%s,%s,jsonb_build_array(jsonb_build_object('error_code',%s::text,'at',clock_timestamp())))
+                ON CONFLICT(assessment_id) DO UPDATE SET error_code=EXCLUDED.error_code,retry_requested=FALSE,
+                errors_json=assessment_result_failures.errors_json||EXCLUDED.errors_json,occurred_at=clock_timestamp()''',
+                (row['assessment_id'],code,code))
+
+
+def retry(c,identity):
+    row=db.assessment(c,identity)
+    require(results.logical(c,identity) is None,'TOTAL_ALREADY_REGISTERED')
+    changed=c.execute("UPDATE assessment_result_failures SET retry_requested=TRUE WHERE assessment_id=%s RETURNING assessment_id",
+                      (row['assessment_id'],)).fetchone()
+    require(changed is not None,'TOTAL_NOT_RETRYABLE')
+    return {'queued':True,'assessment_id':str(identity)}

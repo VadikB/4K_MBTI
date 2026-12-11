@@ -1,10 +1,9 @@
+"""DDL и чтение исторических расчётов; новых результатов здесь не создают."""
 from __future__ import annotations
 
-import json
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from Api.m5_case_runtime import checksum
-from Api.assessment_configuration import definition_checksum
 from Api.assessment.history import read_cycle_record
 
 

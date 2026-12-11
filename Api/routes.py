@@ -8047,7 +8047,12 @@ def read_owned_m8_status(cycle_id: UUID, request: Request):
 def read_owned_m8_results(cycle_id: UUID, request: Request):
     _m8_owned_cycle(request, str(cycle_id))
     try:
-        with get_connection() as connection: return m8_results.read_latest_results(connection, str(cycle_id))
+        with get_connection() as connection:
+            saved=m8_results.read_latest_results(connection,str(cycle_id))
+            if saved.get('assessment_id'):
+                from Api.assessment.results import public_result
+                return public_result(saved)
+            return saved
     except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
 
 

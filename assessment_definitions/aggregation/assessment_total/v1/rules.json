@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "assessment_total",
+  "version": "1.0.0",
+  "status": "draft",
+  "owner": "PM-05",
+  "scope": "assessment_result_integration",
+  "origin": {
+    "package": "m6_cycle_aggregation/1.0.0",
+    "rules_sha256": "405ba4113a4cd2f0bd3e2757a6abd3afc55b96e9cacfbceb103a37ad401e7e62",
+    "source": "M6 v1.8 §§6.7.2–4"
+  },
+  "owner_decision": {
+    "date": "2026-12-11",
+    "source": "Прямое согласование владельца в чате №06 после fe8d0167",
+    "rule": "Все принятые уровневые результаты L0–L3 одного IndicatorID в одном Assessment имеют равный вес; L0=0. no_opportunity и insufficient_data исключаются из среднего, сохраняясь в основаниях и покрытии."
+  },
+  "level_values": {
+    "L0": 0,
+    "L1": 1,
+    "L2": 2,
+    "L3": 3
+  },
+  "numeric_outcome": "level",
+  "non_numeric_outcomes": [
+    "no_opportunity",
+    "insufficient_data"
+  ],
+  "formulas": {
+    "indicator": "arithmetic_mean_of_all_accepted_level_results",
+    "component": "arithmetic_mean_of_available_indicator_contributions",
+    "skill": "equal_weight_arithmetic_mean_of_available_component_scores"
+  },
+  "rounding": "none",
+  "confidence_weighting": false,
+  "missing_values": "exclude_from_numeric_denominator_preserve_in_coverage",
+  "coverage": [
+    "opportunities",
+    "indicator_assessments",
+    "admissible_contributions",
+    "components_with_score",
+    "complete_components"
+  ],
+  "derive_skill_level": false,
+  "derive_competency_score": false
+}
