@@ -904,3 +904,47 @@ Cycle нельзя объявлять отсутствие старых испо
 приёмка конкретного №07, восстановление штатного deploy guard отдельным commit,
 полный CI этого head, squash merge, точный SHA TEST и publication/readback обеих
 программ. Пока SSH banner timeout, перечисленные remote шаги NOT_RUN.
+
+### №07 — SSH доступен; фактическая обезличенная сверка TEST
+
+Head a20db9546df89de6a13147c3ae3b370e7246c6bc также прошёл полный CI:
+[CI 48878180409](https://github.com/VadikB/4K_MBTI/actions/runs/48878180409) SUCCESS,
+[Full verification 48878180398](https://github.com/VadikB/4K_MBTI/actions/runs/48878180398) SUCCESS.
+Все обязательные jobs, включая full-verification, зелёные; PR deploy-test SKIPPED.
+
+SSH с mws_key к 178.236.26.203 при ConnectTimeout=45 выполнен успешно. Ранее
+зафиксированные banner timeout остаются историей; текущий blocker — не доступ.
+Причина прежних коротких таймаутов не устанавливалась. TEST checkout main,
+SHA 9ec43e8e4cdd802d59374971759564c64f82f019, tracked status чистый;
+agent4k-test.service active/running, sudo read-only service check успешен.
+В проверенных старых work queues только completed/failed/applied, без running/pending.
+
+Выполнены только READ ONLY queries, без users, email, анкет, текстов профилей,
+диалогов или ключей. На TEST: 16 назначений (15 active / 1 revoked), 14 Cycle
+(6 calculated / 6 prepared / 2 collection_closed), 14 Cycle Session, 13 AS,
+user_sessions=0. Сохранены метаданные/checksums 14 Cycle, 13 AS, 6 result revisions
+и 4 reports для последующего сравнения неизменности истории.
+
+Требуют диспозиции 9 active назначений: 7 не начали проведение (5 prepared Cycle
+без AS и started_at, 2 без Cycle), 2 закрыли сбор, но не завершили старый расчёт.
+У этих двух — три закрытые AS старых версий, четыре собственных хода; тексты не
+читались. Ещё один prepared Cycle относится к уже revoked назначению и не входит
+в эти 9 active. Существующие ID, статусы, источники и история пока не изменены.
+
+Владельцу задан отдельный вопрос: сохранить все 9 только как историю без переноса,
+смены статусов и автоматического переназначения либо сначала адресно перенести
+7 неначатых, отдельно оставив 2 с собранным материалом историей. Ответа ещё нет;
+истечение времени не является согласованием. Для 7 возможный перенос требует
+явного контракта новой программы/плана с сохранением Assignment ID/профиля;
+для 2 нельзя подменять зафиксированные AS новым body+items или новым расчётом.
+Штатный cancel защищён ASSIGNMENT_ALREADY_STARTED; обход этого guard SQL запрещён.
+Это стоп-условие №07/AGENTS о данных до переключения, а не повторный запрос допуска
+на уже порученные PR/merge/deploy/публикацию.
+
+Приватные technical refs и план выбора: /private/tmp/p4k07-test-inventory-summary.md;
+inventory JSON SHA256 1bbf53d0dc38a316cddb57abe054340ecec6762e5179e8eb7f7142390f2d0a51,
+history metadata SHA256 7eaec2df1cb5986a81695762d5209548fd7f7ee30e052752863014c65715da57.
+Исходные файлы 0600 вне Git и сохраняются в recovery archive. В Git — только
+обезличенные агрегаты/хеши. Remote application/config/DB не изменялись.
+После этой документационной записи CI нового head проверяется отдельно.
+Человеческая приёмка №07, restore deploy, merge и TEST release/publication ещё NOT_RUN.

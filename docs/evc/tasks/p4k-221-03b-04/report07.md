@@ -166,3 +166,34 @@ PR/STATE receipts. [Проверки актуального head](https://github
 Никакая synthetic проверка или отсутствие Cycle не заменяет эту часть сверки.
 Частная recovery копия — /private/tmp/p4k07-review-archive-k9nd9r4r, проверена
 по SHA256; worktree и локальные/удалённые ветки сохранены для открытого выпуска.
+
+## Фактический TEST inventory · 12.12.2026
+
+SSH с ожиданием banner до 45 секунд успешно выполнен; прежний blocker доступа
+снят. TEST main=9ec43e8e4cdd802d59374971759564c64f82f019, checkout чистый,
+сервис active/running; sudo read-only check успешен. Проверенные legacy queues
+имеют только completed/failed/applied. Данных/конфигурации/кода сервера не меняли.
+
+READ ONLY metadata: 16 назначений (15 active / 1 revoked), 14 Cycle
+(6 calculated / 6 prepared / 2 collection_closed), 14 Cycle Session, 13 AS,
+0 user_sessions; сохранены checksums 14 Cycle, 13 AS, 6 revisions, 4 reports.
+Имен, email, анкет, текста профилей/ответов/диалогов и секретов не читали.
+9 active назначений требуют решения: 7 неначатых (5 prepared без AS/started_at,
+2 без Cycle), 2 закрыли сбор по прежним AS, но старый расчёт не завершён.
+Для последних двух сохранены 3 AS старых версий / 4 participant turns, без чтения
+текстов. Один дополнительный prepared Cycle уже revoked и не является действующим.
+
+Owner disposition запрошена, ответа пока нет. Варианты: оставить все 9 только
+историей, сохранив все ID/статусы/данные без автопереноса/новых назначений, либо
+сначала реализовать согласованный перенос 7 неначатых с сохранением идентичности,
+а 2 с материалом оставить историей. Не выдавать новую AS за старую, не обходить
+ASSIGNMENT_ALREADY_STARTED, не считать неизвестный ответ согласованием.
+Refs и детали сохранены в /private/tmp/p4k07-test-inventory-summary.md;
+SHA исходных metadata указаны в STATE. Remote deploy ожидает это решение и
+человеческую приёмку. Штатный merge/deploy/publish ранее поручены, нового допуска
+на эти действия не запрашивали.
+
+CI a20db954:
+[CI 48878180409](https://github.com/VadikB/4K_MBTI/actions/runs/48878180409) SUCCESS,
+[Full verification 48878180398](https://github.com/VadikB/4K_MBTI/actions/runs/48878180398) SUCCESS.
+Эта последующая запись меняет только отчёт/STATE; финальный head проверяется своим CI.
