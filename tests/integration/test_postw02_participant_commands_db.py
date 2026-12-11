@@ -6,7 +6,6 @@ import pytest
 
 from Api import m5_scenario_runtime as scenario, m7_completion as completion
 from Api.m5_cycle_runtime import read_cycle
-from Api.m7_return_integration import heartbeat
 from tests.integration.test_m7_cycle_planner_db import active_cycle, db  # noqa: F401
 
 pytestmark = pytest.mark.integration
@@ -80,15 +79,12 @@ def test_saved_pause_recovers_same_as_once_without_new_time_budget(db, entry):
         assert c.execute('SELECT status FROM m5_assessment_situations').fetchone()['status']=='active'
 
 
-@pytest.mark.parametrize('defect', ['between', 'closed_as', 'recognized_absence', 'expired_lease', 'deadline', 'budget', 'blocking_wait'])
+@pytest.mark.parametrize('defect', ['between', 'closed_as', 'deadline', 'budget', 'blocking_wait'])
 def test_public_cycle_resume_cannot_bypass_saved_recovery_constraints(db, defect):
     with db() as c:
         plan, shown = active_cycle(c)
         cycle_id, as_id = str(plan['cycle_id']), str(shown['decision']['assessment_situation_id'])
         base = datetime.now(timezone.utc)-timedelta(seconds=240)
-        if defect in {'expired_lease', 'recognized_absence'}:
-            c.execute('UPDATE m5_cycle_time_intervals SET started_at=%s', (base-timedelta(seconds=10),))
-            heartbeat(c, cycle_id=cycle_id, owner_user_id=99, client_id=str(uuid4()), expected_as_id=as_id, received_at=base)
         completion.control(c, cycle_id=cycle_id, key='old-pause', action='pause', reason='old_user_pause', initiated_by=99)
         if defect=='between': c.execute("UPDATE m7_route_positions SET state='completed'")
         if defect=='closed_as': c.execute("UPDATE m5_assessment_situations SET status='closed'")
@@ -100,9 +96,6 @@ def test_public_cycle_resume_cannot_bypass_saved_recovery_constraints(db, defect
             # persisted blocking state without inserting a second open interval.
             c.execute("""UPDATE m5_cycle_time_intervals SET interval_type='blocking_system_wait',
                 reason='system',operation_ref='pending-operation' WHERE ended_at IS NULL""")
-        if defect=='recognized_absence':
-            from Api.m7_return_integration import reconcile_presence
-            reconcile_presence(c, cycle_id=cycle_id, owner_user_id=99)
         if defect in {'deadline','budget'}:
             result=completion.control(c,cycle_id=cycle_id,key='expired-resume',action='resume',
                                       reason='continue',initiated_by=99,participant_command=True)

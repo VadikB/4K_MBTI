@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from Api import assessment_programs, pilot_plan_binding
-from Api.assessment_authoring_service import assessment_authoring_service
+from Api.assessment_programs import publish_catalog_configuration as release_configuration
 from Api.assessment_configuration import definition_checksum
 from Api.assessment_methodology_publication import load_verified_m2_package
 from Api.cycle_execution_manifest import (
@@ -74,28 +74,6 @@ def release_materials(proposal: dict) -> tuple[dict, dict, dict, dict]:
     _require(len(proposal["cases"]) == len(actual_cases) == 9 and actual_cases == proposed_cases,
              "RELEASE_CASE_SET_MISMATCH")
     return package, manifest, execution_rules, runtime
-
-
-def release_configuration(connection, *, code: str, baseline: dict, catalog_id: int,
-                          publisher: int, reason: str) -> dict:
-    config = connection.execute("SELECT * FROM assessment_configurations WHERE code=%s", (code,)).fetchone()
-    if config is None:
-        config = assessment_authoring_service.create_configuration(
-            connection, code=code, name=baseline["name"], methodology_version_id=baseline["methodology_version_id"],
-            scenario_version_id=baseline["scenario_version_id"], catalog_version_id=catalog_id,
-            actor_user_id=publisher, comment=reason,
-        )
-    _require(config["status"] in {"draft", "published"} and config["catalog_version_id"] == catalog_id
-             and not config["is_default"]
-             and all(config[key] == baseline[key] for key in SOURCE_FIELDS[:2]), "CONFIGURATION_SCOPE_MISMATCH")
-    if config["status"] == "draft":
-        config = assessment_authoring_service.publish_configuration(
-            connection, configuration_id=config["id"], make_default=False, actor_user_id=publisher, comment=reason,
-        )
-    _require(isinstance(config["prompt_bundle_json"], dict)
-             and definition_checksum(config["prompt_bundle_json"]) == config["prompt_bundle_checksum"],
-             "CONFIGURATION_SCOPE_MISMATCH")
-    return dict(config)
 
 
 def build_plan(connection, *, manifest: dict, proposal: dict, configuration: dict, catalog: dict,

@@ -125,8 +125,7 @@ def prepare_return(path):
     """Synthetic presence input only; frozen policy/AS/history are untouched.
 
     This is not proof of a physical absence or of the presence event source.
-    The synthetic expired lease lies inside the real open collecting interval;
-    its 120-second duration follows the unchanged published R1 policy.
+    Seed a historical return receipt for the isolated presentation fixture.
     """
     state = read_state(path)
     if state.get("p3_a_return_profile") != "r1":
@@ -141,9 +140,10 @@ def prepare_return(path):
         if (existing["allowed_action"] == "continue_current"
                 and existing["policy_ref"] == {"id": expected["id"], "version": expected["version"], "checksum": checksum(expected)}):
             return existing
-        row = connection.execute("""SELECT c.id,c.usage_scope,s.id AS as_id,s.assessment_situation_id,
+        row = connection.execute("""SELECT c.id,c.usage_scope,s.id AS as_id,s.session_db_id,position.id AS position_id,
             interval.started_at,r.content_json->'return_policy_snapshot' AS policy
             FROM m5_cycles c JOIN m5_assessment_situations s ON s.cycle_db_id=c.id
+            JOIN m7_route_positions position ON position.current_as_db_id=s.id
             JOIN m5_cycle_time_intervals interval ON interval.cycle_db_id=c.id
             JOIN m7_cycle_plans p ON p.cycle_db_id=c.id
             JOIN LATERAL(SELECT content_json FROM m7_plan_revisions WHERE plan_id=p.id
@@ -154,14 +154,21 @@ def prepare_return(path):
         if (not row or row["usage_scope"] != "assessment" or
                 row["policy"] != {"content": expected, "checksum": checksum(expected)}):
             raise ValueError("P3_A_R1_EXACT_INITIAL_POLICY_OR_ACTIVE_INTERVAL_REQUIRED")
-        expires = datetime.now(timezone.utc)
-        if expires <= row["started_at"]:
-            raise ValueError("P3_A_SYNTHETIC_LEASE_MUST_FOLLOW_COLLECTING_START")
-        connection.execute("DELETE FROM m7_return_presence_clients WHERE cycle_db_id=%s", (row["id"],))
-        connection.execute("""INSERT INTO m7_return_presence_clients
-            (cycle_db_id,client_id,owner_user_id,assessment_situation_db_id,last_seen_at,lease_expires_at)
-            VALUES(%s,%s,%s,%s,%s,%s)""", (row["id"], uuid4(), target["user_id"], row["as_id"],
-                expires - timedelta(seconds=expected["presence_lease_seconds"]), expires))
+        recognized_at = datetime.now(timezone.utc)
+        policy_ref = {key: existing["policy_ref"][key] for key in ("id", "version", "checksum")}
+        connection.execute("""UPDATE m5_cycle_time_intervals SET ended_at=%s
+            WHERE cycle_db_id=%s AND ended_at IS NULL AND interval_type='collecting'""",
+            (recognized_at, row["id"]))
+        connection.execute("""INSERT INTO m5_cycle_time_intervals
+            (cycle_db_id,session_db_id,interval_type,started_at,reason,operation_ref)
+            VALUES(%s,%s,'blocking_system_wait',%s,'historical_test_absence','return:archived-preview')""",
+            (row["id"], row["session_db_id"], recognized_at))
+        connection.execute("""INSERT INTO m7_return_absence_events
+            (id,cycle_db_id,session_db_id,position_id,assessment_situation_db_id,source_kind,source_ref,
+             recognized_at,policy_ref_json,status)
+            VALUES(%s,%s,%s,%s,%s,'controlled_fixture','archived-preview',%s,%s::jsonb,'recognized')""",
+            (uuid4(), row["id"], row["session_db_id"], row["position_id"], row["as_id"], recognized_at,
+             json.dumps(policy_ref)))
         connection.commit()
         result = read_return_state(connection, cycle_id=target["cycle_id"], owner_user_id=target["user_id"])
         if result["allowed_action"] != "continue_current":

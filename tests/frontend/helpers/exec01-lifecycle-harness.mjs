@@ -123,14 +123,11 @@ export const createInterviewHarness = ({ animationFrame = true, storage = new Ma
     parseInterviewAssistantMessage() { return null; },
     disableTextareaAssistFeatures() {}, placeInterviewTimerBadge() {},
     registerLeaveInterviewCleanup(handler) { leaveCleanup = handler; },
-    clearInterviewTimer() {}, stopProductPresence() {}, pauseAssessmentTimerIfNeeded() {},
+    clearInterviewTimer() {}, pauseAssessmentTimerIfNeeded() {},
   });
   vm.runInContext(`
     let productRuntimePollGeneration = 0;
     let productRuntimeMutationGeneration = 0;
-    let returnHeartbeatTimer = null;
-    let returnPresenceCycleId = null;
-    let returnPresenceGeneration = 0;
     const RETURN_CONTINUE_PENDING_KEY = 'agent4k.returnContinuePending';
     const PRODUCT_RUNTIME_POLL_MS = 1200;
     const returnClientId = '00000000-0000-4000-8000-999999999999';
@@ -148,8 +145,8 @@ export const createInterviewHarness = ({ animationFrame = true, storage = new Ma
     ${section('const submitAssessmentMessage =', '\nexport const resumeProductRuntimePolling =')}
     ${section('export const openInterview =', '\nconst startAssessmentInterview =').replace('export const ', 'const ')}
     ${section('const payloadText =', '\nconst renderProductRuntime =')}
-    ${section('const renderProductRuntime =', '\nconst heartbeatProductPresence =')}
-    ${section('const heartbeatProductPresence =', '\nexport const parseInterviewAssistantMessage =').replaceAll('export const ', 'const ')}
+    ${section('const renderProductRuntime =', '\nconst renderReturnCard =')}
+    ${section('const renderReturnCard =', '\nexport const parseInterviewAssistantMessage =').replaceAll('export const ', 'const ')}
     ${meta ? section('const renderInterviewMeta =', '\nconst renderCaseProgress =') : ''}
     ${section('const renderInterviewStructuredBlock =', '\nexport const addInterviewMessage =')}
     ${section('export const addInterviewMessage =', '\nconst isInterviewNearBottom =').replaceAll('export const ', 'const ')}
@@ -160,7 +157,7 @@ export const createInterviewHarness = ({ animationFrame = true, storage = new Ma
       scheduleInterviewScrollAlignment, scheduleInterviewBottomAlignment, cancelInterviewScrollAlignment,
       productEventText, initInterview, sendProductInterviewAnswer, readProductInterviewAnswer, isCycleAssessment,
       clearInterviewDraft, prepareProductInterviewAnswer, submitAssessmentMessage, openInterview,
-      heartbeatProductPresence, startProductPresence, stopProductPresence, loadProductRuntime,
+      loadProductRuntime,
       renderReturnCard, loadReturnState, finishProductAssessment, toggleProductPause, createProductAdditionalSession,
       productRuntimePollAllowed, waitForProductClarification, productProcessingBudget};
   `, context);

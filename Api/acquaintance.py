@@ -300,9 +300,15 @@ def read_state(connection, *, user_id: int) -> dict:
     from Api.assessment.assignment import read_assignment
 
     assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=user_id) if assignment_id else None
+    assignment_id = int(binding["assignment_id"]) if binding else assignment_id if assigned else None
     assessment = connection.execute('SELECT name FROM assessment_configurations WHERE id=%s',
         (binding['assessment_configuration_id'],)).fetchone() if binding else None
     from Api.product_cycle_preparation_queue import latest_scope_operation
+
+    if assigned:
+        timing = {"status": "resolved", **assigned["timing"]} if "timing" in assigned else None
+    else:
+        timing = resolve_display_timing(connection, personalized_profile_id=profile_id)
     return {
         "readiness": readiness,
         "assignment_id": assignment_id,
@@ -311,8 +317,7 @@ def read_state(connection, *, user_id: int) -> dict:
         "state": state,
         "mandatory_complete": mandatory_complete(readiness, state),
         "late_readiness": late,
-        "assigned_timing": ({"status": "resolved", **assigned["timing"]} if assigned and "timing" in assigned
-                            else None if assigned else resolve_display_timing(connection, personalized_profile_id=profile_id)),
+        "assigned_timing": timing,
         "prepared_plan": _prepared_plan_snapshot(connection, personalized_profile_id=profile_id,
             assignment_id=assignment_id) if not assigned else None,
         "preparation_operation": latest_scope_operation(connection, user_id=user_id, profile_id=profile_id,

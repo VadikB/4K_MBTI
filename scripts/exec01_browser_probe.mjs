@@ -36,17 +36,16 @@ const persistAssessmentContext=()=>{},renderInterviewMeta=()=>{},renderCaseProgr
  openProcessing=()=>{state.currentScreen='processing';};
 ${names.map(name=>`const ${name}=document.getElementById('${name}');`).join('\n')}
 const interviewCompactQuery=null;
-let productRuntimePollGeneration=0,returnHeartbeatTimer=null,returnPresenceCycleId=null,
- returnPresenceGeneration=0,activeInterviewDraftKey=null,renderedProductMessages=null,
+let productRuntimePollGeneration=0,activeInterviewDraftKey=null,renderedProductMessages=null,
  renderedProductCycleId=null,confirmedProductInterviewSnapshot=null,confirmedProductInterviewCanSend=false;
 const RETURN_CONTINUE_PENDING_KEY='agent4k.returnContinuePending',PRODUCT_RUNTIME_POLL_MS=20,
- returnClientId=crypto.randomUUID(),productInterviewRequests=new Map();
+ productInterviewRequests=new Map();
 ${section('const interviewDraftKey =','\nconst payloadText =')}
 ${section('const payloadText =','\nconst renderProductRuntime =')}
 ${section('const renderProductRuntime =','\nexport const toggleProductPause =')}
 ${section('const renderInterviewStructuredBlock =','\nexport const addInterviewMessage =')}
 ${section('export const addInterviewMessage =','\nconst isInterviewNearBottom =')}
-window.subject={renderProductRuntime,renderReturnCard,loadProductRuntime,finishProductAssessment,stopProductPresence,state};
+window.subject={renderProductRuntime,renderReturnCard,loadProductRuntime,finishProductAssessment,state};
 document.getElementById('interviewFinishButton').addEventListener('click',()=>{window.finishPromise=finishProductAssessment().catch(error=>showError(interviewError,error.message));});
 window.ready=true;
 `;
@@ -69,7 +68,7 @@ const askModel={...baseModel,clarification:{id:decision,status:'ASK',question:{t
 const returnCard={cycle_id:cycle,collection_status:'interrupted',allowed_action:'continue_current',
  position_no:1,current_assessment_situation_id:as,current_assessment_situation_status:'scenario_ended',
  progress:{completed_positions:0,total_positions:2},remaining_seconds:4800};
-let model=structuredClone(baseModel),returned=true,presenceFailures=0,presenceConflicts=0;
+let model=structuredClone(baseModel),returned=true;
 const requests=[];
 const server=http.createServer(async(req,res)=>{
  if(req.url==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
@@ -82,11 +81,6 @@ const server=http.createServer(async(req,res)=>{
  if(req.url.endsWith('/return-state')) return json(returned?{cycle_id:cycle,allowed_action:'none'}:returnCard);
  if(req.url.endsWith('/return-continue')) {returned=true;return json({assessment_situation_id:as,branch:'continued_current'});}
  if(req.url.endsWith('/runtime')) return json(model);
- if(req.url.endsWith('/presence')){
-  if(presenceConflicts-->0){res.statusCode=409;return json({detail:'Synthetic recognized absence'});}
-  if(presenceFailures-->0){res.statusCode=503;return json({detail:'Synthetic transient presence error'});}
-  return json({heartbeat_interval_seconds:.05});
- }
  if(req.url.endsWith('/next')) {model={...structuredClone(askModel),current_situation:{...askModel.current_situation,assessment_situation_id:'00000000-0000-4000-8000-000000000006'}};return json({decision:{status:'SELECTED'}});}
  if(req.url.endsWith('/finish-situation')) return json({status:'completed'});
  res.statusCode=404;json({detail:'Synthetic route not found'});
@@ -116,17 +110,8 @@ try{
    assert.equal(await page.locator('#interviewFinishButton').isDisabled(),true);
   }finally{await page.close();}
  });
- await check('A1 ASK remains rendered after transient initial presence error',async()=>{
-  const page=await newPage();try{model=structuredClone(askModel);presenceFailures=1;
-   await page.evaluate(()=>window.subject.loadProductRuntime().catch(()=>{}));
-   assert.equal(await page.locator('.interview-message--situation').count(),1);
-   assert.equal(await page.locator('#interviewTextarea').isDisabled(),false);
-   assert.ok((await page.locator('#interviewMessages').textContent()).includes('Синтетический уточняющий вопрос'));
-   await page.screenshot({path:path.join(evidence,'ask-transient-presence.png')});
-  }finally{await page.close();}
- });
  await check('A2 actual browser Continue request sends scenario_ended, reuses AS and draft, never generates replacement',async()=>{
-  const page=await newPage();try{model=structuredClone(askModel);returned=false;presenceFailures=0;
+  const page=await newPage();try{model=structuredClone(askModel);returned=false;
    await page.evaluate(({cycle,as,value})=>{sessionStorage.setItem('agent4k.assessmentDraft:'+cycle+':'+as,'Синтетический черновик');window.subject.renderReturnCard(value);},{cycle,as,value:returnCard});
    const before=requests.length;
    await page.getByRole('button',{name:'Продолжить',exact:true}).click();
@@ -134,7 +119,6 @@ try{
    const continued=requests.slice(before).filter(row=>row.path.endsWith('/return-continue'));
    assert.equal(continued.length,1);assert.equal(continued[0].body.expected_state,'scenario_ended');
    assert.equal(continued[0].body.expected_assessment_situation_id,as);
-   assert.equal(continued[0].body.generation_operation_id,null);
    assert.equal(requests.slice(before).some(row=>row.path.endsWith('/equivalent-candidate')),false);
    assert.equal(await page.locator('#interviewTextarea').inputValue(),'Синтетический черновик');
    assert.equal(await page.evaluate(()=>window.subject.state.productAssessmentSituationId),as);
@@ -142,36 +126,19 @@ try{
   }finally{await page.close();}
  });
 
- await check('A1/A2 heartbeat loop resumes after recognized return and explicit Continue',async()=>{
-  const page=await newPage();try{model=structuredClone(askModel);returned=true;presenceFailures=0;presenceConflicts=0;
-   await page.evaluate(()=>window.subject.loadProductRuntime());
-   returned=false;presenceConflicts=1;
-   await page.getByRole('button',{name:'Продолжить',exact:true}).waitFor();
-   const before=requests.filter(row=>row.path.endsWith('/presence')).length;
-   await page.getByRole('button',{name:'Продолжить',exact:true}).click();
-   await page.waitForFunction(()=>document.getElementById('interviewMessages').textContent.includes('Синтетический уточняющий вопрос'));
-   await page.waitForTimeout(350);
-   const after=requests.filter(row=>row.path.endsWith('/presence')).length;
-   assert.ok(after-before>=3,'At least three presence POSTs after Continue, got '+(after-before));
-  }finally{await page.close();}
- });
-
- await check('C6/A1 next situation in the same Cycle starts a fresh presence loop only after explicit Next',async()=>{
-  const page=await newPage();try{model=structuredClone(askModel);returned=true;presenceFailures=0;presenceConflicts=0;
+ await check('C6 next situation opens only after explicit Next',async()=>{
+  const page=await newPage();try{model=structuredClone(askModel);returned=true;
    await page.evaluate(()=>window.subject.loadProductRuntime());
    model={...structuredClone(baseModel),current_situation:null,between_situations:true,
     status:{collection_status:'paused',remaining_seconds:4800}};
    await page.evaluate(()=>window.subject.loadProductRuntime());
    await page.getByRole('button',{name:'Приступить к следующей ситуации',exact:true}).waitFor();
    await page.waitForTimeout(150);
-   const before=requests.filter(row=>row.path.endsWith('/presence')).length;
    const nextBefore=requests.filter(row=>row.path.endsWith('/next')).length;
    assert.equal(nextBefore,0,'No automatic Next command');
    await page.getByRole('button',{name:'Приступить к следующей ситуации',exact:true}).click();
    await page.waitForFunction(()=>window.subject.state.productAssessmentSituationId==='00000000-0000-4000-8000-000000000006');
    await page.waitForTimeout(350);
-   const after=requests.filter(row=>row.path.endsWith('/presence')).length;
-   assert.ok(after-before>=3,'At least three fresh presence POSTs after Next, got '+(after-before));
   }finally{await page.close();}
  });
 }finally{

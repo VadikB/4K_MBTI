@@ -61,13 +61,18 @@ def supports_program(program: dict) -> bool:
 
 def record_assignment(connection, assignment: dict, program: dict | None) -> None:
     """Assign the program in the same transaction as the ordinary assignment."""
-    if not program or not supports_program(program):
+    if program and supports_program(program):
+        connection.execute("""INSERT INTO assessments
+            (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
+            VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (assignment_id) DO NOTHING""",
+            (uuid4(), assignment["id"], assignment["recipient_user_id"], program["program_definition_id"],
+             program["definition_checksum"], program["catalog_version_id"]))
+    elif not schema_available(connection):
         return
-    connection.execute("""INSERT INTO assessments
-        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
-        VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (assignment_id) DO NOTHING""",
-        (uuid4(), assignment["id"], assignment["recipient_user_id"], program["program_definition_id"],
-         program["definition_checksum"], program["catalog_version_id"]))
+    pinned = connection.execute("SELECT program_definition_id FROM assessments WHERE assignment_id=%s",
+                                (assignment["id"],)).fetchone()
+    if pinned and (not program or pinned["program_definition_id"] != program.get("program_definition_id")):
+        raise ValueError("ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN")
 
 
 def _verified_program(connection, assessment: dict, binding: dict) -> dict:

@@ -213,6 +213,34 @@ def publish_definition(connection, *, program: dict, role_ids: list[int], publis
         SET status='published',published_at=NOW() WHERE id=%s RETURNING *""", (row['id'],)).fetchone())
 
 
+def publish_catalog_configuration(connection, *, code: str, baseline: dict, catalog_id: int,
+                                  publisher: int, reason: str) -> dict:
+    """Reuse the ordinary configuration lifecycle for a program's pinned catalog."""
+    from Api.assessment_authoring_service import assessment_authoring_service
+    from Api.assessment_configuration import definition_checksum as config_checksum
+
+    config = connection.execute("SELECT * FROM assessment_configurations WHERE code=%s", (code,)).fetchone()
+    source_keys = ("methodology_version_id", "scenario_version_id")
+    if config is None:
+        config = assessment_authoring_service.create_configuration(
+            connection, code=code, name=baseline["name"], methodology_version_id=baseline["methodology_version_id"],
+            scenario_version_id=baseline["scenario_version_id"], catalog_version_id=catalog_id,
+            actor_user_id=publisher, comment=reason,
+        )
+    if (config["status"] not in {"draft", "published"} or config["catalog_version_id"] != catalog_id
+            or config["is_default"] or any(config[key] != baseline[key] for key in source_keys)):
+        raise ValueError("PILOT_PLAN_CONFIGURATION_SCOPE_MISMATCH")
+    if config["status"] == "draft":
+        config = assessment_authoring_service.publish_configuration(
+            connection, configuration_id=config["id"], make_default=False, actor_user_id=publisher, comment=reason,
+        )
+    if not isinstance(config["prompt_bundle_json"], dict) or (
+        config_checksum(config["prompt_bundle_json"]) != config["prompt_bundle_checksum"]
+    ):
+        raise ValueError("PILOT_PLAN_CONFIGURATION_SCOPE_MISMATCH")
+    return dict(config)
+
+
 def list_published(connection) -> list[dict]:
     rows = connection.execute("""SELECT p.id,p.code,p.version,p.name,p.assignment_ref,p.mode,
             p.assessment_configuration_id,p.catalog_version_id,p.source_refs_json,p.definition_checksum,p.published_at,

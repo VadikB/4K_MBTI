@@ -43,7 +43,7 @@ class SavedPause:
 @pytest.fixture
 def limits(monkeypatch):
     monkeypatch.setattr(m7_completion, '_effective_limit', lambda *a: (None, None))
-    monkeypatch.setattr(m7_return_integration, 'reconcile_presence', lambda *a, **k: None)
+    monkeypatch.setattr(m7_return_integration, 'recognized_absence', lambda *a, **k: None)
 
 
 @pytest.mark.parametrize('resume_session', [True, False])
@@ -80,16 +80,16 @@ def test_cycle_resume_requires_saved_pause_command(limits, defect):
 
 
 @pytest.mark.parametrize('resume_session', [True, False])
-def test_resume_requires_explicit_return_before_or_after_expired_lease(limits, monkeypatch, resume_session):
+def test_resume_requires_explicit_return_for_recorded_absence(limits, monkeypatch, resume_session):
     saved = SavedPause(resume_session=resume_session)
     calls=[]
     def reconcile(c, **kwargs):
         calls.append(kwargs)
         return {'status': 'recognized'}
-    monkeypatch.setattr(m7_return_integration, 'reconcile_presence', reconcile)
+    monkeypatch.setattr(m7_return_integration, 'recognized_absence', reconcile)
     with pytest.raises(ValueError, match='M7_RETURN_EXPLICIT_CONTINUE_REQUIRED'):
         saved.check(resume_session)
-    assert calls == [{'cycle_id': saved.cycle['cycle_id'], 'owner_user_id': 7}]
+    assert calls == [{'cycle_db_id': saved.cycle['id']}]
 
 
 @pytest.mark.parametrize('resume_session', [True, False])

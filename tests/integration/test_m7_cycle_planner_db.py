@@ -12,16 +12,13 @@ from psycopg.rows import dict_row
 
 from Api.database import ensure_m5_runtime_schema
 from Api.m5_case_runtime import checksum
-from Api.m5_equivalent_generation import (ControlledEquivalentProvider, begin_generation,
-    claim_generation, complete_generation, controlled_provider_ref, load_variability_package, run_provider)
 from Api.m5_storage import import_package
 from Api.m5_storage import prepare_assessment_situation
 from Api.m5_scenario_runtime import build_c45,start as start_situation,transition
 from Api.m7_cycle_planner import _facts,choose_next,create_plan,present,read_plan
 from Api.m7_completion import complete,create_additional_session,read_c46,reconcile_c46,expire_due_cycles,read_status
-from Api.m7_route_replacement import (FixedCaseReplacementProvider,GeneratedCandidateReplacementProvider,
-    mark_presented,replace_current,replacement_metadata)
-from Api.m7_return_integration import (continue_return,heartbeat,read_return_state,
+from Api.m7_route_replacement import mark_presented, replacement_metadata
+from Api.m7_return_integration import (continue_return,read_return_state,
     record_controlled_absence)
 from Api import m7_return_integration as return_integration
 from Api.m10_product_flow import read_runtime
@@ -180,190 +177,16 @@ def test_selected_case_is_prepared_presented_once_and_low_level_does_not_drive_r
         assert set(after_l0['facts_json']['final_ia_target_ids'])=={x['indicator_id'] for x in case['indicator_targets']}
 
 
-def test_active_route_position_is_replaced_once_without_counting_archived_as(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id'])
-        old_as=str(shown['decision']['assessment_situation_id'])
-        old_row=c.execute('SELECT id,snapshot_json FROM m5_assessment_situations WHERE assessment_situation_id=%s',(old_as,)).fetchone()
-        late_target=old_row['snapshot_json']['indicator_targets'][0]
-        route=replacement_metadata(c, c.execute('SELECT id FROM m5_cycles').fetchone()['id'])
-        assert route['progress']=={'total_positions':1,'completed_positions':0}
-        request=dict(cycle_id=cycle_id,position_no=1,expected_assessment_situation_id=old_as,
-            expected_state='active',key='replace-position-1',reason='authorized_return',
-            policy_ref={'id':'P01','version':'2.0','checksum':'a'*64},requested_by=99,
-            provider=FixedCaseReplacementProvider(policy))
-        result=replace_current(c,**request)
-        replay=replace_current(c,**request)
-        assert replay==result and result['new_assessment_situation_id']!=old_as
-        rows=c.execute('SELECT assessment_situation_id,status FROM m5_assessment_situations ORDER BY id').fetchall()
-        assert [(str(x['assessment_situation_id']),x['status']) for x in rows]==[
-            (old_as,'terminated'),(result['new_assessment_situation_id'],'admitted')]
-        route=replacement_metadata(c, c.execute('SELECT id FROM m5_cycles').fetchone()['id'])
-        assert len(route['positions'])==1 and len(route['positions'][0]['history'])==2
-        assert [x['disposition'] for x in route['positions'][0]['history']]==['replaced','current']
-        # Simulate a late worker result already in flight. It remains auditable but
-        # cannot contribute to current facts or final calculation.
-        c.execute("UPDATE m5_assessment_situations SET status='closed',closed_at=NOW() WHERE id=%s",(old_row['id'],))
-        late_handoff=build_c45(c,old_as,mode='final')
-        c.execute("UPDATE m5_assessment_situations SET status='terminated',closed_at=NULL WHERE id=%s",(old_row['id'],))
-        late_payload={'target':{'indicator_id':late_target['indicator_id'],'status':'ASSESSED',
-            'outcome':'L3','opportunity':'PRESENT'}}
-        c.execute('''INSERT INTO m5_c54_receipts(assessment_situation_db_id,handoff_id,receipt_id,mode,indicator_id,m2_version,
-            boundary_sequence,status,payload_json,validation_json,controlled_test)
-            VALUES(%s,%s,%s,'final',%s,%s,%s,'accepted',%s::jsonb,'{}',TRUE)''',
-            (old_row['id'],late_handoff['handoff_id'],uuid4(),late_target['indicator_id'],late_target['m2_version'],
-             late_handoff['boundary_sequence'],json.dumps(late_payload)))
-        assert _facts(c,c.execute('SELECT id FROM m5_cycles').fetchone()['id'],{late_target['indicator_id']})['final_ia_target_ids']==[]
-        with pytest.raises(ValueError,match='M7_REPLACEMENT_STALE_CURRENT_AS'):
-            replace_current(c,**{**request,'key':'stale-replace'})
-        completed=complete(c,cycle_id=cycle_id,key='finish-after-replacement',action='complete',
-            reason='plan_finished',initiated_by=99)
-        assert completed['final_handoff_ids']==[]
-        assert c.execute('SELECT count(*) AS n FROM m7_finalization_outbox').fetchone()['n']==0
-        c46=read_c46(c,cycle_id)['payload_json']
-        assert len(c46['route']['positions'])==1
-        assert {x['route_disposition'] for x in c46['assessment_situations']}=={'replaced','current'}
-        from Api.m6_cycle_aggregation_repository import _inputs
-        _,_,material=_inputs(c,cycle_id,c46['composition_checksum'])
-        assert material['observations']==[]
-        assert {x['status'] for x in material['processing']}=={'excluded_replaced','not_presented'}
-
-
-def test_equivalent_generation_is_persisted_validated_and_handed_to_p01(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    package=load_variability_package()
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id'])
-        old_as=str(shown['decision']['assessment_situation_id'])
-        operation=begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p02-generate-1',requested_by=99,package=package,
-            provider_config=controlled_provider_ref())
-        replay=begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p02-generate-1',requested_by=99,package=package,
-            provider_config=controlled_provider_ref())
-        assert replay['id']==operation['id']
-        claimed=claim_generation(c,str(operation['id']));c.commit()
-    source=claimed['input_json']['old_content']
-    candidate={'case_id':'CASE-TDISC-01','case_version':'v0.1',
-        'base_role':claimed['input_json']['base_role'],'indicator_targets':claimed['input_json']['indicator_targets'],
-        'participant_payload':deepcopy(source['participant_payload']),
-        'execution_payload':deepcopy(source['execution_payload'])}
-    candidate['participant_payload']['initial_situation']='Согласованная новая вводная QA.'
-    candidate['participant_payload']['trigger']='Новый содержательный триггер QA.'
-    candidate['execution_payload']['materials'][0]['participant_payload']='Согласованная новая вводная QA.'
-    output=run_provider(ControlledEquivalentProvider(candidate),claimed)
-    with db() as c:
-        completed=complete_generation(c,operation_id=str(operation['id']),lease_token=str(claimed['lease_token']),
-            candidate=output,policy=policy)
-        assert completed['status']=='completed' and completed['validation']['admitted']
-        assert c.execute('SELECT count(*) AS n FROM m5_assessment_situations').fetchone()['n']==2
-        current=c.execute("""SELECT s.assessment_situation_id FROM m7_route_positions p
-            JOIN m5_cycles c ON c.id=p.cycle_db_id
-            JOIN m5_assessment_situations s ON s.id=p.current_as_db_id WHERE c.cycle_id=%s""",
-            (cycle_id,)).fetchone()
-        assert str(current['assessment_situation_id'])==old_as
-        replaced=replace_current(c,cycle_id=cycle_id,position_no=1,
-            expected_assessment_situation_id=old_as,expected_state='active',key='p01-after-p02',
-            reason='authorized_return',policy_ref={'id':'P01','version':'2.0','checksum':'f'*64},requested_by=99,
-            provider=GeneratedCandidateReplacementProvider(str(operation['id'])))
-        assert replaced['new_assessment_situation_id']==completed['assessment_situation_id']
-        assert c.execute('SELECT count(*) AS n FROM m5_assessment_situations').fetchone()['n']==2
-        assert begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p02-generate-1',requested_by=99,package=package,
-            provider_config=controlled_provider_ref())['id']==operation['id']
-
-
-def test_equivalent_generation_recovers_expired_lease_and_fences_late_worker(db, monkeypatch):
-    from Api.config import settings
-    monkeypatch.setattr(settings,'assessment_equivalent_generation_max_attempts',2)
+@pytest.mark.parametrize('absence_seconds', [179, 180, 600])
+def test_controlled_return_continues_same_as_without_restoring_budget(db, absence_seconds):
     with db() as c:
         plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
-        operation=begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p02-recover',requested_by=99,package=load_variability_package(),
-            provider_config=controlled_provider_ref())
-        first=claim_generation(c,str(operation['id']))
-        c.execute("UPDATE m5_equivalent_generation_operations SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=%s",(operation['id'],))
-        second=claim_generation(c,str(operation['id']))
-        assert second['attempt_no']==2 and second['lease_token']!=first['lease_token']
-        source=second['input_json']['old_content'];candidate={'case_id':'CASE-TDISC-01','case_version':'v0.1',
-            'base_role':second['input_json']['base_role'],'indicator_targets':second['input_json']['indicator_targets'],
-            'participant_payload':deepcopy(source['participant_payload']),'execution_payload':deepcopy(source['execution_payload'])}
-        candidate['participant_payload']['initial_situation']='Восстановленная вводная.'
-        candidate['participant_payload']['trigger']='Восстановленный триггер.'
-        candidate['execution_payload']['materials'][0]['participant_payload']='Восстановленная вводная.'
-        with pytest.raises(ValueError,match='M5_EQUIVALENT_LEASE_LOST'):
-            complete_generation(c,operation_id=str(operation['id']),lease_token=str(first['lease_token']),
-                candidate=candidate,policy=json.loads((OUTPUT/'admission-policy.json').read_text()))
-        completed=complete_generation(c,operation_id=str(operation['id']),lease_token=str(second['lease_token']),
-            candidate=candidate,policy=json.loads((OUTPUT/'admission-policy.json').read_text()))
-        assert completed['status']=='completed'
-
-
-def test_candidate_admission_revocation_blocks_replacement(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
-        operation=begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p02-revoked',requested_by=99,package=load_variability_package(),
-            provider_config=controlled_provider_ref())
-        claimed=claim_generation(c,str(operation['id']));source=claimed['input_json']['old_content']
-        candidate={'case_id':'CASE-TDISC-01','case_version':'v0.1','base_role':claimed['input_json']['base_role'],
-            'indicator_targets':claimed['input_json']['indicator_targets'],'participant_payload':deepcopy(source['participant_payload']),
-            'execution_payload':deepcopy(source['execution_payload'])}
-        candidate['participant_payload']['initial_situation']='Кандидат до отзыва.'
-        candidate['participant_payload']['trigger']='Триггер до отзыва.'
-        candidate['execution_payload']['materials'][0]['participant_payload']='Кандидат до отзыва.'
-        completed=complete_generation(c,operation_id=str(operation['id']),lease_token=str(claimed['lease_token']),candidate=candidate,policy=policy)
-        c.execute("INSERT INTO m5_admission_decisions(assessment_situation_db_id,policy_id,policy_version,policy_checksum,admitted,code,reasons_json,evidence_ids_json) VALUES(%s,'revocation','1','x',FALSE,'REVOKED','[]','[]')",(completed['candidate_as_db_id'],))
-        denied=replace_current(c,cycle_id=cycle_id,position_no=1,expected_assessment_situation_id=old_as,
-                expected_state='active',key='replace-revoked',reason='return',policy_ref={'id':'P01','version':'2','checksum':'x'},
-                requested_by=99,provider=GeneratedCandidateReplacementProvider(str(operation['id'])))
-        assert denied['status']=='preparation_failed'
-        assert c.execute("SELECT current_as_db_id FROM m7_route_positions").fetchone()['current_as_db_id'] != completed['candidate_as_db_id']
-
-
-def test_equivalent_generation_claim_is_single_and_late_result_is_not_admitted(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
-        operation=begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p02-late',requested_by=99,package=load_variability_package(),
-            provider_config=controlled_provider_ref());c.commit()
-    def claim():
-        with db() as c:
-            try:
-                result=claim_generation(c,str(operation['id']));c.commit();return result
-            except ValueError as exc:
-                return str(exc)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes=[future.result(timeout=20) for future in (pool.submit(claim),pool.submit(claim))]
-    claimed=next(item for item in outcomes if isinstance(item,dict))
-    assert outcomes.count('M5_EQUIVALENT_OPERATION_ALREADY_CLAIMED')==1
-    source=claimed['input_json']['old_content']
-    candidate={'case_id':'CASE-TDISC-01','case_version':'v0.1','base_role':claimed['input_json']['base_role'],
-        'indicator_targets':claimed['input_json']['indicator_targets'],
-        'participant_payload':deepcopy(source['participant_payload']),'execution_payload':deepcopy(source['execution_payload'])}
-    candidate['participant_payload']['initial_situation']='Поздняя новая вводная.'
-    candidate['participant_payload']['trigger']='Поздний новый триггер.'
-    candidate['execution_payload']['materials'][0]['participant_payload']='Поздняя новая вводная.'
-    with db() as c:
-        c.execute("UPDATE m5_cycles SET status='collection_closed'");c.commit()
-    with db() as c:
-        result=complete_generation(c,operation_id=str(operation['id']),lease_token=str(claimed['lease_token']),
-            candidate=candidate,policy=policy);c.commit()
-        assert result=={'status':'rejected_late','error_code':'M5_EQUIVALENT_OPERATION_EXPIRED'}
-        assert c.execute('SELECT count(*) AS n FROM m5_assessment_situations').fetchone()['n']==1
-
-
-def test_controlled_return_179_continues_same_as_without_restoring_budget(db):
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
-        c.execute("UPDATE m5_cycle_time_intervals SET started_at=NOW()-INTERVAL '300 seconds' WHERE ended_at IS NULL")
+        c.execute("UPDATE m5_cycle_time_intervals SET started_at=NOW() - (%s * INTERVAL '1 second') WHERE ended_at IS NULL",
+                  (absence_seconds + 120,))
         before=read_cycle(c,cycle_id);deadline=before['calendar_deadline']
         evaluated=datetime.now(timezone.utc)
-        event=record_controlled_absence(c,cycle_id=cycle_id,expected_as_id=old_as,source_ref='controlled-179',
-            recognized_at=evaluated-timedelta(seconds=179))
+        event=record_controlled_absence(c,cycle_id=cycle_id,expected_as_id=old_as,source_ref='controlled-return',
+            recognized_at=evaluated-timedelta(seconds=absence_seconds))
         revision=c.execute("SELECT * FROM m7_plan_revisions ORDER BY revision_no DESC LIMIT 1").fetchone()
         content=deepcopy(revision['content_json']);content['route'].append(deepcopy(content['route'][0]))
         content['route'][1]['case_id']='PLANNED-NOT-CREATED'
@@ -375,7 +198,7 @@ def test_controlled_return_179_continues_same_as_without_restoring_budget(db):
         state=read_return_state(c,cycle_id=cycle_id,owner_user_id=99,evaluated_at=evaluated)
         counts_after=c.execute("SELECT (SELECT count(*) FROM m5_assessment_situations) AS situations,(SELECT count(*) FROM m7_return_commands) AS commands").fetchone()
         assert counts_after==counts_before
-        assert state['allowed_action']=='continue_current' and state['recognized_absence_seconds']==179
+        assert state['allowed_action']=='continue_current' and state['recognized_absence_seconds']==absence_seconds
         assert state['progress']=={'total_positions':2,'completed_positions':0}
         assert state['planned_positions']==2 and state['planned_total'] is True
         # This focused M7 fixture has no M6 clarification history; provide the
@@ -386,9 +209,9 @@ def test_controlled_return_179_continues_same_as_without_restoring_budget(db):
         assert len(runtime['route']['positions'])==1
         assert str(event['id'])==state['absence_event_id']
         result=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,expected_state='active',
-            key='return-179',owner_user_id=99,evaluated_at=evaluated)
+            key='return-current',owner_user_id=99,evaluated_at=evaluated)
         replay=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,expected_state='active',
-            key='return-179',owner_user_id=99,evaluated_at=evaluated)
+            key='return-current',owner_user_id=99,evaluated_at=evaluated)
         assert replay==result and result['branch']=='continued_current'
         assert result['assessment_situation_id']==old_as and result['remaining_seconds']<=state['remaining_seconds']
         assert result['remaining_seconds']<int(c.execute('SELECT time_budget_seconds FROM m5_cycles').fetchone()['time_budget_seconds'])
@@ -443,137 +266,6 @@ def test_remain06_frozen_plan_progress_with_one_materialized_as(db, total):
         assert read_plan(c, cycle_id)['revision_id'] == saved['revision_id']
 
 
-def test_sales_r1_long_break_continues_same_as_without_provider_generation(db):
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);as_id=str(shown['decision']['assessment_situation_id'])
-        policy=return_integration.load_policy(usage_scope='assessment')
-        revision=c.execute("SELECT * FROM m7_plan_revisions ORDER BY revision_no DESC LIMIT 1").fetchone()
-        content=deepcopy(revision['content_json'])
-        content['return_policy_snapshot']={'content':policy,'checksum':checksum(policy)}
-        c.execute("""INSERT INTO m7_plan_revisions(id,plan_id,cycle_db_id,revision_no,content_json,
-                  content_checksum,reason) VALUES(%s,%s,%s,%s,%s::jsonb,%s,'sales_r1_fixture')""",
-                  (uuid4(),revision['plan_id'],revision['cycle_db_id'],revision['revision_no']+1,
-                   json.dumps(content),checksum(content)))
-        c.execute("UPDATE m5_cycles SET usage_scope='assessment'")
-        base=datetime.now(timezone.utc)-timedelta(seconds=600)
-        c.execute("UPDATE m5_cycle_time_intervals SET started_at=%s WHERE ended_at IS NULL",
-                  (base-timedelta(seconds=60),))
-        heartbeat(c,cycle_id=cycle_id,owner_user_id=99,client_id=str(uuid4()),expected_as_id=as_id,received_at=base)
-        evaluated=base+timedelta(seconds=480)
-        state=read_return_state(c,cycle_id=cycle_id,owner_user_id=99,evaluated_at=evaluated)
-        assert state['allowed_action']=='continue_current'
-        assert state['recognized_absence_seconds']==360
-        assert state['replacement_count'] is None and state['replacement_limit'] is None
-        result=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=as_id,
-            expected_state='active',key='sales-r1-long-return',owner_user_id=99,evaluated_at=evaluated)
-        assert result['branch']=='continued_current'
-        assert result['assessment_situation_id']==as_id
-        assert c.execute("SELECT count(*) AS n FROM m5_equivalent_generation_operations").fetchone()['n']==0
-
-
-def test_presence_lease_119_120_and_two_clients_use_last_server_expiry(db):
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);as_id=str(shown['decision']['assessment_situation_id'])
-        base=datetime.now(timezone.utc)-timedelta(seconds=180)
-        heartbeat(c,cycle_id=cycle_id,owner_user_id=99,client_id=str(uuid4()),expected_as_id=as_id,received_at=base)
-        second=str(uuid4())
-        heartbeat(c,cycle_id=cycle_id,owner_user_id=99,client_id=second,expected_as_id=as_id,received_at=base+timedelta(seconds=60))
-        at_119=read_return_state(c,cycle_id=cycle_id,owner_user_id=99,evaluated_at=base+timedelta(seconds=179))
-        assert at_119['allowed_action']=='connected' and at_119['recognized_absence_seconds']==0
-        at_120=read_return_state(c,cycle_id=cycle_id,owner_user_id=99,evaluated_at=base+timedelta(seconds=180))
-        assert at_120['allowed_action']=='continue_current' and at_120['recognized_absence_seconds']==0
-        assert c.execute("SELECT count(*) AS n FROM m7_return_absence_events").fetchone()['n']==0
-        c.commit()
-        result=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=as_id,expected_state='active',
-            key='presence-continue',owner_user_id=99,evaluated_at=base+timedelta(seconds=180))
-        assert result['branch']=='continued_current'
-        event=c.execute("SELECT recognized_at,source_kind FROM m7_return_absence_events").fetchone()
-        assert event['recognized_at']==base+timedelta(seconds=180) and event['source_kind']=='presence_lease'
-        assert c.execute("SELECT count(*) AS n FROM m7_return_presence_clients").fetchone()['n']==0
-        # A cycle continued by an earlier deployment may still retain the expired lease.
-        # Reading it must allow runtime restoration without a second Continue or DB repair.
-        ids=c.execute("""SELECT c.id AS cycle_db_id,s.id AS situation_db_id
-            FROM m5_cycles c JOIN m5_assessment_situations s ON s.cycle_db_id=c.id
-            WHERE c.cycle_id=%s AND s.assessment_situation_id=%s""",(cycle_id,as_id)).fetchone()
-        c.execute("""INSERT INTO m7_return_presence_clients
-            (cycle_db_id,client_id,owner_user_id,assessment_situation_db_id,last_seen_at,lease_expires_at)
-            VALUES(%s,%s,%s,%s,%s,%s)""",
-            (ids['cycle_db_id'],uuid4(),99,ids['situation_db_id'],base+timedelta(seconds=60),base+timedelta(seconds=180)))
-        resumed=read_return_state(c,cycle_id=cycle_id,owner_user_id=99)
-        assert resumed['allowed_action']=='dependency_unavailable'
-        immediate_client=str(uuid4())
-        beat=heartbeat(c,cycle_id=cycle_id,owner_user_id=99,client_id=immediate_client,
-            expected_as_id=as_id,received_at=base+timedelta(seconds=181))
-        assert beat['client_id']==immediate_client
-        assert c.execute("SELECT count(*) AS n FROM m7_return_presence_clients").fetchone()['n']==2
-        assert c.execute("SELECT count(*) AS n FROM m7_return_absence_events WHERE status='recognized'").fetchone()['n']==0
-        open_interval=c.execute("""SELECT interval_type,started_at,ended_at FROM m5_cycle_time_intervals
-            WHERE cycle_db_id=(SELECT id FROM m5_cycles WHERE cycle_id=%s) AND ended_at IS NULL""",
-            (cycle_id,)).fetchone()
-        assert open_interval['interval_type']=='collecting' and open_interval['ended_at'] is None
-
-
-def test_fourth_successful_return_replacement_closes_collection_without_new_cycle(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id'])
-        current=str(shown['decision']['assessment_situation_id'])
-        for index in range(3):
-            replaced=replace_current(c,cycle_id=cycle_id,position_no=1,
-                expected_assessment_situation_id=current,expected_state='active',key=f'd09-replace-{index}',
-                reason='recognized_return_threshold',policy_ref={'id':'p03','version':'1.2','checksum':'b'*64},
-                requested_by=99,provider=FixedCaseReplacementProvider(policy))
-            current=replaced['new_assessment_situation_id'];start_situation(c,current)
-            row=c.execute('SELECT id FROM m5_assessment_situations WHERE assessment_situation_id=%s',(current,)).fetchone()
-            mark_presented(c,row['id'])
-        evaluated=datetime.now(timezone.utc)
-        c.execute("UPDATE m5_cycle_time_intervals SET started_at=%s WHERE ended_at IS NULL AND interval_type='collecting'",
-            (evaluated-timedelta(seconds=300),))
-        record_controlled_absence(c,cycle_id=cycle_id,expected_as_id=current,source_ref='fourth-required',
-            recognized_at=evaluated-timedelta(seconds=180))
-        result=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=current,expected_state='active',
-            key='fourth-required',owner_user_id=99,evaluated_at=evaluated)
-        assert result['branch']=='replacement_limit_closed' and result['status']=='collection_closed'
-        assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==1
-        assert c.execute("SELECT count(*) AS n FROM m7_route_position_as_history WHERE disposition='replaced'").fetchone()['n']==3
-
-
-def test_controlled_return_180_replaces_presents_once_and_keeps_deadline(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text());package=load_variability_package()
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
-        c.execute("UPDATE m5_cycle_time_intervals SET started_at=NOW()-INTERVAL '300 seconds' WHERE ended_at IS NULL")
-        deadline=read_cycle(c,cycle_id)['calendar_deadline'];evaluated=datetime.now(timezone.utc)
-        record_controlled_absence(c,cycle_id=cycle_id,expected_as_id=old_as,source_ref='controlled-180',
-            recognized_at=evaluated-timedelta(seconds=180))
-        operation=begin_generation(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,
-            request_key='p03-generate',requested_by=99,package=package,
-            provider_config=controlled_provider_ref())
-        claimed=claim_generation(c,str(operation['id']));source=claimed['input_json']['old_content']
-        candidate={'case_id':'CASE-TDISC-01','case_version':'v0.1','base_role':claimed['input_json']['base_role'],
-            'indicator_targets':claimed['input_json']['indicator_targets'],
-            'participant_payload':deepcopy(source['participant_payload']),'execution_payload':deepcopy(source['execution_payload'])}
-        candidate['participant_payload']['initial_situation']='Новая ситуация после возврата.'
-        candidate['participant_payload']['trigger']='Новый триггер после возврата.'
-        candidate['execution_payload']['materials'][0]['participant_payload']='Новая ситуация после возврата.'
-        completed=complete_generation(c,operation_id=str(operation['id']),lease_token=str(claimed['lease_token']),
-            candidate=candidate,policy=policy)
-        state=read_return_state(c,cycle_id=cycle_id,owner_user_id=99,evaluated_at=evaluated)
-        assert state['allowed_action']=='replace_current' and state['recognized_absence_seconds']==180
-        assert state['generation_operation_id'] == str(operation['id'])
-        result=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,expected_state='active',
-            key='return-180',owner_user_id=99,generation_operation_id=state['generation_operation_id'],evaluated_at=evaluated)
-        replay=continue_return(c,cycle_id=cycle_id,position_no=1,expected_as_id=old_as,expected_state='active',
-            key='return-180',owner_user_id=99,generation_operation_id=str(operation['id']),evaluated_at=evaluated)
-        assert replay==result and result['branch']=='replaced_current'
-        assert result['assessment_situation_id']==completed['assessment_situation_id'] and result['calendar_deadline']==deadline.isoformat()
-        rows=c.execute("SELECT assessment_situation_id,status FROM m5_assessment_situations ORDER BY id").fetchall()
-        assert [(str(row['assessment_situation_id']),row['status']) for row in rows]==[(old_as,'terminated'),(completed['assessment_situation_id'],'active')]
-        route=replacement_metadata(c,c.execute('SELECT id FROM m5_cycles').fetchone()['id'])
-        assert route['progress']=={'total_positions':1,'completed_positions':0}
-        assert [x['disposition'] for x in route['positions'][0]['history']]==['replaced','current']
-
-
 def test_return_state_closes_action_at_calendar_deadline(db):
     with db() as c:
         plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
@@ -590,61 +282,6 @@ def test_return_state_closes_action_at_calendar_deadline(db):
         assert at['allowed_action']==after['allowed_action']=='time_limit_reached'
 
 
-def test_two_replacement_requests_have_one_effect(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id'])
-        old_as=str(shown['decision']['assessment_situation_id']);c.commit()
-    request=dict(cycle_id=cycle_id,position_no=1,expected_assessment_situation_id=old_as,
-        expected_state='active',key='same-key-two-tabs',reason='authorized_return',
-        policy_ref={'id':'P01','version':'2.0','checksum':'b'*64},requested_by=99,
-        provider=FixedCaseReplacementProvider(policy))
-    def run():
-        with db() as c:
-            result=replace_current(c,**request);c.commit();return result
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        left,right=[future.result(timeout=20) for future in (pool.submit(run),pool.submit(run))]
-    assert left==right
-    with db() as c:
-        assert c.execute('SELECT count(*) AS n FROM m7_as_replacement_operations').fetchone()['n']==1
-        assert c.execute('SELECT count(*) AS n FROM m5_assessment_situations').fetchone()['n']==2
-
-
-def test_replacement_preparation_failure_is_saved_without_half_switch(db):
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id'])
-        old_as=str(shown['decision']['assessment_situation_id'])
-        request=dict(cycle_id=cycle_id,position_no=1,expected_assessment_situation_id=old_as,
-            expected_state='active',key='provider-unavailable',reason='authorized_return',
-            policy_ref={'id':'P01','version':'2.0','checksum':'c'*64},requested_by=99,provider=None)
-        failed=replace_current(c,**request)
-        assert replace_current(c,**request)==failed
-        assert failed['status']=='preparation_failed'
-        assert c.execute('SELECT status FROM m5_assessment_situations').fetchone()['status']=='active'
-        assert c.execute('SELECT state FROM m7_route_positions').fetchone()['state']=='awaiting_replacement'
-        operation=c.execute('SELECT status,error_code FROM m7_as_replacement_operations').fetchone()
-        assert operation=={'status':'preparation_failed','error_code':'M7_REPLACEMENT_PROVIDER_UNAVAILABLE'}
-
-
-def test_replacement_rejects_foreign_position_expired_and_terminal_cycle(db):
-    policy=json.loads((OUTPUT/'admission-policy.json').read_text())
-    with db() as c:
-        plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);old_as=str(shown['decision']['assessment_situation_id'])
-        base=dict(cycle_id=cycle_id,position_no=1,expected_assessment_situation_id=old_as,
-            expected_state='active',reason='authorized_return',
-            policy_ref={'id':'P01','version':'2.0','checksum':'d'*64},provider=FixedCaseReplacementProvider(policy))
-        with pytest.raises(ValueError,match='M7_CYCLE_NOT_FOUND'):
-            replace_current(c,**base,key='foreign-owner',requested_by=98)
-        with pytest.raises(ValueError,match='M7_ROUTE_POSITION_NOT_FOUND'):
-            replace_current(c,**{**base,'position_no':2},key='foreign-position',requested_by=99)
-        c.execute("UPDATE m5_cycles SET started_at=NOW()-INTERVAL '2 hours',calendar_window_seconds=1")
-        with pytest.raises(ValueError,match='M7_TIME_LIMIT_REACHED'):
-            replace_current(c,**base,key='expired',requested_by=99)
-        c.execute("UPDATE m5_cycles SET status='collection_closed'")
-        with pytest.raises(ValueError,match='M7_COLLECTION_CLOSED'):
-            replace_current(c,**base,key='terminal',requested_by=99)
-
-
 def active_cycle(connection):
     case=setup(connection,admitted=True);admit_case(connection,case)
     plan=create_plan(connection,personalized_profile_id=7,selected_skills=['K1','K2','K3','K4'],created_by=99,key='plan')
@@ -658,11 +295,9 @@ def test_started_cycle_uses_saved_return_policy_when_current_loader_changes(db, 
     with db() as c:
         plan,shown=active_cycle(c);cycle_id=str(plan['cycle_id']);as_id=str(shown['decision']['assessment_situation_id'])
         monkeypatch.setattr(return_integration, 'load_policy', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('latest policy read')))
-        result=heartbeat(c,cycle_id=cycle_id,owner_user_id=99,client_id=str(uuid4()),expected_as_id=as_id)
         state=read_return_state(c,cycle_id=cycle_id,owner_user_id=99)
-        assert result['heartbeat_interval_seconds']==10
-        assert result['policy_ref']==state['policy_ref']
-        assert state['presence_lease_seconds']==120 and state['replacement_threshold_seconds']==180
+        assert state['current_assessment_situation_id'] == as_id
+        assert state['presence_lease_seconds']==120
 
 
 def test_new_qa_plan_receives_new_admitted_return_policy_snapshot(db, monkeypatch):

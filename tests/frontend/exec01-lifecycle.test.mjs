@@ -38,7 +38,7 @@ test('EXEC01 C2 server current decision enables ordinary Finish; new pending sna
   assert.equal(h.controls.finish.disabled,true);
 });
 
-test('EXEC01 A1 failed first presence never hides the already confirmed ASK/history', async () => {
+test('EXEC01 A1 confirmed runtime keeps ASK and history available', async () => {
   const h=createInterviewHarness();
   h.state.productAssessmentSituationId='as-a';
   const model=ended(h,'OPEN_ASK');
@@ -47,7 +47,6 @@ test('EXEC01 A1 failed first presence never hides the already confirmed ASK/hist
   h.setFetch(async(url)=>{
     if(url.endsWith('/return-state')) return response({cycle_id:'cycle-a',allowed_action:'none'});
     if(url.endsWith('/runtime')) return response(model);
-    if(url.endsWith('/presence')) throw new Error('Synthetic transient presence failure');
     throw new Error('Unexpected fetch: '+url);
   });
   await h.subject.loadProductRuntime().catch(()=>{});
@@ -67,7 +66,6 @@ test('EXEC01 A2 Continue preserves the AS and ordinary draft without retargeting
   let continued=false;
   h.setFetch(async(url,options)=>{
     if(url.endsWith('/return-continue')) {continued=true; return response({assessment_situation_id:'as-a',branch:'continued_current'});}
-    if(url.endsWith('/presence')) return response({heartbeat_interval_seconds:20});
     if(url.endsWith('/return-state')) return response({cycle_id:'cycle-a',allowed_action:continued?'none':'continue_current'});
     if(url.endsWith('/runtime')) return response(model);
     throw new Error('Unexpected fetch: '+url);
@@ -82,7 +80,6 @@ test('EXEC01 A2 Continue preserves the AS and ordinary draft without retargeting
   assert.equal(body.expected_state,'scenario_ended');
   assert.equal(body.expected_assessment_situation_id,'as-a');
   assert.equal(body.position_no,1);
-  assert.equal(body.generation_operation_id,null);
   assert.equal(h.fetchCalls.some(([url])=>url.endsWith('/equivalent-candidate')),false);
   assert.equal(h.state.productAssessmentSituationId,'as-a');
   assert.equal(h.storage.get('agent4k.assessmentDraft:cycle-a:as-a'),'Синтетический черновик');

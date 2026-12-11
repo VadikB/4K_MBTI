@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from Api.m5_case_runtime import checksum
-from Api.m5_case_type_catalog import load_case_type_catalog
 
 
 POLICY_PATH = (
@@ -277,6 +276,8 @@ def publication_plan(
             row["content_json"]["base_role"] != "student" for row in cases
         ):
             raise ValueError("M5_BATTERY_PILOT_CATALOG_CASE_SET_MISMATCH")
+    from Api.m5_case_type_catalog import load_case_type_catalog
+
     case_types = load_case_type_catalog()
     if runtime_rule_version_id is None and any(row["content_json"].get("schema_version") == 4 for row in cases):
         raise ValueError("M5_PASSPORT_RUNTIME_BINDING_REQUIRED")

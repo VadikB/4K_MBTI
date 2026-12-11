@@ -945,24 +945,17 @@ def test_advisory_cycle_resumes_and_preserves_the_original_finding_after_report(
     disputed = (first_ref, initial) if disputed_case == expected_cases[0][0] else None
     assert pilot.client.get(runtime_path).json()["current_situation"] == pilot.first
 
-    presence = pilot.client.post(route_path + "/presence", json={
-        "client_id": str(uuid4()), "expected_assessment_situation_id": first_as,
-    })
-    assert presence.status_code == 200, presence.text
     with release_db() as connection:
+        remaining_before_absence = read_cycle(connection, cycle_id)["remaining_seconds"]
         connection.execute("""UPDATE m5_cycle_time_intervals SET started_at=started_at-INTERVAL '3 minutes'
             WHERE cycle_db_id=%s AND interval_type='collecting' AND ended_at IS NULL""", (pilot.cycle_db_id,))
-        connection.execute("""UPDATE m7_return_presence_clients
-            SET last_seen_at=last_seen_at-INTERVAL '3 minutes', lease_expires_at=lease_expires_at-INTERVAL '3 minutes'
-            WHERE cycle_db_id=%s""", (pilot.cycle_db_id,))
-    returning = pilot.client.get(route_path + "/return-state")
-    assert returning.status_code == 200 and returning.json()["allowed_action"] == "continue_current", returning.text
-    continued = pilot.client.post(route_path + "/return-continue", json={
-        "position_no": 1, "idempotency_key": "advisory-resume-first", "expected_state": "active",
-        "expected_assessment_situation_id": first_as,
-    })
-    assert continued.status_code == 200 and continued.json()["assessment_situation_id"] == first_as, continued.text
-    assert continued.json()["branch"] == "continued_current"
+    resumed = pilot.client.get(runtime_path)
+    assert resumed.status_code == 200 and resumed.json()["current_situation"] == pilot.first
+    with release_db() as connection:
+        assert read_cycle(connection, cycle_id)["remaining_seconds"] <= remaining_before_absence - 180
+        assert connection.execute("""SELECT 1 FROM m5_cycle_time_intervals
+            WHERE cycle_db_id=%s AND ended_at IS NULL AND interval_type='blocking_system_wait'""",
+            (pilot.cycle_db_id,)).fetchone() is None
 
     for position, (case_id, _) in enumerate(expected_cases, start=1):
         events, _ = submit(release_db, situation,

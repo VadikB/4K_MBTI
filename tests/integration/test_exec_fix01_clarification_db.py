@@ -166,7 +166,7 @@ def test_b1_new_clarification_rejected_at_and_after_time_boundary(current, kind,
         assert _counts(c) == before
 
 
-@pytest.mark.parametrize('blocked', ['session_paused', 'cycle_paused', 'blocking_wait', 'recognized_absence', 'expired_presence'])
+@pytest.mark.parametrize('blocked', ['session_paused', 'cycle_paused', 'blocking_wait', 'recognized_absence'])
 def test_b2_new_answer_cannot_bypass_collection_or_explicit_continue(current, blocked):
     decision = _resolve(current); request = _request(decision)
     with current['factory']() as c:
@@ -184,11 +184,6 @@ def test_b2_new_answer_cannot_bypass_collection_or_explicit_continue(current, bl
                     SELECT %s,%s,%s,p.id,%s,'controlled_fixture','synthetic-absence',NOW()-INTERVAL '1 second','{}','recognized'
                     FROM m7_route_positions p WHERE p.cycle_db_id=%s''',
                     (uuid4(), current['cycle_db'], current['session_db'], current['as_db'], current['cycle_db']))
-            else:
-                c.execute('''INSERT INTO m7_return_presence_clients
-                    (cycle_db_id,client_id,owner_user_id,assessment_situation_db_id,last_seen_at,lease_expires_at)
-                    VALUES(%s,%s,99,%s,NOW()-INTERVAL '61 seconds',NOW()-INTERVAL '1 second')''',
-                    (current['cycle_db'], uuid4(), current['as_db']))
         c.commit(); before = _counts(c)
         with pytest.raises(ValueError, match='RETURN|WAIT|CLOSED|UNAVAILABLE'):
             m7_clarification.answer(c, **request)
@@ -320,14 +315,11 @@ def test_http_pg_budget_rejects_without_turn_response_handoff_or_job(current, ht
     with current['factory']() as c: assert _counts(c) == before
 
 
-def test_http_pg_first_pending_finish_rejected_and_scenario_ended_heartbeat_dto_accepted(current, http):
+def test_http_pg_first_pending_finish_and_return_without_absence_rejected(current, http):
     response = http.post('/users/assessment/m7/cycles/' + current['cycle_id'] + '/finish-situation',
                          json={'idempotency_key': 'first-pending'})
     assert response.status_code == 409, response.text
     decision = _resolve(current)
-    response = http.post('/users/assessment/m7/cycles/' + current['cycle_id'] + '/presence', json={
-        'client_id': str(uuid4()), 'expected_assessment_situation_id': current['as_id']})
-    assert response.status_code == 200, response.text
     # Actual browser-shaped request must pass validation and fail because there
     # is no absence, rather than 422 for expected_state=scenario_ended.
     response = http.post('/users/assessment/m7/cycles/' + current['cycle_id'] + '/return-continue', json={
@@ -372,10 +364,10 @@ def test_c4_two_tabs_finish_at_once_create_one_final_handoff_and_outbox(current)
         assert after['handoffs'] == before['handoffs'] + 1 and after['outbox'] == before['outbox'] + 1
 
 
-def test_b4_cycle_closure_winning_lock_fences_answer_and_heartbeat(current):
+def test_b4_cycle_closure_winning_lock_fences_answer(current):
     from threading import Event
     decision = _resolve(current); request = _request(decision)
-    locked, release, contenders = Event(), Event(), Barrier(2)
+    locked, release, contender = Event(), Event(), Event()
     def close_first():
         with current['factory']() as c:
             c.execute('SELECT id FROM m5_cycles WHERE id=%s FOR UPDATE', (current['cycle_db'],)).fetchone()
@@ -383,26 +375,24 @@ def test_b4_cycle_closure_winning_lock_fences_answer_and_heartbeat(current):
             result = m7_completion.complete(c, cycle_id=current['cycle_id'], key='worker-wins',
                 action='final_refusal', reason='synthetic-worker-first', initiated_by=99)
             c.commit(); return result
-    def late_write(kind):
+    def late_write():
         assert locked.wait(timeout=10)
         with current['factory']() as c:
             c.execute("SET LOCAL lock_timeout='10s'")
-            contenders.wait(timeout=10)
+            contender.set()
             try:
-                if kind == 'answer': m7_clarification.answer(c, **request)
-                else: presence.heartbeat(c, cycle_id=current['cycle_id'], owner_user_id=99,
-                    client_id=str(uuid4()), expected_as_id=current['as_id'])
+                m7_clarification.answer(c, **request)
             except ValueError as error:
                 c.rollback(); return str(error)
             raise AssertionError('late write accepted after closure won the Cycle lock')
     with current['factory']() as c: before = _counts(c)
     with ThreadPoolExecutor(max_workers=3) as pool:
         closer = pool.submit(close_first); assert locked.wait(timeout=10)
-        writes = [pool.submit(late_write, kind) for kind in ('answer', 'heartbeat')]
+        write = pool.submit(late_write); assert contender.wait(timeout=10)
         # The close holds the actual PG Cycle lock until contenders are launched.
         release.set()
         assert closer.result(timeout=15)['states']['cycle'] == 'collection_closed'
-        assert all(future.result(timeout=15) for future in writes)
+        assert write.result(timeout=15)
     with current['factory']() as c:
         after = _counts(c)
         assert after['turns'] == before['turns'] and after['responses'] == before['responses']

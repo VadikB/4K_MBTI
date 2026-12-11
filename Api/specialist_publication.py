@@ -6,11 +6,10 @@ from pathlib import Path
 
 from Api import assessment_programs
 from Api.assessment_configuration import definition_checksum
-from Api.assessment_methodology_publication import load_verified_m2_package
+from Api.assessment_methodology_publication import PACKAGE_DIR as M2_DIR, load_verified_m2_package
 from Api.m5_case_runtime import checksum
 from Api.m5_specialist_passport_catalog import CATALOG_PATH, load_catalog
 from Api.m5_catalog_integrity import catalog_readback, publish_catalog, require_release_publisher
-from scripts.release_specialist_pilot import release_configuration
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,8 +31,7 @@ def import_passports(connection):
         (manifest['id'], manifest['version'], catalog['ref']['checksum'], digest,
          json.dumps(manifest), json.dumps(content))).fetchone()
     from Api.m5_passport import load_m2
-    from Api.m5_passport_generation import M2, SOURCE_MANIFEST
-    m2, _ = load_m2(M2, SOURCE_MANIFEST)
+    m2, _ = load_m2(M2_DIR / "methodology.json", ROOT / "docs/methodology/source-sets/2026-10-01/manifest.json")
     for case in catalog['cases'].values():
         case_row = connection.execute('''INSERT INTO m5_case_versions
             (package_id,case_id,case_version,status,base_role,content_json,content_checksum)
@@ -107,7 +105,7 @@ def publish(connection, *, publisher, baseline_configuration_id, role_id, route,
         package_db_id=package_id, case_version_ids=[row["id"] for row in cases], usage_scope="assessment",
         published_by=publisher, decision_basis=reason, idempotency_key="specialist-pilot-1.4.7")
     catalog = catalog_readback(connection, publication["catalog_db_id"])
-    config = release_configuration(connection, code="specialist_pilot_v2_3", baseline=baseline,
+    config = assessment_programs.publish_catalog_configuration(connection, code="specialist_pilot_v2_3", baseline=baseline,
         catalog_id=catalog["id"], publisher=publisher, reason=reason)
     execution = {
         "schema_version": 1,

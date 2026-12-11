@@ -8,7 +8,6 @@ import pytest
 
 from Api import m10_orchestration as orchestration
 from Api import m6_repository, m7_clarification, m7_completion
-from Api import m7_return_integration as presence
 from Api.m5_cycle_runtime import read_cycle
 from Api.m6_worker_v2 import run_request as run_evidence
 from Api.m6_assessment_worker import run_request as run_assessment
@@ -109,26 +108,6 @@ def test_b5_pause_resume_while_interim_pending_remains_blocked_until_question(cu
     with current['factory']() as c: assert _open(c, current)['interval_type'] == 'collecting'
 
 
-def test_b5_real_absence_overlapping_analysis_retains_explicit_continue(current, http):
-    request = _queue(current)
-    with current['factory']() as c:
-        # Existing real lease expires while only the system can make progress.
-        c.execute('''INSERT INTO m7_return_presence_clients
-            (cycle_db_id,client_id,owner_user_id,assessment_situation_db_id,last_seen_at,lease_expires_at)
-            VALUES(%s,%s,99,%s,NOW()-INTERVAL '61 seconds',NOW()-INTERVAL '1 second')''',
-            (current['cycle_db'], uuid4(), current['as_db']))
-        assert presence.reconcile_presence(c, cycle_id=current['cycle_id'], owner_user_id=99)
-        assert _open(c, current)['interval_type'] == 'blocking_system_wait'; c.commit()
-    _resolve_product(current, request)
-    with current['factory']() as c:
-        assert _open(c, current)['interval_type'] == 'blocking_system_wait'
-        result = presence.continue_return(c, cycle_id=current['cycle_id'], position_no=1,
-            expected_as_id=current['as_id'], expected_state='scenario_ended', key='continue-after-analysis', owner_user_id=99)
-        assert result['assessment_situation_id'] == current['as_id']
-        assert _open(c, current)['interval_type'] == 'collecting'
-        assert not c.execute('SELECT 1 FROM m5_cycle_time_intervals WHERE ended_at<started_at').fetchone()
-
-
 def test_b5_calendar_expiry_still_closes_cycle_while_analysis_is_blocking(current, http):
     _queue(current)
     with current['factory']() as c:
@@ -137,48 +116,3 @@ def test_b5_calendar_expiry_still_closes_cycle_while_analysis_is_blocking(curren
             action='time_limit', reason='synthetic', initiated_by=99)
         assert result['reason'] == 'calendar_deadline' and result['states']['cycle'] == 'collection_closed'
         assert not _open(c, current)
-
-
-def test_b5_continue_before_question_readiness_keeps_analysis_wait_until_ask(current, http):
-    request = _queue(current)
-    with current['factory']() as c:
-        # evaluated_at advances only recognition; consumed budget is already
-        # frozen by the persisted technical wait interval.
-        at = datetime.now(timezone.utc)
-        c.execute('''INSERT INTO m7_return_presence_clients
-            (cycle_db_id,client_id,owner_user_id,assessment_situation_db_id,last_seen_at,lease_expires_at)
-            VALUES(%s,%s,99,%s,%s,%s)''',
-            (current['cycle_db'], uuid4(), current['as_db'], at, at + timedelta(seconds=1)))
-        evaluated = at + timedelta(seconds=2)
-        assert presence.reconcile_presence(c, cycle_id=current['cycle_id'], owner_user_id=99, evaluated_at=evaluated)
-        result = presence.continue_return(c, cycle_id=current['cycle_id'], position_no=1,
-            expected_as_id=current['as_id'], expected_state='scenario_ended', key='continue-during-analysis',
-            owner_user_id=99, evaluated_at=evaluated)
-        assert result['assessment_situation_id'] == current['as_id']
-        assert _open(c, current)['interval_type'] == 'blocking_system_wait'
-        assert not c.execute("SELECT 1 FROM m7_return_absence_events WHERE status='recognized'").fetchone()
-        c.commit()
-    _resolve_product(current, request)
-    with current['factory']() as c:
-        assert _open(c, current)['interval_type'] == 'collecting'
-        assert not c.execute('SELECT 1 FROM m5_cycle_time_intervals WHERE ended_at<started_at').fetchone()
-
-
-def test_b5_absence_then_pause_resume_retains_return_wait_after_analysis(current,http):
-    request=_queue(current)
-    with current['factory']() as c:
-        c.execute('''INSERT INTO m7_return_presence_clients
-            (cycle_db_id,client_id,owner_user_id,assessment_situation_db_id,last_seen_at,lease_expires_at)
-            VALUES(%s,%s,99,%s,NOW()-INTERVAL '61 seconds',NOW()-INTERVAL '1 second')''',
-            (current['cycle_db'],uuid4(),current['as_db']))
-        assert presence.reconcile_presence(c,cycle_id=current['cycle_id'],owner_user_id=99)
-        m7_completion.control(c,cycle_id=current['cycle_id'],key='absence-pause',action='pause',reason='synthetic',initiated_by=99)
-        m7_completion.control(c,cycle_id=current['cycle_id'],key='absence-resume',action='resume',reason='synthetic',initiated_by=99)
-        assert _open(c,current)['interval_type']=='blocking_system_wait';c.commit()
-    _resolve_product(current,request)
-    with current['factory']() as c:
-        assert _open(c,current)['interval_type']=='blocking_system_wait'
-        presence.continue_return(c,cycle_id=current['cycle_id'],position_no=1,expected_as_id=current['as_id'],
-            expected_state='scenario_ended',key='absence-explicit-continue',owner_user_id=99)
-        assert _open(c,current)['interval_type']=='collecting'
-        assert not c.execute('SELECT 1 FROM m5_cycle_time_intervals WHERE ended_at<started_at').fetchone()

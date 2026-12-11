@@ -82,6 +82,11 @@ def create_cycle(
     assignment_id = None
     if usage_scope == "assessment" and profile.get("organization_id") is not None:
         assignment_id = _assignment_for_profile(connection, profile, personalized_profile_id)
+        if assignment_id is not None:
+            from Api.assessment.assignment import read_assignment
+
+            if read_assignment(connection, assignment_id=assignment_id, owner_user_id=profile["user_id"]):
+                raise ValueError("ASSESSMENT_PREPARATION_NOT_AVAILABLE")
     if parameter_sources is None:
         from Api.m7_parameter_resolution import resolve
         overrides={name:value for name,value in {

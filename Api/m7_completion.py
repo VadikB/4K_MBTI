@@ -310,8 +310,8 @@ def assert_participant_resume(connection, *, cycle, session, situation, resume_s
         raise ValueError(denied)
     if _effective_limit(connection,cycle) != (None,None):
         raise ValueError('M7_TIME_LIMIT_REACHED')
-    from Api.m7_return_integration import reconcile_presence
-    if reconcile_presence(connection, cycle_id=str(cycle['cycle_id']), owner_user_id=int(cycle['owner_user_id'])):
+    from Api.m7_return_integration import recognized_absence
+    if recognized_absence(connection, cycle_db_id=cycle['id']):
         raise ValueError('M7_RETURN_EXPLICIT_CONTINUE_REQUIRED')
     intervals = connection.execute("""SELECT interval_type,reason FROM m5_cycle_time_intervals
         WHERE cycle_db_id=%s AND session_db_id=%s AND ended_at IS NULL""",

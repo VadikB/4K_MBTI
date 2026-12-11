@@ -25,7 +25,7 @@ const snapshot = (assessmentSituationId = 'as-A', returnPolicy = false) => ({
   current_situation: { assessment_situation_id: assessmentSituationId, status: 'active' },
   status: { collection_status: 'active' }, return_policy_enabled: returnPolicy,
 });
-const harness = ({ actualReturnState = false, presence = null } = {}) => {
+const harness = ({ actualReturnState = false } = {}) => {
   const state = { currentScreen: 'interview', productCycleId: 'cycle-A',
     productAssessmentSituationId: 'as-A', pendingUser: { id: 1 }, identityEpoch: 1 };
   const requested = deferred();
@@ -43,10 +43,7 @@ const harness = ({ actualReturnState = false, presence = null } = {}) => {
     readApiResponse: async (value) => value.syntheticPayload,
     renderReturnCard: (value) => cards.push(value),
     clearConfirmedReturnContinue: () => effects.push('clearContinue'),
-    heartbeatProductPresence: presence || (async () => ({ heartbeat_interval_seconds: 30 })),
     renderProductRuntime: (value) => { renders.push(value); return value; },
-    startProductPresence: () => effects.push('startPresence'),
-    stopProductPresence: () => effects.push('stopPresence'),
     clearUnconfirmedProductTime: () => effects.push('unknownTime'),
     interviewPanel: { classList: { contains: () => true } },
     openProcessing: () => effects.push('openProcessing'),
@@ -128,22 +125,7 @@ test('P3-A+3B default initial/visibility load rejects old AS but accepts server 
   assert.equal(current.renders.length, 1);
 });
 
-test('P3-A+3B late presence cannot apply effects after an AS replacement', async () => {
-  const heartbeat = deferred();
-  const heartbeatStarted = deferred();
-  const h = harness({ presence: () => { heartbeatStarted.resolve(); return heartbeat.promise; } });
-  const loading = h.subject.loadProductRuntime();
-  await h.requested;
-  h.resolve({ syntheticPayload: snapshot('as-B', true) });
-  await heartbeatStarted.promise;
-  assert.equal(h.renders.length, 1); // Confirmed runtime renders before the independent heartbeat.
-  h.state.productAssessmentSituationId = 'as-C';
-  heartbeat.resolve({ heartbeat_interval_seconds: 30 });
-  assert.equal(await loading, null);
-  assert.equal(h.state.productAssessmentSituationId, 'as-C');
-  assert.equal(h.renders.length, 1); // The late heartbeat never renders again.
-  assert.equal(h.effects.includes('startPresence'), false);
-});
+
 
 test('P3-A+3B delayed return-state cannot replace a newer AS card', async () => {
   const h = harness({ actualReturnState: true });

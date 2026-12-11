@@ -91,16 +91,6 @@ async function fixture(page) {
     }
     if (url.endsWith('/return-continue')) {
       run.returning = false;
-      const replacement = run.returnState?.generation_operation_id;
-      if (replacement) {
-        expect(req.postDataJSON()).toMatchObject({
-          expected_assessment_situation_id: 'synthetic-as', generation_operation_id: replacement,
-        });
-        model.current_situation.assessment_situation_id = 'replacement-as';
-        model.current_situation.participant_payload.title = 'Новая ситуация';
-        model.route.positions[0].current_assessment_situation_id = 'replacement-as';
-        model.trace.turns = [];
-      }
       return json({ status: 'active', assessment_situation_id: model.current_situation.assessment_situation_id });
     }
     if (url.endsWith('/presence')) return json({ heartbeat_interval_seconds: 10 });
@@ -259,30 +249,6 @@ test('unknown answer outcome keeps the draft; manual processing check never rese
   expect(run.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/turns'))).toHaveLength(1);
 });
 
-test('ASUX-01 return uses the admitted replacement and waits if preparation is unconfirmed', async ({ page }) => {
-  const run = await fixture(page);
-  run.returning = true;
-  run.returnState = { allowed_action: 'replacement_candidate_required',
-    participant_progress: { planned_total: 8, current_position_no: null }, remaining_seconds: null };
-  await page.goto(`${base}/?screen=interview`);
-  const card = page.getByRole('region', { name: 'Продолжим оценку?' });
-  await expect(card).toContainText('Место остановки пока не подтверждено.');
-  await expect(page.locator('#interview-timer-badge')).toHaveText('Время недоступно');
-  await expect(card.getByRole('button', { name: 'Продолжить', exact: true })).toHaveCount(0);
-  expect(run.calls.filter(call => call.url.endsWith('/runtime'))).toHaveLength(0);
-
-  run.returnState = { allowed_action: 'replace_current', generation_operation_id: 'admitted-operation' };
-  await card.getByRole('button', { name: 'Проверить состояние' }).click();
-  await expect(card).toContainText('Вы остановились на ситуации 3 из 8.');
-  await expect(card).toContainText('Частичный диалог сохранится в истории прежней ситуации и не переносится в новую.');
-  expect(run.calls.filter(call => call.method === 'POST')).toHaveLength(0);
-  await card.getByRole('button', { name: 'Продолжить', exact: true }).click();
-  await expect(page.locator('.product-situation-title')).toHaveText('Новая ситуация');
-  await expect(page.locator('#interview-messages')).not.toContainText('Сначала уточню приоритеты');
-  expect(run.calls.filter(call => call.url.endsWith('/return-continue'))).toHaveLength(1);
-  expect(run.calls.filter(call => call.url.endsWith('/equivalent-candidate'))).toHaveLength(0);
-});
-
 test('ASUX-01 Continue restores saved dialogue and the draft for the same AS', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-16T12:00:00Z') });
   const run = await fixture(page);
@@ -302,7 +268,7 @@ test('ASUX-01 Continue restores saved dialogue and the draft for the same AS', a
   await expect(page.locator('#interview-messages')).toContainText('Сначала уточню приоритеты');
   const commands = run.calls.filter(call => call.url.endsWith('/return-continue'));
   expect(commands).toHaveLength(1);
-  expect(commands[0].body).toMatchObject({ expected_assessment_situation_id: 'synthetic-as', generation_operation_id: null });
+  expect(commands[0].body).toMatchObject({ expected_assessment_situation_id: 'synthetic-as' });
   expect(run.calls.filter(call => call.url.endsWith('/turns') && call.method === 'POST')).toHaveLength(0);
 });
 

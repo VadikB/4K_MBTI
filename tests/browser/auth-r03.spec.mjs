@@ -4063,9 +4063,8 @@ test('P03 return card hides stopped AS and keeps explicit continue in the same c
     });
     if (pathname === '/users/assessment/m7/cycles/cycle-p03/return-state') return fulfillJson(route, {
       cycle_id: 'cycle-p03', position_no: 1, current_assessment_situation_id: 'as-old', current_assessment_situation_status: 'active',
-      allowed_action: 'replace_current', recognized_absence_seconds: 180, remaining_seconds: 1200,
+      allowed_action: 'continue_current', recognized_absence_seconds: 180, remaining_seconds: 1200,
       calendar_deadline: '2026-10-18T12:00:00Z', progress: { completed_positions: 2, total_positions: 4 },
-      generation_operation_id: 'admitted-equivalent-operation',
     });
     return fulfillJson(route, {}, 404);
   });

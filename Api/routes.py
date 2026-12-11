@@ -38,16 +38,14 @@ from Api.assessment_service import assessment_service
 from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
-from Api import m5_addressed_scenario, m5_cycle_runtime, m5_scenario_runtime, m5_storage, m5_equivalent_generation
+from Api import m5_addressed_scenario, m5_cycle_runtime, m5_scenario_runtime, m5_storage
 from Api import m7_cycle_planner
 from Api.m7_planning_contracts import CreateCyclePlanRequest, NextSituationRequest, PresentSituationRequest
-from Api import m7_route_replacement
-from Api.m7_replacement_contracts import ReplaceRoutePositionRequest, GenerateEquivalentSituationRequest
 from Api import m7_clarification
 from Api.m7_clarification_contracts import CreateClarificationRequest,PresentClarificationRequest,ClarificationAnswerRequest,ClarificationOutcomeRequest
 from Api import m7_completion
 from Api import m7_return_integration
-from Api.m7_completion_contracts import CompletionRequest,CycleControlRequest,AdditionalSessionRequest,BlockingWaitRequest,ReconcileC46Request,ReturnContinueRequest,ReturnHeartbeatRequest
+from Api.m7_completion_contracts import CompletionRequest,CycleControlRequest,AdditionalSessionRequest,BlockingWaitRequest,ReconcileC46Request,ReturnContinueRequest
 from Api import m6_cycle_aggregation_repository
 from Api.m6_cycle_aggregation_contracts import CreateAggregationRequest, CreateSubstantiveAggregationRequest
 from Api.profile_access import require_unchanged_email
@@ -776,11 +774,9 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                     returning = read_return_state(connection, cycle_id=cycle_id, owner_user_id=int(user.id))
                 except ValueError:
                     returning = {}  # Legacy Cycle without a saved return policy.
-                if returning.get('allowed_action') in {'continue_current', 'replace_current', 'replacement_candidate_required'}:
+                if returning.get('allowed_action') == 'continue_current':
                     journey_state, label, description, button = ('return_required', 'Можно продолжить',
-                        ('Вернитесь к той же сохранённой ситуации и переписке.'
-                         if returning['allowed_action'] == 'continue_current'
-                         else 'Проверьте условия продолжения оценки.'), 'Вернуться к оценке →')
+                        'Вернитесь к сохранённой ситуации и переписке.', 'Вернуться к оценке →')
         if cycle['status'] != 'prepared' and history.get('status') == 'failed':
             journey_state, label, description = ('runtime_error', 'Не удалось продолжить оценку',
                 'Ваши ответы сохранены. Откройте оценку, чтобы проверить состояние.')
@@ -6738,30 +6734,16 @@ def _m7_owned_clarification(request:Request,decision_id:str):
 def _m7_require_explicit_return(connection, *, owner_user_id: int,
                                 cycle_id: str | None = None,
                                 assessment_situation_id: str | None = None) -> None:
-    """Persist the lease boundary and block every AS read/write until Continue."""
+    """Keep already saved return receipts scoped to the assessment owner."""
     if cycle_id is None:
-        row = connection.execute("""SELECT c.cycle_id FROM m5_assessment_situations s
-            JOIN m5_cycles c ON c.id=s.cycle_db_id WHERE s.assessment_situation_id=%s""",
-            (UUID(str(assessment_situation_id)),)).fetchone()
-        if not row or "cycle_id" not in row:
-            return
-        cycle_id = str(row["cycle_id"])
-    policy = connection.execute("""SELECT r.content_json->'return_policy_snapshot' AS value
-        FROM m7_cycle_plans p JOIN LATERAL(SELECT content_json FROM m7_plan_revisions
-          WHERE plan_id=p.id ORDER BY revision_no DESC LIMIT 1) r ON TRUE
-        JOIN m5_cycles c ON c.id=p.cycle_db_id WHERE c.cycle_id=%s""",
-        (UUID(str(cycle_id)),)).fetchone()
-    if not policy or not policy["value"]:
-        return
-    try:
-        event = m7_return_integration.reconcile_presence(
-            connection, cycle_id=str(cycle_id), owner_user_id=owner_user_id)
-    except ValueError as exc:
-        if str(exc) == "M7_RETURN_CURRENT_POSITION_NOT_FOUND":
-            return
-        raise
-    if event:
-        connection.commit()
+        row = connection.execute("""SELECT c.id FROM m5_assessment_situations s
+            JOIN m5_cycles c ON c.id=s.cycle_db_id
+            WHERE s.assessment_situation_id=%s AND c.owner_user_id=%s""",
+            (UUID(str(assessment_situation_id)), owner_user_id)).fetchone()
+    else:
+        row = connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s AND owner_user_id=%s",
+                                 (UUID(str(cycle_id)), owner_user_id)).fetchone()
+    if row and row.get("id") and m7_return_integration.recognized_absence(connection, cycle_db_id=row["id"]):
         raise HTTPException(status_code=409, detail="M7_RETURN_EXPLICIT_CONTINUE_REQUIRED")
 
 
@@ -7290,73 +7272,6 @@ def finish_owned_assessment_situation(cycle_id:UUID,payload:ProductNextRequest,r
     return result
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/positions/{position_no}/replacement', status_code=201)
-def replace_owned_assessment_situation(cycle_id:UUID,position_no:int,payload:ReplaceRoutePositionRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            result=m7_route_replacement.replace_current(connection,cycle_id=str(cycle_id),position_no=position_no,
-                expected_assessment_situation_id=payload.expected_assessment_situation_id,
-                expected_state=payload.expected_state,key=payload.idempotency_key,reason=payload.reason,
-                policy_ref=payload.policy_ref,requested_by=int(user.id),provider=m7_route_replacement.runtime_provider)
-            connection.commit()
-            if result.get('status')!='completed':
-                raise HTTPException(status_code=409,detail=result.get('error_code','M7_REPLACEMENT_PREPARATION_FAILED'))
-            return result
-    except HTTPException:raise
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
-@router.post('/assessment/m7/cycles/{cycle_id}/positions/{position_no}/equivalent-candidate', status_code=201)
-def generate_owned_equivalent_candidate(cycle_id:UUID,position_no:int,
-        payload:GenerateEquivalentSituationRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            operation=m5_equivalent_generation.begin_generation(connection,cycle_id=str(cycle_id),
-                position_no=position_no,expected_as_id=payload.expected_assessment_situation_id,
-                request_key=payload.idempotency_key,requested_by=int(user.id),
-                package=m5_equivalent_generation.load_variability_package(),
-                provider_config=payload.provider_config_ref)
-            if operation['status']=='completed':
-                return {'status':'completed','operation_id':str(operation['id']),
-                    'candidate_as_db_id':operation['candidate_as_db_id']}
-            if operation['status'] in {'failed','rejected_late'}:
-                raise HTTPException(status_code=409,detail=operation.get('error_code') or 'M5_EQUIVALENT_OPERATION_FAILED')
-            claimed=m5_equivalent_generation.claim_generation(connection,str(operation['id']))
-            connection.commit()
-        provider=m5_equivalent_generation.runtime_provider
-        if provider is None:
-            with get_connection() as connection:
-                failed=m5_equivalent_generation.fail_generation(connection,operation_id=str(claimed['id']),
-                    lease_token=str(claimed['lease_token']),error_code='M5_EQUIVALENT_PROVIDER_UNAVAILABLE',retryable=True)
-                connection.commit()
-            raise HTTPException(status_code=409,detail=failed['error_code'])
-        try:
-            selection_review = m5_equivalent_generation.check_context(claimed)
-            output=m5_equivalent_generation.run_provider(provider,claimed)
-            materials_review = m5_equivalent_generation.check_context(
-                claimed, candidate=output, previous=(selection_review or {}).get("findings", ()))
-            context_reviews = tuple(review for review in (selection_review, materials_review) if review is not None)
-        except Exception as exc:
-            code=f'M5_EQUIVALENT_PROVIDER_FAILED:{type(exc).__name__}'
-            with get_connection() as connection:
-                m5_equivalent_generation.fail_generation(connection,operation_id=str(claimed['id']),
-                    lease_token=str(claimed['lease_token']),error_code=code,retryable=True)
-                connection.commit()
-            raise HTTPException(status_code=409,detail=code) from exc
-        with get_connection() as connection:
-            policy=json.loads((M5_PACKAGE_DIR/'admission-policy.json').read_text())
-            result=m5_equivalent_generation.complete_generation(connection,operation_id=str(claimed['id']),
-                lease_token=str(claimed['lease_token']),candidate=output,policy=policy,context_reviews=context_reviews)
-            connection.commit()
-        if result.get('status')!='completed':
-            raise HTTPException(status_code=409,detail=result.get('error_code','M5_EQUIVALENT_CANDIDATE_NOT_ADMITTED'))
-        return result
-    except HTTPException:raise
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
 @router.post('/assessment/m7/clarifications/{decision_id}/answers')
 def answer_owned_clarification(decision_id:UUID,payload:ClarificationAnswerRequest,request:Request):
     user=_m7_owned_clarification(request,str(decision_id))
@@ -7392,17 +7307,6 @@ def get_owned_m7_return_state(cycle_id:UUID,request:Request):
     try:
         with get_connection() as connection:
             return m7_return_integration.read_return_state(connection,cycle_id=str(cycle_id),owner_user_id=int(user.id))
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
-@router.post('/assessment/m7/cycles/{cycle_id}/presence')
-def heartbeat_owned_m7_return(cycle_id:UUID,payload:ReturnHeartbeatRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            result=m7_return_integration.heartbeat(connection,cycle_id=str(cycle_id),owner_user_id=int(user.id),
-                client_id=payload.client_id,expected_as_id=payload.expected_assessment_situation_id)
-            connection.commit();return result
     except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 

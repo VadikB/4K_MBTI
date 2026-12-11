@@ -203,22 +203,17 @@ def present(connection,*,decision_id:str,expected_c54_revision_id:str):
     return repo.read(connection,decision_id)
 
 def _assert_answer_collection(connection, source):
-    """Reuse ordinary Turn admission; presence never substitutes explicit Continue."""
+    """Reuse ordinary Turn admission and the saved history boundary."""
     from Api.m5_cycle_runtime import assert_collecting
-    from Api.m7_return_integration import reconcile_presence
-    cycle=connection.execute('SELECT * FROM m5_cycles WHERE id=%s',(source['cycle_db_id'],)).fetchone()
-    # Legacy component cycles have no route/return snapshot. Do not invent one.
-    policy=connection.execute("""SELECT r.content_json->'return_policy_snapshot' AS value
-        FROM m7_cycle_plans p JOIN LATERAL(SELECT content_json FROM m7_plan_revisions
-          WHERE plan_id=p.id ORDER BY revision_no DESC LIMIT 1) r ON TRUE
-        WHERE p.cycle_db_id=%s""",(source['cycle_db_id'],)).fetchone()
+    from Api.m7_return_integration import recognized_absence
+
     has_route=connection.execute('SELECT 1 FROM m7_route_positions WHERE cycle_db_id=%s LIMIT 1',
                                   (source['cycle_db_id'],)).fetchone()
     if has_route:
         current=connection.execute("SELECT current_as_db_id FROM m7_route_positions WHERE cycle_db_id=%s AND state='in_progress' ORDER BY position_no LIMIT 1",
                                    (source['cycle_db_id'],)).fetchone()
         if not current or current['current_as_db_id']!=source['id']:raise ValueError('M7_CLARIFICATION_STATE_CHANGED')
-        if reconcile_presence(connection,cycle_id=str(cycle['cycle_id']),owner_user_id=cycle['owner_user_id']):
+        if recognized_absence(connection, cycle_db_id=source['cycle_db_id']):
             raise ValueError('M7_RETURN_EXPLICIT_CONTINUE_REQUIRED')
     assert_collecting(connection,cycle_db_id=source['cycle_db_id'],session_db_id=source['session_db_id'])
 

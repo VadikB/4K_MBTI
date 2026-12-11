@@ -290,51 +290,6 @@ def test_product_m7_completion_routes_enforce_owner_and_keep_processing_distinct
     assert http.get(f'/users/assessment/m7/cycles/{cycle_id}').status_code==403
 
 
-def test_p01_replacement_http_is_owner_scoped_and_forwards_optimistic_state(client):
-    http,monkeypatch,_=client;cycle_id=str(uuid4());old_as=str(uuid4())
-    captured={}
-    def replace(*_args,**kwargs):
-        captured.update(kwargs)
-        return {'status':'completed','old_assessment_situation_id':old_as,
-                'new_assessment_situation_id':str(uuid4()),'position_no':kwargs['position_no']}
-    monkeypatch.setattr(routes.m7_route_replacement,'replace_current',replace)
-    payload={'expected_assessment_situation_id':old_as,'expected_state':'active',
-        'idempotency_key':'replace-1','reason':'authorized_return',
-        'policy_ref':{'id':'P01','version':'2.0','checksum':'a'*64}}
-    url=f'/users/assessment/m7/cycles/{cycle_id}/positions/3/replacement'
-    assert http.post(url,json=payload).status_code==401
-    http.cookies.set(routes.SESSION_COOKIE_NAME,'other')
-    assert http.post(url,json=payload).status_code==403
-    http.cookies.set(routes.SESSION_COOKIE_NAME,'owner')
-    response=http.post(url,json=payload)
-    assert response.status_code==201 and response.json()['position_no']==3
-    assert captured['requested_by']==7 and captured['expected_assessment_situation_id']==old_as
-    assert captured['expected_state']=='active' and captured['key']=='replace-1'
-
-
-def test_p02_equivalent_candidate_http_runs_controlled_provider(client):
-    http,monkeypatch,_=client;cycle_id=str(uuid4());operation_id=str(uuid4());lease=str(uuid4())
-    calls=[]
-    monkeypatch.setattr(routes.m5_equivalent_generation,'load_variability_package',lambda:{'contract':{}})
-    monkeypatch.setattr(routes.m5_equivalent_generation,'begin_generation',
-        lambda connection,**kwargs:{'id':operation_id,'status':'pending'})
-    monkeypatch.setattr(routes.m5_equivalent_generation,'claim_generation',
-        lambda connection,_id:{'id':operation_id,'status':'leased','lease_token':lease,'input_json':{'safe':True}})
-    class Provider:
-        def generate(self,*,input_snapshot):
-            calls.append(input_snapshot);return {'candidate':'ok'}
-    monkeypatch.setattr(routes.m5_equivalent_generation,'runtime_provider',Provider())
-    monkeypatch.setattr(routes.m5_equivalent_generation,'complete_generation',
-        lambda connection,**kwargs:{'status':'completed','operation_id':operation_id,
-            'assessment_situation_id':str(uuid4()),'candidate_as_db_id':42})
-    http.cookies.set(routes.SESSION_COOKIE_NAME,'owner')
-    response=http.post(f'/users/assessment/m7/cycles/{cycle_id}/positions/1/equivalent-candidate',json={
-        'expected_assessment_situation_id':str(uuid4()),'idempotency_key':'p02-http-1',
-        'provider_config_ref':{'id':'controlled','version':'1','checksum':'a'*64}})
-    assert response.status_code==201 and response.json()['candidate_as_db_id']==42
-    assert calls==[{'safe':True}]
-
-
 def test_p03_return_state_is_read_only_and_continue_is_explicit(client):
     http,monkeypatch,_=client;cycle_id=str(uuid4());as_id=str(uuid4());calls=[]
     state={'cycle_id':cycle_id,'position_no':1,'current_assessment_situation_id':as_id,
@@ -353,16 +308,3 @@ def test_p03_return_state_is_read_only_and_continue_is_explicit(client):
         'idempotency_key':'p03-continue-1'})
     assert continued.status_code==200 and continued.json()['branch']=='continued_current'
     assert calls[0]['owner_user_id']==7 and calls[0]['generation_operation_id'] is None
-
-
-def test_p03_presence_heartbeat_is_owned_and_server_scoped(client):
-    http,monkeypatch,_=client;cycle_id=str(uuid4());as_id=str(uuid4());client_id=str(uuid4());calls=[]
-    def beat(connection,**kwargs):
-        calls.append(kwargs);return {'cycle_id':cycle_id,'assessment_situation_id':as_id,
-            'client_id':kwargs['client_id'],'lease_expires_at':'2026-10-16T12:02:00Z'}
-    monkeypatch.setattr(routes.m7_return_integration,'heartbeat',beat)
-    http.cookies.set(routes.SESSION_COOKIE_NAME,'owner')
-    response=http.post(f'/users/assessment/m7/cycles/{cycle_id}/presence',json={
-        'client_id':client_id,'expected_assessment_situation_id':as_id})
-    assert response.status_code==200 and response.json()['client_id']==client_id
-    assert calls==[{'cycle_id':cycle_id,'owner_user_id':7,'client_id':client_id,'expected_as_id':as_id}]
