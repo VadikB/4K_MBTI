@@ -490,3 +490,42 @@ PASS (exit 0):
 Устаревшие тесты исполняемого Session удалены вместе с ним; оставшиеся общие тесты
 переведены на новые границы/историческое чтение. Штатные checks не отключены.
 [Отчёт и трассировка критериев](report04.md), [HTTP/snapshot-контракт](assessment-contract.md).
+
+### №04 · PR #350 и полный CI
+
+Отдельный Ready PR: https://github.com/VadikB/4K_MBTI/pull/350.
+Кодовый кандидат `ef89b3f25a56135841733bec02d6b94ecfbf5906`, база
+`297215b94f8c5c376c525d9390db9502bef8f7cf`, версия 2.2.1.
+Полный штатный CI этого head — PASS:
+- [CI frontend/pytest](https://github.com/VadikB/4K_MBTI/actions/runs/48824576191):
+  frontend PASS, pytest PASS; deploy-test SKIPPED.
+- [Full verification](https://github.com/VadikB/4K_MBTI/actions/runs/48824576226):
+  integration PASS, browser fast PASS, все четыре runtime shard PASS,
+  итоговый full-verification PASS. Browser fast завершился за 9m38s.
+
+Сверка frontend manifest с полным Git SHA (`--compare-git --record-tools`) — PASS,
+85 assets; `/private/tmp/p4k04-frontend-manifest.json`, SHA-256
+`3d66274ceda29148589d7460bb1648e2f756fcb23974a8c2b1eb998dd13ccbd5`.
+Локальные зависимости `.venv`/`node_modules` — ссылки на заранее подготовленные
+частные окружения, не результаты теста. Проверка `--clean` первоначально показала
+только их; точные два пути внесены в локальный Git info/exclude отдельного клона
+(не изменение .gitignore/CI). После этого artifact guard --clean PASS, дерево
+и индекс чисты. Версионированных результатов прогона нет.
+
+Дополнительная read-only сверка обеих исходных синтетических БД — PASS:
+`/private/tmp/p4k04-handoff-final-check.json`; планы и closed checksum неизменны,
+оба Assessment between/position=1, M6 queued/priority=3. Закрытая AS не переписана
+при последующем уточнении контрактов команд и Problems.
+
+Частный архив восстановления `/private/tmp/p4k04-review-archive-mgvajpgf`
+(mode 0700): логи, итоговые скриншоты, handoff и recovery.json с веткой/HEAD/путями.
+Целостность копии handoff проверена. Открытый PR, приёмка и данные для №05 нуждаются
+в дереве/БД; процессы PostgreSQL, дерево и локальная/удалённая ветки сохранены.
+Посторонний основной checkout не изменялся. Снятие дерева не выполнялось.
+
+Следующий коммит уточняет только отчётность STATE/report, код и тесты не меняются.
+Для его окончательного head полный CI обязателен заново, результаты — в PR #350.
+До человеческой приёмки №04 по CONTRIBUTING.md слияние не выполняется.
+Разрешение владельца на squash merge уже есть; после review и зелёного CI проверить
+актуальную базу и выполнить merge без удаления веток. Автовыкладка выключена до №07.
+№05 не начат; его вход и сохранённые задания перечислены выше.
