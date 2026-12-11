@@ -145,3 +145,10 @@ v1 не изменён. Новых методологических решени
 Повторный SSH с данным владельцем mws_key к 178.236.26.203:22 снова завершился
 banner timeout до auth. Remote SHA/назначения/публикация не прочитаны и не изменены.
 Приёмка/CI/merge/restore deploy/общий TEST — отдельные оставшиеся gates.
+
+Ready [PR #353](https://github.com/VadikB/4K_MBTI/pull/353), первоначальный кодовый
+head 70b7312dfa5287e17ace43874acdcb2e0aa6a737. После этой точки меняются только
+PR/STATE receipts. [Проверки актуального head](https://github.com/VadikB/4K_MBTI/pull/353/checks)
+обязательны перед merge; CI прежнего SHA не подменяет текущий. Независимые
+незавершённые gates — человеческая приёмка и read-only TEST inventory через
+работающий SSH. Автовыкладка остаётся выключенной; данные TEST не изменены.
