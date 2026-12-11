@@ -980,3 +980,28 @@ SSH host pin, проверки release/SHA, bootstrap/deploy/rollback и ост�
 не меняются. Этот завершающий workflow commit получает собственный полный CI;
 merge только после его SUCCESS. Дополнительного разрешения на уже порученные
 операции не требуется. Старые девять назначений и их данные не переписываются.
+
+### №07 — выпуск 2.2.4 на общий TEST и результат новых назначений
+
+Владельцем подтверждена приёмка head55d62310 и явно разрешены restore workflow,
+CI/merge/TEST/publication/новые synthetic назначения. Итоговый workflow head
+466be39b0d089cc7b61bc970492e2302054b4556: локальные 36 deploy-regressions PASS,
+CI48894487146 / Full48894487150 SUCCESS. PR #353 MERGED, main
+ d2735a8f0d5f1078e1fd666f1bdf4724a81b1ba1; deploy48896073729 SUCCESS.
+Публичный TEST version2.2.4, readiness ready, gateway_mode provider.
+Штатная publication: Specialist2.3 ID7 checksum
+ d1889c9be34a51c1b6caad840a03f3c7cd7d38274db0a3ffc929023d6f6751b8,
+readback PASS; STUD1.0 ID4 result existing, immutable публикация сохранена.
+После выкладки read-only сверка: прежние 16 assignment refs/statuses неизменны;
+14 Cycle target/manifest checksums, 13 AS snapshot checksums, 6 result revision
+checksums и 4 report checksums совпадают с исходными. Все девять оставлены историей.
+
+Созданы новые synthetic организации/участники/назначения, старые не использованы.
+На TEST реально подтверждены подготовка/start/переходы Specialist первых пяти AS,
+М6 во время AS2, draft/reentry/timer; STUD начал AS1. Полный сквозной PASS пока
+НЕ получен: dialogue Specialist AS6 и STUD AS1 отвергнуты
+AS_REVEAL_BINDING_CHANGED. По шесть реальных provider-попыток соответствующего
+шага, включая один явный retry; сырые ответы и проблемы сохранены. Повторять
+вслепую не продолжаем. Адресное исправление эквивалентных wire-представлений и
+ограничения описаны в task07-reveal.md; следующий PATCH2.2.5 ожидает отдельного
+согласования версии. Готовый исправленный кандидат требует review и полного CI.

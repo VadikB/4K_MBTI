@@ -221,3 +221,29 @@ SUCCESS (CI48886924153 / Full48886924155). Прямо разрешены вос�
 В workflow снят только временный `&& false` и актуализирован комментарий;
 проверки целевого main SHA, release, host key и rollback не ослабляются.
 Итоговый head проверяется полным CI до merge; прежний PASS не присваивается ему.
+
+## Фактическое продвижение на TEST 12.12.2026
+
+Человеческая приёмка head55d62310 получена. В итоговом head466be39b восстановлено
+только штатное условие deploy-test; 36 deploy-regressions и полный CI
+48894487146/48894487150 SUCCESS. PR #353 squash-merged в main d2735a8f;
+штатный deploy48896073729 SUCCESS. HTTPS version=2.2.4/readiness=ready,
+LLM enabled, gateway_mode=provider. Specialist2.3 опубликован ID7/readback PASS;
+STUD1.0 ID4 подтверждён существующим. Квитанции SHA256:
+Specialist 5b82e1a1e84aa044e91033d8f8058e4a501f9d66ee55b6873817c6169bd461e7;
+STUD 122be11ff981a093c92a8ce8c1990e7da26f2f3857facdc5baa162c1246f7ee9.
+
+Read-only сверка после выкладки: все исходные 16 assignment refs/statuses и
+14 Cycle/13 AS/6 result revision/4 report checksums совпадают; количество старых
+Cycle/CycleSession/AS/results/reports неизменно. Девять старых назначений сохранены
+историей согласно решению владельца. Старый исполнитель не восстанавливался.
+
+Новые synthetic назначения реально используют штатный DeepSeek deepseek-flash.
+Specialist завершил 5 из 9 AS; STUD начал 1 из 5. Draft/reentry/timer и М6 во время
+AS2 Specialist наблюдались. Полный TEST E2E НЕ PASS: стабильный отказ dialogue
+AS_REVEAL_BINDING_CHANGED на Specialist AS6/STUD AS1 сохранился после одного retry
+(по 6 исходных provider attempts). Материалы, ответы, проблемы и неуспешные
+попытки сохранены. Следующая работа — адресное wire-исправление по
+[task07-reveal.md](task07-reveal.md), новое review/CI и продолжение тех же назначений.
+Пока нет результата всех кейсов, нового Total/report/radar/PDF общего TEST;
+ранее принятые owned-local результаты не выдаются за этот TEST-прогон.
