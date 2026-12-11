@@ -258,27 +258,9 @@ def needs_functional_generation(*, functional: bool, decision: dict | None) -> b
 
 class ProductCyclePreparationQueue:
     def __init__(self) -> None:
-        self._stop = threading.Event()
-        self._wake = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
         self._worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
 
-    def start(self) -> None:
-        with self._lock:
-            if self._thread and self._thread.is_alive():
-                return
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._run, name="product-cycle-preparation", daemon=True)
-            self._thread.start()
 
-    def stop(self) -> None:
-        with self._lock:
-            self._stop.set()
-            self._wake.set()
-            thread, self._thread = self._thread, None
-        if thread:
-            thread.join(timeout=5)
 
     def enqueue(self, *, operation_id: str, user_id: int, request: dict) -> dict:
         from Api import m10_product_flow
@@ -392,7 +374,6 @@ class ProductCyclePreparationQueue:
                 ('cycle',%s,'queued',%s,'queued',jsonb_build_array(jsonb_build_object('stage','queued','at',NOW())))
                 ON CONFLICT(source,operation_id,attempt_token) DO NOTHING''',
                 (operation_id, 'next' if request.get('kind') == 'next' else 'assessment'))
-        self._wake.set()
         with get_connection() as connection:
             return observation.attach(connection, dict(row))
 
@@ -511,18 +492,6 @@ class ProductCyclePreparationQueue:
         except ValueError:
             operation["retry_blocked"] = True
 
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                job = self._claim()
-                if job is None:
-                    self._wake.wait(timeout=1.0)
-                    self._wake.clear()
-                    continue
-                self._process(job)
-            except Exception:
-                logger.exception("Product Cycle preparation worker loop failed")
-                self._stop.wait(timeout=1.0)
 
     def _claim(self) -> dict | None:
         with get_connection() as connection:

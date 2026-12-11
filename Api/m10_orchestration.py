@@ -22,8 +22,6 @@ PROCESSING_CONTRACT_VERSION = "m10-processing-recovery/1.0.0"
 RECOVERABLE_STAGES = frozenset({
     "admission_processing_failed", "report_failed", "calculation_failed", "processing_failed", "recovery_failed",
 })
-_stop = threading.Event()
-_thread = None
 
 
 def ensure_schema(connection) -> None:
@@ -591,33 +589,3 @@ def _run_browser_test_gateway_once() -> bool:
         return False
     from Api.m6_worker_v2 import recover_pending
     return recover_pending(get_connection, gateway=BrowserAcceptanceGateway())
-
-
-def _loop() -> None:
-    from Api.cycle_review_publication import publish_pending
-
-    while not _stop.wait(2):
-        try:
-            while advance_once() or _run_browser_test_gateway_once():
-                continue
-        except Exception:
-            logger.exception("Task 10 product orchestration failed")
-        try:
-            publish_pending(get_connection)
-        except Exception as exc:
-            logger.warning("Cycle review scan deferred error=%s", type(exc).__name__)
-
-
-def start() -> None:
-    global _thread
-    if _thread and _thread.is_alive():
-        return
-    _stop.clear()
-    _thread = threading.Thread(target=_loop, name="m10-product-orchestration", daemon=True)
-    _thread.start()
-
-
-def stop() -> None:
-    _stop.set()
-    if _thread:
-        _thread.join(timeout=5)

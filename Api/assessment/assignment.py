@@ -226,3 +226,18 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> di
         public.update(timing=plan["timing"], catalog=plan["catalog"],
                       route=[{key: item["case"][key] for key in ("id", "version")} for item in plan["route"]])
     return public
+
+
+def prepare_assignment(connection, *, assignment_id: int, owner_user_id: int) -> dict:
+    """Resolve confirmed M4 and return this assignment's immutable assessment."""
+    from Api.acquaintance import preparation_scope
+
+    assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)
+    if assigned is None:
+        raise PermissionError("ASSESSMENT_NOT_AVAILABLE")
+    scope = preparation_scope(connection, user_id=owner_user_id)
+    if not scope or scope.get("assignment_id") != assignment_id:
+        raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
+    freeze_confirmed(connection, assignment_id=assignment_id, owner_user_id=owner_user_id,
+                     profile_id=scope["personalized_profile_id"])
+    return read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)

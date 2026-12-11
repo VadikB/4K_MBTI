@@ -69,6 +69,8 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
         path = f"/users/assessment/assignments/{assignment_id}/assessment"
         pending = client.get(path).json()
         assert pending["status"] == "awaiting_profile"
+        before_confirmation = client.post(path.removesuffix('/assessment') + '/prepare')
+        assert before_confirmation.status_code == 409, before_confirmation.text
         assert "route" not in pending
         assert admin.get(path).status_code == 404
         confirm_profile(client, participant, {
@@ -76,19 +78,28 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
             "answer_2": "Сопоставляю данные и условия работы.",
             "answer_3": "Сроки и обещания подтверждает руководитель.",
         })
-        planned = client.get(path).json()
+        prepared = client.post(path.removesuffix('/assessment') + '/prepare')
+        assert prepared.status_code == 200, prepared.text
+        planned = prepared.json()
+        assert client.post(path.removesuffix('/assessment') + '/prepare').json() == planned
+        assert admin.post(path.removesuffix('/assessment') + '/prepare').status_code == 404
+        assert client.get(path).json() == planned
+        with release_db() as connection:
+            connection.execute("UPDATE assessments SET elapsed_seconds=17 WHERE assignment_id=%s", (assignment_id,))
+        resumed = client.post(path.removesuffix('/assessment') + '/prepare')
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json() == {**planned, "elapsed_seconds": 17}
         assert planned["assessment_id"] == pending["assessment_id"]
         assert planned["status"] == "planned"
         assert planned["route"] == route
         assert planned["timing"] == {"time_budget_seconds": 7200, "calendar_window_seconds": 259200}
         assert planned["catalog"]["checksum"] == published["catalog_checksum"]
         assert planned["catalog"]["m2_checksum"] == published["m2_checksum"]
-        assert client.get(path).json() == planned
+        assert client.get(path).json() == resumed.json()
         legacy = client.post("/users/assessment/cycles/prepare", json={
             "idempotency_key": "v23-cycle", "selected_skills": ["K1", "K2", "K3", "K4"],
         })
-        assert legacy.status_code == 409, legacy.text
-        assert legacy.json()["detail"] == "ASSESSMENT_PREPARATION_NOT_AVAILABLE"
+        assert legacy.status_code == 404, legacy.text
     with release_db() as connection:
         assert connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone() is None
 
@@ -146,8 +157,20 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         path = f"/users/assessment/assignments/{assignment_id}/assessment"
         pending = client.get(path).json()
         assert pending["status"] == "awaiting_profile"
+        before_confirmation = client.post(path.removesuffix('/assessment') + '/prepare')
+        assert before_confirmation.status_code == 409, before_confirmation.text
         confirm_profile(client, participant, {"answer_5": "Стажировка в библиотеке, сверял списки."})
-        planned = client.get(path).json()
+        prepared = client.post(path.removesuffix('/assessment') + '/prepare')
+        assert prepared.status_code == 200, prepared.text
+        planned = prepared.json()
+        assert client.post(path.removesuffix('/assessment') + '/prepare').json() == planned
+        assert admin.post(path.removesuffix('/assessment') + '/prepare').status_code == 404
+        assert client.get(path).json() == planned
+        with release_db() as connection:
+            connection.execute("UPDATE assessments SET elapsed_seconds=17 WHERE assignment_id=%s", (assignment_id,))
+        resumed = client.post(path.removesuffix('/assessment') + '/prepare')
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json() == {**planned, "elapsed_seconds": 17}
         assert planned["assessment_id"] == pending["assessment_id"]
         assert planned["status"] == "planned"
         assert planned["program"]["code"] == "student_pilot"

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from Api import m6_repository, m6_worker_v2
-from Api.m5_cycle_runtime import _remaining_collecting_seconds
+from Api.assessment.history import _remaining_collecting_seconds
 from Api.m5_scenario_runtime import latest_material_sequence
 from Api.m6_package_v2 import PREVIOUS_REF, SIMPLE_BASIS_REPAIR_REF
 

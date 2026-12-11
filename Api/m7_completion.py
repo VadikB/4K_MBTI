@@ -6,7 +6,7 @@ from uuid import UUID,uuid4
 from Api.m5_case_runtime import checksum
 from Api import m5_scenario_runtime
 from Api import m5_cycle_runtime
-from Api.m5_cycle_runtime import read_cycle
+from Api.assessment.history import read_cycle, read_c46
 from Api import m7_completion_repository as repo
 from Api.participant_dashboard import saved_cycle_plan
 
@@ -398,9 +398,6 @@ def read_status(connection,cycle_id):
         'remaining_seconds':state['remaining_seconds'],'calendar_deadline':state['calendar_deadline'],'close_reason':cycle['close_reason'],
         'c46_status':latest['status'] if latest else None,'can_continue':cycle['status'] in {'active','paused','interrupted'},
         'route_progress':{'completed':completed,'total':total}}
-
-def read_c46(connection,cycle_id):
-    cycle=_cycle(connection,cycle_id,lock=False);return repo.read_c46(connection,cycle['id'])
 
 def reconcile_c46(connection,*,cycle_id,expected_composition_checksum,calculation_ref,coverage,skill_outcomes):
     cycle=_cycle(connection,cycle_id);current=repo.read_c46(connection,cycle['id'])

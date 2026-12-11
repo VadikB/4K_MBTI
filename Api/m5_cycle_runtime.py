@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from math import ceil
 from typing import Any
 from uuid import UUID, uuid4
 
+from Api.assessment.history import _remaining_collecting_seconds, read_cycle
 from Api.m5_case_runtime import checksum
 from Api.cycle_execution_manifest import build_manifest
 from Api import assessment_assignment_operations, m5_situation_review_policy
@@ -435,16 +435,6 @@ def transition_session(connection, *, session_id: str, action: str, reason: str)
     return dict(row)
 
 
-def _remaining_collecting_seconds(connection, cycle: dict[str, Any]) -> Decimal:
-    """Return the precise budget remainder for server-side decisions."""
-    consumed = connection.execute(
-        """
-        SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(ended_at,clock_timestamp())-started_at))),0) AS value
-        FROM m5_cycle_time_intervals WHERE cycle_db_id=%s AND interval_type='collecting'
-        """,
-        (cycle["id"],),
-    ).fetchone()["value"]
-    return int(cycle["time_budget_seconds"]) - consumed
 
 
 def _can_continue(connection, cycle: dict[str, Any]) -> bool:
@@ -519,24 +509,3 @@ def end_blocking_wait(connection, *, cycle_db_id: int, session_db_id: int, opera
         connection.execute("""INSERT INTO m5_cycle_time_intervals(cycle_db_id,session_db_id,interval_type,started_at,reason)
             VALUES(%s,%s,'collecting',clock_timestamp(),%s)""",(cycle_db_id,session_db_id,reason))
     return dict(connection.execute('SELECT * FROM m5_cycle_time_intervals WHERE id=%s',(interval['id'],)).fetchone())
-
-
-def read_cycle(connection, cycle_id: str) -> dict[str, Any]:
-    cycle = connection.execute("SELECT * FROM m5_cycles WHERE cycle_id=%s", (UUID(cycle_id),)).fetchone()
-    if not cycle:
-        raise ValueError("M7_CYCLE_NOT_FOUND")
-    sessions = connection.execute(
-        "SELECT * FROM m5_cycle_sessions WHERE cycle_db_id=%s ORDER BY ordinal", (cycle["id"],)
-    ).fetchall()
-    result = dict(cycle)
-    result["sessions"] = [dict(x) for x in sessions]
-    remaining_exact = _remaining_collecting_seconds(connection, cycle)
-    result["consumed_seconds"] = int(cycle["time_budget_seconds"] - remaining_exact)
-    # Keep the public integer projection positive until the exact budget is spent.
-    # Admission compares the precise sum in _can_continue, never this UI value.
-    result["remaining_seconds"] = max(0, ceil(remaining_exact))
-    result["calendar_deadline"] = (
-        cycle["started_at"] + timedelta(seconds=int(cycle["calendar_window_seconds"]))
-        if cycle["started_at"] else None
-    )
-    return result

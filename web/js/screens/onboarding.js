@@ -573,7 +573,17 @@ const beginPreparation = ({ retry = false } = {}) => {
         try { localOperation = JSON.parse(window.sessionStorage.getItem(operationKey()) || 'null'); }
         catch { localOperation = null; }
       }
-      if (model.assigned_assessment || model.late_readiness?.status !== 'ready_to_prepare') { renderOnboarding(); return; }
+      if (model.assigned_assessment) {
+        const response = await fetch('/users/assessment/assignments/' + encodeURIComponent(model.assigned_assessment.assignment_id) + '/prepare', {
+          method: 'POST', credentials: 'same-origin', signal: controller.signal,
+        });
+        const assigned = await readApiResponse(response, 'Не удалось прочитать план оценки.');
+        if (!current()) return;
+        model.assigned_assessment = assigned;
+        renderOnboarding();
+        return;
+      }
+      if (model.late_readiness?.status !== 'ready_to_prepare') { renderOnboarding(); return; }
       let accepted = model.preparation_operation || localOperation;
       if (retry && model.preparation_operation?.retry_allowed !== true) { renderOnboarding(); return; }
       if (accepted?.status === 'failed' && !retry) { renderOnboarding(); return; }

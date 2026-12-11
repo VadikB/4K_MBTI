@@ -39,7 +39,7 @@ from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
 from Api import m5_addressed_scenario, m5_cycle_runtime, m5_scenario_runtime, m5_storage
-from Api import m7_cycle_planner
+from Api.m7_planning_repository import read_plan_history
 from Api.m7_planning_contracts import CreateCyclePlanRequest, NextSituationRequest, PresentSituationRequest
 from Api import m7_clarification
 from Api.m7_clarification_contracts import CreateClarificationRequest,PresentClarificationRequest,ClarificationAnswerRequest,ClarificationOutcomeRequest
@@ -7087,35 +7087,25 @@ def read_assignment_assessment(assignment_id: int, request: Request):
     return result
 
 
-@router.post('/assessment/cycles/prepare', status_code=202)
-def prepare_owned_assessment_cycle(payload: ProductCycleStartRequest, request: Request):
-    token=request.cookies.get(SESSION_COOKIE_NAME);user=web_session_service.get_user_by_token(token) if token else None
-    if user is None:raise HTTPException(status_code=401,detail='Сессия не найдена. Войдите заново.')
-    try:
-        preparation_request = payload.model_dump(mode='json')
-        with get_connection() as connection:
-            scope = acquaintance.preparation_scope(connection, user_id=int(user.id),
-                profile_id=payload.personalized_profile_id)
-            if scope:
-                from Api.assessment.assignment import read_assignment
+@router.post('/assessment/assignments/{assignment_id}/prepare')
+def prepare_assignment_assessment(assignment_id: int, request: Request):
+    from Api.assessment.assignment import prepare_assignment
 
-                if scope.get('assignment_id') is not None and read_assignment(
-                    connection, assignment_id=scope['assignment_id'], owner_user_id=int(user.id),
-                ):
-                    raise ValueError('ASSESSMENT_PREPARATION_NOT_AVAILABLE')
-                preparation_request.update(scope)
-        operation = product_cycle_preparation_queue.enqueue(
-            operation_id=payload.idempotency_key,
-            user_id=int(user.id),
-            request=preparation_request,
-        )
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    user = web_session_service.get_user_by_token(token) if token else None
+    if user is None:
+        raise HTTPException(401, detail='Сессия не найдена. Войдите заново.')
+    try:
+        with get_connection() as connection:
+            result = prepare_assignment(connection, assignment_id=assignment_id, owner_user_id=int(user.id))
+            connection.commit()
+            return result
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail='Нет доступа к операции подготовки Cycle.') from exc
+        raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
-        if str(exc) == 'PRODUCT_CYCLE_PREPARATION_IDEMPOTENCY_CONFLICT':
-            raise HTTPException(status_code=409, detail='Ключ операции уже использован для другого запроса.') from exc
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return public_operation(operation)
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
 
 
 @router.get('/assessment/cycles/preparation/{operation_id}')
@@ -7148,33 +7138,6 @@ def read_owned_assessment_cycle_preparation(operation_id: str, request: Request)
     return public_operation(operation)
 
 
-@router.post('/assessment/cycles/start', status_code=201)
-def start_owned_assessment_cycle(payload: ProductCycleActionRequest, request: Request):
-    token=request.cookies.get(SESSION_COOKIE_NAME);user=web_session_service.get_user_by_token(token) if token else None
-    if user is None:raise HTTPException(status_code=401,detail='Сессия не найдена. Войдите заново.')
-    try:
-        with get_connection() as connection:
-            if payload.cycle_id:
-                owned_cycle = connection.execute('''SELECT status,personalized_profile_id FROM m5_cycles
-                    WHERE cycle_id=%s AND owner_user_id=%s''', (str(payload.cycle_id), int(user.id))).fetchone()
-                if owned_cycle and owned_cycle.get('status') == 'prepared':
-                    acquaintance.preparation_scope(connection, user_id=int(user.id),
-                        profile_id=owned_cycle['personalized_profile_id'])
-                result=m10_product_flow.start_prepared(connection,user_id=int(user.id),cycle_id=payload.cycle_id,
-                    key=payload.idempotency_key)
-            else:
-                if acquaintance.preparation_scope(connection, user_id=int(user.id), profile_id=payload.personalized_profile_id):
-                    raise ValueError('W02_PREPARED_CYCLE_REQUIRED')
-                # Compatibility path for released clients. New UI always prepares first.
-                with preparation_observation.synchronous(payload.idempotency_key, 'assessment', {'user_id': int(user.id)}, factory=get_connection):
-                    result=m10_product_flow.start_or_resume(connection,user_id=int(user.id),key=payload.idempotency_key,
-                        selected_skills=list(payload.selected_skills),profile_id=payload.personalized_profile_id)
-                    runtime=m10_product_flow.read_runtime(connection,cycle_id=str(result['plan']['cycle_id']))
-                    connection.commit()
-                    return {**m10_product_flow.participant_presentation(result),'runtime':runtime}
-            runtime=m10_product_flow.read_runtime(connection,cycle_id=str(result['plan']['cycle_id']))
-            connection.commit();return {**m10_product_flow.participant_presentation(result),'runtime':runtime}
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
 @router.get('/assessment/cycles/{cycle_id}/runtime')
@@ -7187,89 +7150,10 @@ def read_owned_assessment_runtime(cycle_id:UUID,request:Request):
     except ValueError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/next', status_code=201)
-def next_owned_assessment_situation(cycle_id:UUID,payload:ProductNextPreparationRequest,request:Request):
-    user = _m7_owned_cycle(request, str(cycle_id))
-    try:
-        operation = product_cycle_preparation_queue.enqueue(
-            operation_id=payload.idempotency_key, user_id=int(user.id),
-            request={'kind': 'next', 'cycle_id': str(cycle_id), **payload.model_dump(exclude_none=True)},
-        )
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail='Нет доступа к операции подготовки Cycle.') from exc
-    except ValueError as exc:
-        if str(exc) == 'PRODUCT_CYCLE_PREPARATION_IDEMPOTENCY_CONFLICT':
-            raise HTTPException(status_code=409, detail='Ключ операции уже использован для другого запроса.') from exc
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return public_operation(operation)
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/present-next', status_code=201)
-def present_owned_assessment_next(cycle_id:UUID,payload:ProductNextPresentationRequest,request:Request):
-    cycle_id = str(cycle_id)
-    user = _m7_owned_cycle(request, cycle_id)
-    try:
-        with get_connection() as connection:
-            connection.execute("SELECT pg_advisory_xact_lock(%s)", (int(user.id),))
-            _m7_require_explicit_return(connection, owner_user_id=int(user.id), cycle_id=cycle_id)
-            try:
-                with connection.transaction():
-                    result = m10_product_flow.present_owned_next(
-                        connection, cycle_id=cycle_id, user_id=int(user.id), **payload.model_dump(),
-                    )
-            except ValueError as exc:
-                if str(exc) != 'M7_TIME_LIMIT_REACHED':
-                    raise
-                m7_completion.complete(connection, cycle_id=cycle_id, key='automatic-expiry',
-                    action='time_limit', reason='automatic', initiated_by=int(user.id))
-                result = {}
-            runtime = m10_product_flow.read_runtime(connection, cycle_id=cycle_id)
-            connection.commit()
-            return {**m10_product_flow.participant_presentation(result), 'runtime': runtime}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/finish-situation')
-def finish_owned_assessment_situation(cycle_id:UUID,payload:ProductNextRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    prepare_next = False
-    try:
-        with get_connection() as connection:
-            result=m7_completion.finish_current_situation(connection,cycle_id=str(cycle_id),
-                key=payload.idempotency_key,initiated_by=int(user.id))
-            if result.get('handoff_id'):
-                m10_orchestration.enqueue_handoff(connection,handoff_id=result['handoff_id'],created_by=int(user.id))
-            cycle = connection.execute(
-                "SELECT id,cycle_id,profile_ref_json,status FROM m5_cycles WHERE cycle_id=%s", (cycle_id,),
-            ).fetchone()
-            if cycle["status"] == "paused":
-                from Api.participant_dashboard import cycle_progress
-                progress = cycle_progress(connection, cycle)
-                if (progress["between_situations"] and progress["planned_total"]
-                        and progress["last_completed_position_no"] == progress["planned_total"]):
-                    m7_completion.complete(connection, cycle_id=str(cycle_id),
-                        key='complete-after:' + result["assessment_situation_id"], action='complete',
-                        reason='user_completed_scenario', initiated_by=int(user.id), participant_command=True)
-                else:
-                    prepare_next = progress["between_situations"]
-            connection.commit()
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-    if prepare_next:
-        # Commit the AS boundary before taking queue locks. The participant can
-        # recover a missed enqueue by submitting this same boundary command.
-        after_as = result['assessment_situation_id']
-        key = 'next:' + after_as
-        try:
-            product_cycle_preparation_queue.enqueue(operation_id=key, user_id=int(user.id), request={
-                'kind': 'next', 'cycle_id': str(cycle_id), 'idempotency_key': key,
-                'after_assessment_situation_id': after_as,
-            })
-        except ValueError:
-            # The Cycle or active queue scope can change after the boundary commits.
-            pass
-    return result
 
 
 @router.post('/assessment/m7/clarifications/{decision_id}/answers')
@@ -7310,43 +7194,12 @@ def get_owned_m7_return_state(cycle_id:UUID,request:Request):
     except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/return-continue')
-def continue_owned_m7_return(cycle_id:UUID,payload:ReturnContinueRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            result=m7_return_integration.continue_return(connection,cycle_id=str(cycle_id),position_no=payload.position_no,
-                expected_as_id=payload.expected_assessment_situation_id,expected_state=payload.expected_state,
-                key=payload.idempotency_key,owner_user_id=int(user.id),generation_operation_id=payload.generation_operation_id)
-            connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/control')
-def control_owned_m7_cycle(cycle_id:UUID,payload:CycleControlRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            result=m7_completion.control(connection,cycle_id=str(cycle_id),key=payload.idempotency_key,action=payload.action,reason=payload.reason,initiated_by=int(user.id),participant_command=True);connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/completion')
-def complete_owned_m7_cycle(cycle_id:UUID,payload:CompletionRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            result=m7_completion.complete(connection,cycle_id=str(cycle_id),key=payload.idempotency_key,action=payload.action,reason=payload.reason,initiated_by=int(user.id),participant_command=True);connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
-@router.post('/assessment/m7/cycles/{cycle_id}/additional-sessions',status_code=201)
-def create_owned_additional_session(cycle_id:UUID,payload:AdditionalSessionRequest,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            result=m7_completion.create_additional_session(connection,cycle_id=str(cycle_id),intent_id=payload.intent_id,key=payload.idempotency_key,created_by=int(user.id));connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
 @router.get('/admin/m7-cycles/{cycle_id}/c46')
@@ -7367,24 +7220,8 @@ def reconcile_m7_c46(cycle_id:UUID,payload:ReconcileC46Request,request:Request):
     except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
-@router.post('/admin/m7-cycles/{cycle_id}/blocking-waits')
-def begin_m7_blocking_wait(cycle_id:UUID,payload:BlockingWaitRequest,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            cycle=m7_completion._cycle(connection,str(cycle_id));session=connection.execute('SELECT id FROM m5_cycle_sessions WHERE cycle_db_id=%s ORDER BY ordinal DESC LIMIT 1',(cycle['id'],)).fetchone()
-            result=m5_cycle_runtime.begin_blocking_wait(connection,cycle_db_id=cycle['id'],session_db_id=session['id'],operation_ref=payload.operation_ref,reason=payload.reason);connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
-@router.delete('/admin/m7-cycles/{cycle_id}/blocking-waits/{operation_ref}')
-def end_m7_blocking_wait(cycle_id:UUID,operation_ref:str,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            cycle=m7_completion._cycle(connection,str(cycle_id));session=connection.execute('SELECT id FROM m5_cycle_sessions WHERE cycle_db_id=%s ORDER BY ordinal DESC LIMIT 1',(cycle['id'],)).fetchone()
-            result=m5_cycle_runtime.end_blocking_wait(connection,cycle_db_id=cycle['id'],session_db_id=session['id'],operation_ref=operation_ref,reason='blocking_operation_finished');connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
 @router.post("/admin/prompt-lab/prompts", response_model=PromptLabPromptVersion)
@@ -9449,47 +9286,18 @@ def download_customer_m8_report(report_id: UUID, request: Request):
 
 
 # PM-04 M7: restricted QA path for executable Cycle plan and next AS.
-@router.post('/admin/m7-plans', status_code=201)
-def create_m7_plan(payload: CreateCyclePlanRequest, request: Request):
-    user=_m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result=m7_cycle_planner.create_plan(connection,personalized_profile_id=payload.personalized_profile_id,
-                selected_skills=payload.selected_skills,created_by=int(user.id),key=payload.idempotency_key,
-                time_budget_seconds=payload.time_budget_seconds,calendar_window_seconds=payload.calendar_window_seconds)
-            connection.commit();return result
-    except (ValueError,KeyError,OSError) as exc:
-        raise HTTPException(409,detail=str(exc)) from exc
 
 
 @router.get('/admin/m7-plans/{cycle_id}')
 def get_m7_plan(cycle_id: UUID, request: Request):
     _m5_superadmin(request)
     try:
-        with get_connection() as connection:return m7_cycle_planner.read_plan(connection,str(cycle_id))
+        with get_connection() as connection:return read_plan_history(connection,str(cycle_id))
     except ValueError as exc:raise HTTPException(404,detail=str(exc)) from exc
 
 
-@router.post('/admin/m7-plans/{cycle_id}/next', status_code=202)
-def choose_m7_next(cycle_id: UUID, payload: NextSituationRequest, request: Request):
-    user=_m5_superadmin(request);policy=json.loads((M5_PACKAGE_DIR/'admission-policy.json').read_text())
-    try:
-        with get_connection() as connection:
-            result=m7_cycle_planner.choose_next(connection,cycle_id=str(cycle_id),
-                expected_plan_revision_id=payload.expected_plan_revision_id,key=payload.idempotency_key,
-                created_by=int(user.id),policy=policy)
-            connection.commit();return result
-    except (ValueError,KeyError,OSError) as exc:raise HTTPException(409,detail=str(exc)) from exc
 
 
-@router.post('/admin/m7-decisions/{decision_id}/present')
-def present_m7_decision(decision_id: UUID, payload: PresentSituationRequest, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result=m7_cycle_planner.present(connection,decision_id=str(decision_id),expected_revision=payload.expected_decision_revision)
-            connection.commit();return result
-    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
 
 
 @router.post('/admin/m7-clarifications',status_code=201)
