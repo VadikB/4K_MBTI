@@ -152,3 +152,17 @@ PR/STATE receipts. [Проверки актуального head](https://github
 обязательны перед merge; CI прежнего SHA не подменяет текущий. Независимые
 незавершённые gates — человеческая приёмка и read-only TEST inventory через
 работающий SSH. Автовыкладка остаётся выключенной; данные TEST не изменены.
+
+Полный CI head 19acfc32e128b40b28c7f8f98542bc3d2a743bb5:
+[CI](https://github.com/VadikB/4K_MBTI/actions/runs/48875977210) SUCCESS и
+[Full verification](https://github.com/VadikB/4K_MBTI/actions/runs/48875977220) SUCCESS,
+включая итоговый full-verification. PR deploy-test ожидаемо SKIPPED.
+Последующий документационный head требует своих обязательных checks; status
+проверяется по PR checks, без переноса PASS на другой SHA.
+
+Операторская сверка не сводится к switch_gate скрипта: он описывает Cycle и
+назначения. Отдельно проверить агрегированные legacy Session статусы, историю и
+при незавершённых Session получить хешированные refs для решения владельца.
+Никакая synthetic проверка или отсутствие Cycle не заменяет эту часть сверки.
+Частная recovery копия — /private/tmp/p4k07-review-archive-k9nd9r4r, проверена
+по SHA256; worktree и локальные/удалённые ветки сохранены для открытого выпуска.

@@ -877,3 +877,30 @@ PR/передачи состояния, без изменения провере
 Управляющие документы не ослаблялись, раннее изменение deploy guard отменено.
 Ветка и worktree сохранены для открытого PR/выпуска; индекс/дерево проверяются
 при передаче, игнорируемые .venv/node_modules links и caches не удаляются.
+
+### №07 — полный CI кодового кандидата успешен
+
+Head 19acfc32e128b40b28c7f8f98542bc3d2a743bb5 прошёл:
+[CI 48875977210](https://github.com/VadikB/4K_MBTI/actions/runs/48875977210) SUCCESS,
+[Full verification 48875977220](https://github.com/VadikB/4K_MBTI/actions/runs/48875977220) SUCCESS.
+frontend, pytest, integration, browser fast, все четыре runtime shard и итоговый
+full-verification — SUCCESS. deploy-test на PR SKIPPED, как предусмотрено workflow;
+это не доказательство выкладки. Base по GitHub остаётся d931b3d3, PR OPEN/Ready,
+autoMergeRequest=null. Локальный индекс и дерево чисты, ветка сохранена.
+После этой документационной записи полный CI нового head проверяется отдельно;
+нельзя объявлять будущий SHA проверенным по этим run IDs.
+
+Частная проверенная копия передачи: /private/tmp/p4k07-review-archive-k9nd9r4r,
+SHA256.json, Git bundle и RECOVERY.md; сохранены source evidence/логи/owned cookies,
+в Git секретов/сырых диалогов нет. Игнорируемые .test-stand browser receipts также
+сохранены с проверкой хешей; .venv/node_modules links и caches оставлены.
+Worktree нужен открытому PR/выпуску и не снимался; remote/local ветки не удалялись.
+
+Следующий безопасный шаг — работающий SSH → read-only inventory. Её switch_gate
+относится к Cycle/назначениям, не заменяет просмотр legacy_session_statuses и
+истории. При незавершённых отдельных Session получить конкретные хешированные
+технические refs без текстов/владельцев и согласовать их судьбу; по одним нулевым
+Cycle нельзя объявлять отсутствие старых исполнений. Далее — человеческая
+приёмка конкретного №07, восстановление штатного deploy guard отдельным commit,
+полный CI этого head, squash merge, точный SHA TEST и publication/readback обеих
+программ. Пока SSH banner timeout, перечисленные remote шаги NOT_RUN.
