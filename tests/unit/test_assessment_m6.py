@@ -90,3 +90,11 @@ def test_criteria_resolver_uses_programs_own_published_construct_and_checks_actu
         m6_input.target_contract({**target,'m2_version':'v1.1'},resolved)
     published['checksum']='wrong'
     with pytest.raises(ValueError,match='CHECKSUM_MISMATCH'):m6_input.resolve_criteria(Connection(),row)
+
+
+def test_lost_recording_sequence_is_technical_not_zero_fragments():
+    sid=str(uuid4())
+    final={'situation_id':sid,'generated':{'body':{},'items':{}},'history':[
+        {'id':str(uuid4()),'sequence_no':1,'kind':'opened','situation_id':sid},
+        {'id':str(uuid4()),'sequence_no':3,'kind':'closed','situation_id':sid}]}
+    with pytest.raises(ValueError,match='M6_RECORDING_INCOMPLETE'):m6_input.recording(final,[])

@@ -4,7 +4,6 @@ import pytest
 from pydantic import ValidationError
 
 from Api.assessment_configuration import LEGACY_METHODOLOGY_DEFINITION, definition_checksum
-from Api.assessment_evaluation_repository import assessment_evaluation_result_repository
 from Api.assessment_evaluator_contracts import CompetencyEvaluationInputBuilder
 from Api.deepseek_client import deepseek_client
 from Api.config import settings

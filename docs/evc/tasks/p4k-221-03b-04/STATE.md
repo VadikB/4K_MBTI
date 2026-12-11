@@ -576,3 +576,37 @@ prompt packages; эти потребители приведены к read-only �
 Следующий прогон: 1195 PASS, 8 FAIL только запрета sandbox на ps собственных процессов;
 полный набор повторяется с нужным доступом к собственным тестовым процессам.
 Итоговые backend/HTTP/integration/CI и человеческая приёмка №05 пока не завершены.
+
+### №05 · Контрольная точка и сохранённый результат №04
+
+Кодовая контрольная точка a6524f27529cd4ff1131a000861f60f4ee6a4c10 (2.2.2).
+Full backend — 1254 PASS (p4k05-backend2.log); integration — 231 PASS
+(p4k05-integration1.log), после этого сняты ещё два неиспользуемых прежних Session
+result writers, повтор итогового кандидата следует ниже. HTTP после перевода
+shadow-fixture на read-only — 199 PASS (p4k05-http2.log); harness — 77 PASS.
+Исторические Evidence и C-54 с цитатами/снимками/попытками прочитаны после повторного
+DDL через legacy_m6 без запуска прежнего алгоритма (p4k05-history2.log, 1 PASS).
+
+В исходных двух owned test-БД использованы прежние Assessment, AS1 и её work ID №04.
+AS1 анализировалась при active AS2; затем AS2 частично сдана, сбор окончен, остаток
+маршрута сохранён для покрытия, непредъявленные AS не получили результатов.
+Специальное новое назначение вместо сохранённого не создавалось; исходные plan и
+closed-AS1 checksums проверены неизменными. Оба комплекта ready_for_total=true.
+
+- Specialist: Assessment 349922ba-831b-4b93-91fe-86f7160bbd4e,
+  БД p4k_03_handoff_test_37475e2e; 2 closed AS, 13 expected/accepted pairs,
+  4 пары AS1 разобраны при active AS2. Исходная AS1
+  795e958f-b2b6-4baa-927a-abb298e5c13c, прежний closed checksum
+  0b468e80279c7a9bb033e076aec9343f59af8d752d82ad47e6dc0b4157fb66aa.
+- STUD: Assessment a058311f-4a54-47b1-a074-ce29b00383b1,
+  БД p4k_03_handoff_test_010fe244; 2 closed AS, 15 expected/accepted pairs,
+  8 пар AS1 разобраны при active AS2. Исходная AS1
+  351ca41c-0a46-413b-b99b-42a7b9ac668a, прежний closed checksum
+  308d1574a698ed2a7fc7091e2e13061034de573d287bd8b73357419b99aab9c4.
+
+Первая выгрузка полного input/messages/raw/result/readiness в
+/private/tmp/p4k05-handoff-zfwv0pif (mode 0700), scope
+SYNTHETIC_CONTRACT_ONLY_CONTROLLED_PROVIDER_NO_METHODOLOGICAL_PASS.
+Принятые результаты сохраняются; последующее расширение диагностической проекции
+цели/критерия в JSON для №06 не вызывает их пересчёта. Финальная выгрузка/хеши ниже.
+[Контракт передачи №06](m6-contract.md). Платных/внешних LLM не было.

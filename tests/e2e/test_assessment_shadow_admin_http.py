@@ -27,17 +27,6 @@ class ShadowAggregateRepository:
         }
 
 
-class ShadowBatchService:
-    def preview(self, **kwargs):
-        assert kwargs["max_competency_runs"] == 1
-        return {
-            "dry_run": True, "planned_competency_runs": 1, "maximum_llm_attempts": 2,
-            "completed_runs": 0, "failed_runs": 0,
-            "targets": [{"session_id": 42, "competency_code": "communication"}],
-        }
-
-    def execute(self, **_kwargs):
-        raise RuntimeError("Universal LLM and shadow feature flags must both be enabled.")
 
 
 @contextmanager
@@ -48,7 +37,6 @@ def _connection():
 @pytest.fixture
 def shadow_admin_client(monkeypatch):
     monkeypatch.setattr(routes, "assessment_shadow_repository", ShadowAggregateRepository())
-    monkeypatch.setattr(routes, "assessment_shadow_batch_service", ShadowBatchService())
     monkeypatch.setattr(routes, "get_connection", _connection)
     monkeypatch.setattr(
         routes.web_session_service,
@@ -107,29 +95,13 @@ def test_shadow_comparison_returns_sanitized_aggregate(shadow_admin_client) -> N
     assert "official_summary_json" not in response.text
 
 
-@pytest.mark.e2e
-def test_shadow_batch_dry_run_returns_bounded_plan(shadow_admin_client) -> None:
-    client, monkeypatch = shadow_admin_client
-    monkeypatch.setattr(routes, "_require_superadmin", lambda *_args: None)
-    client.cookies.set(routes.SESSION_COOKIE_NAME, "superadmin")
 
-    response = client.post("/users/admin/assessment-shadow-batches", json={"dry_run": True})
 
-    assert response.status_code == 200
-    assert response.json()["planned_competency_runs"] == 1
-    assert response.json()["maximum_llm_attempts"] == 2
 
 
 @pytest.mark.e2e
-def test_shadow_batch_execute_reports_disabled_flags_as_conflict(shadow_admin_client) -> None:
-    client, monkeypatch = shadow_admin_client
-    monkeypatch.setattr(routes, "_require_superadmin", lambda *_args: None)
-    client.cookies.set(routes.SESSION_COOKIE_NAME, "superadmin")
-
-    response = client.post(
-        "/users/admin/assessment-shadow-batches",
-        json={"dry_run": False, "confirm_paid_calls": True},
-    )
-
-    assert response.status_code == 409
-    assert "feature flags" in response.json()["detail"]
+def test_old_shadow_batch_writer_is_physically_unregistered(shadow_admin_client):
+    client,_=shadow_admin_client
+    for token in ('member','superadmin'):
+        client.cookies.set(routes.SESSION_COOKIE_NAME,token)
+        assert client.post('/users/admin/assessment-shadow-batches',json={'dry_run':True}).status_code==404

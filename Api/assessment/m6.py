@@ -154,7 +154,8 @@ def collection(c,identity):
         require(checksum(situation['final_json']) == situation['final_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
         targets = situation['final_json']['source']['targets']
         total += len(targets)
-        rows = c.execute('''SELECT p.id,p.indicator_id,p.source_checksum,p.input_checksum,w.state,w.error_code,
+        rows = c.execute('''SELECT p.id,p.indicator_id,p.source_checksum,p.input_checksum,
+            p.input_json->'target' AS target,p.input_json->'criterion' AS criterion,w.state,w.error_code,
             r.result_json,r.result_checksum FROM assessment_m6_pairs p JOIN assessment_work w ON w.id=p.work_id
             LEFT JOIN assessment_m6_results r ON r.pair_id=p.id WHERE p.situation_id=%s ORDER BY p.ordinal''',(situation['situation_id'],)).fetchall()
         require({x['indicator_id'] for x in rows} <= {t['indicator_id'] for t in targets}, 'M6_RESULT_SET_MISMATCH')
