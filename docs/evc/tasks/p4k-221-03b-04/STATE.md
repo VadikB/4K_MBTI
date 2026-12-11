@@ -610,3 +610,28 @@ SYNTHETIC_CONTRACT_ONLY_CONTROLLED_PROVIDER_NO_METHODOLOGICAL_PASS.
 Принятые результаты сохраняются; последующее расширение диагностической проекции
 цели/критерия в JSON для №06 не вызывает их пересчёта. Финальная выгрузка/хеши ниже.
 [Контракт передачи №06](m6-contract.md). Платных/внешних LLM не было.
+
+### №05 · Итоговый локальный кандидат
+
+Код f1173ac9d54e2ef8e59235896f8c5aeb0a80c0df, версия 2.2.2.
+После удаления последних старых writers: npm run test:backend — 1250 PASS,
+431 deselected (p4k05-backend-final.log); npm run test:backend:integration —
+230 PASS, 1451 deselected (p4k05-integration-final.log). HTTP — 199 PASS,
+frontend — 300 PASS, lint/build PASS; browser real HTTP/PG — 4 PASS,
+Assessment/history targeted browser — 8 PASS, harness — 77 PASS.
+Frontend manifest --compare-git --record-tools PASS, 85 assets; release gate,
+artifact guard и git diff --check PASS. Логи находятся в /private/tmp/p4k05-*.
+
+Финальная read-only выгрузка для №06: /private/tmp/p4k05-final-handoff-ubjz_jnu
+(mode 0700), export code f1173ac9; принятые результаты a6524f27 не пересчитывались.
+- p4k_03_handoff_test_37475e2e.json (Specialist): SHA256
+  d9297b71686b71a2736712f52d016802a729cd2943f9cde84338fdb07503f0b9.
+- p4k_03_handoff_test_010fe244.json (STUD): SHA256
+  4f0e6d9bed3f8e77603b6c27edf17cbfadc8fcc15195ac93eb1db048f26668e3.
+Обе выгрузки содержат frozen input, цели/критерии, messages/raw/results,
+checksums, готовность и доказательство AS1 при AS2. Исходные AS1/plan сохранены.
+БД PostgreSQL 55439 и рабочие деревья сохраняются для №06 и review.
+
+[Итоговый отчёт №05](report05.md). Следующий шаг — Ready PR, полный CI точного
+head и человеческая приёмка №05; затем уже разрешённый squash merge.
+Автовыкладка отключена до №07; реальный LLM не запускался.
