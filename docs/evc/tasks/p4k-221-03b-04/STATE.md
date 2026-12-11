@@ -837,3 +837,23 @@ approval review и отменён. Restore — только после приё�
 TEST по HTTPS=2.1.124; SSH по данному владельцем IP 178.236.26.203 и mws_key
 останавливается до auth на banner. Remote inventory/deploy/publication NOT_RUN;
 пользователю передан запрос восстановить доступ. До remote gate merge не выполнен.
+
+### №07 — локальный минимум завершён, 12.12.2026
+
+Кодовая точка 2f6e4104, 2.2.4: backend 1261 PASS; integration 240 PASS без skips;
+HTTP 195 PASS + revalidate ACL 2 PASS; frontend 300 PASS; browser 8 PASS;
+native report/radar/PDF — 6 viewport PASS, все 10 PDF-страниц отрисованы/осмотрены.
+Дополнены и пройдены полные controlled маршруты STUD5 и Specialist9 до нового
+Total и штатного отчёта/PDF (2 PASS). Старые Cycle/расчёт не создаются.
+Ready/release/artifact/build/diff gates PASS. Подробные команды и ранние FAIL /
+исправленные причины — report07.md. Платные прогоны остаются по две AS, 13/13 и
+15/15 М6; frozen raw история и собственные БД сохранены.
+
+Следующий этап — Ready PR, полный CI его актуального head. Автовыкладка всё ещё
+выключена; включать только после человеческой приёмки и успешного CI, затем
+проверить новый head перед merge. Merge также ожидает реальную read-only сверку
+прежних назначений и решения по непереносимым refs, если они обнаружатся.
+Повторный SSH через mws_key/178.236.26.203 опять banner timeout до auth; общий
+TEST не изменён. Не выдавать HTTPS health 2.1.124 за выкладку нового кандидата.
+Дерево/ветка нужны открытому этапу №07 и будущему выпуску, удалять их нельзя;
+владелец не давал согласия на снятие worktree. Root checkout не изменялся.

@@ -197,3 +197,44 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         assert opened['state']=='active' and opened['remaining_seconds']==3583
         assert opened['current_situation']['materials']
         assert connection.execute('SELECT 1 FROM m5_cycles WHERE assignment_id=%s',(assignment_id,)).fetchone() is None
+
+    # №07: complete the actual five-case STUD route on that same ordinary assignment.
+    # Controlled replies validate execution/data contracts, never methodological quality.
+    from Api.assessment import storage as db,m6,total,worker,report,results
+    from tests.integration.test_assessment_runtime_db import command
+    from tests.integration.test_assessment_m6_db import fanout,pairs
+    from datetime import timedelta
+    identity=planned['assessment_id']
+    frozen_ids=[]
+    for position in range(5):
+        drain(release_db,at=now)
+        with release_db() as connection:
+            state=runtime.read(connection,identity,participant,at=now)
+            frozen_ids.append(state['current_situation']['situation_id'])
+            assert state['position']==position and state['state']=='active'
+            assert state['current_situation']['case_id']==bundle.manifest['case_order'][position]
+            command(connection,identity,participant,f'stud-submit-{position}',{'kind':'submit',
+                'expected_revision':state['current_situation']['revision'],
+                'text':'Синтетический контроль полного маршрута STUD.'},at=now)
+            if position<4:command(connection,identity,participant,f'stud-next-{position}',{'kind':'next'},at=now)
+    fanout(release_db)
+    assert pairs(release_db)==sum(len(x['targets']) for x in row['plan_json']['route'])
+    with release_db() as connection:
+        packet=m6.collection(connection,identity)
+        assert packet['ready_for_total'] and len(packet['closed_as'])==5
+        assert [x['as_id'] for x in packet['closed_as']]==frozen_ids
+        saved=total.register(connection,identity)
+        assert saved['results']['partial_result']['plan_completed']
+        assert total.register(connection,identity)['revision_id']==saved['revision_id']
+        queued=connection.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()
+        job=worker.claim(connection,queued['id'],at=now+timedelta(seconds=1))
+    from tests.assessment_report_fixture import ControlledReportGateway
+    report.process(release_db,job,gateway=ControlledReportGateway())
+    with release_db() as connection:
+        saved_report=results.latest_report(connection,identity)
+        assert saved_report['c67']['descriptive']['status']=='ready'
+        assert saved_report['results_revision_id']==saved['revision_id']
+        assert connection.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
+        assert connection.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n']==0
+        from Api.m8_results import render_pdf
+        assert render_pdf(saved_report).startswith(b'%PDF')

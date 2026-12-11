@@ -102,3 +102,46 @@ checksums и bindings config/role. Любой прежний Cycle без calcul
 назначение без нового Assessment либо завершённого старого результата требуют
 отдельного решения владельца; нет автоматической миграции по одному совпадению роли.
 Регрессия не допускает SELECT * / users / email / answers/history JSON.
+
+## Итоговый локальный кандидат · 12.12.2026
+
+Кодовая точка 2f6e4104de3a243f76c59bdf70eacf73374713bd, версия 2.2.4.
+Последующее дополнение содержит только acceptance tests и этот отчёт/STATE;
+основа исполнения после этой кодовой точки не менялась.
+
+| Проверка | Фактический результат | Evidence |
+| --- | --- | --- |
+| `PYTHON_DOTENV_DISABLED=1 DB_POOL_MIN_SIZE=0 STAND_ADMIN_URL=<owned localhost postgres> npm run test:backend` | 1261 PASS | /private/tmp/p4k07-backend-candidate.log |
+| `TEST_DATABASE_URL=<isolated test> STAND_ADMIN_URL=<owned localhost postgres> npm run test:backend:integration` | 240 PASS, без skips | /private/tmp/p4k07-integration-final.log |
+| `npm run test:backend:http` | 195 PASS + 2 адресных PASS нового revalidate ACL | /private/tmp/p4k07-http.log; p4k07-revalidation-http.log |
+| Полные маршруты STUD5 и Specialist9 до штатного отчёта/PDF | 2 PASS, новые дополненные acceptance tests | /private/tmp/p4k07-complete-routes.log |
+| `npm run lint:js`; `node --test tests/frontend/*.test.mjs` | PASS; 300 PASS | native tool receipt |
+| `npm run build:web`; `git diff --exit-code -- web/dist` | PASS, сборка совпала | native tool receipt |
+| Playwright assessment-run/runtime/path29-participant | 8 PASS | /private/tmp/p4k07-browser-regression.log |
+| Native отчёты сохранённых real LLM Specialist/STUD, 1440/390/320 | 6 viewport PASS; radar 4/3 точки, mobile 14 шкал; PDF HTTP 200 | private browser-summary.json каждого owned прогона |
+| PDF Poppler + визуальный просмотр | оба A4 по 5 страниц, без наложений/обрезаний/пустых glyphs | private pdf-page-1..5.png / pdf-contact.png |
+| Независимые Fraction средние по accepted М6 | PASS обе программы; L0 Specialist включён как 0 | private numeric-recheck.json |
+| Ready preflight 2.2.4 / release gate / artifact guard / diff-check | PASS | /private/tmp/p4k07-final-ready.log; native tool receipt |
+
+Полный Specialist: 9 закрытых AS, 55 принятых пар, 39 IndicatorID, SPEC.06=5;
+полный STUD: 5 закрытых AS, все цели собственного сохранённого маршрута.
+Оба используют новый Total и штатный report/PDF без m5_cycles/m6_cycle_calculations.
+Эти controlled прогоны подтверждают полный путь, не качество методологии/LLM.
+
+Ранние FAIL не скрыты: integration 6 FAIL/6 skipped без STAND_ADMIN_URL; повтор
+с явно заданным maintenance URL — 240 PASS. Backend без доступа к ps был прерван;
+повтор с нужными правами выявил только 5 прежних ожиданий Cycle locks в readback.
+Они заменены read-only ожиданием (остальные проверки сохранены); окончательный
+полный backend — 1261 PASS. Подставной seed, paid технические отказы/повторы и
+временное зависание STUD queue описаны выше; первоначальный PASS не заявляется.
+
+В real LLM recording поле code_sha обозначает тогдашний HEAD d931b3d3: вызовы
+выполнялись на рабочем patch до первого коммита №07. Это не доказательство
+исполнения неизменённого main. Frozen prompts/входы/попытки/ответы сохранены;
+исправления подтверждены текущими регрессиями, итоговый native UI — 2.2.4.
+Ref текущего prompt 1.1.0: 29b8af0ae242516c967a6caccea802a72ef95c8ca00202ad91f01a89a7d6d9c9.
+v1 не изменён. Новых методологических решений и fallback не вводилось.
+
+Повторный SSH с данным владельцем mws_key к 178.236.26.203:22 снова завершился
+banner timeout до auth. Remote SHA/назначения/публикация не прочитаны и не изменены.
+Приёмка/CI/merge/restore deploy/общий TEST — отдельные оставшиеся gates.

@@ -132,6 +132,26 @@ def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed):
         assert packet['ready_for_total'] and packet['accepted_pairs']==55 and len(packet['closed_as'])==9
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts a JOIN assessment_work w ON w.id=a.work_id WHERE w.kind=\'m6_indicator\'').fetchone()['n']==55
         assert len({x['result_json']['result']['indicator_id'] for a in packet['closed_as'] for x in a['records']})==39
+    # №07: all nine closed AS reach the existing report service through new Total.
+    from Api.assessment import total,report,results
+    from tests.assessment_report_fixture import ControlledReportGateway
+    from datetime import datetime,timezone
+    with connect() as c:
+        saved=total.register(c,identity)
+        assert saved['results']['partial_result']['plan_completed']
+        assert total.register(c,identity)['revision_id']==saved['revision_id']
+        queued=c.execute("SELECT id,priority FROM assessment_work WHERE kind='report'").fetchone()
+        assert queued['priority']==3
+        job=worker.claim(c,queued['id'],at=datetime.now(timezone.utc))
+    report.process(connect,job,gateway=ControlledReportGateway())
+    with connect() as c:
+        published=results.latest_report(c,identity)
+        assert published['results_revision_id']==saved['revision_id']
+        assert published['c67']['descriptive']['status']=='ready'
+        assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
+        assert c.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n']==0
+        from Api.m8_results import render_pdf
+        assert render_pdf(published).startswith(b'%PDF')
 
 
 def test_bad_quote_retries_only_one_pair_and_keeps_source_and_accepted_records(assessed):
