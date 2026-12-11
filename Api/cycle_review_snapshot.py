@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from Api import cycle_review_capture, cycle_review_store as store, m8_results
 from Api.preparation_observation import reference
-from Api.product_cycle_preparation_queue import ASSIGNMENT_SCOPE_CHANGED
+from Api.assessment_assignment_sources import ASSIGNMENT_SCOPE_CHANGED
 
 
 _PREPARATION_SCOPE = """(request_json->>'cycle_id'=%s OR
@@ -208,7 +208,7 @@ def collect(connection, run, cycle, state, *, event_through=None):
                 "cycle": cycle, "report": None, "calculation": None, "situations": [], "plan": None,
                 "route_decisions": [], "assessment_evidence": []}
     if cycle:
-        from Api.m7_cycle_planner import read_plan
+        from Api.m7_planning_repository import read_plan_history as read_plan
 
         if connection.execute("SELECT 1 FROM m7_cycle_plans WHERE cycle_db_id=%s", (cycle["id"],)).fetchone():
             snapshot["plan"] = read_plan(connection, str(cycle["cycle_id"]))["plan"]

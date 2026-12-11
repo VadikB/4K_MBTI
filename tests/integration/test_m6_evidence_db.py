@@ -12,10 +12,6 @@ from Api.m6_package import load_mechanism
 from Api.m6_input_resolver import resolve
 from Api.m6_worker import run_request
 from Api.database import ensure_m5_runtime_schema
-from Api.m5_storage import import_package, prepare_assessment_situation
-from Api.m5_cycle_runtime import create_cycle_session_for_case
-from Api.m5_scenario_runtime import start, transition, build_c45
-from scripts.build_m5_case_package import OUTPUT
 
 pytestmark=pytest.mark.integration
 
@@ -130,7 +126,7 @@ os._exit(73)
 
 
 @pytest.fixture
-def database(test_database_url, request):
+def database(test_database_url):
     schema='m6_pytest_'+uuid4().hex
     @contextmanager
     def connect():
@@ -146,38 +142,8 @@ def database(test_database_url, request):
             c.execute('''CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY,status TEXT,
                 content_json JSONB,provenance_json JSONB,checksum TEXT)''')
             ensure_m5_runtime_schema(c);repo.ensure_schema(c)
-            package=json.loads((OUTPUT/'case-package.json').read_text())
-            manifest=json.loads((OUTPUT/'manifest.json').read_text())
-            if getattr(request, 'param', None) == 'G107-numeric-v1':
-                import hashlib
-                raw=(Path(__file__).resolve().parents[1]/'fixtures/integrated_acceptance/numeric-case-v1.json').read_bytes()
-                package['cases']=[json.loads(raw)]
-                package['version']='synthetic-G107-v1'
-                manifest={**manifest,'id':'G107-numeric-fixture','version':'synthetic-v1',
-                    'artifacts':[{'name':'sources/numeric-case-v1.json','sha256':hashlib.sha256(raw).hexdigest()}]}
-            case=package['cases'][0]
-            import_package(c,package=package,manifest=manifest,
-                           execution_rules=json.loads((OUTPUT/'execution-rules.json').read_text()))
-            c.execute("INSERT INTO assessment_personalized_profiles VALUES(7,'ready',%s::jsonb,'{}',%s)",
-                      (json.dumps({'role_profile':{'code':case['base_role']},'email':'synthetic@example.invalid'}),'c'*64))
-            c.execute('ALTER TABLE assessment_personalized_profiles ADD COLUMN assessment_configuration_id BIGINT')
-            c.execute('CREATE TABLE assessment_configurations(id BIGINT PRIMARY KEY,name TEXT)')
-            c.execute("INSERT INTO assessment_configurations VALUES(1,'Синтетическая программа')")
-            c.execute('UPDATE assessment_personalized_profiles SET assessment_configuration_id=1 WHERE id=7')
-            cycle,session=create_cycle_session_for_case(c,personalized_profile_id=7,case_id=case['case_id'],
-                case_version=case['version'],created_by=99,usage_scope='qa')
-            prepared=prepare_assessment_situation(c,assessment_situation_id=str(uuid4()),case_id=case['case_id'],
-                case_version=case['version'],personalized_profile_id=7,cycle_db_id=cycle['id'],session_db_id=session['id'],
-                substitutions=[],policy=json.loads((OUTPUT/'admission-policy.json').read_text()),usage_scope='qa',qa_authorized_by=99)
-            as_id=prepared['assessment_situation_id']
-            start(c,as_id)
-            c.execute('''INSERT INTO m5_dialogue_turns
-                (assessment_situation_db_id,turn_id,sequence_no,speaker_type,speaker_id,content_text,request_id)
-                SELECT id,%s,2,'assessee','assessee','Синтетический ответ','synthetic-turn'
-                FROM m5_assessment_situations WHERE assessment_situation_id=%s''',(uuid4(),UUID(as_id)))
-            transition(c,assessment_situation_id=as_id,action='scenario_end',reason='synthetic',request_id='end')
-            transition(c,assessment_situation_id=as_id,action='close',reason='synthetic',request_id='close')
-            handoff=build_c45(c,as_id)
+            from tests.historical_assessment_fixture import insert_saved_recording
+            handoff = insert_saved_recording(c)
             c.commit()
         yield connect,str(handoff['handoff_id'])
     finally:
@@ -428,7 +394,8 @@ def test_m6_cycle_calculation_persists_c56_and_reconciles_c46(database):
     from Api import m6_assessment_repository as assessments
     from Api.m6_assessment_package import load_mechanism as load_assessment_mechanism
     from Api.m6_assessment_worker import run_request as run_assessment
-    from Api.m7_completion import complete, read_c46
+    from Api.assessment.history import read_c46
+    from tests.historical_assessment_fixture import insert_collection_snapshot
     from Api.m6_cycle_aggregation_repository import create, read_latest_for_cycle
     factory,h=database
     with factory() as c:evidence_request=enqueue(c,h,key='aggregate-evidence');c.commit()
@@ -446,7 +413,7 @@ def test_m6_cycle_calculation_persists_c56_and_reconciles_c46(database):
     run_assessment(request['id'],connection_factory=factory,gateway=AssessmentGateway())
     with factory() as c:
         cycle_id=str(c.execute('SELECT cycle_id FROM m5_cycles').fetchone()['cycle_id'])
-        complete(c,cycle_id=cycle_id,key='aggregate-close',action='complete',reason='synthetic_complete',initiated_by=99)
+        insert_collection_snapshot(c, dict(c.execute('SELECT * FROM m5_cycles').fetchone()))
         c46=read_c46(c,cycle_id)
         rows=c.execute('''SELECT i.indicator_id,r.id FROM m6_indicator_assessment_revisions r
             JOIN m6_indicator_assessments i ON i.id=r.indicator_assessment_id''').fetchall()
@@ -513,115 +480,13 @@ def test_m6_b_failure_is_not_person_result_and_retry_succeeds(database):
         assert c.execute('SELECT count(*) AS n FROM m6_assessment_attempts').fetchone()['n']==2
 
 
-@pytest.mark.parametrize('concurrent_delivery', [False, True])
-def test_m7_clarification_reuses_dialogue_and_restarts_m6(database, monkeypatch, concurrent_delivery):
-    from Api import m6_assessment_repository as assessments
-    from Api.m6_assessment_package import load_mechanism as load_assessment_mechanism
-    from Api.m6_assessment_worker import run_request as run_assessment
-    from Api import m7_clarification
-    factory,_=database
-    with factory() as c:
-        situation=c.execute('SELECT id,assessment_situation_id FROM m5_assessment_situations').fetchone()
-        c.execute("UPDATE m5_assessment_situations SET status='scenario_ended',closed_at=NULL WHERE id=%s",(situation['id'],))
-        interim=build_c45(c,str(situation['assessment_situation_id']),mode='interim')
-        evidence_request=enqueue(c,str(interim['handoff_id']),'clarification-evidence-1');c.commit()
-    class EvidenceGateway:
-        enabled=True
-        def chat(self,messages,**kwargs):return json.dumps(empty_output(json.loads(messages[1]['content'])))
-    run_request(evidence_request['id'],connection_factory=factory,gateway=EvidenceGateway())
-    with factory() as c:
-        evidence_revision=repo.read_request(c,evidence_request['id'])['analysis_revision_id']
-        assessment_request=assessments.enqueue(c,evidence_revision_id=str(evidence_revision),key='clarification-assessment-1',
-            mechanism=load_assessment_mechanism('m6_indicator_assessment/1.0.0'),created_by=99);c.commit()
-    class AssessmentGateway:
-        enabled=True
-        def chat(self,messages,**kwargs):return json.dumps(_assessment_output(json.loads(messages[1]['content'])),ensure_ascii=False)
-    run_assessment(assessment_request['id'],connection_factory=factory,gateway=AssessmentGateway())
-    with factory() as c:
-        c54=assessments.read_request(c,assessment_request['id'])['c54_revision_id']
-        first_indicator=assessment_request['input_json']['material']['indicator_targets'][0]['indicator_id']
-        class QuestionGateway:
-            enabled=True
-            def chat(self,*args,**kwargs):
-                assert c.info.transaction_status.name == 'IDLE'
-                return json.dumps({'schema_version':1,'admissible':True,
-                    'text':'Что именно вы имели в виду, когда назвали этот довод основным?',
-                    'purpose':'clarify_meaning','indicator_ids':[first_indicator],
-                    'resolving_information':['уточнение смысла уже данного ответа'],'refusal_reason':None},ensure_ascii=False)
-        c.commit()
-        decision=m7_clarification.decide_detached(c54_revision_id=str(c54),key='clarification-1',created_by=99,
-            gateway=QuestionGateway(),connection_factory=factory)
-        assert decision['status']=='ASK'
-        assert m7_clarification.decide_detached(c54_revision_id=str(c54),key='clarification-alias',created_by=99,
-            gateway=QuestionGateway(),connection_factory=factory)['id']==decision['id']
-        if concurrent_delivery:
-            from concurrent.futures import ThreadPoolExecutor
-            from threading import Barrier, local
-            gate=Barrier(2);seen=local()
-            original_read=m7_clarification.repo.read
-            def read_before_lock(connection, decision_id):
-                result=original_read(connection,decision_id)
-                if not getattr(seen,'read',False):
-                    seen.read=True
-                    assert result['question_turn_id'] is None
-                    gate.wait(timeout=10)
-                return result
-            def deliver():
-                with factory() as competing:
-                    competing.execute("SET LOCAL lock_timeout='10s'")
-                    result=m7_clarification.present(competing,decision_id=str(decision['id']),
-                        expected_c54_revision_id=str(c54))
-                    competing.commit()
-                    return result
-            with monkeypatch.context() as patch:
-                patch.setattr(m7_clarification.repo,'read',read_before_lock)
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    futures=[pool.submit(deliver) for _ in range(2)]
-                    deliveries=[future.result(timeout=15) for future in futures]
-            assert deliveries[0]['question_turn_id']==deliveries[1]['question_turn_id']
-            shown=deliveries[0]
-            assert c.execute('SELECT count(*) AS n FROM m7_clarification_deliveries').fetchone()['n']==1
-            assert c.execute("SELECT count(*) AS n FROM m5_dialogue_turns WHERE speaker_id='m7-clarification'").fetchone()['n']==1
-        else:
-            shown=m7_clarification.present(c,decision_id=str(decision['id']),expected_c54_revision_id=str(c54))
-        answered=m7_clarification.answer(c,decision_id=str(decision['id']),request_id='clarification-answer-1',
-            turn_id=str(uuid4()),content='Я имел в виду, что этот довод связывает обе части моего решения.')
-        assert answered['question_turn_id']==shown['question_turn_id']
-        assert answered['response_outcome']=='answered' and answered['handoff_id']
-        turns=c.execute('SELECT speaker_type,speaker_id FROM m5_dialogue_turns WHERE assessment_situation_db_id=%s ORDER BY sequence_no',(situation['id'],)).fetchall()
-        assert turns[-2:]==[{'speaker_type':'assessment','speaker_id':'m7-clarification'},{'speaker_type':'assessee','speaker_id':'assessee'}]
-        next_evidence=enqueue(c,str(answered['handoff_id']),'clarification-evidence-2');c.commit()
-    run_request(next_evidence['id'],connection_factory=factory,gateway=EvidenceGateway())
-    with factory() as c:
-        revision=repo.read_request(c,next_evidence['id'])['analysis_revision_id']
-        next_assessment=assessments.enqueue(c,evidence_revision_id=str(revision),key='clarification-assessment-2',
-            mechanism=load_assessment_mechanism('m6_indicator_assessment/1.0.0'),created_by=99);c.commit()
-    run_assessment(next_assessment['id'],connection_factory=factory,gateway=AssessmentGateway())
-    with factory() as c:
-        next_status=assessments.read_request(c,next_assessment['id']);assert next_status['status']=='succeeded'
-        class FollowupQuestionGateway:
-            enabled=True
-            def chat(self,*args,**kwargs):
-                return json.dumps({'schema_version':1,'admissible':True,
-                    'text':'Что именно вы имели в виду, когда назвали этот довод основным?',
-                    'purpose':'clarify_meaning','indicator_ids':[first_indicator],
-                    'resolving_information':['уточнение смысла уже данного ответа'],'refusal_reason':None},ensure_ascii=False)
-        second=m7_clarification.decide(c,c54_revision_id=str(next_status['c54_revision_id']),key='clarification-2',created_by=99,gateway=FollowupQuestionGateway())
-        m7_clarification.present(c,decision_id=str(second['id']),expected_c54_revision_id=str(next_status['c54_revision_id']))
-        before=c.execute("SELECT count(*) AS n FROM m5_dialogue_turns WHERE speaker_type='assessee'").fetchone()['n']
-        no_answer=m7_clarification.record_outcome(c,decision_id=str(second['id']),request_id='clarification-no-answer-1',outcome='no_answer')
-        assert no_answer['response_outcome']=='no_answer' and no_answer['answer_turn_id'] is None
-        assert c.execute("SELECT count(*) AS n FROM m5_dialogue_turns WHERE speaker_type='assessee'").fetchone()['n']==before
-        assert c.execute('SELECT count(*) AS n FROM m5_assessment_situations').fetchone()['n']==1
-
-
 def test_real_fragment_readback(database):
     factory,h=database
     with factory() as c:request=enqueue(c,h);c.commit()
     class Gateway:
         enabled=True
         def chat(self,messages,**kw):
-            m=json.loads(messages[1]['content']);out=empty_output(m);turn=m['turns'][0];target=m['indicator_targets'][0]
+            m=json.loads(messages[1]['content']);out=empty_output(m);turn=next(t for t in m['turns'] if t['speaker_type']=='assessee');target=m['indicator_targets'][0]
             criterion=next(x for x in m['criteria'] if x['id']==target['indicator_id'])
             out['fragments']=[{'id':'f','turn_id':turn['turn_id'],'start':0,'end':len(turn['content']),'quote':turn['content']}]
             out['signals']=[{'id':'s','fragment_id':'f','observation':'synthetic fixture','form_description':'synthetic','context_refs':[]}]
@@ -636,4 +501,18 @@ def test_real_fragment_readback(database):
     with factory() as c:
         status=repo.read_request(c,request['id']);assert status['status']=='succeeded'
         value=repo.read_analysis(c,status['analysis_revision_id'])
-        assert value['analysis']['fragments'][0]['quote']==value['material']['turns'][0]['content']
+        assert value['analysis']['fragments'][0]['quote']==next(t for t in value['material']['turns'] if t['speaker_type']=='assessee')['content']
+
+
+def test_historical_recording_survives_schema_readback_without_execution(database):
+    from Api.assessment.history import read_cycle
+    factory, _ = database
+    with factory() as connection:
+        before = connection.execute('SELECT * FROM m5_cycles').fetchone()
+        situations = connection.execute('SELECT * FROM m5_assessment_situations ORDER BY id').fetchall()
+        ensure_m5_runtime_schema(connection)
+        state = read_cycle(connection, str(before['cycle_id']))
+        assert state['status'] == 'collection_closed'
+        assert len(state['sessions']) == 1
+        assert connection.execute('SELECT * FROM m5_cycles').fetchone() == before
+        assert connection.execute('SELECT * FROM m5_assessment_situations ORDER BY id').fetchall() == situations

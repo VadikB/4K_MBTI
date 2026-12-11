@@ -57,9 +57,6 @@ const interviewCaseContextByKey = new Map();
 const PRODUCT_RUNTIME_POLL_MS = 1200;
 let productRuntimePollGeneration = 0;
 let productRuntimeMutationGeneration = 0;
-let returnHeartbeatTimer = null;
-let returnPresenceCycleId = null;
-let returnPresenceGeneration = 0;
 let activeInterviewDraftKey = null;
 let assessmentStartGeneration = 0;
 let renderedProductMessages = null;
@@ -72,17 +69,6 @@ let confirmedProductInterviewSnapshot = null;
 let confirmedProductInterviewCanSend = false;
 const productInterviewRequests = new Map();
 const nextSituationRequests = new Map();
-const returnClientId = (() => {
-  const key = 'agent4k.returnClientId';
-  let value;
-  try { value = window.sessionStorage.getItem(key); } catch (_error) { /* storage may be disabled */ }
-  if (!value) {
-    value = createOperationId();
-    try { window.sessionStorage.setItem(key, value); } catch (_error) { /* presence still works in this page */ }
-  }
-  return value;
-})();
-
 const interviewDraftKey = (scope = interviewDraftScope()) => {
   if (!scope.cycleId || !scope.situationId) return null;
   const base = `agent4k.assessmentDraft:${scope.cycleId}:${scope.situationId}`;
@@ -1148,7 +1134,6 @@ const clearUnconfirmedProductTime = () => {
 const returnContinueIdentity = (value) => [
   state.pendingUser?.id, value.cycle_id, value.position_no,
   value.current_assessment_situation_id, value.current_assessment_situation_status,
-  value.generation_operation_id ?? null,
 ];
 
 const pendingReturnContinue = (value) => {
@@ -1331,7 +1316,6 @@ const renderProductRuntime = (snapshot, { fresh = true } = {}) => {
       showError(interviewError, '');
       delete interviewError.dataset.productCommandRecovery;
     }
-    stopProductPresence();
     interviewTimerBadge.classList.toggle('is-paused', productTimePaused(snapshot));
     renderNextSituation(snapshot, progress, { fresh });
     interviewTextarea.value = '';
@@ -1424,55 +1408,7 @@ const renderProductRuntime = (snapshot, { fresh = true } = {}) => {
   return snapshot;
 };
 
-const heartbeatProductPresence = async () => {
-  if (!state.productCycleId || !state.productAssessmentSituationId) return;
-  const response = await fetch('/users/assessment/m7/cycles/' + encodeURIComponent(state.productCycleId) + '/presence', {
-    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ client_id: returnClientId, expected_assessment_situation_id: state.productAssessmentSituationId }),
-  });
-  if (response.status === 409) return null;
-  return readApiResponse(response, 'Не удалось подтвердить связь с оценкой.');
-};
-
-const startProductPresence = (initialContract = null) => {
-  if (returnHeartbeatTimer) window.clearTimeout(returnHeartbeatTimer);
-  const generation = ++returnPresenceGeneration;
-  const scope = productInterviewAnswerScope();
-  const current = () => generation === returnPresenceGeneration && isProductInterviewAnswerCurrent(scope);
-  const tick = async () => {
-    if (!current()) return;
-    try {
-      const contract = await heartbeatProductPresence();
-      if (!current()) return;
-      if (!contract) { await loadReturnState(); return; }
-      const intervalSeconds = Number(contract.heartbeat_interval_seconds);
-      if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
-        throw new Error('Сервер не вернул допустимый интервал подтверждения связи.');
-      }
-      returnHeartbeatTimer = window.setTimeout(tick, intervalSeconds * 1000);
-    } catch (error) {
-      if (!current()) return;
-      showInterviewRuntimeError(error);
-      returnHeartbeatTimer = window.setTimeout(tick, PRODUCT_RUNTIME_POLL_MS);
-    }
-  };
-  const intervalSeconds = Number(initialContract?.heartbeat_interval_seconds);
-  if (Number.isFinite(intervalSeconds) && intervalSeconds > 0) {
-    returnHeartbeatTimer = window.setTimeout(tick, intervalSeconds * 1000);
-  } else {
-    void tick();
-  }
-};
-
-const stopProductPresence = () => {
-  returnPresenceGeneration += 1;
-  if (returnHeartbeatTimer) window.clearTimeout(returnHeartbeatTimer);
-  returnHeartbeatTimer = null;
-  returnPresenceCycleId = null;
-};
-
 const renderReturnCard = (value) => {
-  stopProductPresence();
   if (renderedProductCycleId !== value.cycle_id) {
     state.caseOutcomeByNumber = {};
     renderedProductCycleId = value.cycle_id;
@@ -1519,12 +1455,9 @@ const renderReturnCard = (value) => {
       : 'Место остановки пока не подтверждено.';
   const reason = document.createElement('p');
   reason.className = 'interview-return-note';
-  const replacing = value.allowed_action === 'replace_current' && Boolean(value.generation_operation_id);
-  const canContinue = value.allowed_action === 'continue_current' || replacing;
-  reason.textContent = replacing
-    ? 'После продолжения незавершённая ситуация будет заменена. Частичный диалог сохранится в истории прежней ситуации и не переносится в новую.'
-    : canContinue ? 'Откроется та же ситуация и сохранённый диалог.'
-      : 'Готовность новой ситуации пока не подтверждена. Обновите состояние перед продолжением.';
+  const canContinue = value.allowed_action === 'continue_current';
+  reason.textContent = canContinue ? 'Откроется та же ситуация и сохранённый диалог.'
+    : 'Состояние оценки уточняется.';
   const button = document.createElement('button');
   button.type = 'button';
   button.className = canContinue ? 'primary-button' : 'text-button';
@@ -1548,7 +1481,7 @@ const renderReturnCard = (value) => {
     }
     productRuntimeMutationGeneration += 1;
     card.dataset.returnPending = 'true';
-    status.textContent = replacing ? 'Открываем новую ситуацию…' : 'Восстанавливаем ситуацию…';
+    status.textContent = 'Восстанавливаем ситуацию…';
     try {
       const pending = pendingReturnContinue(value);
       const response = await fetch('/users/assessment/m7/cycles/' + encodeURIComponent(cycleId) + '/return-continue', {
@@ -1556,7 +1489,7 @@ const renderReturnCard = (value) => {
         body: JSON.stringify({ position_no: value.position_no,
           expected_assessment_situation_id: value.current_assessment_situation_id,
           expected_state: value.current_assessment_situation_status,
-          idempotency_key: pending.key, generation_operation_id: value.generation_operation_id ?? null }),
+          idempotency_key: pending.key }),
       });
       const continued = await readApiResponse(response, 'Не удалось продолжить оценку.');
       if (!current()) return;
@@ -1567,7 +1500,6 @@ const renderReturnCard = (value) => {
       }
       state.productAssessmentSituationId = continued.assessment_situation_id;
       situationId = state.productAssessmentSituationId;
-      await heartbeatProductPresence();
       if (!current()) return;
       await loadProductRuntime();
     } catch (error) {
@@ -1627,7 +1559,7 @@ const loadReturnState = async ({ generation = productRuntimePollGeneration, isCu
       openProcessing();
       return true;
     }
-    if (['continue_current', 'replace_current', 'replacement_candidate_required'].includes(value.allowed_action)) {
+    if (value.allowed_action === 'continue_current') {
       renderReturnCard(value);
       return true;
     }
@@ -1685,27 +1617,6 @@ export const loadProductRuntime = async ({ generation = productRuntimePollGenera
       const terminal = ['collection_closed', 'calculation_pending', 'calculated', 'failed']
         .includes(saved.status?.collection_status);
       const snapshot = renderProductRuntime(saved);
-      if (!terminal && saved.return_policy_enabled && saved.current_situation && returnPresenceCycleId !== saved.cycle_id
-          && saved.current_situation.status !== 'admitted') {
-        try {
-          const presenceContract = await heartbeatProductPresence();
-          if (!current()) return null;
-          if (presenceContract) {
-            returnPresenceCycleId = saved.cycle_id;
-            startProductPresence(presenceContract);
-          } else {
-            await loadReturnState({ generation, isCurrent: current });
-          }
-        } catch (error) {
-          if (!current()) return null;
-          showInterviewRuntimeError(error);
-          returnPresenceCycleId = saved.cycle_id;
-          startProductPresence();
-        }
-      }
-      if (terminal && returnPresenceCycleId) {
-        stopProductPresence();
-      }
       if (terminal && !interviewPanel.classList.contains('hidden')) {
         openProcessing({ confirmedCollection: snapshot.status });
       }
@@ -1742,7 +1653,6 @@ const waitForProductClarification = async (previousDecisionId = null) => {
 const completeProductCycle = () => {
   const cycleId = state.productCycleId;
   const afterAs = nextBoundary(confirmedProductInterviewSnapshot);
-  stopProductPresence();
   const completion = fetchWithDeadline('/users/assessment/m7/cycles/' + encodeURIComponent(cycleId) + '/completion', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'complete', reason: 'user_completed_scenario', idempotency_key: 'complete-after:' + afterAs }),
@@ -3040,7 +2950,6 @@ export const initInterview = () => {
     advanceAssessmentViewGeneration();
     cancelInterviewScrollAlignment();
     clearInterviewTimer();
-    stopProductPresence();
     void pauseAssessmentTimerIfNeeded();
   });
 };

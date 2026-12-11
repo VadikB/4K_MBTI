@@ -340,7 +340,7 @@ def test_support_report_readback_and_exact_access(test_database_url, monkeypatch
             assert [item['state'] for item in queue['items']] == ['delayed', 'failed']
             failure = support_reports.read(db, failed, report_id=None, user_id=23, can_recover=True)
             assert failure['results_revision_id'] == revisions[2] and failure['results_status'] == 'saved'
-            assert failure['report_status'] == 'not_created' and failure['recovery_revision'] == 7
+            assert failure['report_status'] == 'not_created' and failure['recovery_revision'] is None
 
         monkeypatch.setattr(routes, 'get_connection', connect)
         monkeypatch.setattr(routes.web_session_service, 'get_user_by_token',
@@ -386,12 +386,12 @@ def test_support_report_readback_and_exact_access(test_database_url, monkeypatch
             assert client.get(f'{support}/{uuid4()}').status_code == 404
             assert client.get(f'{support}/{failed}').json()['recovery_revision'] is None
             assert client.post(f'/users/admin/assessment/m8/cycles/{failed}/processing-recovery',
-                               json={'idempotency_key': 'denied', 'expected_pipeline_revision': 7}).status_code == 403
+                               json={'idempotency_key': 'denied', 'expected_pipeline_revision': 7}).status_code == 404
             for denied in ('21', '23'):
                 client.cookies.set(routes.SESSION_COOKIE_NAME, denied)
                 assert client.get(exact_url).status_code == client.get(exact_url + '/pdf').status_code == 403
             client.cookies.set(routes.SESSION_COOKIE_NAME, '24')
-            assert client.get(f'{support}/{failed}').json()['recovery_revision'] == 7
+            assert client.get(f'{support}/{failed}').json()['recovery_revision'] is None
             client.cookies.set(routes.SESSION_COOKIE_NAME, '20')
             assert client.get(exact_url).json()['id'] == str(old_report)
             assert client.get(exact_url + '/pdf').status_code == 503

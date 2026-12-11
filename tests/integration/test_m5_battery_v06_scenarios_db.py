@@ -9,14 +9,12 @@ import pytest
 from Api.assessment_contexts import confirm_user_context, create_personalized_profile, create_user_context_draft
 from Api.cycle_execution_manifest import BATTERY_V06_SCENARIO_PACKAGE, ROOT
 from Api.m5_battery_preparation import prepare_next
-from Api.m5_cycle_runtime import create_cycle_session_for_case
-from Api.m5_scenario_runtime import trace, transition
+from Api.m5_scenario_runtime import trace
 from Api.m5_spec02_advantage import I02
 from scripts.plan_specialist_program_release import BATTERY_V06_PACKAGE, publish_diagnostic_battery
-from tests.integration.test_m10_product_path_db import product_db
-from tests.integration.test_m5_battery_scenario_db import matched, prepare_and_start, submit
-from tests.integration.test_m5_battery_v04_db import SPEC08_LINK, V04Gateway, exercise_case_matrix
-from tests.integration.test_m5_spec08_delivery_db import RECIPIENT, recipient_turn
+from tests.integration.test_m5_battery_scenario_db import matched
+from tests.integration.test_m5_battery_v04_db import SPEC08_LINK, V04Gateway
+from tests.integration.test_m5_spec08_delivery_db import RECIPIENT
 from tests.integration.test_m5_spec08_readback_db import FRAGMENT, OPENING, ReadbackGateway, knows_fragment
 
 
@@ -193,117 +191,8 @@ class ControlledV06Gateway(V04Gateway):
         return super().review_response(routing, payload, checks)
 
 
-@pytest.fixture
-def v06_profile(product_db):
-    with product_db() as connection:
-        def publish():
-            return publish_diagnostic_battery(
-                connection, published_by=99, organization_id=10, catalog_id="specialist-battery-v06-diagnostic",
-                catalog_version="0.9-qa.1", idempotency_key="m5-v06-controlled-scenario-matrix",
-                decision_basis="SYNTHETIC SCENARIO CHECK", battery_version="v0.6",
-            )
-
-        published = publish()
-        assert publish()["catalog"]["idempotent"]
-        assert {row["status"] for row in published["readback"]["cases"]} == {"WORKING"}
-        connection.execute("ALTER TABLE assessment_configurations ADD COLUMN catalog_version_id BIGINT")
-        connection.execute("""INSERT INTO assessment_configurations
-            (id,methodology_version_id,status,code,name,catalog_version_id)
-            VALUES (2,1,'published','m5-v06-qa','SYNTHETIC M5 v0.6 QA',%s)""",
-                           (published["catalog"]["catalog_db_id"],))
-        context = connection.execute("""SELECT organization_context_version_id
-            FROM assessment_personalized_profiles WHERE id=%s""", (product_db.profile_id,)).fetchone()
-        role = connection.execute("""SELECT v.id FROM assessment_role_profile_versions v
-            JOIN assessment_role_profiles r ON r.id=v.role_profile_id
-            WHERE r.code='specialist_expert' AND r.scope='base' AND v.status='published'""").fetchone()["id"]
-        context_id = create_user_context_draft(connection, user_id=99, identity={"full_name": "QA Synthetic"}, professional={
-            "regular_tasks": TASKS, "decision_situations": DECISIONS, "constraints_and_interactions": AUTHORITY,
-            "additional_information": {"professional_recommendation": {"confirmed": True, "basis": "Синтетическая роль QA"}},
-        })
-        confirm_user_context(connection, version_id=context_id, user_id=99)
-        profile = create_personalized_profile(connection, user_id=99, assessment_configuration_id=2,
-                                              user_context_version_id=context_id, role_profile_version_id=role, **context)
-        connection.commit()
-    return profile["id"]
-
-
 def export(name, value):
     if directory := os.environ.get("M5_V06_EVIDENCE_DIR"):
         path = Path(directory) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value, ensure_ascii=False, default=str, indent=2) + "\n", encoding="utf-8")
-
-
-@pytest.mark.parametrize("number", range(1, 10))
-def test_v06_case_matrix(product_db, v06_profile, number):
-    cycle, session = create_case(product_db, v06_profile, number)
-    exercise_case_matrix(product_db, cycle, session, number, gateway=ControlledV06Gateway(),
-                         scenario=ROOT / BATTERY_V06_SCENARIO_PACKAGE, export_trace=export, spec02_answer=ANSWER)
-
-
-def create_case(product_db, profile, number):
-    case = BANK["cases"][number - 1]
-    with product_db() as connection:
-        cycle, session = create_cycle_session_for_case(
-            connection, personalized_profile_id=profile, case_id=case["case_id"], case_version=case["version"],
-            created_by=99, usage_scope="qa", diagnostic=True, scenario_tests=True,
-        )
-        connection.commit()
-    return cycle, session
-
-
-def test_v06_spec02_rejects_the_wrong_derived_average_when_reviewers_find_it(product_db, v06_profile):
-    cycle, _ = create_case(product_db, v06_profile, 2)
-    as_id = str(uuid4())
-    gateway = ControlledV06Gateway(wrong_average=True)
-    saved = prepare_next(product_db, cycle_id=str(cycle["cycle_id"]), assessment_situation_id=as_id,
-                         actor=99, gateway=gateway)
-    assert saved["status"] == "preparation_rejected"
-    prepared = saved["preparation_trace"]
-    assert prepared["tester"]["aggregation"]["status"] == "FAIL"
-    assert prepared["repair"]["outcome"] == "FAIL"
-    for reviewer in ("tester", "challenger"):
-        row = next(item for item in prepared["tester"]["independent_checks"][reviewer] if item["check_id"] == M05_CHECK)
-        assert row["status"] == "FAIL" and row["findings"][0]["code"] == "NUMERIC_BASIS_CONTRADICTION"
-    definitions = [item for _, _, payload in gateway.calls
-                   for item in ((payload.get("applicability_plan") or {}).get("required_checks")
-                                or payload.get("protected_checks", ())) if item["check_id"] == M05_CHECK]
-    assert len(definitions) == 4
-    assert all("500 / 5 = 100" in item["requirement"]["case_content"] for item in definitions)
-    with product_db() as connection:
-        assert connection.execute("SELECT 1 FROM m5_assessment_situations WHERE assessment_situation_id=%s", (as_id,)).fetchone() is None
-    export("CASE.SPEC.02/numeric-contradiction.json", {
-        "gateway": "SYNTHETIC CONTROLLED", "input": M05_BASIS + M05_DERIVED + M05_LIMIT,
-        "prepared": prepared, "review_definitions": definitions,
-    })
-
-
-def test_v06_spec08_resumes_the_same_addressed_delivery_before_confirmation(product_db, v06_profile):
-    cycle, session = create_case(product_db, v06_profile, 8)
-    as_id, _ = prepare_and_start(product_db, cycle, session, ReadbackGateway())
-    text = f"Получатель, передаю {SPEC08_LINK}."
-    events, requests = submit(product_db, as_id, text, {
-        "E01_RECEIPT": matched(recipient_ids=[RECIPIENT], text=SPEC08_LINK),
-    }, recipients=(RECIPIENT,), responses={RECIPIENT: "Ссылку вижу. Открою позже."}, replay=True)
-    assert all(not knows_fragment(request) for request in requests)
-    with product_db() as connection:
-        before = trace(connection, as_id)["state"]["state_json"]
-        transition(connection, assessment_situation_id=as_id, action="pause", reason="synthetic", request_id="test-pause")
-        transition(connection, assessment_situation_id=as_id, action="resume", reason="synthetic", request_id="test-resume")
-        resumed = trace(connection, as_id)["state"]["state_json"]
-        connection.commit()
-    assert resumed["battery_pending_materials"] == before["battery_pending_materials"]
-    assert not resumed.get("battery_opened_materials")
-    opening, _ = submit(product_db, as_id, "Вы уже открыли ранее присланную ссылку?", {
-        "E04_CLARIFY": matched(speaker_ids=[RECIPIENT]), "@follow_up:E01_RECEIPT": matched(),
-        "@confirmed:E01_RECEIPT": matched(), "@opened:E01_RECEIPT": matched(text=OPENING),
-    }, recipients=(RECIPIENT,), responses={RECIPIENT: OPENING}, replay=True)
-    after = recipient_turn(product_db, as_id, "Что именно вы получили?")
-    assert knows_fragment(after)
-    acquired, = after["context"]["opened_materials"]
-    assert acquired["recipient_id"] == RECIPIENT and acquired["text"] == FRAGMENT
-    assert acquired["delivery_event_id"] == str(events[0]["event_id"])
-    export("CASE.SPEC.08/resumed-private-link.json", {
-        "input": text, "before_pause": before, "after_resume": resumed,
-        "delivery": events, "opening": opening, "acquisition": acquired,
-    })

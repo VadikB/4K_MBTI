@@ -120,7 +120,7 @@ export const createInterviewHarness = ({ animationFrame = true, storage = new Ma
     parseInterviewAssistantMessage() { return null; },
     disableTextareaAssistFeatures() {}, placeInterviewTimerBadge() {},
     registerLeaveInterviewCleanup(handler) { leaveCleanup = handler; },
-    clearInterviewTimer() {}, stopProductPresence() {}, pauseAssessmentTimerIfNeeded() {},
+    clearInterviewTimer() {}, pauseAssessmentTimerIfNeeded() {},
   });
   vm.runInContext(`
     let activeInterviewDraftKey = null;
@@ -138,7 +138,7 @@ export const createInterviewHarness = ({ animationFrame = true, storage = new Ma
     ${section('const submitAssessmentMessage =', '\nexport const resumeProductRuntimePolling =')}
     ${section('export const openInterview =', '\nconst startAssessmentInterview =').replace('export const ', 'const ')}
     ${section('const payloadText =', '\nconst renderProductRuntime =')}
-    ${section('const renderProductRuntime =', '\nconst heartbeatProductPresence =')}
+    ${section('const renderProductRuntime =', '\nconst renderReturnCard =')}
     ${section('const renderReturnCard =', '\nconst loadReturnState =')}
     ${meta ? section('const renderInterviewMeta =', '\nconst renderCaseProgress =') : ''}
     ${meta ? section('const getRemainingCaseTimeMs =', '\nconst clearAssessmentAutoFinishTimer =') : ''}

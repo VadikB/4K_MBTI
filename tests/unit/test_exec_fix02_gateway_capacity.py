@@ -14,7 +14,7 @@ from Api.deepseek_client import DeepSeekClient
 from Api.llm import deepseek_gateway as gateway_module
 from Api.llm.contracts import LlmCapacityError, LlmGatewayError
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from Api.product_cycle_preparation_queue import public_operation
+from Api.assessment.preparation_history import public_operation
 
 
 class _Response:
@@ -53,11 +53,10 @@ def test_capacity_failure_precedes_transport_and_is_safe_retry(monkeypatch, thro
     assert slots.acquire(blocking=False) is False  # Failed acquisition must not release another caller's slot.
     projected = public_operation({"operation_id": "synthetic-capacity", "status": "failed",
         "error_code": type(captured.value).__name__, "error_message": str(captured.value)})
-    assert projected["retry_allowed"] is True
-    assert projected["error"]["code"] == "ASSESSMENT_CYCLE_PREPARATION_TECHNICAL_FAILURE"
+    assert projected["retry_allowed"] is False
+    assert projected["error"]["code"] == "ASSESSMENT_CYCLE_PREPARATION_FAILED"
     assert "synthetic-private-key" not in str(projected)
     assert "synthetic input" not in str(projected)
-    assert "Обратитесь" not in projected["error"]["message"]
 
     slots.release()
     monkeypatch.setattr(gateway_module.request, "urlopen", lambda *a, **k: calls.append((a, k)) or _Response())
@@ -83,12 +82,3 @@ def test_capacity_classification_does_not_enable_credential_configuration_or_adm
     projected = public_operation({"operation_id": "synthetic-terminal", "status": "failed",
         "error_code": error_code, "error_message": message})
     assert projected["retry_allowed"] is False
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("error_code", ["TimeoutError", "ConnectionError", "LlmGatewayError", "LlmCapacityError"])
-def test_existing_transient_classes_remain_retryable(error_code):
-    projected = public_operation({"operation_id": "synthetic-transient", "status": "failed",
-        "error_code": error_code, "error_message": "private transport detail"})
-    assert projected["retry_allowed"] is True
-    assert "private transport detail" not in str(projected)

@@ -5,7 +5,7 @@ persisted Turn, never to a polling/time revision. No typing history is retained.
 """
 from datetime import datetime, timezone
 
-from Api.m5_cycle_runtime import read_cycle
+from Api.assessment.history import read_cycle
 from Api.m5_scenario_runtime import _as_row
 
 

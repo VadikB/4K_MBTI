@@ -7,7 +7,8 @@ from uuid import UUID, uuid4
 from Api.assessment_processing_status import PARTICIPANT_MESSAGES, failure_stage
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api import m7_completion
+from Api.assessment import legacy_results as saved_results
+from Api.assessment.history import read_c46, read_cycle_record
 from Api import m6_cycle_aggregation_repository as calculations
 from Api.m8_report_package import load_package as load_report_package
 from Api.typst_pdf_renderer import render_typst_report
@@ -19,7 +20,7 @@ ALLOWED_AUDIENCES = {"assessee", "customer", "methodology_qa"}
 
 
 def _cycle_report_packages(connection, cycle_id: str):
-    cycle = m7_completion._cycle(connection, cycle_id, lock=False)
+    cycle = read_cycle_record(connection, cycle_id)
     report = resolve_cycle_dependency(cycle, "m8_report_projection")
     descriptive = resolve_cycle_dependency(cycle, "m8_descriptive_report")
     source_set = resolve_cycle_dependency(cycle, "source_set")
@@ -370,11 +371,11 @@ def _build_payload(cycle: dict, c46: dict, calculation: dict, target_profile: di
 
 def create_results(connection, *, cycle_id: str, calculation_id: str, key: str,
                    target_profile: dict | None, created_by: int) -> dict:
-    cycle = m7_completion._cycle(connection, cycle_id)
+    cycle = saved_results._cycle(connection, cycle_id)
     if cycle["status"] != "calculated":
         raise ValueError("M8_INPUT_NOT_READY")
     calculation = calculations.read(connection, calculation_id)
-    c46 = m7_completion.read_c46(connection, cycle_id)
+    c46 = read_c46(connection, cycle_id)
     request = {"calculation_id": str(calculation_id), "target_profile": target_profile}
     request_hash = checksum(request)
     prior = connection.execute("SELECT * FROM m8_result_keys WHERE cycle_db_id=%s AND request_key=%s",
@@ -433,7 +434,7 @@ def read_results_revision(connection, revision_id) -> dict:
 
 
 def read_latest_results(connection, cycle_id: str) -> dict:
-    cycle = m7_completion._cycle(connection, cycle_id, lock=False)
+    cycle = read_cycle_record(connection, cycle_id)
     row = connection.execute("""SELECT rr.id FROM m8_results r JOIN m8_result_revisions rr ON rr.results_id=r.id
         WHERE r.cycle_db_id=%s ORDER BY rr.revision_no DESC LIMIT 1""", (cycle["id"],)).fetchone()
     if not row:
@@ -787,7 +788,7 @@ def _present_report(saved: dict) -> dict:
 
 
 def read_latest_report(connection, cycle_id: str, audience: str) -> dict:
-    cycle = m7_completion._cycle(connection, cycle_id, lock=False)
+    cycle = read_cycle_record(connection, cycle_id)
     if audience == "assessee":
         row = connection.execute("SELECT report_id AS id FROM m8_published_reports WHERE cycle_db_id=%s",
                                  (cycle["id"],)).fetchone()

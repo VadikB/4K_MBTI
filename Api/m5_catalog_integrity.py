@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from Api.m5_case_runtime import checksum
-from Api.m5_case_type_catalog import load_case_type_catalog
 
 
 POLICY_PATH = (
@@ -211,10 +210,13 @@ def resolve_configuration_catalog(connection, *, configuration_id: int, usage_sc
         raise ValueError("M5_CATALOG_REF_REQUIRED")
     if row["usage_scope"] != usage_scope and not (row["usage_scope"] == "qa" and usage_scope == "qa"):
         raise ValueError("M5_CATALOG_USAGE_SCOPE_MISMATCH")
+    catalog_manifest = row["catalog_manifest"]
+    if checksum(catalog_manifest) != row["manifest_checksum"]:
+        raise ValueError("M5_CATALOG_CONTENT_MISMATCH")
     ref = {
         "db_id": int(row["id"]), "id": row["catalog_id"], "version": row["catalog_version"],
         "checksum": row["manifest_checksum"], "package_db_id": int(row["package_db_id"]),
-        "package_checksum": row["package_checksum"], "m2_checksum": row["manifest_json"]["dependencies"]["m2"],
+        "package_checksum": row["package_checksum"], "m2_checksum": catalog_manifest["m2_checksum"],
         "organization_id": row["organization_id"], "usage_scope": row["usage_scope"],
     }
     if row["catalog_manifest"].get("diagnostic_only") is True:
@@ -246,6 +248,9 @@ def publication_plan(
     if package is None:
         raise ValueError("M5_PACKAGE_NOT_FOUND")
     selected = sorted(set(int(value) for value in case_version_ids))
+    if package["package_id"] == "m5-specialist-passports":
+        from Api.specialist_publication import publication_plan as passport_plan
+        return passport_plan(connection, package, selected, usage_scope)
     diagnostic = package["manifest_json"].get("diagnostic_only") is True
     if diagnostic and (usage_scope != "qa" or organization_id is None or not selected):
         raise ValueError("M5_DIAGNOSTIC_CATALOG_REQUIRES_SCOPED_QA")
@@ -271,6 +276,8 @@ def publication_plan(
             row["content_json"]["base_role"] != "student" for row in cases
         ):
             raise ValueError("M5_BATTERY_PILOT_CATALOG_CASE_SET_MISMATCH")
+    from Api.m5_case_type_catalog import load_case_type_catalog
+
     case_types = load_case_type_catalog()
     if runtime_rule_version_id is None and any(row["content_json"].get("schema_version") == 4 for row in cases):
         raise ValueError("M5_PASSPORT_RUNTIME_BINDING_REQUIRED")
@@ -416,7 +423,7 @@ def publish_catalog(
     if existing:
         if "case_type_catalog_ref" not in existing["manifest_json"]:
             # Catalogs published before the CaseType source was pinned used this request shape.
-            request.pop("case_type_catalog_ref")
+            request.pop("case_type_catalog_ref", None)
             request_hash = checksum(request)
         if existing["request_hash"] != request_hash:
             raise ValueError("IDEMPOTENCY_CONFLICT")
@@ -425,9 +432,11 @@ def publish_catalog(
     manifest = {"schema_version": 1, "catalog_id": catalog_id, "catalog_version": catalog_version,
                 "package_ref": {"id": plan["package_id"], "version": plan["package_version"],
                                 "checksum": plan["package_checksum"]},
-                "m2_checksum": plan["m2_checksum"], "case_type_catalog_ref": plan["case_type_catalog_ref"],
+                "m2_checksum": plan["m2_checksum"],
                 "organization_id": organization_id,
                 "usage_scope": usage_scope, "case_version_ids": plan["case_version_ids"]}
+    if "case_type_catalog_ref" in plan:
+        manifest["case_type_catalog_ref"] = plan["case_type_catalog_ref"]
     if plan.get("diagnostic_only"):
         manifest["diagnostic_only"] = True
     if publisher_release is not None:

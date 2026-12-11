@@ -1,0 +1,4 @@
+# Preserve checksums of the manifest and original passport bytes.
+/.gitattributes -text
+/manifest.json -text
+passports/*.json -text

@@ -296,24 +296,34 @@ def read_state(connection, *, user_id: int) -> dict:
     binding = assignment_sources.current_binding(connection, user_id=user_id,
         organization_id=readiness.get('organization_id'), assignment_ref=readiness.get('assignment_ref'),
         questionnaire_revision_id=readiness.get('questionnaire_revision_id')) if profile_id is not None else None
-    assignment_id = int(binding['assignment_id']) if binding else None
+    assignment_id = readiness.get("assignment_id")
+    from Api.assessment.assignment import read_assignment
+
+    assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=user_id) if assignment_id else None
+    assignment_id = int(binding["assignment_id"]) if binding else assignment_id if assigned else None
     assessment = connection.execute('SELECT name FROM assessment_configurations WHERE id=%s',
         (binding['assessment_configuration_id'],)).fetchone() if binding else None
-    from Api.product_cycle_preparation_queue import latest_scope_operation
+    from Api.assessment.preparation_history import latest_scope_operation
+
+    if assigned:
+        timing = {"status": "resolved", **assigned["timing"]} if "timing" in assigned else None
+    else:
+        timing = resolve_display_timing(connection, personalized_profile_id=profile_id)
     return {
         "readiness": readiness,
         "assignment_id": assignment_id,
         "assessment_name": assessment["name"] if assessment else None,
+        **({"assigned_assessment": assigned} if assigned else {}),
         "state": state,
         "mandatory_complete": mandatory_complete(readiness, state),
         "late_readiness": late,
-        "assigned_timing": resolve_display_timing(connection, personalized_profile_id=profile_id),
+        "assigned_timing": timing,
         "prepared_plan": _prepared_plan_snapshot(connection, personalized_profile_id=profile_id,
-            assignment_id=assignment_id),
+            assignment_id=assignment_id) if not assigned else None,
         "preparation_operation": latest_scope_operation(connection, user_id=user_id, profile_id=profile_id,
             assignment_ref=readiness['assignment_ref'], questionnaire_revision_id=readiness.get('questionnaire_revision_id'),
             assignment_id=assignment_id)
-            if profile_id is not None else None,
+            if profile_id is not None and not assigned else None,
         "competency_explanation": _competency_explanation(connection, user_id=user_id, readiness=readiness,
             profile_id=profile_id),
         "onboarding": _onboarding_progress(connection, user_id=user_id),
@@ -389,12 +399,12 @@ def _prepared_plan_snapshot(connection, *, personalized_profile_id: int | None,
     ).fetchone()
     if row is None:
         return None
-    from Api.m7_cycle_planner import read_plan
+    from Api.m7_planning_repository import read_plan_history as read_plan
     snapshot = read_plan(connection, str(row["cycle_id"]))
     from Api.assessment_start_readiness import read as start_readiness
     owner = connection.execute("SELECT owner_user_id FROM m5_cycles WHERE cycle_id=%s",
                                (row["cycle_id"],)).fetchone()
-    from Api.m10_product_flow import participant_plan
+    from Api.assessment.presentation import participant_plan
     return {
         "cycle_id": str(snapshot["cycle_id"]),
         "revision_id": str(snapshot["revision_id"]),
@@ -603,6 +613,11 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     ).fetchone()
     if profile_id is not None:
         from Api import cycle_review_provenance, cycle_review_store
+        from Api.assessment import assignment as assessment
+
+        if readiness.get("assignment_id") is not None:
+            assessment.freeze_confirmed(connection, assignment_id=readiness["assignment_id"],
+                                        owner_user_id=user_id, profile_id=profile_id)
 
         run = cycle_review_store.for_assignment(connection, binding["assignment_id"], user_id=user_id)
         if run:

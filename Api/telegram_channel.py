@@ -289,6 +289,7 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
             questionnaire_revision_id=readiness["questionnaire_revision_id"],
             actor_user_id=actor,
             operation_id="tg:" + snapshot_checksum,
+            program_binding=binding,
         )
         c.execute(
             "UPDATE external_educational_contexts SET assessment_assignment_id=%s WHERE id=%s",
@@ -508,132 +509,21 @@ def read_channel_state(connection, *, assignment_ref: str) -> dict:
         "next_action": None,
         "progress": None,
     }
-    cycle_id = base["cycle_id"]
-    if not cycle_id:
-        from Api.product_cycle_preparation_queue import product_cycle_preparation_queue
+    from Api.assessment.assignment import read_assignment
 
-        operation = product_cycle_preparation_queue.get_owned_status(
-            preparation_key(dict(context)), int(context["recipient_user_id"])
-        )
-        if operation:
-            if operation["status"] == "completed":
-                cycle_id = (
-                    str(
-                        ((operation.get("result_json") or {}).get("plan") or {}).get(
-                            "cycle_id"
-                        )
-                        or ""
-                    )
-                    or None
-                )
-                base["cycle_id"] = cycle_id
-            elif operation["status"] in {"queued", "running"}:
-                return {**base, "state": "preparing"}
-            elif operation["status"] == "failed":
-                return {**base, "state": "technical_failure"}
-    if not cycle_id:
-        if str(context["status"]) == "awaiting_admission":
-            return _read_acquaintance_channel_state(
-                connection,
-                assignment_ref=assignment_ref,
-                runtime_ref=str(context["runtime_assignment_ref"]),
-                user_id=int(context["recipient_user_id"]),
-                base=base,
-            )
-        state = str(context["status"])
-        if state not in {"awaiting_admission", "preparing"}:
-            state = "technical_failure"
-        return {**base, "state": state}
-
-    cycle = connection.execute(
-        "SELECT owner_user_id,status FROM m5_cycles WHERE cycle_id=%s",
-        (cycle_id,),
-    ).fetchone()
-    if cycle is None or int(cycle["owner_user_id"]) != int(
-        context["recipient_user_id"]
-    ):
-        return {**base, "state": "technical_failure"}
-
-    from Api import m10_product_flow
-
-    runtime = m10_product_flow.read_runtime(connection, cycle_id=cycle_id)
-    # Use the same saved-route projection as the participant dashboard.
-    canonical = runtime.get("participant_progress") or {}
-    total = canonical.get("planned_total")
-    completed = canonical.get("last_completed_position_no") or 0
-    progress = (
-        None
-        if total is None
-        else {
-            "status": str(cycle["status"]),
-            "completed": completed,
-            "required": total,
-            "remaining": max(total - completed, 0),
-            "next_available_at": None,
-        }
-    )
-    if str(cycle["status"]) in {
-        "collection_closed",
-        "calculation_pending",
-        "calculated",
-    }:
-        return {**base, "state": "cycle_completed", "progress": progress}
-    if str(cycle["status"]) == "failed":
-        return {**base, "state": "technical_failure", "progress": progress}
-
-    current = runtime.get("current_situation")
-    if (
-        not current
-        or runtime.get("blocking_system_wait")
-        or str(cycle["status"]) == "paused"
-        or current.get("status") not in {"admitted", "active"}
-    ):
-        return {**base, "state": "waiting", "progress": progress}
-    situation_id = str(current["assessment_situation_id"])
-    saved = connection.execute(
-        """SELECT state.revision FROM m5_scenario_states state
-           JOIN m5_assessment_situations situation
-             ON situation.id=state.assessment_situation_db_id
-           WHERE situation.assessment_situation_id=%s""",
-        (situation_id,),
-    ).fetchone()
-    revision = int(saved["revision"]) if saved else 0
-    last_applied_turn = connection.execute(
-        """SELECT turn.turn_id FROM m5_dialogue_turns turn
-           JOIN m5_assessment_situations situation
-             ON situation.id=turn.assessment_situation_db_id
-           LEFT JOIN m5_turn_operations operation
-             ON operation.assessment_situation_db_id=turn.assessment_situation_db_id
-            AND operation.request_id=turn.request_id
-           WHERE situation.assessment_situation_id=%s
-             AND turn.speaker_type='assessee'
-             AND (operation.id IS NULL OR operation.status='applied')
-           ORDER BY turn.sequence_no DESC LIMIT 1""",
-        (situation_id,),
-    ).fetchone()
-    turn_marker = str(last_applied_turn["turn_id"]) if last_applied_turn else ""
-    presented = bool(current.get("participant_payload"))
-    action_type = "case_turn" if presented else "case_continue"
-    next_action = {
-        "action_id": _channel_action_id(
-            assignment_ref, cycle_id, situation_id, revision, turn_marker, action_type
-        ),
-        "type": action_type,
-        "presentation": {
-            "participant_payload": current.get("participant_payload"),
-            "trace": runtime.get("trace") if presented else None,
-            "input": {"kind": "text", "required": True}
-            if presented
-            else {"kind": "confirm", "required": True},
-        },
-    }
-    return {
-        **base,
-        "state": "action_required",
-        "revision": revision,
-        "next_action": next_action,
-        "progress": progress,
-    }
+    assignment_id = context["assessment_assignment_id"]
+    assessment = read_assignment(connection, assignment_id=assignment_id,
+        owner_user_id=int(context["recipient_user_id"])) if assignment_id else None
+    if assessment and assessment["status"] == "planned":
+        return {**base, "cycle_id": None, "assessment": assessment,
+                "state": "planned", "progress": {"status": "planned",
+                "completed": 0, "required": len(assessment["route"]),
+                "remaining": len(assessment["route"]), "next_available_at": None}}
+    if base["cycle_id"]:
+        return {**base, "state": "historical"}
+    return _read_acquaintance_channel_state(connection, assignment_ref=assignment_ref,
+        runtime_ref=str(context["runtime_assignment_ref"]),
+        user_id=int(context["recipient_user_id"]), base=base)
 
 
 def _require_current_action(
@@ -723,36 +613,7 @@ def _apply_channel_action(
                 else:
                     raise ValueError("ACTION_NOT_CURRENT")
             else:
-                current = connection.execute(
-                    """SELECT situation.assessment_situation_id,cycle.status AS cycle_status
-                       FROM m5_cycles cycle
-                       LEFT JOIN m7_route_positions position ON position.cycle_db_id=cycle.id
-                         AND position.state IN('not_presented','in_progress','awaiting_replacement')
-                       LEFT JOIN m5_assessment_situations situation ON situation.id=position.current_as_db_id
-                       WHERE cycle.cycle_id=%s AND cycle.owner_user_id=%s
-                       ORDER BY position.position_no LIMIT 1""",
-                    (cycle_id, execution["user_id"]),
-                ).fetchone()
-                if current is None or current.get("assessment_situation_id") is None:
-                    raise ValueError("ACTION_NOT_CURRENT")
-                execution.update(
-                    situation_id=str(current["assessment_situation_id"]),
-                    cycle_status=str(current["cycle_status"]),
-                )
-                if (
-                    action_type == "case_continue"
-                    and action_input.get("kind") != "confirm"
-                ):
-                    raise ValueError("ACTION_INPUT_INVALID")
-                if action_type == "case_turn":
-                    if (
-                        action_input.get("kind") != "text"
-                        or not str(action_input.get("text") or "").strip()
-                    ):
-                        raise ValueError("ACTION_INPUT_INVALID")
-                    execution["content"] = str(action_input["text"]).strip()
-                elif action_type != "case_continue":
-                    raise ValueError("ACTION_NOT_CURRENT")
+                raise ValueError("ACTION_NOT_CURRENT")
             operation = _reserve_channel_operation(
                 connection,
                 assignment_ref=assignment_ref,
@@ -798,41 +659,8 @@ def _apply_channel_action(
             elif action_type == "personalized_profile_resolve":
                 acquaintance.resolve_confirmed_profile(connection, user_id=user_id)
             connection.commit()
-    elif action_type == "case_continue":
-        from Api import m10_product_flow, m5_scenario_runtime
-
-        with connection_factory() as connection:
-            if str(execution["cycle_status"]) == "prepared":
-                m10_product_flow.start_prepared(
-                    connection,
-                    user_id=user_id,
-                    cycle_id=str(cycle_id),
-                    key=idempotency_key,
-                )
-            else:
-                m5_scenario_runtime.start(connection, str(execution["situation_id"]))
-            connection.commit()
-
-    if action_type == "case_turn":
-        from Api import m5_scenario_runtime
-
-        try:
-            m5_scenario_runtime.submit_turn_detached(
-                assessment_situation_id=str(execution["situation_id"]),
-                request_id=idempotency_key,
-                turn_id=str(
-                    uuid5(NAMESPACE_URL, f"{assignment_ref}:{idempotency_key}")
-                ),
-                content=str(execution["content"]),
-                expected_revision=expected_revision,
-                connection_factory=connection_factory,
-            )
-        except ValueError as exc:
-            if str(exc) == "M5_STATE_REVISION_CONFLICT":
-                raise ValueError("STALE_CHANNEL_REVISION") from exc
-            if "IDEMPOTENCY" in str(exc) or "REQUEST_CONFLICT" in str(exc):
-                raise ValueError("IDEMPOTENCY_CONFLICT") from exc
-            raise
+    else:
+        raise ValueError("ACTION_NOT_CURRENT")
 
     if not cycle_id:
         refresh(connection_factory, assignment_ref)
@@ -933,55 +761,19 @@ def _read_acquaintance_channel_state(
 
 
 def refresh(factory, assignment_ref: str) -> dict:
-    from Api.m10_contracts import ProductCycleStartRequest
-    from Api.product_cycle_preparation_queue import product_cycle_preparation_queue
+    from Api.assessment.assignment import prepare_assignment
 
     with factory() as c:
         row = context(c, assignment_ref)
-        value = prepare(
-            c,
-            snapshot=dict(row["snapshot_json"]),
-            snapshot_checksum=row["snapshot_checksum"],
-            organization_id=row["organization_id"],
-        )
+        value = prepare(c, snapshot=dict(row["snapshot_json"]),
+            snapshot_checksum=row["snapshot_checksum"], organization_id=row["organization_id"])
+        scope = value.pop("preparation_request", None)
+        owner = value.pop("recipient_user_id")
+        value.pop("context_id")
+        if scope:
+            assessment = prepare_assignment(c, assignment_id=value["assignment_id"], owner_user_id=int(owner))
+            value.update(assessment=assessment, cycle_id=None, status=assessment["status"], reasons=[])
         c.commit()
-    scope = value.pop("preparation_request", None)
-    owner = value.pop("recipient_user_id")
-    value.pop("context_id")
-    if scope:
-        request = ProductCycleStartRequest(
-            idempotency_key=preparation_key(row)
-        ).model_dump(mode="json")
-        request.update(scope)
-        operation = product_cycle_preparation_queue.enqueue(
-            operation_id=request["idempotency_key"], user_id=int(owner), request=request
-        )
-        cycle_id = (
-            str(
-                ((operation.get("result_json") or {}).get("plan") or {}).get("cycle_id")
-                or ""
-            )
-            or None
-        )
-        value.update(
-            operation_id=str(operation["operation_id"]),
-            cycle_id=cycle_id,
-            status="prepared"
-            if cycle_id
-            else "awaiting_admission"
-            if operation["status"] == "failed"
-            else "preparing",
-            reasons=["CYCLE_PREPARATION_FAILED"]
-            if operation["status"] == "failed"
-            else [],
-        )
-        with factory() as c:
-            c.execute(
-                """UPDATE external_educational_contexts SET external_cycle_id=%s,status=%s,
-                admission_reasons_json=%s::jsonb,updated_at=NOW() WHERE id=%s""",
-                (cycle_id, value["status"], json.dumps(value["reasons"]), row["id"]),
-            )
-            c.commit()
     return value
 
 

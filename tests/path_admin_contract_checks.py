@@ -54,7 +54,7 @@ def persist_evidence():
     with get_connection() as c:
         activity = {table: c.execute(f'SELECT count(*) AS n FROM {table}').fetchone()['n'] for table in (
             'm5_cycles', 'm5_assessment_situations', 'product_cycle_preparation_operations',
-            'assessment_preparation_jobs', 'm5_generation_lab_runs', 'm5_equivalent_generation_operations')}
+            'assessment_preparation_jobs', 'm5_generation_lab_runs')}
         pg_version = c.execute('SELECT version() AS value').fetchone()['value']
         isolation = c.execute('SHOW default_transaction_isolation').fetchone()['default_transaction_isolation']
     credentials_absent = not settings.deepseek_api_keys and not settings.email_provider

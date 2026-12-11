@@ -328,7 +328,7 @@ def seed_cabinet_programs(c, scope):
 
 
 def seed_cabinet_plan(c, member_id, cycle, program):
-    from Api.m7_planning_repository import save_plan
+    from tests.historical_assessment_fixture import insert_original_plan
 
     content = {'status': 'READY', 'route': []}
     if program:
@@ -337,7 +337,7 @@ def seed_cabinet_plan(c, member_id, cycle, program):
             'program_ref': {'id': program['program_definition_id'], 'code': program['program_code'],
                             'version': program['program_version'], 'checksum': program['definition_checksum'],
                             'connection_id': program['connection_id']}}
-    save_plan(c, cycle={'id': cycle}, profile_ref={}, full_targets=[], planned_targets=[], requirements=[],
+    insert_original_plan(c, cycle={'id': cycle}, profile_ref={}, full_targets=[], planned_targets=[], requirements=[],
               rules={'snapshot_checksum': 'synthetic'}, content=content, created_by=member_id,
               key=f'cabinet-report-{cycle}', request_hash='synthetic')
 
@@ -361,7 +361,6 @@ def seed_preparation_plan(c, member_id, cycle, *, planned):
 
 
 def seed_next_failure(c, member_id, cycle, cycle_id, profile_id, *, planned, completed):
-    from Api.m10_product_flow import next_preparation_scope
     from Api.m5_case_runtime import checksum
     from Api.preparation_observation import reference
     from psycopg.types.json import Jsonb
@@ -370,8 +369,7 @@ def seed_next_failure(c, member_id, cycle, cycle_id, profile_id, *, planned, com
     if completed:
         seed_completed_positions(c, member_id, cycle, profile_id, revision, completed)
     operation = 'cabinet-next-' + uuid4().hex
-    request = {'kind': 'next', 'cycle_id': str(cycle_id), 'next_preparation_scope': next_preparation_scope(
-        c, cycle_id=str(cycle_id), user_id=member_id, check_current=False)}
+    request = {'kind': 'next', 'cycle_id': str(cycle_id), 'historical_record': True}
     c.execute("""INSERT INTO product_cycle_preparation_operations
         (operation_id,user_id,request_json,request_checksum,status) VALUES(%s,%s,%s,%s,'failed')""",
         (operation, member_id, Jsonb(request), checksum(request)))

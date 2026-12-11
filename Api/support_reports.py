@@ -2,7 +2,6 @@
 from uuid import UUID
 
 from Api import m8_report_access, m8_results, preparation_observation
-from Api.m10_orchestration import RECOVERABLE_STAGES
 
 _PAGE_SIZE = 50
 _STAGE_LABELS = {
@@ -129,10 +128,7 @@ def read(connection, cycle_id: UUID, *, report_id: UUID | None, user_id: int, ca
     result = _project(row, requested_report=report_id)
     result["report_access"] = ("allowed" if m8_report_access.customer_can_read_report(
         connection, report_id=row["report_id"], user_id=user_id) else "denied") if row["can_open"] else "unavailable"
-    result["recovery_revision"] = (
-        row["pipeline_revision"] if can_recover and report_id is None and not row["can_open"]
-        and row["pipeline_status"] == "failed" and row["pipeline_stage"] in RECOVERABLE_STAGES else None
-    )
+    result["recovery_revision"] = None
     return result
 
 

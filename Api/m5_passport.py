@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from Api.assessment_case_contracts import CaseVersionV4
-from Api.m5_case_type_catalog import load_case_type_catalog
 from Api.m5_package import digest
 from Api.m5_passport_v12 import scenario_projection, student_location_keys
 from scripts.build_m3_base_roles import CARD_FIELDS, DESCRIPTION_FIELDS
@@ -180,6 +179,8 @@ def compile_passport(*, raw: dict, case_id: str, version: str, status: str, sour
             passport, source, lambda path: missing(case_id, version, path), student=student,
         )
     case_types = passport["3 CaseTypeIDs"]
+    from Api.m5_case_type_catalog import load_case_type_catalog
+
     load_case_type_catalog().validate(case_types, case_id=case_id, pointer=f"/{version}/3 CaseTypeIDs")
     logic = passport["4 Логика связи CT"]
     if not v12 and not isinstance(logic, str):

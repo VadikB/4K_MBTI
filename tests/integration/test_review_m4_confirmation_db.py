@@ -11,7 +11,6 @@ from Api import assessment_contexts as contexts, participant_profile
 from Api.acquaintance import _bind_confirmed_answers
 from Api.questionnaire_sources import PARTICIPANT_QUESTION_SCHEMA
 from Api.schemas import PersonalizedProfileSelection
-from Api.m10_product_flow import _owned_profile
 
 pytestmark = pytest.mark.integration
 
@@ -105,7 +104,7 @@ def test_confirmed_profile_lifecycle_and_boundaries(test_database_url):
             role_profile_version_id=roles['version_ids'][0],assessment_configuration_id=1)
         arguments = dict(user_id=1,selection=selection,full_name='Synthetic participant',position='Эксперт',duties='Анализ программ')
         first = participant_profile.confirm(c,**arguments)
-        assert first['status']=='ready' and _owned_profile(c,1)==first['id']
+        assert first['status']=='ready'
         assert first['content']['user_context']=={'position_or_status':'Эксперт','regular_tasks':'Анализ программ'}
         assert 'Synthetic participant' not in str(first)
         assert participant_profile.confirm(c,**arguments)['id']==first['id']
@@ -124,5 +123,4 @@ def test_confirmed_profile_lifecycle_and_boundaries(test_database_url):
             conflicts=[{'type':'authority','resolved':False}])
         assert blocked['status']=='blocked'
         with pytest.raises(ValueError,match='существенные противоречия'): participant_profile.confirm(c,**arguments)
-        with pytest.raises(ValueError,match='M4_PROFILE_NOT_READY'): _owned_profile(c,1)
         c.rollback()

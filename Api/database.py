@@ -3538,7 +3538,7 @@ def ensure_m5_runtime_schema(connection) -> None:
     if connection.execute(
         "SELECT EXISTS(SELECT 1 FROM m5_assessment_situations WHERE cycle_db_id IS NULL OR session_db_id IS NULL) AS value"
     ).fetchone()["value"]:
-        connection.execute("TRUNCATE TABLE m5_assessment_situations CASCADE")
+        raise ValueError("HISTORICAL_AS_OWNERSHIP_MIGRATION_REQUIRED")
     connection.execute("ALTER TABLE m5_assessment_situations ALTER COLUMN cycle_db_id SET NOT NULL")
     connection.execute("ALTER TABLE m5_assessment_situations ALTER COLUMN session_db_id SET NOT NULL")
     connection.execute("""
@@ -3814,9 +3814,7 @@ def ensure_m5_runtime_schema(connection) -> None:
     ensure_m7_planning_schema(connection)
     from Api.m7_parameter_resolution import ensure_schema as ensure_m7_parameter_schema
     ensure_m7_parameter_schema(connection)
-    from Api.m5_equivalent_generation import ensure_schema as ensure_equivalent_generation_schema
-    ensure_equivalent_generation_schema(connection)
-    from Api.m7_return_integration import ensure_schema as ensure_return_integration_schema
+    from Api.assessment.return_history_schema import ensure_schema as ensure_return_integration_schema
     ensure_return_integration_schema(connection)
     from Api.m7_completion_repository import ensure_schema as ensure_m7_completion_schema
     ensure_m7_completion_schema(connection)
@@ -3828,7 +3826,7 @@ def ensure_m5_runtime_schema(connection) -> None:
     ensure_m8_results_schema(connection)
     from Api.m8_report_corrections import ensure_schema as ensure_m8_report_correction_schema
     ensure_m8_report_correction_schema(connection)
-    from Api.m10_orchestration import ensure_schema as ensure_m10_orchestration_schema
+    from Api.assessment.processing_history import ensure_schema as ensure_m10_orchestration_schema
     ensure_m10_orchestration_schema(connection)
 
 
@@ -4934,6 +4932,8 @@ def ensure_core_schema() -> None:
         ensure_cycle_review_schema(connection)
         from Api.assessment_programs import ensure_schema as ensure_assessment_program_schema
         ensure_assessment_program_schema(connection)
+        from Api.assessment.assignment import ensure_schema as ensure_assessment_schema
+        ensure_assessment_schema(connection)
         from Api.deletion_ledger import ensure_receipt_schema
         ensure_receipt_schema(connection)
         from Api.acquaintance_state_store import ensure_schema as ensure_acquaintance_scope_schema
@@ -4948,7 +4948,7 @@ def ensure_core_schema() -> None:
         """)
         from Api.m6_repository import ensure_schema as ensure_m6_schema
         ensure_m6_schema(connection)
-        from Api.m10_orchestration import ensure_schema as ensure_m10_orchestration_schema
+        from Api.assessment.processing_history import ensure_schema as ensure_m10_orchestration_schema
         ensure_m10_orchestration_schema(connection)
         connection.execute(
             """

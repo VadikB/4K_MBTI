@@ -160,6 +160,9 @@ let passiveDashboardEntry = false;
 let dashboardEntryCycleId = null;
 
 const readinessStep = () => {
+  if (model?.assigned_assessment?.status === 'planned') {
+    return { title: 'План оценки сохранён', description: 'Прохождение пока недоступно.', status: 'planned' };
+  }
   const hasObservation = Boolean(model?.preparation_operation?.preparation);
   let status = preparationView(model, hasObservation && ['read', 'network', 'service'].includes(preparationError?.kind) ? null : preparationError);
   if (dashboardEntryCycleId && model?.prepared_plan?.cycle_id !== dashboardEntryCycleId && status === 'ready') status = 'conflict';
@@ -569,6 +572,16 @@ const beginPreparation = ({ retry = false } = {}) => {
         model = resolved;
         try { localOperation = JSON.parse(window.sessionStorage.getItem(operationKey()) || 'null'); }
         catch { localOperation = null; }
+      }
+      if (model.assigned_assessment) {
+        const response = await fetch('/users/assessment/assignments/' + encodeURIComponent(model.assigned_assessment.assignment_id) + '/prepare', {
+          method: 'POST', credentials: 'same-origin', signal: controller.signal,
+        });
+        const assigned = await readApiResponse(response, 'Не удалось прочитать план оценки.');
+        if (!current()) return;
+        model.assigned_assessment = assigned;
+        renderOnboarding();
+        return;
       }
       if (model.late_readiness?.status !== 'ready_to_prepare') { renderOnboarding(); return; }
       let accepted = model.preparation_operation || localOperation;

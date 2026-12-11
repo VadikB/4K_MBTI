@@ -22,18 +22,15 @@ const setup = () => {
   h.subject.renderProductRuntime(h.runtime); h.flush();
   h.context.clearConfirmedReturnContinue = () => {};
   h.context.renderReturnCard = () => {};
-  h.context.returnClientId = 'owned-browser';
   h.context.openProcessing = () => { h.state.currentScreen = 'processing'; };
   h.context.window.setInterval = (callback) => { h.poll = callback; return 99; };
   h.context.window.clearInterval = () => {};
   vm.runInContext(`
     let productRuntimePollGeneration = 0;
-    let returnHeartbeatTimer = null, returnPresenceCycleId = null, returnPresenceGeneration = 0;
     const PRODUCT_RUNTIME_POLL_MS = 1200;
-    ${section(interview, 'const heartbeatProductPresence =', '\nconst renderReturnCard =')}
     ${section(interview, 'const loadReturnState =', '\nexport const parseInterviewAssistantMessage =')}
     ${section(interview, 'export const resumeProductRuntimePolling =', '\nexport const openInterview =')}
-    globalThis.runtimeSubject = {loadProductRuntime, loadReturnState, startProductPresence, stopProductPresence,
+    globalThis.runtimeSubject = {loadProductRuntime, loadReturnState,
       toggleProductPause, finishProductAssessment, createProductAdditionalSession, resumeProductRuntimePolling,
       nextGeneration: () => { productRuntimePollGeneration += 1; }};
   `, h.context);
@@ -79,8 +76,7 @@ test('F07 actual Finish/Pause/Additional handlers normalize rejected network cal
   }
 });
 
-test('F08 rejected polling and heartbeat retain unknown answer recovery and its original operation', async () => {
-  for (const channel of ['poll', 'presence']) {
+test('F08 rejected polling retains unknown answer recovery and its original operation', async () => {
     const h = setup();
     input(h, 'Собственный ответ');
     const operation = h.subject.prepareProductInterviewAnswer(h.textarea.value, h.textarea.value);
@@ -91,8 +87,7 @@ test('F08 rejected polling and heartbeat retain unknown answer recovery and its 
     h.subject.renderProductRuntime(h.runtime);
     assert.equal(h.messages.children.some(item => item.dataset.pendingTurnId), false);
     assert.match(h.context.interviewError.textContent, /Проверить отправку/);
-    if (channel === 'poll') { h.subject.resumeProductRuntimePolling(); h.poll(); }
-    else h.subject.startProductPresence();
+    h.subject.resumeProductRuntimePolling(); h.poll();
     await tick();
     assert.match(h.errors.at(-1), /Отправка не подтверждена/);
     assert.doesNotMatch(h.errors.at(-1), /Текст сохранён|текст сохранён/);
@@ -106,8 +101,6 @@ test('F08 rejected polling and heartbeat retain unknown answer recovery and its 
     assert.match(h.errors.at(-1), /Отправка не подтверждена/);
     assert.equal(h.controls.submit.disabled, true);
     assert.equal(h.controls.finish.disabled, true);
-    h.subject.stopProductPresence();
-  }
 });
 
 test('F08 storage value/context failure never promises current draft revision is saved', async () => {
@@ -187,24 +180,6 @@ test('F09 default runtime load captures generation across navigation back to the
   h.errors.push('Сообщение после возврата'); const count = h.errors.length;
   pending.reject(new TypeError('Failed to fetch')); await loading;
   assert.equal(h.errors.length, count);
-});
-
-test('F09 rejected presence is scoped to identity/Cycle/AS and its own heartbeat generation', async () => {
-  for (const [name, change] of Object.entries(switches)) {
-    const h = setup(); const pending = deferred();
-    h.setFetch(() => pending.promise);
-    h.subject.startProductPresence();
-    if (name === 'generation') h.subject.stopProductPresence(); else change(h);
-    h.errors.push('Новое сообщение'); const count = h.errors.length;
-    pending.reject(new TypeError('Failed to fetch')); await tick();
-    assert.equal(h.errors.length, count);
-    assert.equal(h.callbacks.size, 0, 'stale presence does not schedule a heartbeat for the new scope');
-  }
-  const h = setup(); h.setFetch(async () => { throw new TypeError('Failed to fetch'); });
-  h.subject.startProductPresence(); await tick();
-  assert.match(h.errors.at(-1), /Проверьте соединение/);
-  assert.ok(h.callbacks.size > 0, 'current failure retains its own retry');
-  h.subject.stopProductPresence();
 });
 
 test('F09 actual action handlers ignore late rejection/finally after owner/Cycle/AS and action generation change', async () => {

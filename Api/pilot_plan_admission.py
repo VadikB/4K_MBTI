@@ -221,7 +221,7 @@ def validate_program(program: dict, role_ids: list[int], snapshot: dict) -> dict
 
 def project_eligible_route(catalog: list[dict], targets: list[dict], requirements: dict) -> dict:
     """Recompute the whole route and retain the reasons for the advertised coverage gap."""
-    from Api.m7_cycle_planner import ranked_route
+    from Api.assessment.catalog_design import ranked_route
 
     route, missing = ranked_route(catalog, targets)
     covered = {row["indicator_id"] for row in targets} - missing
@@ -249,7 +249,7 @@ NON_ALARM_ROUTE_OMISSIONS = {"not_selected_by_program", "targets_already_covered
 
 
 def _project_specialist_route(catalog: list[dict], targets: list[dict], design: dict, *, ranked_only: bool) -> dict:
-    from Api.m7_cycle_planner import ranked_route
+    from Api.assessment.catalog_design import ranked_route
 
     requirements = design["route_requirements"]
     chosen_cases = {row["case_id"] for row in (
@@ -359,7 +359,7 @@ def project_plan(snapshot: dict, *, targets: list[dict], catalog: list[dict],
             route.append({**actual, "purpose_target_ids": sorted(wanted["target_ids"]),
                           "duration_source": "M5 CaseVersion planned range", "conditional": True, "reserve_for": []})
     elif "release_program" in design:
-        from Api.m7_cycle_planner import ranked_route
+        from Api.assessment.catalog_design import ranked_route
 
         for expected in design["cases"]:
             actual = available[(expected["case_id"], expected["version"])]

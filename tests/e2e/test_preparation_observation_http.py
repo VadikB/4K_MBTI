@@ -21,10 +21,7 @@ def test_status_read_is_owned_read_only_and_matches_admin_projection(monkeypatch
     def owned(operation_id,user_id):
         reads.append((operation_id,user_id))
         return operation if operation_id=='safe-operation' and user_id==99 else None
-    monkeypatch.setattr(routes.product_cycle_preparation_queue,'get_owned_status',owned)
-    def command(**_kwargs):
-        pytest.fail('Status GET must not enqueue preparation')
-    monkeypatch.setattr(routes.product_cycle_preparation_queue,'enqueue',command)
+    monkeypatch.setattr(routes,'read_operation',owned)
     app=FastAPI();app.include_router(routes.router)
     with TestClient(app) as client:
         client.cookies.set(routes.SESSION_COOKIE_NAME,'owner')

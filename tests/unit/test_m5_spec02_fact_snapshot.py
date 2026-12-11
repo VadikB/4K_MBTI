@@ -12,7 +12,6 @@ from Api.cycle_execution_manifest import (
 )
 from Api.m5_battery_contract import load_scenario
 from Api.m5_battery_profile import review
-from Api.product_cycle_preparation_queue import ProductCyclePreparationQueue
 from tests.unit.test_m5_battery_v06_profile_fit import DECISIONS, LIMITS, PROFILE, SPEC02, FitGateway, cases, evidence
 from tests.unit.test_m5_pilot_review import PilotGateway
 from tests.unit.test_m5_spec02_acceptance import ADVANTAGE, SCENARIO
@@ -56,35 +55,6 @@ def test_facts_vary_by_operation_on_the_same_calendar_and_cross_the_threshold(ch
         assert (values["a_duration_measurement"] <= values["max_duration"]) == (scheme == "strengthens")
         assert (values["a_duration_plan"] <= values["max_duration"]) == (scheme == "weakens")
         assert (values["intake"], values["sample_a"], values["sample_b"]) == (500, 30, 30)
-
-
-def test_reclaim_reads_the_facts_persisted_by_the_first_attempt(monkeypatch):
-    cycle = {"cycle_id": CYCLE, "assignment_id": 1,
-             "catalog_ref_json": {"id": "specialist-pilot", "version": "1.4.5", "package_version": "0.9-pilot.1"}}
-    program = {"code": "specialist_pilot", "version": "2.1"}
-    writes = []
-
-    def execute(sql, params):
-        assert "attempt_token=%s" in sql
-        writes.append(json.loads(params[0]))
-        assert service.checksum(params[0].encode()) == params[1]
-        return SimpleNamespace(rowcount=1)
-
-    connection = SimpleNamespace(execute=execute)
-    job = {"id": 4, "attempt_token": "first"}
-    request = {"preparation_key": "idempotent-command"}
-    freeze = ProductCyclePreparationQueue._freeze_spec02_facts
-    args = {"cycle": cycle, "rules_path": RULES_PATH, "program_ref": program, "case_version": "v0.9-pilot.1"}
-    initial = freeze(connection, job, request, **args)
-    [stored] = writes
-    assert stored[facts.SNAPSHOT_KEY] == initial
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A reclaimed operation must reuse its stored facts.")
-
-    monkeypatch.setattr(facts, "select", unexpected)
-    assert freeze(connection, {**job, "attempt_token": "reclaimed"}, stored, **args) == initial
-    assert len(writes) == 1
 
 
 @pytest.fixture(scope="module")

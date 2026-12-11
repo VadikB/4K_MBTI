@@ -21,7 +21,6 @@ from Api.routes import router as users_router
 from Api.integration_assessment_configuration_routes import router as integration_configurations_router
 from Api.telegram_channel_routes import router as telegram_channel_router
 from Api.assessment_preparation_queue import assessment_preparation_queue
-from Api.product_cycle_preparation_queue import product_cycle_preparation_queue
 from Api.assessment_analysis_queue import assessment_analysis_queue
 from Api.system_logging import configure_application_logging, configure_database_logging, write_system_log
 from Api.web_session_service import web_session_service
@@ -81,29 +80,19 @@ if os.getenv("AGENT4K_ENABLE_SCREEN_PREVIEWS") == "1":
 @app.on_event("startup")
 def start_background_workers() -> None:
     assessment_preparation_queue.start()
-    product_cycle_preparation_queue.start()
     assessment_analysis_queue.start()
     from Api import m6_worker_v2 as m6_worker
     from Api.m10_test_gateway import enabled as browser_test_gateway_enabled
     if not browser_test_gateway_enabled():
         m6_worker.start()
-    from Api import m7_completion_worker
-    m7_completion_worker.start()
-    from Api import m10_orchestration
-    m10_orchestration.start()
 
 
 @app.on_event("shutdown")
 def stop_background_workers() -> None:
     assessment_preparation_queue.stop()
-    product_cycle_preparation_queue.stop()
     assessment_analysis_queue.stop()
     from Api import m6_worker_v2 as m6_worker
     m6_worker.stop()
-    from Api import m7_completion_worker
-    m7_completion_worker.stop()
-    from Api import m10_orchestration
-    m10_orchestration.stop()
 
 
 def _resolve_request_user(request: Request):
