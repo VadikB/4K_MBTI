@@ -58,3 +58,27 @@ def validate(value, source):
     output = result.model_dump()
     output['fragments'].sort(key=lambda f:(history[f['turn_id']]['sequence_no'],f['start'],f['end']))
     return output
+
+
+def align_fragments(value,source):
+    """Mechanical Unicode offsets only; never change a quote, author, level or ID.
+
+    Incorrect offsets can be resolved only by a unique exact occurrence in the
+    referenced actual participant turn. Ambiguity/foreign text stays an error.
+    """
+    from copy import deepcopy
+    output=deepcopy(value);alignment=[]
+    history={h['id']:h for h in source['as']['recording']['history']}
+    for index,f in enumerate(output.get('fragments',[]) if isinstance(output,dict) else []):
+        if not isinstance(f,dict):continue
+        h=history.get(f.get('turn_id'));quote=f.get('quote');start=f.get('start');end=f.get('end')
+        if not h or h['kind']!='turn' or h['author']!='participant' or not isinstance(quote,str) or not quote:continue
+        if type(start) is not int or type(end) is not int:continue
+        text=h['text']
+        if 0<=start<end<=len(text) and text[start:end]==quote:continue
+        first=text.find(quote)
+        require(first>=0 and text.find(quote,first+1)<0,'M6_FRAGMENT_QUOTE_MISMATCH')
+        alignment.append({'fragment_index':index,'turn_id':f['turn_id'],'strategy':'unique_exact_quote',
+                          'provider_start':start,'provider_end':end,'start':first,'end':first+len(quote)})
+        f.update(start=first,end=first+len(quote))
+    return output,alignment

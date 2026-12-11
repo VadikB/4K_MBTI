@@ -801,3 +801,39 @@ Tracked/index до этой записи чисты. Игнорируемые .t
 снимки/receipt сохранены, кэши воспроизводимы, .venv/node_modules — частные symlinks.
 Неясные окружения не удалялись. Дерево и локальная/удалённая ветки сохранены:
 открытый PR и данные нужны №07, согласия владельца на снятие дерева нет.
+
+## №07 · Начало
+
+№06 принят владельцем для b68e780e; CI 48857116093 и Full verification 48857116112
+PASS, PR #352 MERGED, main d931b3d35672aa078a80edf142bdf1a6cce17f2f,
+версия 2.2.3. Main workflow 48865643110 SKIPPED, выкладки не было.
+
+Поручение №07: 2.2.4, отдельная ветка codex/p4k-224-07 от свежего main d931b3d3,
+штатный LLM и TEST publish/deploy прямо разрешены после приёмки/CI.
+[План/источники/проверки/откат](task07.md). Active: аудит и owned synthetic путь.
+TEST публично 2.1.124. DNS 178.236.26.203. Два SSH read-only запроса завершились
+banner timeout, ни одна удалённая команда не исполнилась. Вопрос о доступе задан
+владельцу; remote inventory/deploy/publish ждут доступа. Локальная работа продолжается.
+
+### №07 — приёмочный кандидат 2.2.4, локальная проверка
+
+В codex/p4k-224-07 реализованы адресные исправления фактического real-LLM прогона:
+технический repair context/new prompt v2 с сохранением v1 snapshots, exact unique
+quote offsets и offline revalidate без изменения raw М6, устранён deadlock двух
+AS в priority queue. Удалены старые draft writers/Session role binding/context
+replacement scheduler; история сохранена. Защищённая TEST-публикация Specialist
+подготовлена через lifecycle №03; обезличенная read-only inventory ещё не исполнена.
+Подробности/границы/evidence в report07.md, источники и полномочия — task07.md.
+
+Оба native owned synthetic пути со штатным DeepSeek deepseek-flash дошли до
+Total/Report/PDF: Specialist Assessment 7718db68-f77e-484c-9d15-4cdd7d0984b7,
+М6 13/13; STUD 468c400d-62d2-49ec-a421-b2daa1c0df64, М6 15/15. Платно предъявлены
+по две AS; полные маршруты/ветвления опираются на controlled регрессии №03–06.
+Сохранены raw отказы и explicit resumes, нет заявления о первоначальном PASS.
+Полный локальный набор/PR/CI/человеческая приёмка ещё не завершены.
+
+Автовыкладка остаётся выключенной: преждевременный restore отклонён автоматическим
+approval review и отменён. Restore — только после приёмки и успешного CI.
+TEST по HTTPS=2.1.124; SSH по данному владельцем IP 178.236.26.203 и mws_key
+останавливается до auth на banner. Remote inventory/deploy/publication NOT_RUN;
+пользователю передан запрос восстановить доступ. До remote gate merge не выполнен.

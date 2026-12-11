@@ -53,3 +53,14 @@ def test_owned_historical_runtime_exposes_status_without_execution_snapshot(monk
     assert response.status_code == 200
     assert response.json() == {'historical': True, 'cycle_id': cycle_id,
         'collection_status': 'active', 'can_continue': False, 'next_action': None}
+
+
+def test_old_draft_and_session_writers_are_physically_removed():
+    from Api import assessment_drafts,assessment_role_profiles,preparation_alarms
+    for module,names in ((assessment_drafts,['save','clear_accepted']),
+                         (assessment_role_profiles,['bind_role_profile_to_session']),
+                         (preparation_alarms,['schedule_context_replacement'])):
+        assert all(not hasattr(module,name) for name in names)
+    startup=(ROOT/'main.py').read_text()
+    assert 'from Api.assessment.worker import dispatcher' in startup
+    assert 'm7_cycle_planner' not in startup

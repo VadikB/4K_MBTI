@@ -6,15 +6,8 @@ from Api.assessment import legacy_scenario_history as legacy
 from Api.snapshot_integrity import (SnapshotIntegrityError,SNAPSHOT_INTEGRITY_FAILED,
  SNAPSHOT_OWNER_MISMATCH,SNAPSHOT_DEPENDENCY_UNAVAILABLE,SNAPSHOT_COMPOSITION_MISMATCH)
 
-def _as_row(connection, assessment_situation_id: str, *, lock: bool = False):
-    # The completion worker locks Cycle before AS. Use the same order for turns,
-    # transitions and handoffs so concurrent close cannot deadlock against a turn.
-    if lock:
-        connection.execute("""SELECT id FROM m5_cycles WHERE id=(
-            SELECT cycle_db_id FROM m5_assessment_situations WHERE assessment_situation_id=%s
-        ) FOR UPDATE""", (UUID(assessment_situation_id),)).fetchone()
-    suffix = " FOR UPDATE" if lock else ""
-    row = connection.execute("SELECT * FROM m5_assessment_situations WHERE assessment_situation_id=%s" + suffix,
+def _as_row(connection, assessment_situation_id: str):
+    row = connection.execute("SELECT * FROM m5_assessment_situations WHERE assessment_situation_id=%s",
                              (UUID(assessment_situation_id),)).fetchone()
     if not row:
         raise ValueError("M5_AS_NOT_FOUND")
@@ -75,15 +68,6 @@ def _as_row(connection, assessment_situation_id: str, *, lock: bool = False):
             "M5 AS references do not match its frozen CaseVersion or PersonalizedProfile.",
         )
     return row
-
-def latest_material_sequence(connection, as_db_id: int) -> int:
-    """The M7 question can be presented without extending the assessed material."""
-    row = connection.execute("""SELECT MAX(sequence_no) AS boundary FROM (
-        SELECT sequence_no FROM m5_dialogue_turns WHERE assessment_situation_db_id=%s
-          AND NOT (speaker_type='assessment' AND speaker_id='m7-clarification')
-        UNION ALL SELECT sequence_no FROM m5_scenario_events WHERE assessment_situation_db_id=%s
-        ) material""", (as_db_id, as_db_id)).fetchone()
-    return row["boundary"] or 0
 
 def trace(connection, assessment_situation_id: str) -> dict:
     row = _as_row(connection, assessment_situation_id)

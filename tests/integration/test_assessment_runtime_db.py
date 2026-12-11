@@ -464,3 +464,34 @@ def test_empty_submission_preserves_saved_partial_draft_in_closed_as_and_m6(assi
         assert closed['draft']['text']=='Незавершённый ответ'
         assert closed['draft']['recipients']==['C1']
         assert work['snapshot']==closed and work['checksum']==checksum(closed)
+
+
+@pytest.mark.parametrize('assigned',['CASE.SPEC.08'],indirect=True)
+def test_dialogue_repair_retains_same_as_and_records_completed_respondents(assigned):
+    connect,identity,owner,_=assigned
+    state=open_first(assigned);sid=state['current_situation']['situation_id'];drain(connect)
+    with connect() as c:
+        command(c,identity,owner,'technical-turn',{'kind':'turn','expected_revision':0,
+            'text':'Синтетическое уточнение','recipients':['C1']},at=T)
+    phases=[]
+    def provider(request,job):
+        payload=json.loads(request[0]['content'])
+        if job['kind']=='character':value={'text':'Фактический ответ персонажа','refs':[]}
+        else:
+            constraints=payload['action']['execution_constraints'];phases.append(job['payload']['phase'])
+            value={'intent':'continue','basis':[],'events':[],'respondents':['C1'],'state':{}}
+            if job['payload']['phase']=='after_responses':
+                assert constraints['respondent_ids_already_completed']==['C1']
+                assert 'C1' not in constraints['eligible_respondent_ids']
+                if 'previous_attempt_error' in payload:
+                    assert payload['previous_attempt_error']=={'technical_error':'AS_DUPLICATE_CHARACTER_RESPONSE'}
+                    value['respondents']=[]
+        return {'content':json.dumps(value),'provider':{'controlled':True},'sent':{'messages':request}}
+    assert drain(connect,provider=provider)==4
+    with connect() as c:
+        restored=runtime.read(c,identity,owner,at=T)
+        assert restored['current_situation']['situation_id']==sid and restored['pending_action'] is None
+        assert [x['author'] for x in restored['current_situation']['history'] if x['kind']=='turn']==['participant','C1']
+        work=c.execute("SELECT state,error_code FROM assessment_work WHERE kind='dialogue' AND payload->>'phase'='after_responses'").fetchone()
+        assert dict(work)=={'state':'completed','error_code':None}
+        assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts WHERE error_code='AS_DUPLICATE_CHARACTER_RESPONSE'").fetchone()['n']==1

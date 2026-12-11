@@ -166,3 +166,19 @@ def retry_total(assessment_id:UUID,request:Request):
         return result
     except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
     except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+
+@router.post('/{assessment_id}/m6/{work_id}/revalidate')
+def revalidate_m6(assessment_id:UUID,work_id:UUID,request:Request):
+    from Api.routes import _require_superadmin
+    from Api.assessment import m6
+    user=owner(request)
+    try:
+        with database.get_connection() as c:
+            _require_superadmin(c,user)
+            result=m6.retry(c,assessment_id,work_id,revalidate=True)
+        from Api.assessment.worker import dispatcher
+        dispatcher.notify()
+        return result
+    except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
+    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc

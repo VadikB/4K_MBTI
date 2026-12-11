@@ -8,13 +8,13 @@ from Api.m5_case_runtime import checksum
 from Api.m5_passport import allowed_profile
 
 ROOT=Path(__file__).resolve().parents[2]
-PACKAGE=ROOT/'assessment_definitions/prompts/assessment_case/v1'
+PACKAGE=ROOT/'assessment_definitions/prompts/assessment_case/v2'
 
 
 def prompts():
     raw=(PACKAGE/'manifest.json').read_bytes()
     manifest=json.loads(raw)
-    if (manifest['id'],manifest['version']) != ('assessment-case','1.0.0'):
+    if (manifest['id'],manifest['version']) != ('assessment-case','1.1.0'):
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     texts={}
     for artifact in manifest['artifacts']:
@@ -77,5 +77,6 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
         payload.update(passport=source['passport'],situation=candidate,history=history,action=action)
     else:
         payload.update(actor=actor,history=history,items=visible_items,action=action)
+    if previous_error:payload['previous_attempt_error']=previous_error
     return [{'role':'system','content':json.dumps(payload,ensure_ascii=False)},
             {'role':'user','content':source['prompts']['texts']['requests.json'][kind]}]
