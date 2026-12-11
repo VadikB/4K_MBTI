@@ -197,6 +197,8 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
             assert len(jobs) == 1
             assert connection.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n'] == 1
             assert len(jobs[0]['material_json']) == 9
+            assert [item['as_id'] for item in jobs[0]['material_json']] == [item['as_id'] for item in opened['route']]
+            assert [item['ordinal'] for item in jobs[0]['material_json']] == list(range(9))
             assert checksum(jobs[0]['material_json']) == jobs[0]['material_checksum']
             output = os.getenv('P4K_ACCEPTANCE_OUTPUT')
             if output:

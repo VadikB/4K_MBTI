@@ -226,7 +226,7 @@ def finish(connection, *, assessment_id, as_id, position, history, completion):
     connection.execute('''UPDATE specialist_assessments SET position=position+1,status=%s
         WHERE assessment_id=%s''', ('awaiting_report' if last else 'active', assessment_id))
     if last:
-        material = [dict(row) for row in connection.execute('''SELECT source_json,admitted_json,history_json,completion_json
+        material = [dict(row) for row in connection.execute('''SELECT as_id::text AS as_id,ordinal,source_json,admitted_json,history_json,completion_json
             FROM specialist_assessment_situations WHERE assessment_id=%s ORDER BY ordinal''', (assessment_id,)).fetchall()]
         connection.execute('''INSERT INTO specialist_assessment_analysis_jobs(assessment_id,material_json,material_checksum)
             VALUES(%s,%s::jsonb,%s) ON CONFLICT DO NOTHING''', (assessment_id, json.dumps(material), checksum(material)))

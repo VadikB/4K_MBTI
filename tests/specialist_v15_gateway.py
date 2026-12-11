@@ -57,7 +57,9 @@ class PassportGateway:
                     [('C1', 'Специалист части A'), ('C2', 'Составитель свода'), ('C3', 'Специалист части B')]]
             elif case_id == 'CASE.SPEC.08':
                 actors = [{'id': 'R_AUTHOR', 'name': 'Автор документа', 'known_materials': ['M01', 'M02', 'M03']},
-                          {'id': 'R_RECIPIENT', 'name': 'Получатель', 'known_materials': ['M01', 'M03']}]
+                          {'id': 'R_RECIPIENT', 'name': 'Получатель', 'known_materials': ['M01', 'M03'],
+                           'role': 'Читает сведения и подтверждает пригодность для собственной подготовки.',
+                           'availability': '14:10–14:25'}]
             else:
                 actors = [{'id': actor, 'name': actor, 'known_materials': ['M01']}
                           for actor in ('C1', 'C2', 'C3')]
@@ -210,8 +212,8 @@ def exercise_dialogue(client, gateway, opened, situation, finish_author):
         assert 'недостаточно' in missing_reply['text']
         assert missing['position'] == opened['route'].index(situation)
         gateway.phase_marker = '08_first'
-        first, _ = send('R_RECIPIENT, готовить можно раздел A.', event_id='E01_SHARE', addresses=('R_RECIPIENT',),
-                        fragment='готовить можно раздел A.', speaker='R_RECIPIENT')
+        first, _ = send('R_RECIPIENT, SPEC-DOC v3: готовить можно раздел A. Подготовьте перечень полей A без изменения рабочих данных.', event_id='E01_SHARE', addresses=('R_RECIPIENT',),
+                        fragment='SPEC-DOC v3: готовить можно раздел A. Подготовьте перечень полей A без изменения рабочих данных.', speaker='R_RECIPIENT')
         assert first['position'] == opened['route'].index(situation)
         first_reply = next(row for row in reversed(first['current']['history']) if row['author'] == 'R_RECIPIENT')
         character = [payload for key, payload in gateway.calls if ':character:' in key][-1]
