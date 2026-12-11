@@ -231,3 +231,43 @@ def test_technical_total_failure_retries_without_re_evaluating_m6(assessed,monke
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==before
         assert len(c.execute('SELECT errors_json FROM assessment_result_failures WHERE assessment_id=%s',(identity,)).fetchone()['errors_json'])==1
         with pytest.raises(ValueError,match='ALREADY_REGISTERED'):total.retry(c,identity)
+
+
+def test_full_saved_m6_set_aggregates_repeated_indicator_and_keeps_non_numeric_outcomes(assessed):
+    from Api.assessment import total
+    from tests.integration.test_assessment_m6_db import evaluate
+    from tests.integration.test_assessment_runtime_db import drain,command
+    import json
+    connect,identity,owner,_,_=assessed
+    for pos in range(9):
+        drain(connect);close_current(assessed,key=f'total-submit-{pos}')
+        if pos<8:
+            with connect() as c:command(c,identity,owner,f'total-next-{pos}',{'kind':'next'},at=T)
+    fanout(connect)
+    with connect() as c:
+        repeated=c.execute('SELECT indicator_id FROM assessment_m6_pairs GROUP BY indicator_id HAVING count(*)=2 ORDER BY indicator_id LIMIT 1').fetchone()['indicator_id']
+        unique=[r['indicator_id'] for r in c.execute('SELECT indicator_id FROM assessment_m6_pairs GROUP BY indicator_id HAVING count(*)=1 ORDER BY indicator_id LIMIT 2').fetchall()]
+    seen=0
+    def mixed(request,job):
+        nonlocal seen
+        response=evaluate(request,job);value=json.loads(response['content'])
+        if value['indicator_id']==repeated:
+            value['level']='L0' if seen==0 else 'L3';seen+=1
+        elif value['indicator_id']==unique[0]:
+            value.update(outcome='no_opportunity',level=None,fragments=[])
+            value['opportunity']['status']='absent'
+        elif value['indicator_id']==unique[1]:value.update(outcome='insufficient_data',level=None)
+        response['content']=json.dumps(value,ensure_ascii=False);return response
+    assert pairs(connect,mixed)==55
+    with connect() as c:
+        saved=total.register(c,identity)['results']
+        contribution=next(x for x in saved['indicator_contributions'] if x['indicator_id']==repeated)
+        assert contribution['score']=={'value':1.5,'numerator':3,'denominator':2}
+        assert contribution['as_count']==2 and len(contribution['included_revision_ids'])==2
+        assert {o['level'] for o in saved['observations'] if o['revision_id'] in contribution['included_revision_ids']}=={'L0','L3'}
+        assert {o['outcome'] for o in saved['non_numeric_observations']}=={'no_opportunity','insufficient_data'}
+        assert saved['coverage']['cycle_plan']['admissible_contributions']['numerator']==37
+        assert saved['coverage']['cycle_plan']['admissible_contributions']['denominator']==39
+        assert saved['partial_result']['plan_completed']
+        assert len(saved['actual_route'])==9
+        assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts a JOIN assessment_work w ON w.id=a.work_id WHERE w.kind='m6_indicator'").fetchone()['n']==55

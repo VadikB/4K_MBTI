@@ -737,3 +737,46 @@ STAND_ADMIN_URL, а не новым расчётом. Повтор с явным
 версия присвоена однократно, повторный bump не нужен. Deploy && false сохранён.
 Следующий шаг: использовать сохранённые результаты №05, зафиксировать ID/числа,
 проверить итоговый код целиком, затем PR/CI и человеческая приёмка №06.
+
+### №06 · Итоговые локальные проверки и сохранённый вход №07
+
+Код 4ab8ce668fd0c0fddb029a4f766868c2851c83bb, версия 2.2.3.
+PASS: backend 1250 (p4k06-backend-final.log); integration 236, без SKIP
+(p4k06-integration-final.log); HTTP 198 (p4k06-http-final.log); frontend 300;
+8 targeted browser и 4 real-owned runtime browser. Дополнительный новый test
+полного набора 55 М6 (p4k06-repeat-55.log) PASS: повтор IndicatorID в двух AS,
+L0+L3→3/2, no_opportunity/insufficient_data сохранены, покрытие 37/39.
+Release gate 2.2.3, lint/build, artifact guard --base/--clean, frontend manifest
+--compare-git --record-tools и diff-check PASS. [Отчёт №06](report06.md).
+
+В исходных owned test-БД №04–05 выполнен total.register без новых назначений,
+с реальным results_revision_id и штатным M8/report/PDF. Ни один принятый М6
+не изменился; исходные AS1/plan checksums и число LLM-попыток неизменны.
+Report provider controlled (по два штатных обращения на описание/валидацию),
+внешнего LLM не было. Выгрузка /private/tmp/p4k06-handoff-5bgh2416 (0700),
+scope SYNTHETIC_CONTRACT_ONLY_CONTROLLED_REPORT_PROVIDER_NO_METHODOLOGICAL_PASS.
+
+- Specialist, p4k_03_handoff_test_37475e2e, Assessment
+  349922ba-831b-4b93-91fe-86f7160bbd4e: 13 М6, 13 числовых вкладов,
+  revision dcd84d70-b839-44af-973c-64aee62a5f67,
+  report fd189519-a8bc-48b7-aa87-ad0207ed4e26, ready.
+  JSON SHA256 d1d19a233216aafea2717fe751aa727fa176797473e78ab9892abddab1d359e6;
+  PDF SHA256 bb03d0b4518bc40cd1a28c539c1897f641681dfd621aa6e5f25692ad9bc8c5fa.
+- STUD, p4k_03_handoff_test_010fe244, Assessment
+  a058311f-4a54-47b1-a074-ce29b00383b1: 15 М6, 15 числовых вкладов,
+  revision 9ef9282a-09d7-415c-9888-4425d75b4835,
+  report d22e290b-ed0f-4e32-99a9-f371786f7ac4, ready.
+  JSON SHA256 370e09d0d1dc4d5e05e6dc7579918a3a8a8b700d0f21a3e0d6fffdfd122fc643;
+  PDF SHA256 eb74da9db14037bec939e3414b379f38a89956c4704c1462a9edb1359eab23bd.
+Обе сохранённые первые две AS не повторяют IndicatorID; повтор отдельно доказан
+полной девяти-AS DB-проверкой с 55 результатами, а не приписан этой передаче.
+
+Штатный main.app + реальная synthetic cookie/HTTP/PG показали тот же Specialist
+report/radar/PDF при 1440/390/320 px, без mock API и горизонтального overflow
+(p4k06-browser.log, /private/tmp/p4k06-browser screenshots/summary).
+Временный собственный server 18841 и только созданная им cookie сняты;
+Assessment, отчёты, test-БД и PostgreSQL 55439 сохранены для №07.
+
+Следующий коммит добавляет отчётность и дополнительную регрессию 55-парного набора,
+код после 4ab8ce66 не меняется. Нужны Ready PR, полный CI окончательного head и
+человеческая приёмка №06. Merge уже поручен, deploy=false до №07.
