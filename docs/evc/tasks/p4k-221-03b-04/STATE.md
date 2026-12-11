@@ -89,10 +89,12 @@ STUD каталог `e041656ec5a3c079ac217340b87921e3b0b29b088edc29b64a4b57a2b0c
   `TEST_DATABASE_URL=postgresql://127.0.0.1:55439/p4k_03_integration_test`.
 - PASS, локальный preflight версии `npm run ready:prepare -- --base-ref
   9ec43e8e4cdd802d59374971759564c64f82f019 --release-type minor --candidate 2.2.0`.
-- Быстрый backend в sandbox: 2657 PASS, 9 FAIL на системном запрете вызова `ps`
-  в `test_synthetic_limits.py`. Отдельный повтор этих тестов с доступом к `ps`
-  прошёл в составе 56 PASS после снятия эквивалентной замены. Полный итоговый
-  backend и обязательный CI точного head ещё не подтверждены.
+- PASS, полный быстрый backend на `f56face0`: 2659 passed, 1 skipped,
+  1135 deselected, exit 0. Команда `python -B -m pytest -p no:cacheprovider
+  -q --tb=short -m 'not integration and not e2e and not llm'`.
+  Первые 9 отказов sandbox от вызова `ps` в `test_synthetic_limits.py`
+  устранены запуском с разрешённым системным вызовом. Пропущен внешний
+  приёмочный комплект `P4K12B_REVIEW_KIT`, которого нет в окружении.
 - PASS, 112 целевых backend/HTTP/PostgreSQL проверок после снятия эквивалентов
   и механизмов присутствия. В набор вошли назначение, M7-история,
   сохранённый возврат, команды участника, уточнение и системные интервалы.
@@ -101,8 +103,16 @@ STUD каталог `e041656ec5a3c079ac217340b87921e3b0b29b088edc29b64a4b57a2b0c
 - PASS, повтор Specialist/STUD, допуска старых каталогов и чтения сохранённого
   отчёта после удаления автопаузы, 5 тестов. Отдельно 3 PASS по назначениям и
   чтению исторического плана без вызова планировщика.
-- HTTP на `f56face0`: 258 PASS, 1 FAIL по точной подписи карточки возврата.
-  Подпись восстановлена, адресный повтор HTTP и ограждений очереди дал 27 PASS.
+- PASS, полный HTTP на `e9745f41`: 259 passed, 15 deselected, exit 0.
+  Команда `python -B -m pytest -p no:cacheprovider -q --tb=short -m e2e
+  tests/e2e`. Отказ точной подписи карточки на `f56face0` исправлен.
+- FAIL, прежний сквозной `test_student_assignment_and_acquaintance_on_owned_stand`
+  на `e9745f41`. С подтверждённым `STAND_ADMIN_URL` назначение и М4 успешны.
+  Тест требует 202 и запуск старой очереди через `POST /users/assessment/cycles/prepare`.
+  Новый путь возвращает 409 `ASSESSMENT_PREPARATION_NOT_AVAILABLE`.
+  Этот набор всё ещё содержит приёмку старого проведения, которую нельзя
+  засчитать как проверку нового контракта. Полный integration/browser и GitHub
+  CI для итогового PR не подтверждены.
 - Реальные LLM и общий TEST вне локального допуска. PR и merge ожидают
   завершения удаления прежней организации оценки, матрицы и штатного review.
 
