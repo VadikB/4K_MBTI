@@ -29,9 +29,3 @@ class ReturnContinueRequest(StrictModel):
     expected_state:Literal['active','paused','scenario_ended']
     idempotency_key:str=Field(min_length=1,max_length=200)
     generation_operation_id:str|None=None
-
-class ReconcileC46Request(StrictModel):
-    expected_composition_checksum:str=Field(min_length=64,max_length=64)
-    calculation_ref:dict[str,Any]
-    coverage:dict[str,Any]
-    skill_outcomes:list[dict[str,Any]]

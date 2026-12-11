@@ -115,6 +115,8 @@ def ensure_schema(c):
         FOR EACH ROW EXECUTE FUNCTION protect_assessment_collection()""")
     from Api.assessment.m6 import ensure_schema as ensure_m6_schema
     ensure_m6_schema(c)
+    from Api.assessment.results import ensure_schema as ensure_result_schema
+    ensure_result_schema(c)
 
 
 def now(c):

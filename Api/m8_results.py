@@ -7,9 +7,7 @@ from uuid import UUID, uuid4
 from Api.assessment_processing_status import PARTICIPANT_MESSAGES, failure_stage
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment import legacy_results as saved_results
 from Api.assessment.history import read_c46, read_cycle_record
-from Api import m6_cycle_aggregation_repository as calculations
 from Api.m8_report_package import load_package as load_report_package
 from Api.typst_pdf_renderer import render_typst_report
 from Api.cycle_execution_manifest import resolve_cycle_dependency
@@ -20,6 +18,9 @@ ALLOWED_AUDIENCES = {"assessee", "customer", "methodology_qa"}
 
 
 def _cycle_report_packages(connection, cycle_id: str):
+    from Api.assessment import results as assessment_results
+    if assessment_results.logical(connection, cycle_id):
+        return assessment_results.report_packages(connection, cycle_id)
     cycle = read_cycle_record(connection, cycle_id)
     report = resolve_cycle_dependency(cycle, "m8_report_projection")
     descriptive = resolve_cycle_dependency(cycle, "m8_descriptive_report")
@@ -274,155 +275,17 @@ def _coverage_context(c46: dict, c56: dict) -> dict:
     return result
 
 
-def _build_payload(cycle: dict, c46: dict, calculation: dict, target_profile: dict | None,
-                   profile_snapshot: dict | None, report_template: dict | None = None) -> dict:
-    display_snapshot = cycle.get("display_snapshot_json")
-    if display_snapshot is not None and checksum(display_snapshot) != cycle.get("display_snapshot_checksum"):
-        raise ValueError("CHECKSUM_MISMATCH")
-    c56 = calculation["c56"]
-    if c56.get("contract") != "C-56" or c56.get("readiness") != "ready_for_pm06":
-        raise ValueError("M8_INPUT_NOT_READY")
-    if c46.get("status") != "reconciled" or c46["payload_json"].get("calculation", {}).get("status") != "completed":
-        raise ValueError("M8_INPUT_NOT_READY")
-    ref = c46["payload_json"]["calculation"]["revision_ref"]
-    if str(ref.get("id")) != str(calculation["id"]):
-        raise ValueError("COMPOSITION_MISMATCH")
-    if c46["composition_checksum"] != c56.get("composition_checksum"):
-        raise ValueError("COMPOSITION_MISMATCH")
-    if str(c56.get("cycle_id")) != str(cycle["cycle_id"]):
-        raise ValueError("COMPOSITION_MISMATCH")
-    catalog = _skill_catalog()
-    targets = {x["skill_id"]: x for x in (target_profile or {}).get("requirements", [])}
-    skills = []
-    for raw in c56["skill_outcomes"]:
-        meta = catalog.get(raw["skill_id"], {"skill_id": raw["skill_id"], "skill_name": raw["skill_id"],
-                                             "competency_id": raw["skill_id"].split(".")[0],
-                                             "competency_name": raw["skill_id"].split(".")[0]})
-        item = {**meta, **raw, "comparison": _comparison(raw, targets.get(raw["skill_id"]))}
-        skills.append(item)
-    competencies = defaultdict(list)
-    for skill in skills:
-        competencies[(skill["competency_id"], skill["competency_name"])].append(skill["skill_id"])
-    failed_admissions = [item for item in c56.get("admissions", []) if item.get("processing_status") == "failed"]
-    processing = {
-        "contract_version": "m10-processing-recovery/1.0.0",
-        "status": "failed" if failed_admissions else "completed",
-        "stage": "substantive_admission",
-        "error_code": "M6_ADMISSION_PROCESSING_FAILED" if failed_admissions else None,
-        "affected_indicator_ids": sorted(item["indicator_id"] for item in failed_admissions),
-        "message": ("Не удалось завершить техническую обработку части результатов. "
-                    "Сохранённые ответы и подтверждённые основания не потеряны."
-                    if failed_admissions else "Обработка завершена."),
-        "allowed_actions": [],
-    }
-    limitations = list(c56.get("limitations") or []) + ["Skill Level is not derived from numeric Score"]
-    if failed_admissions:
-        limitations.append("Часть результата ограничена техническим сбоем обработки; это не L0 и не содержательный вывод.")
-    partial_result = _partial_result_projection(
-        c46, c56, processing,
-        report_template if report_template is not None else load_report_package()["template"],
-    )
-    skill_template = report_template if report_template is not None else load_report_package()["template"]
-    if "skill_result" in skill_template:
-        for skill in skills:
-            skill["presentation"] = _skill_presentation(skill, c56, c46, processing, skill_template)
-    limitations += [x["message"] for x in partial_result["limitation_reasons"]]
-    plan = c46["payload_json"].get("plan") or {}
-    return_policy = plan.get("return_policy_snapshot") or {}
-    result = {
-        "schema_version": 1, "results_version": RESULTS_VERSION, "cycle_id": str(cycle["cycle_id"]),
-        "subject_user_id": cycle["owner_user_id"], "profile_ref": cycle["profile_ref_json"],
-        "personalized_profile_snapshot": profile_snapshot,
-        "display_snapshot": display_snapshot,
-        "role_ref": cycle["selected_role_ref_json"], "composition": c56["composition"],
-        "composition_checksum": c56["composition_checksum"], "calculation_ref": c56["calculation_ref"],
-        "c46_ref": {"id": str(c46["id"]), "revision_no": c46["revision_no"], "checksum": c46["payload_checksum"]},
-        "c56_ref": {"calculation_id": str(calculation["id"]), "revision_no": calculation["revision_no"]},
-        "goal": c46["payload_json"].get("goal"), "full_target_set": c56["full_target_set"],
-        "planned_target_set": c56["planned_target_set"], "sessions": c56["cycle_context"]["sessions"],
-        "assessment_situations": c56["cycle_context"]["assessment_situations"],
-        "time": c46["payload_json"]["time"], "collection": c46["payload_json"]["collection"],
-        "assessed_skill_profile": skills,
-        "competencies": [{"competency_id": key[0], "competency_name": key[1], "skill_ids": value,
-                          "score": None} for key, value in sorted(competencies.items())],
-        "coverage": c56["coverage"], "coverage_context": _coverage_context(c46, c56),
-        "admissions": c56["admissions"], "observations": c56["observations"],
-        "confidence": c56["confidence"], "reliability": c56["reliability"],
-        "limitations": list(dict.fromkeys(limitations)), "processing": processing,
-        "partial_result": partial_result,
-        "comparison_evidence": {
-            "contract_version": "m8-comparison-evidence/1.0.0",
-            "semantic_composition": {
-                "full_target_set_checksum": checksum(c56["full_target_set"]),
-            },
-            "assessment_conditions": {
-                "time_budget_seconds": c46["payload_json"]["time"].get("budget_seconds"),
-                "calendar_window_seconds": c46["payload_json"]["time"].get("calendar_window_seconds"),
-                "return_policy_checksum": return_policy.get("checksum"),
-            },
-        },
-        "target_profile": target_profile, "sources": c56["sources"], "algorithm": c56["algorithm"],
-    }
-    if cycle["usage_scope"] == "qa":
-        result["test_result"] = {"synthetic": True, "usage_scope": "qa",
-                                 "participant_assessment": False}
-    return result
 
 
-def create_results(connection, *, cycle_id: str, calculation_id: str, key: str,
-                   target_profile: dict | None, created_by: int) -> dict:
-    cycle = saved_results._cycle(connection, cycle_id)
-    if cycle["status"] != "calculated":
-        raise ValueError("M8_INPUT_NOT_READY")
-    calculation = calculations.read(connection, calculation_id)
-    c46 = read_c46(connection, cycle_id)
-    request = {"calculation_id": str(calculation_id), "target_profile": target_profile}
-    request_hash = checksum(request)
-    prior = connection.execute("SELECT * FROM m8_result_keys WHERE cycle_db_id=%s AND request_key=%s",
-                               (cycle["id"], key)).fetchone()
-    if prior:
-        if prior["request_hash"] != request_hash:
-            raise ValueError("IDEMPOTENCY_CONFLICT")
-        return read_results_revision(connection, prior["result_revision_id"])
-    profile_row = connection.execute(
-        "SELECT content_json,checksum FROM assessment_personalized_profiles WHERE id=%s",
-        (cycle["personalized_profile_id"],),
-    ).fetchone()
-    if not profile_row or profile_row["checksum"] != cycle["profile_ref_json"].get("checksum"):
-        raise ValueError("CHECKSUM_MISMATCH")
-    profile_snapshot = {"ref": cycle["profile_ref_json"], "content": profile_row["content_json"]}
-    report_path = resolve_cycle_dependency(cycle, "m8_report_projection")
-    source_set = resolve_cycle_dependency(cycle, "source_set")
-    report_template = load_report_package(report_path, source_set / "manifest.json")["template"]
-    payload = _build_payload(cycle, c46, calculation, target_profile, profile_snapshot, report_template)
-    logical = connection.execute("SELECT * FROM m8_results WHERE cycle_db_id=%s FOR UPDATE", (cycle["id"],)).fetchone()
-    if not logical:
-        results_id = uuid4()
-        connection.execute("INSERT INTO m8_results(id,cycle_db_id) VALUES(%s,%s)", (results_id, cycle["id"]))
-        revision_no = 1
-    else:
-        results_id = logical["id"]
-        existing = connection.execute(
-            "SELECT id FROM m8_result_revisions WHERE results_id=%s AND calculation_id=%s",
-            (results_id, UUID(str(calculation_id))),
-        ).fetchone()
-        if existing:
-            connection.execute("INSERT INTO m8_result_keys VALUES(%s,%s,%s,%s)",
-                               (cycle["id"], key, request_hash, existing["id"]))
-            return read_results_revision(connection, existing["id"])
-        revision_no = connection.execute("SELECT COALESCE(MAX(revision_no),0)+1 AS n FROM m8_result_revisions WHERE results_id=%s",
-                                         (results_id,)).fetchone()["n"]
-    revision_id = uuid4()
-    connection.execute("""INSERT INTO m8_result_revisions
-        (id,results_id,revision_no,calculation_id,c46_revision_id,composition_checksum,payload_json,payload_checksum,reason,created_by)
-        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)""",
-        (revision_id, results_id, revision_no, UUID(str(calculation_id)), c46["id"], c46["composition_checksum"],
-         json.dumps(payload, ensure_ascii=False), checksum(payload), "initial" if revision_no == 1 else "recalculation", created_by))
-    connection.execute("INSERT INTO m8_result_keys VALUES(%s,%s,%s,%s)", (cycle["id"], key, request_hash, revision_id))
-    return read_results_revision(connection, revision_id)
 
 
 def read_results_revision(connection, revision_id) -> dict:
+    source = connection.execute("""SELECT to_jsonb(x)->>'assessment_id' AS assessment_id
+        FROM m8_result_revisions r JOIN m8_results x ON x.id=r.results_id WHERE r.id=%s""",
+        (UUID(str(revision_id)),)).fetchone()
+    if source and source['assessment_id']:
+        from Api.assessment.results import read
+        return read(connection, revision_id)
     row = connection.execute("""SELECT r.*,x.cycle_db_id,x.id AS logical_id,c.cycle_id
         FROM m8_result_revisions r JOIN m8_results x ON x.id=r.results_id JOIN m5_cycles c ON c.id=x.cycle_db_id
         WHERE r.id=%s""", (UUID(str(revision_id)),)).fetchone()
@@ -434,6 +297,9 @@ def read_results_revision(connection, revision_id) -> dict:
 
 
 def read_latest_results(connection, cycle_id: str) -> dict:
+    from Api.assessment import results as assessment_results
+    if assessment_results.logical(connection, cycle_id):
+        return assessment_results.latest(connection, cycle_id)
     cycle = read_cycle_record(connection, cycle_id)
     row = connection.execute("""SELECT rr.id FROM m8_results r JOIN m8_result_revisions rr ON rr.results_id=r.id
         WHERE r.cycle_db_id=%s ORDER BY rr.revision_no DESC LIMIT 1""", (cycle["id"],)).fetchone()
@@ -503,8 +369,8 @@ def _report_content(results: dict, audience: str, target_profile: dict | None, *
             "confidence": payload["confidence"], "reliability": payload["reliability"],
             "limitations": payload["limitations"], "target_profile": target_profile or payload.get("target_profile"),
             "partial_result": payload.get("partial_result"),
-            "provenance": {"composition_checksum": payload["composition_checksum"], "c46_ref": payload["c46_ref"],
-                           "c56_ref": payload["c56_ref"], "sources": payload["sources"], "algorithm": payload["algorithm"],
+            "provenance": {"composition_checksum": payload["composition_checksum"], "result_ref": payload.get("result_ref"),
+                           **({"c46_ref":payload["c46_ref"], "c56_ref":payload["c56_ref"]} if "c46_ref" in payload else {}), "sources": payload["sources"], "algorithm": payload["algorithm"],
                            "comparison_evidence": payload.get("comparison_evidence")},
             "admission_summary": admission_summary, "processing": payload.get("processing", {
                 "contract_version":"m10-processing-recovery/1.0.0","status":"completed",
@@ -577,7 +443,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
             existing = connection.execute("""SELECT p.id FROM m8_results r
                 JOIN m8_result_revisions rr ON rr.results_id=r.id
                 JOIN m8_reports p ON p.result_revision_id=rr.id
-                WHERE r.cycle_db_id=(SELECT cycle_db_id FROM m8_results WHERE id=%s)
+                WHERE r.id=%s
                   AND p.audience='assessee' AND p.status='ready' LIMIT 1""",
                 (UUID(results["id"]),)).fetchone()
             if existing:
@@ -594,8 +460,12 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         if audience == "assessee":
             # Serialize publication across revisions and API callers on the
             # stable Cycle row, then recheck after detached generation.
-            connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s FOR UPDATE",
-                               (UUID(results["cycle_id"]),)).fetchone()
+            if results.get('assessment_id'):
+                connection.execute('SELECT assessment_id FROM assessments WHERE assessment_id=%s FOR UPDATE',
+                                   (UUID(results['assessment_id']),)).fetchone()
+            else:
+                connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s FOR UPDATE",
+                                   (UUID(results["cycle_id"]),)).fetchone()
         if claim_cycle_db_id is not None:
             claimed = connection.execute("""SELECT 1 FROM m10_report_claims
                 WHERE cycle_db_id=%s AND token=%s AND lease_until > NOW()""",
@@ -609,7 +479,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
             existing = connection.execute("""SELECT p.id FROM m8_results r
                 JOIN m8_result_revisions rr ON rr.results_id=r.id
                 JOIN m8_reports p ON p.result_revision_id=rr.id
-                WHERE r.cycle_db_id=(SELECT cycle_db_id FROM m8_results WHERE id=%s)
+                WHERE r.id=%s
                   AND p.audience='assessee' AND p.status='ready' LIMIT 1""",
                 (UUID(results["id"]),)).fetchone()
             if existing:
@@ -713,7 +583,8 @@ def list_owned_cycles(connection, user_id: int) -> list[dict]:
         if item['status'] == 'report_ready' and item['failure_stage'] == 'unknown':
             item['failure_stage'] = None
         item['processing_message'] = PARTICIPANT_MESSAGES.get(item['failure_stage'])
-    return list(cycles.values())
+    from Api.assessment.results import owned_history
+    return owned_history(connection, user_id) + list(cycles.values())
 
 
 def list_owned_reports(connection, user_id: int) -> list[dict]:
@@ -721,6 +592,12 @@ def list_owned_reports(connection, user_id: int) -> list[dict]:
 
 
 def read_report(connection, report_id) -> dict:
+    source = connection.execute("""SELECT to_jsonb(x)->>'assessment_id' AS assessment_id
+        FROM m8_reports p JOIN m8_result_revisions r ON r.id=p.result_revision_id
+        JOIN m8_results x ON x.id=r.results_id WHERE p.id=%s""",(UUID(str(report_id)),)).fetchone()
+    if source and source['assessment_id']:
+        from Api.assessment.results import read_report as read_assessment_report
+        return read_assessment_report(connection, report_id)
     row = connection.execute("""SELECT p.*,x.cycle_db_id,c.cycle_id,c.owner_user_id,
         c.collection_closed_at,
         to_jsonb(participant)->>'full_name' AS participant_name
@@ -788,6 +665,9 @@ def _present_report(saved: dict) -> dict:
 
 
 def read_latest_report(connection, cycle_id: str, audience: str) -> dict:
+    from Api.assessment import results as assessment_results
+    if assessment_results.logical(connection, cycle_id):
+        return assessment_results.latest_report(connection, cycle_id, audience)
     cycle = read_cycle_record(connection, cycle_id)
     if audience == "assessee":
         row = connection.execute("SELECT report_id AS id FROM m8_published_reports WHERE cycle_db_id=%s",
