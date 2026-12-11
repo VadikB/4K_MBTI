@@ -39,6 +39,25 @@ def ensure_schema(connection) -> None:
 
 
 def customer_can_read_report(connection, *, report_id: str, user_id: int) -> bool:
+    from Api.assessment.assignment import schema_available
+    if schema_available(connection):
+        new_source = connection.execute("""SELECT a.assessment_id FROM m8_reports p
+            JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
+            JOIN m8_results r ON r.id=rr.results_id JOIN assessments a ON a.assessment_id=r.assessment_id
+            WHERE p.id=%s""",(UUID(str(report_id)),)).fetchone()
+        if new_source:
+            return bool(connection.execute("""SELECT 1 FROM assessments a
+                JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+                JOIN organization_memberships membership ON membership.organization_id=assignment.organization_id
+                    AND membership.user_id=%s AND membership.role='admin'
+                JOIN organizations organization ON organization.id=assignment.organization_id AND organization.is_active=TRUE
+                JOIN m8_results r ON r.assessment_id=a.assessment_id
+                JOIN m8_result_revisions rr ON rr.results_id=r.id
+                JOIN m8_reports p ON p.result_revision_id=rr.id
+                WHERE p.id=%s AND p.audience='assessee' AND p.status IN ('ready','limited','no_result')
+                    AND a.closed_at IS NOT NULL
+                    AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed'""",
+                (user_id,UUID(str(report_id)))).fetchone())
     row = connection.execute("""SELECT 1 FROM m8_reports p
         JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
         JOIN m8_results r ON r.id=rr.results_id
@@ -95,12 +114,17 @@ def page_customer_reports(connection, *, user_id: int, organization_id: int | No
           THEN 'failed' ELSE 'preparing' END"""
     source = f"SELECT cycle.id,cycle.cycle_id,cycle.collection_closed_at,{name_expr} AS full_name,\n" \
         f"{program_expr} AS program_name,{status_expr} AS status,\n" \
-        "report.id AS report_id " + base
+        "report.id AS report_id,FALSE AS is_assessment,NULL::bigint AS program_definition_id " + base
+    from Api.assessment.assignment import schema_available
+    scope_params = [user_id, selected]
+    if schema_available(connection):
+        source += " UNION ALL " + _assessment_customer_source()
+        scope_params += [user_id, selected]
     programs = [row["program_name"] for row in connection.execute(
         f"SELECT DISTINCT program_name FROM ({source}) cycles WHERE program_name<>'' ORDER BY program_name",
-        (user_id, selected)).fetchall()]
+        tuple(scope_params)).fetchall()]
     conditions = []
-    params: list = [user_id, selected]
+    params: list = list(scope_params)
     if query.strip():
         conditions.append("full_name ILIKE %s")
         params.append("%" + query.strip() + "%")
@@ -110,14 +134,14 @@ def page_customer_reports(connection, *, user_id: int, organization_id: int | No
     if program_definition_id is not None:
         # The initial plan freezes the program. Later parameter revisions can
         # drop the binding, and the organization's current connection can change.
-        conditions.append("""EXISTS (
+        conditions.append("""((is_assessment AND program_definition_id=%s) OR (NOT is_assessment AND EXISTS (
             SELECT 1 FROM m7_cycle_plans plan
             JOIN m7_plan_revisions revision ON revision.plan_id=plan.id AND revision.revision_no=1
             WHERE plan.cycle_db_id=cycles.id
               AND revision.content_json->'pilot_plan_binding'->>'contract'='m7_pilot_plan_binding/1'
               AND revision.content_json->'pilot_plan_binding'->'program_ref'->>'id'=%s
-        )""")
-        params.append(str(program_definition_id))
+        )))""")
+        params.extend([program_definition_id,str(program_definition_id)])
     if status:
         conditions.append("status=%s")
         params.append(status)
@@ -130,6 +154,8 @@ def page_customer_reports(connection, *, user_id: int, organization_id: int | No
     for row in rows:
         item = dict(row)
         item.pop("id")
+        item.pop("is_assessment", None)
+        item.pop("program_definition_id", None)
         for key in ("cycle_id", "report_id"):
             if item[key] is not None:
                 item[key] = str(item[key])
@@ -138,6 +164,31 @@ def page_customer_reports(connection, *, user_id: int, organization_id: int | No
         items.append(item)
     return {"items": items, "total": total, "page": page, "page_size": page_size,
             "organization_id": selected, "organizations": organizations, "programs": programs}
+
+
+def _assessment_customer_source() -> str:
+    return """SELECT a.assignment_id AS id,a.assessment_id AS cycle_id,a.closed_at AS collection_closed_at,
+        COALESCE(to_jsonb(u)->>'full_name','') AS full_name,
+        COALESCE(report.c67_json->'display'->>'program_name',program.name,'') AS program_name,
+        CASE WHEN report.id IS NOT NULL AND report.status IN ('ready','limited','no_result')
+            AND COALESCE(report.c67_json->'processing'->>'status','')<>'failed' THEN 'ready'
+            WHEN EXISTS(SELECT 1 FROM assessment_work w WHERE w.assessment_id=a.assessment_id
+                        AND w.kind IN ('m6','m6_indicator','report') AND w.state='failed')
+              OR EXISTS(SELECT 1 FROM assessment_result_failures f WHERE f.assessment_id=a.assessment_id
+                    AND NOT EXISTS(SELECT 1 FROM m8_results saved WHERE saved.assessment_id=a.assessment_id))
+              THEN 'failed' ELSE 'preparing' END AS status,
+        report.id AS report_id,TRUE AS is_assessment,a.program_definition_id
+        FROM assessments a
+        JOIN users u ON u.id=a.owner_user_id
+        JOIN assessment_program_definitions program ON program.id=a.program_definition_id
+        JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+        JOIN organization_memberships membership ON membership.organization_id=assignment.organization_id
+            AND membership.user_id=%s AND membership.role='admin'
+        JOIN organizations organization ON organization.id=assignment.organization_id AND organization.is_active=TRUE
+        LEFT JOIN LATERAL(SELECT rp.* FROM m8_results r JOIN m8_result_revisions rr ON rr.results_id=r.id
+            JOIN m8_reports rp ON rp.result_revision_id=rr.id AND rp.audience='assessee'
+            WHERE r.assessment_id=a.assessment_id ORDER BY rr.revision_no DESC,rp.revision_no DESC LIMIT 1) report ON TRUE
+        WHERE assignment.organization_id=%s AND a.closed_at IS NOT NULL"""
 
 
 def _select(value, fields: tuple[str, ...]) -> dict:

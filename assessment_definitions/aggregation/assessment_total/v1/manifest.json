@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "assessment_total",
+  "version": "1.0.0",
+  "status": "draft",
+  "scope": "assessment_result_integration",
+  "owner": "PM-05",
+  "artifacts": [
+    {
+      "name": "rules.json",
+      "sha256": "313d60d32d0e48be122d2079b8fc2e99da51f3b53971b3e5a1a2f8d807ec35e0"
+    }
+  ]
+}

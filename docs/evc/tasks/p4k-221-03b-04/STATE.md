@@ -660,3 +660,144 @@ Tracked/index чисты до этой записи. Игнорируемые .t
 кэши воспроизводимы, .venv/node_modules — ссылки на частные зависимости.
 Рабочее дерево нужно открытому PR и №06; исходные test-БД и предыдущие деревья
 сохранены. Согласия на снятие дерева нет, worktree remove не выполнялся.
+
+## №06 · Начало
+
+№05 принят владельцем для 3179860a; CI 48845934404 и Full verification 48845931159
+PASS, PR #351 MERGED, main 56259a798363b8900a7cdb2847639cd3d0df03b5,
+версия 2.2.2. Main workflow 48847859749 SKIPPED, выкладки не было.
+
+Поручение №06: версия 2.2.3, отдельная ветка codex/p4k-223-06 от свежего main
+56259a79, deploy=false до №07. [План/источники/совместимость/откат](task06.md).
+Сохранённые результаты №05 и synthetic test-БД остаются входом, не пересчитываются.
+Найдено исходное правило m6_cycle_aggregation/1.0.0: 0–3, точные средние,
+равный вес Components, без округления, неполное покрытие отдельно.
+Ожидается ответ владельца на пример переноса допуска: все принятые уровневые
+результаты нового М6, L0+L3→3/2; no_opportunity/insufficient_data отдельно.
+Независимая работа — аддитивная регистрация/чтение ревизий действующим M8.
+
+### №06 · Контрольная точка поставщика M8
+
+Реализован Api/assessment/results.py: аддитивная ссылка m8_results.assessment_id,
+nullable прежние calculation_id/c46_revision_id/cycle_db_id для новых строк;
+исторические данные не изменяются. Штатный M8 читает реальный revision ID,
+отчётные dependencies фиксируются с SHA, основания разрешаются через immutable
+пары нового М6 с проверкой checksum/цитат. Добавлены owner history/status и
+customer registry/scope по реальному назначению, без создания Cycle/Session/C46.
+Удалены старые writers расчёта/Results и reconcile C46, их write endpoints и DTO.
+Исторические читатели и самостоятельная арифметика пока сохраняются.
+
+PASS на рабочем diff: compileall/diff-check; 66 unit отчёта
+(p4k06-m8-unit.log), schema/M6 smoke 1 PASS (p4k06-schema-smoke.log),
+новый bridge и старые права/реестр 6 PASS (p4k06-bridge-registry-db2.log).
+Первый smoke без --run-integration был SKIPPED, повтор с флагом PASS.
+В первом registry-прогоне 5 PASS/1 FAIL: scope зависел от тела read_report;
+исправлено — область доступа читается отдельно до тела, повтор 6 PASS.
+Все DB-прогоны — новые owned pytest-БД собственного PostgreSQL 55439,
+без внешнего LLM, общего TEST/production или персональных данных.
+
+Это не готовый кандидат №06: числовой расчёт, автоматическая регистрация/отчёт,
+полная очистка потребителей/тестов, полный локальный минимум и CI ещё предстоят.
+Версия пока 2.2.2, целевой однократный bump 2.2.3 — перед Ready.
+Ожидается ответ владельца на пример L0+L3→3/2 из запроса выше;
+предметная политика повторов самостоятельно не назначается. PR не создан,
+merge/deploy не выполнялись. Следующий шаг — подтвердить политику, реализовать
+версионированный расчёт/регистрацию и подключить штатный M8 после полного М6.
+
+### №06 · Решение владельца и реализация расчёта
+
+После fe8d0167 владелец прямо согласовал: все принятые L0–L3 одного IndicatorID
+включаются с равным весом; L0=0, no_opportunity/insufficient_data вне среднего,
+сохраняются в основаниях/покрытии. Порядок Indicator→Component→Skill сохранён.
+Артефакт assessment_total/1.0.0, draft интеграции, rules SHA256
+313d60d32d0e48be122d2079b8fc2e99da51f3b53971b3e5a1a2f8d807ec35e0.
+[Контракт расчёта/регистрации/передачи M8](total-contract.md).
+
+Реализованы exact Fraction aggregation, регистрация одной immutable ревизии M8
+после полного М6/закрытия сбора, reuse прежнего ID, frozen правило/М2/план/факты,
+перенос цитат и данных в штатный отчёт, общая очередь report P3 и lease fencing.
+Между запросами M8 общий pool доступен P1/P2. Добавлены технические retries без
+переоценки М6; ошибки расчёта сохраняются. Owner projection не выдаёт скрытые
+паспорта/prompt/source snapshots. В UI добавлен переход к штатному ожиданию/отчёту.
+Удалены оставшиеся числовой admission-код, старый loader/hierarchy и тесты
+исключённого поведения; исторические DDL/читатель расчётов/отчётов сохранены.
+
+PASS: 72 адресных unit отчёта/арифметики; затем 7 unit арифметики/приоритетов;
+3 первых новых DB пути, далее 6 DB с реальным M8/PDF/ACL/историей/retry
+(p4k06-total-db3.log); frontend 300 PASS; HTTP после обновления scope fixtures
+198 PASS (p4k06-http2.log). Первый полный backend — 1249 PASS
+(p4k06-backend1.log, до последних адресных исправлений, итог повторяется).
+Первый integration — 222 PASS/6 FAIL/6 SKIP: все шесть отказов вызваны отсутствием
+STAND_ADMIN_URL, а не новым расчётом. Повтор с явным maintenance postgres URL:
+6 stand/bootstrap/auth PASS (p4k06-stand-fixes.log), export также PASS в адресном
+наборе. SKIP полного первого прогона не объявлены PASS; финальный набор нужен
+с правильной средой. Управляющие проверки не ослаблялись.
+
+Штатный ready:prepare --candidate 2.2.3 PASS, origin/main 56259a79;
+версия присвоена однократно, повторный bump не нужен. Deploy && false сохранён.
+Следующий шаг: использовать сохранённые результаты №05, зафиксировать ID/числа,
+проверить итоговый код целиком, затем PR/CI и человеческая приёмка №06.
+
+### №06 · Итоговые локальные проверки и сохранённый вход №07
+
+Код 4ab8ce668fd0c0fddb029a4f766868c2851c83bb, версия 2.2.3.
+PASS: backend 1250 (p4k06-backend-final.log); integration 236, без SKIP
+(p4k06-integration-final.log); HTTP 198 (p4k06-http-final.log); frontend 300;
+8 targeted browser и 4 real-owned runtime browser. Дополнительный новый test
+полного набора 55 М6 (p4k06-repeat-55.log) PASS: повтор IndicatorID в двух AS,
+L0+L3→3/2, no_opportunity/insufficient_data сохранены, покрытие 37/39.
+Release gate 2.2.3, lint/build, artifact guard --base/--clean, frontend manifest
+--compare-git --record-tools и diff-check PASS. [Отчёт №06](report06.md).
+
+В исходных owned test-БД №04–05 выполнен total.register без новых назначений,
+с реальным results_revision_id и штатным M8/report/PDF. Ни один принятый М6
+не изменился; исходные AS1/plan checksums и число LLM-попыток неизменны.
+Report provider controlled (по два штатных обращения на описание/валидацию),
+внешнего LLM не было. Выгрузка /private/tmp/p4k06-handoff-5bgh2416 (0700),
+scope SYNTHETIC_CONTRACT_ONLY_CONTROLLED_REPORT_PROVIDER_NO_METHODOLOGICAL_PASS.
+
+- Specialist, p4k_03_handoff_test_37475e2e, Assessment
+  349922ba-831b-4b93-91fe-86f7160bbd4e: 13 М6, 13 числовых вкладов,
+  revision dcd84d70-b839-44af-973c-64aee62a5f67,
+  report fd189519-a8bc-48b7-aa87-ad0207ed4e26, ready.
+  JSON SHA256 d1d19a233216aafea2717fe751aa727fa176797473e78ab9892abddab1d359e6;
+  PDF SHA256 bb03d0b4518bc40cd1a28c539c1897f641681dfd621aa6e5f25692ad9bc8c5fa.
+- STUD, p4k_03_handoff_test_010fe244, Assessment
+  a058311f-4a54-47b1-a074-ce29b00383b1: 15 М6, 15 числовых вкладов,
+  revision 9ef9282a-09d7-415c-9888-4425d75b4835,
+  report d22e290b-ed0f-4e32-99a9-f371786f7ac4, ready.
+  JSON SHA256 370e09d0d1dc4d5e05e6dc7579918a3a8a8b700d0f21a3e0d6fffdfd122fc643;
+  PDF SHA256 eb74da9db14037bec939e3414b379f38a89956c4704c1462a9edb1359eab23bd.
+Обе сохранённые первые две AS не повторяют IndicatorID; повтор отдельно доказан
+полной девяти-AS DB-проверкой с 55 результатами, а не приписан этой передаче.
+
+Штатный main.app + реальная synthetic cookie/HTTP/PG показали тот же Specialist
+report/radar/PDF при 1440/390/320 px, без mock API и горизонтального overflow
+(p4k06-browser.log, /private/tmp/p4k06-browser screenshots/summary).
+Временный собственный server 18841 и только созданная им cookie сняты;
+Assessment, отчёты, test-БД и PostgreSQL 55439 сохранены для №07.
+
+Следующий коммит добавляет отчётность и дополнительную регрессию 55-парного набора,
+код после 4ab8ce66 не меняется. Нужны Ready PR, полный CI окончательного head и
+человеческая приёмка №06. Merge уже поручен, deploy=false до №07.
+
+### №06 · PR и окончательная передача на приёмку
+
+[PR #352](https://github.com/VadikB/4K_MBTI/pull/352), исходный кандидат
+6332ee64196d082cbc4cdc4f06b5c812bfad73bb. CI 48856958998 и Full verification
+48856958979 запущены; все продуктовые jobs ещё выполняются, deploy-test SKIPPED.
+Это не полный CI PASS. Следующий коммит уточняет только STATE/report и передаётся
+на человеческую приёмку №06; его полный CI обязателен заново. Финальные CI и
+фактический SHA squash merge фиксируются в PR #352 после их выполнения.
+Перед merge проверить свежий origin/main, совпадение head, номер и чистоту дерева;
+не обходить checks, squash без удаления веток. Локальный main синхронизировать
+в дереве p4k-221-04, где он уже открыт. Deploy=false до №07, №07 здесь не начинается.
+
+Частный recovery-архив /private/tmp/p4k06-review-archive-03ef6nyw (0700):
+65 файлов с проверенными SHA256, полные передачи/числа/цитаты/правило/PDF,
+browser screenshots/receipts, логи и recovery.json с веткой/путями/SHA.
+В архив не публикуются credentials; временная browser cookie уже удалена.
+Tracked/index до этой записи чисты. Игнорируемые .test-stand нужны evidence;
+снимки/receipt сохранены, кэши воспроизводимы, .venv/node_modules — частные symlinks.
+Неясные окружения не удалялись. Дерево и локальная/удалённая ветки сохранены:
+открытый PR и данные нужны №07, согласия владельца на снятие дерева нет.

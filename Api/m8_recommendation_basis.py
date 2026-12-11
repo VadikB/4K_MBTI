@@ -17,6 +17,9 @@ def _verified(value, digest):
 
 def resolve(connection, results: dict) -> dict:
     """Only server-loaded immutable revisions may reach this boundary."""
+    if results.get('assessment_id'):
+        from Api.assessment.results import resolve_basis
+        return resolve_basis(connection,results)
     payload = results['results']
     cycle_id = results['cycle_id']
     if payload.get('cycle_id') != cycle_id:

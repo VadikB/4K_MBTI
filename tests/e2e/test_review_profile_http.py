@@ -22,6 +22,7 @@ def profile_client(monkeypatch):
             if 'UPDATE users' in sql:
                 self.updates += 1
                 self.row = None
+            elif 'to_regclass' in sql: self.row = {'t':None}
             elif 'FROM users u' in sql: self.row = USER
             elif 'FROM m8_reports p' in sql and hasattr(self, 'report_scope'): self.row = self.report_scope
             else: self.row = None
@@ -62,7 +63,7 @@ def test_saved_report_owner_and_audience(profile_client, monkeypatch):
     client, db = profile_client
     report = {'owner_user_id':91, 'audience':'assessee', 'id':str(uuid4()),
               'c67': {'contract': 'C-67', 'skills': [], 'descriptive': {'status': 'ready'}}}
-    db.report_scope = {'cycle_id':str(uuid4()),'audience':'assessee'}
+    db.report_scope = {'cycle_id':str(uuid4()),'audience':'assessee','owner_user_id':91}
     monkeypatch.setattr(routes.m8_results,'owner_can_read_cycle',lambda connection,cycle,user:user==91)
     monkeypatch.setattr(routes.m8_results, 'read_report', lambda *_: report)
     url = '/users/assessment/m8/reports/' + report['id']

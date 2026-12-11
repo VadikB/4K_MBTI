@@ -20,10 +20,6 @@ class TargetProfile(Record):
     requirements: list[TargetRequirement]
 
 
-class CreateResultsRequest(Record):
-    idempotency_key: str = Field(min_length=1, max_length=200)
-    calculation_id: str
-    synthetic_material_confirmed: Literal[True]
 
 
 class CreateReportRequest(Record):

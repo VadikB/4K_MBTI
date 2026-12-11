@@ -42,10 +42,7 @@ from Api.assessment import legacy_situation_history as m5_scenario_runtime
 from Api.m7_planning_repository import read_plan_history
 from Api import m7_clarification_repository as m7_clarification
 from Api.assessment import history as assessment_history
-from Api.assessment import legacy_results
-from Api.m7_completion_contracts import ReconcileC46Request
 from Api import m6_cycle_aggregation_repository
-from Api.m6_cycle_aggregation_contracts import CreateAggregationRequest
 from Api.profile_access import require_unchanged_email
 from Api import participant_profile
 from Api import acquaintance
@@ -59,7 +56,7 @@ from Api import m8_report_access
 from Api import m8_report_corrections
 from Api import m8_report_comparison
 from Api.typst_pdf_renderer import TypstRenderError
-from Api.m8_results_contracts import (CreateResultsRequest, CreateReportRequest,
+from Api.m8_results_contracts import (CreateReportRequest,
     PrepareReportCorrectionRequest, PublishReportCorrectionRequest)
 from Api.assessment import presentation as assessment_presentation
 from scripts.build_m5_case_package import OUTPUT as M5_PACKAGE_DIR
@@ -6672,14 +6669,6 @@ def read_m7_c46(cycle_id:UUID,request:Request):
     except ValueError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
 
 
-@router.post('/admin/m7-cycles/{cycle_id}/c46/reconcile')
-def reconcile_m7_c46(cycle_id:UUID,payload:ReconcileC46Request,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result=legacy_results.reconcile_c46(connection,cycle_id=str(cycle_id),expected_composition_checksum=payload.expected_composition_checksum,
-                calculation_ref=payload.calculation_ref,coverage=payload.coverage,skill_outcomes=payload.skill_outcomes);connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
 @router.post("/admin/prompt-lab/prompts", response_model=PromptLabPromptVersion)
@@ -7879,22 +7868,6 @@ def get_m6_assessment_result(revision_id: UUID, request: Request):
         raise HTTPException(404, detail='M6_ASSESSMENT_UNAVAILABLE') from exc
 
 
-@router.post('/admin/m6-cycles/{cycle_id}/calculations', status_code=201)
-def create_m6_cycle_calculation(cycle_id: UUID, payload: CreateAggregationRequest, request: Request):
-    user = _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            cycle = connection.execute("SELECT usage_scope FROM m5_cycles WHERE cycle_id=%s", (cycle_id,)).fetchone()
-            if not cycle or cycle['usage_scope'] != 'qa':
-                raise ValueError('M6_MANUAL_ADMISSION_QA_ONLY')
-            result = m6_cycle_aggregation_repository.create(connection, cycle_id=str(cycle_id),
-                key=payload.idempotency_key, expected_composition_checksum=payload.expected_composition_checksum,
-                admission_mechanism_version=payload.admission_mechanism_version,
-                decisions=[x.model_dump() for x in payload.decisions], created_by=int(user.id))
-            connection.commit()
-            return result
-    except (ValueError, KeyError, OSError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
 
 
 
@@ -7911,16 +7884,6 @@ def get_latest_m6_cycle_calculation(cycle_id: UUID, request: Request):
 
 # PM-06/PM-07 M8: versioned Results and C-67. Creation remains an explicit
 # authorized operation until the Task 10 orchestration path is accepted.
-@router.post('/admin/m8-cycles/{cycle_id}/results', status_code=201)
-def create_m8_results(cycle_id: UUID, payload: CreateResultsRequest, request: Request):
-    user = _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result = m8_results.create_results(connection, cycle_id=str(cycle_id), calculation_id=payload.calculation_id,
-                key=payload.idempotency_key, target_profile=None, created_by=int(user.id))
-            connection.commit(); return result
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.post('/admin/m8-reports', status_code=201)
@@ -7988,6 +7951,18 @@ def download_admin_m8_report(report_id: UUID, request: Request):
 
 
 def _m8_owned_cycle(request: Request, cycle_id: str):
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Требуется авторизация')
+    from Api.assessment.assignment import schema_available
+    with get_connection() as connection:
+        if schema_available(connection):
+            assessment = connection.execute('SELECT owner_user_id FROM assessments WHERE assessment_id=%s',
+                                            (UUID(cycle_id),)).fetchone()
+            if assessment:
+                if assessment['owner_user_id'] != user.id:
+                    raise HTTPException(403, detail='Нет доступа к этой оценке.')
+                return user
     user = _m7_owned_cycle(request, cycle_id)
     with get_connection() as connection:
         if not m8_results.owner_can_read_cycle(connection, cycle_id, user.id):
@@ -8011,6 +7986,11 @@ def read_owned_m8_history(request: Request):
 def read_owned_m8_status(cycle_id: UUID, request: Request):
     _m8_owned_cycle(request, str(cycle_id))
     with get_connection() as connection:
+        from Api.assessment.assignment import schema_available
+        if schema_available(connection) and connection.execute(
+                'SELECT 1 FROM assessments WHERE assessment_id=%s',(cycle_id,)).fetchone():
+            from Api.assessment.results import status
+            return status(connection, cycle_id)
         cycle = assessment_history.read_status(connection, str(cycle_id))
         pipeline, failure, _ = read_processing_status(connection, str(cycle_id))
         cycle = {**cycle, 'failure_stage': failure,
@@ -8067,7 +8047,12 @@ def read_owned_m8_status(cycle_id: UUID, request: Request):
 def read_owned_m8_results(cycle_id: UUID, request: Request):
     _m8_owned_cycle(request, str(cycle_id))
     try:
-        with get_connection() as connection: return m8_results.read_latest_results(connection, str(cycle_id))
+        with get_connection() as connection:
+            saved=m8_results.read_latest_results(connection,str(cycle_id))
+            if saved.get('assessment_id'):
+                from Api.assessment.results import public_result
+                return public_result(saved)
+            return saved
     except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
 
 
@@ -8087,13 +8072,17 @@ def _owned_saved_report(request: Request, report_id: UUID, *, include_correction
     if user is None:
         raise HTTPException(401, detail='Требуется авторизация')
     with get_connection() as connection:
-        scope = connection.execute("""SELECT c.cycle_id,p.audience FROM m8_reports p
-            JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-            JOIN m8_results r ON r.id=rr.results_id JOIN m5_cycles c ON c.id=r.cycle_db_id
-            WHERE p.id=%s""", (report_id,)).fetchone()
+        from Api.assessment.results import report_scope
+        scope = report_scope(connection, report_id)
+        if scope is None:
+            scope = connection.execute("""SELECT c.cycle_id,c.owner_user_id,p.audience FROM m8_reports p
+                JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
+                JOIN m8_results r ON r.id=rr.results_id JOIN m5_cycles c ON c.id=r.cycle_db_id
+                WHERE p.id=%s""", (report_id,)).fetchone()
         if not scope:
             raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
-        if scope['audience'] != 'assessee' or not m8_results.owner_can_read_cycle(connection, str(scope['cycle_id']), user.id):
+        if (scope['audience'] != 'assessee' or scope['owner_user_id'] != user.id
+                or (not scope.get('assessment_id') and not m8_results.owner_can_read_cycle(connection,str(scope['cycle_id']),user.id))):
             raise HTTPException(403, detail='Нет доступа к этому Report.')
         try:
             report = m8_results.read_report(connection, str(report_id))

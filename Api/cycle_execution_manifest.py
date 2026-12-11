@@ -103,7 +103,6 @@ DEFAULT_DEPENDENCIES: dict[str, str] = {
     "m5_semantic_decision": "assessment_definitions/prompts/m5_semantic_decision/v2",
     "m5_character_response": "assessment_definitions/prompts/m5_character_response/v2",
     "m5_technical_c45": "assessment_definitions/prompts/m5_technical_c45/v1",
-    "m6_cycle_aggregation": "assessment_definitions/aggregation/m6_cycle_aggregation/v1",
     "m7_cycle_plan": "assessment_definitions/planning/m7_cycle_plan/v1",
     "m7_return_integration": "assessment_definitions/planning/m7_return_integration/v2",
     "m8_descriptive_report": "assessment_definitions/prompts/m8_descriptive_report/v2",
