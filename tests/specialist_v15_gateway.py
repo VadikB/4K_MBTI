@@ -204,6 +204,11 @@ def exercise_dialogue(client, gateway, opened, situation, finish_author):
             'CASE.SPEC.03', 'v0.7']['passport']['Сценарий']['Материалы'] if actor['ID'] == 'M01'), ensure_ascii=False)
     if number == '08':
         gateway.next_action_ready = finish_author == 'colleague'
+        gateway.phase_marker = None
+        missing, _ = send('R_RECIPIENT, начинайте подготовку.', addresses=('R_RECIPIENT',), speaker='R_RECIPIENT')
+        missing_reply = next(row for row in reversed(missing['current']['history']) if row['author'] == 'R_RECIPIENT')
+        assert 'недостаточно' in missing_reply['text']
+        assert missing['position'] == opened['route'].index(situation)
         gateway.phase_marker = '08_first'
         first, _ = send('R_RECIPIENT, готовить можно раздел A.', event_id='E01_SHARE', addresses=('R_RECIPIENT',),
                         fragment='готовить можно раздел A.', speaker='R_RECIPIENT')

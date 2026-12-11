@@ -159,13 +159,12 @@ def present(connection, *, assessment_id, user_id):
         WHERE assessment_id=%s ORDER BY ordinal''', (assessment_id,)).fetchall()
     route = [{'as_id': str(row['as_id']), 'case_id': row['source_json']['ref']['id'],
               'case_version': row['source_json']['ref']['version'],
-              'targets': row['source_json']['passport']['Цели'], 'status': row['status']}
+              'target_count': len(row['source_json']['passport']['Цели']['Наблюдаемость']), 'status': row['status']}
              for row in situations]
     current = None
     if assessment['status'] == 'active':
         row = situations[assessment['position']]
         current = {'as_id': str(row['as_id']), 'status': row['status'],
-                   'findings': (row['attempts_json'][-1].get('findings', []) if row['attempts_json'] else []),
                    'history': row['history_json']}
         if row['admitted_json']:
             if checksum(row['admitted_json']) != row['admitted_checksum']:

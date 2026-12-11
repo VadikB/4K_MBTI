@@ -121,10 +121,10 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
         assert client.post(path, json={'personalized_profile_id': profile['id']}).json() == opened
         assert admin.post(path, json={'personalized_profile_id': profile['id']}).status_code == 403
         assert len(opened['route']) == 9
-        targets = [(row['case_id'], item['IndicatorID']) for row in opened['route']
-                   for item in row['targets']['Наблюдаемость']]
-        assert len(targets) == 55
-        assert len({indicator for _, indicator in targets}) == 39
+        assert sum(row['target_count'] for row in opened['route']) == 55
+        assert all('targets' not in row for row in opened['route'])
+        assert 'Самостоятельное действие' not in json.dumps(opened, ensure_ascii=False)
+        assert 'preservation_check' not in json.dumps(opened, ensure_ascii=False)
         # №03Б permits pre-admitted synthetic AS for route-transition checks.
         if finish_author == 'route_only':
             with release_db() as connection:
@@ -139,7 +139,11 @@ def test_publish_assign_resume_and_complete(release_db, monkeypatch, finish_auth
                 assert prepared.status_code == 200, prepared.text
                 if finish_author == 'exhausted':
                     assert prepared.json()['current']['status'] == 'failed'
-                    assert any('Стартовые' in finding for finding in prepared.json()['current']['findings'])
+                    assert 'findings' not in prepared.json()['current']
+                    with release_db() as connection:
+                        attempts = connection.execute('SELECT attempts_json FROM specialist_assessment_situations WHERE as_id=%s',
+                                                      (situation['as_id'],)).fetchone()['attempts_json']
+                        assert any('Стартовые' in finding for finding in attempts[-1]['findings'])
                     assert sum(':generation:' in key for key, _ in gateway.calls) == 2
                     with release_db() as connection:
                         assert connection.execute('SELECT count(*) AS n FROM specialist_assessment_analysis_jobs').fetchone()['n'] == 0

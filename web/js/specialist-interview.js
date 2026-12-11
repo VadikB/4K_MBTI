@@ -37,7 +37,7 @@ export const runAssignmentAssessment = async ({ container, assignmentId, profile
       container.replaceChildren();
     }
     if (situation.status === 'failed') {
-      container.append(textElement('p', 'Подготовка остановлена. ' + situation.findings.join(' ')));
+      container.append(textElement('p', 'Не удалось подготовить ситуацию. Обратитесь к ответственному.'));
       return;
     }
     for (const material of situation.materials || []) {
