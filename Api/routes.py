@@ -45,7 +45,7 @@ from Api.assessment import history as assessment_history
 from Api.assessment import legacy_results
 from Api.m7_completion_contracts import ReconcileC46Request
 from Api import m6_cycle_aggregation_repository
-from Api.m6_cycle_aggregation_contracts import CreateAggregationRequest, CreateSubstantiveAggregationRequest
+from Api.m6_cycle_aggregation_contracts import CreateAggregationRequest
 from Api.profile_access import require_unchanged_email
 from Api import participant_profile
 from Api import acquaintance
@@ -72,11 +72,11 @@ from Api.assessment_role_profiles import (
 )
 from Api.assessment.preparation_history import read_operation, public_operation
 from Api import preparation_observation as preparation_observation, support_invitations, support_preparation, support_reports
-from Api.assessment_analysis_queue import assessment_analysis_queue
+from Api.assessment.legacy_analysis import get_status as legacy_analysis_status
 from Api.assessment_authoring_service import assessment_authoring_service, ENTITY_CONFIG
 from Api.assessment_methodology_publication import publish_m2_qa_configuration
 from Api.assessment_shadow_repository import assessment_shadow_repository
-from Api.assessment_shadow_batch_service import assessment_shadow_batch_service
+
 from Api.platform_access import has_platform_permission, require_platform_permission
 from Api.agent import interviewer_agent
 from Api.database import get_connection, get_level_percent_map, recompute_case_quality_checks
@@ -6725,35 +6725,6 @@ def get_admin_assessment_shadow_comparisons(request: Request) -> AdminShadowComp
         )
 
 
-@router.post(
-    "/admin/assessment-shadow-batches",
-    response_model=AdminShadowBatchResponse,
-)
-def run_admin_assessment_shadow_batch(
-    payload: AdminShadowBatchRequest,
-    request: Request,
-) -> AdminShadowBatchResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Admin session not found")
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-        try:
-            if payload.dry_run:
-                result = assessment_shadow_batch_service.preview(
-                    connection=connection,
-                    max_competency_runs=payload.max_competency_runs,
-                )
-            else:
-                result = assessment_shadow_batch_service.execute(
-                    connection=connection,
-                    max_competency_runs=payload.max_competency_runs,
-                    confirm_paid_calls=payload.confirm_paid_calls,
-                )
-        except (ValueError, RuntimeError) as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
-        return AdminShadowBatchResponse(**result)
 
 
 @router.get("/admin/methodology/cases/{case_id_code}", response_model=AdminMethodologyCaseDetailResponse)
@@ -7572,43 +7543,12 @@ def get_assessment_analysis_status(
     request: Request,
 ) -> AssessmentAnalysisStatusResponse:
     _require_matching_session_user(request, user_id)
-    job = assessment_analysis_queue.get_status(session_id=session_id, user_id=user_id)
+    job = legacy_analysis_status(session_id=session_id, user_id=user_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Задание итогового анализа не найдено.")
     return AssessmentAnalysisStatusResponse(**job)
 
 
-@router.post(
-    "/{user_id}/assessment/{session_id}/analysis-retry",
-    response_model=AssessmentAnalysisStatusResponse,
-)
-def retry_assessment_analysis(
-    user_id: int,
-    session_id: int,
-    request: Request,
-) -> AssessmentAnalysisStatusResponse:
-    _require_matching_session_user(request, user_id)
-    with get_connection() as connection:
-        session_row = connection.execute(
-            """
-            SELECT id, user_id, status
-            FROM user_sessions
-            WHERE id = %s
-              AND user_id = %s
-            """,
-            (session_id, user_id),
-        ).fetchone()
-    if session_row is None:
-        raise HTTPException(status_code=404, detail="Assessment session not found")
-    if str(session_row["status"]) == "completed":
-        raise HTTPException(status_code=409, detail="Итоговый отчет уже готов.")
-    if str(session_row["status"]) not in {"cases_completed", "analyzing", "failed"}:
-        raise HTTPException(status_code=409, detail="Повторный анализ доступен только после завершения всех кейсов.")
-    assessment_analysis_queue.enqueue_retry(session_id=session_id, user_id=user_id)
-    job = assessment_analysis_queue.get_status(session_id=session_id, user_id=user_id)
-    if job is None:
-        raise HTTPException(status_code=500, detail="Не удалось повторно запустить итоговый анализ.")
-    return AssessmentAnalysisStatusResponse(**job)
 
 
 @router.post("/assessment/client-event")
@@ -7885,32 +7825,11 @@ def retired_skill_assessment_pdf(user_id: int, session_id: int, request: Request
 
 
 # PM-05: restricted QA evidence processing. Never produces IA or a user report.
-from Api import m6_repository, m6_input_resolver_v2 as m6_input_resolver, m6_package, m6_worker
-from Api.m6_contracts import CreateEvidenceRequest
+from Api.assessment import legacy_m6 as m6_repository
+
 from fastapi import BackgroundTasks
 
 
-@router.post('/admin/m6-evidence/requests', status_code=202)
-def create_m6_evidence_request(payload: CreateEvidenceRequest, request: Request, background_tasks: BackgroundTasks):
-    user = _m5_superadmin(request)
-    try:
-        handoff_id = str(UUID(payload.handoff_id))
-        with get_connection() as connection:
-            existing = m6_repository.existing_key(connection, handoff_id, payload.idempotency_key, payload.mechanism_ref)
-            if existing:
-                request_id = existing['id']
-            else:
-                as_db_id, material = m6_input_resolver.resolve(connection, handoff_id)
-                mechanism = m6_package.load_mechanism(payload.mechanism_ref)
-                saved = m6_repository.enqueue(connection, as_db_id=as_db_id, handoff_id=handoff_id,
-                    key=payload.idempotency_key, material=material, mechanism=mechanism, created_by=int(user.id))
-                request_id = saved['id']
-            connection.commit()
-            result = m6_repository.read_request(connection, request_id)
-        background_tasks.add_task(m6_worker.run_request, str(request_id))
-        return result
-    except (ValueError, KeyError, OSError) as exc:
-        raise HTTPException(409, detail='M6_REQUEST_REJECTED') from exc
 
 
 @router.get('/admin/m6-evidence/requests/{request_id}')
@@ -7934,27 +7853,10 @@ def get_m6_evidence_analysis(revision_id: UUID, request: Request):
 
 
 # PM-05 M6-B: restricted synthetic QA path for interim analysis, IA and C-54.
-from Api import m6_assessment_repository, m6_assessment_package, m6_assessment_worker
-from Api.m6_assessment_contracts import CreateAssessmentRequest
+from Api.assessment import legacy_m6 as m6_assessment_repository
 
 
-@router.post('/admin/m6-assessments/requests', status_code=202)
-def create_m6_assessment_request(payload: CreateAssessmentRequest, request: Request, background_tasks: BackgroundTasks):
-    user = _m5_superadmin(request)
-    try:
-        revision_id = str(UUID(payload.evidence_revision_id))
-        with get_connection() as connection:
-            saved = m6_assessment_repository.existing_key(connection, revision_id, payload.idempotency_key, payload.mechanism_ref)
-            if not saved:
-                mechanism = m6_assessment_package.load_mechanism(payload.mechanism_ref)
-                saved = m6_assessment_repository.enqueue(connection, evidence_revision_id=revision_id,
-                    key=payload.idempotency_key, mechanism=mechanism, created_by=int(user.id))
-            connection.commit()
-            result = m6_assessment_repository.read_request(connection, saved['id'])
-        background_tasks.add_task(m6_assessment_worker.run_request, str(saved['id']))
-        return result
-    except (ValueError, KeyError, OSError) as exc:
-        raise HTTPException(409, detail='M6_ASSESSMENT_REQUEST_REJECTED') from exc
+
 
 
 @router.get('/admin/m6-assessments/requests/{request_id}')
@@ -7962,7 +7864,7 @@ def get_m6_assessment_request(request_id: UUID, request: Request):
     _m5_superadmin(request)
     try:
         with get_connection() as connection:
-            return m6_assessment_repository.read_request(connection, request_id)
+            return m6_assessment_repository.read_assessment_request(connection, request_id)
     except ValueError as exc:
         raise HTTPException(404, detail='M6_ASSESSMENT_REQUEST_NOT_FOUND') from exc
 
@@ -7995,16 +7897,6 @@ def create_m6_cycle_calculation(cycle_id: UUID, payload: CreateAggregationReques
         raise HTTPException(409, detail=str(exc)) from exc
 
 
-@router.post('/admin/m6-cycles/{cycle_id}/substantive-calculations', status_code=201)
-def create_m6_substantive_calculation(cycle_id: UUID, payload: CreateSubstantiveAggregationRequest, request: Request):
-    user = _m5_superadmin(request)
-    try:
-        return m6_cycle_aggregation_repository.create_substantive_detached(
-            cycle_id=str(cycle_id), key=payload.idempotency_key,
-            expected_composition_checksum=payload.expected_composition_checksum, created_by=int(user.id),
-            connection_factory=get_connection)
-    except (ValueError, KeyError, OSError) as exc:
-        raise HTTPException(409, detail='M6_SUBSTANTIVE_CALCULATION_UNAVAILABLE') from exc
 
 
 @router.get('/admin/m6-cycles/{cycle_id}/calculations/latest')

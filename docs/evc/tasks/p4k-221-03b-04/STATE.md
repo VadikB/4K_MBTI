@@ -529,3 +529,50 @@ PASS (exit 0):
 Разрешение владельца на squash merge уже есть; после review и зелёного CI проверить
 актуальную базу и выполнить merge без удаления веток. Автовыкладка выключена до №07.
 №05 не начат; его вход и сохранённые задания перечислены выше.
+
+## №05 · Начало
+
+№04 принят владельцем для b382ee3a; финальные [CI](https://github.com/VadikB/4K_MBTI/actions/runs/48826762332)
+и [Full verification](https://github.com/VadikB/4K_MBTI/actions/runs/48826762358) PASS,
+PR #350 MERGED, main efd7bd460e7c115c484bfa1a6286f329d1706d76, версия 2.2.1.
+Workflow main 48832707588 SKIPPED, выкладки не было.
+
+Прямое поручение: №05 v3, целевая версия 2.2.2; branch/pr/merge разрешены после
+приёмки и CI, deploy=false до №07. Новая ветка codex/p4k-222-05 создана от актуального
+origin/main efd7bd46, отдельное дерево USER_WORKTREES/p4k-222-05.
+[Границы/источники/план/проверки/откат](task05.md). Активный шаг: frozen М6 input,
+JSON результата пары и обработчик общего P3. Старые оценочные исполнители подлежат
+физическому удалению в этом PR, история и независимые расчёты сохраняются.
+
+### №05 · Реализация и адресные проверки
+
+Созданы m6_input/m6_result/m6 в Api/assessment и внешний prompt assessment_m6/v1
+с полной транскрипцией приложенной М6 v1.9 WORKING и её исходным DOCX SHA.
+Событие m6 из №04 атомарно создаёт все пары; m6_indicator использует общий ресурс
+Dispatcher, P3 и последовательность внутри AS. Принятые записи immutable; retry
+только failed-пары с прежним source/input checksum. Source включает фактическую
+историю одной закрытой AS, реальные аудитории/выдачи/конец и Problems, одну полную
+цель М5 и один критерий реально опубликованного М2. Анкета/identity/самооценка
+не передаются. Сервер не отсеивает условные цели и не рассчитывает уровень сам.
+
+Физически удалены старые Evidence/IA/admission workers/services/repair, M10 очереди
+этого стыка, Session analysis queue, universal/legacy competency executors и shadow
+write-запуск, оценочные ASK/package, их write endpoints, obsolete flags и prompts.
+Поддержаны только DDL/чтение прежних результатов в legacy_m6/legacy_analysis и
+проверки сохранённых форматов; старые исполнители не восстановлены. Независимое
+числовое ядро и прежние читаемые отчётные данные оставлены до соответствующего №06.
+
+PASS: 18 первых unit нового контракта; 22 PostgreSQL/HTTP проверки нового М6,
+проведения №04 и обычного назначения Specialist/STUD (p4k05-db3.log); дополнительно
+9 новых DB-проверок M6 (p4k05-db4.log): 55 пар/39 IDs, SPEC.06=5, AS1 при AS2,
+P1→P2→P2 review→P3, один wire request на пару, неудачная цитата/retry,
+просроченный claim raw-only, partial expiry/unpresented, superadmin HTTP.
+Это controlled provider / stock gateway с mock HTTP, не real LLM и не методологический PASS.
+
+Frontend lint/build и 300 tests PASS. Штатный ready:prepare --candidate 2.2.2 PASS
+от актуального efd7bd46; номер присвоен однократно, deploy && false сохранён.
+Первые unit FAIL локализованы: оставшиеся тесты удалённых путей/ссылки на старые
+prompt packages; эти потребители приведены к read-only или удалены вместе с этапом.
+Следующий прогон: 1195 PASS, 8 FAIL только запрета sandbox на ps собственных процессов;
+полный набор повторяется с нужным доступом к собственным тестовым процессам.
+Итоговые backend/HTTP/integration/CI и человеческая приёмка №05 пока не завершены.

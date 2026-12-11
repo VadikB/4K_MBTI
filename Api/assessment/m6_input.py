@@ -1,0 +1,125 @@
+"""Закреплённые М2 и факты одной AS. Ни current fallback, ни анкеты участника."""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+from Api.assessment.validation import require
+from Api.assessment_configuration import definition_checksum
+from Api.m5_case_runtime import checksum
+
+ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
+SOURCE_REGISTRY = ROOT/'docs/methodology/source-sets/2026-10-01/manifest.json'
+
+
+def prompt_package():
+    raw = (PACKAGE/'manifest.json').read_bytes()
+    manifest = json.loads(raw)
+    require((manifest['id'],manifest['version']) == ('assessment-m6','1.0.0'), 'M6_PROMPT_PACKAGE_INVALID')
+    files = {}
+    for artifact in manifest['artifacts']:
+        data = (PACKAGE/artifact['name']).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == artifact['sha256'], 'M6_PROMPT_CHECKSUM_MISMATCH')
+        files[artifact['name']] = data.decode('utf-8')
+    require(set(files) == {'prompt.md','request.txt','source-m6-v1.9.txt'}, 'M6_PROMPT_PACKAGE_INCOMPLETE')
+    return {'ref':{'id':manifest['id'],'version':manifest['version'],'checksum':hashlib.sha256(raw).hexdigest()},
+            'manifest':manifest,'files':files}
+
+
+def resolve_criteria(c,row):
+    """Разрешить реальную опубликованную версию именно выбранной программы."""
+    found = c.execute('''SELECT p.definition_checksum,p.source_refs_json,
+        conf.methodology_version_id,conf.status AS configuration_status,
+        m.definition_json,m.checksum,m.status,pub.id AS publication_id,
+        pub.source_artifact_checksum,pub.source_manifest_json,pub.decision_basis
+        FROM assessment_program_definitions p
+        JOIN assessment_configurations conf ON conf.id=p.assessment_configuration_id
+        JOIN assessment_methodology_versions m ON m.id=conf.methodology_version_id
+        JOIN assessment_methodology_publications pub ON pub.methodology_version_id=m.id
+        WHERE p.id=%s AND pub.source_artifact_checksum=%s''',
+        (row['program_definition_id'],row['plan_json']['catalog']['m2_checksum'])).fetchall()
+    require(len(found) == 1, 'M6_CRITERIA_PUBLICATION_UNRESOLVED')
+    source = dict(found[0])
+    require(source['definition_checksum'] == row['program_checksum'] and
+            source['source_refs_json'].get('methodology_version_id') == source['methodology_version_id'], 'M6_PROGRAM_METHODOLOGY_MISMATCH')
+    require(source['status'] in {'published','retired'} and source['configuration_status'] in {'published','retired'}
+            and bool(source['decision_basis'].strip()), 'M6_CRITERIA_NOT_PUBLISHED')
+    require(definition_checksum(source['definition_json']) == source['checksum'], 'M6_CRITERIA_CHECKSUM_MISMATCH')
+    manifest = source['source_manifest_json']
+    require(manifest['artifact']['sha256'] == source['source_artifact_checksum'], 'M6_MATRIX_ARTIFACT_MISMATCH')
+    registry = json.loads(SOURCE_REGISTRY.read_bytes())['entries']
+    matrices = {}
+    for entry in manifest['sources']:
+        # Собственный подтверждённый конструкт может иметь явные id/version в своём manifest.
+        ref = entry if all(entry.get(k) for k in ('id','version','sha256')) else next(
+            (item for item in registry if item['sha256'] == entry['sha256'] and item['id'].endswith('.matrix')), None)
+        if ref is not None and ref['id'].endswith('.matrix'):
+            matrices[ref['id'].split('.')[1]] = deepcopy(ref)
+    criteria = {}
+    for competency in source['definition_json']['competencies']:
+        matrix = matrices.get(competency['id'])
+        require(matrix is not None, 'M6_MATRIX_VERSION_UNRESOLVED')
+        for skill in competency['skills']:
+            for component in skill['components']:
+                for indicator in component['indicators']:
+                    require(indicator['id'] not in criteria, 'M6_DUPLICATE_CRITERION')
+                    require(bool(indicator['name'].strip()) and bool(indicator['evidence_pattern'].strip()) and
+                            set(indicator['levels']) == {'L0','L1','L2','L3'} and
+                            all(isinstance(t,str) and t.strip() for t in indicator['levels'].values()), 'M6_CRITERION_INCOMPLETE')
+                    criteria[indicator['id']] = {k:deepcopy(indicator[k]) for k in ('id','name','evidence_pattern','levels')}
+                    criteria[indicator['id']].update(skill_id=skill['id'],component_id=component['id'],
+                        m2_version='v'+matrix['version'],ref={'methodology_version_id':source['methodology_version_id'],
+                            'definition_checksum':source['checksum'],'publication_id':source['publication_id'],
+                            'artifact_checksum':source['source_artifact_checksum'],'matrix':matrix})
+    return criteria
+
+
+def target_contract(target,criterion):
+    require(all(target.get(k) == criterion.get(k) for k in ('m2_version','skill_id','component_id')),
+            'M6_TARGET_CRITERION_MISMATCH')
+    raw = target['target_json']
+    if 'Место' in raw:
+        place,condition,action = (raw[k] for k in ('Место','Условие','Самостоятельное действие'))
+    else:
+        place,condition,action = (raw[k] for k in ('scenario_locations','observation_condition','observable_action'))
+    require(bool(place) and isinstance(condition,str) and condition.strip() and isinstance(action,str) and action.strip(), 'M6_TARGET_INCOMPLETE')
+    if raw.get('normative_source'):
+        declared = raw['normative_source'];actual = criterion['ref']['matrix']
+        require(all(declared[k] == actual[k] for k in ('id','version','sha256')), 'M6_TARGET_MATRIX_SOURCE_MISMATCH')
+    return {'indicator_id':target['indicator_id'],'m2_version':target['m2_version'],
+            'Место':deepcopy(place),'Условие':condition,'Самостоятельное действие':action}
+
+
+def recording(final,problems):
+    generated = final['generated']
+    body = generated['body']
+    history = deepcopy(final['history'])
+    require(len({h['id'] for h in history}) == len(history) and
+            len({h['sequence_no'] for h in history}) == len(history), 'M6_RECORDING_DUPLICATE_ID')
+    require([h['sequence_no'] for h in history] == list(range(1,len(history)+1)), 'M6_RECORDING_INCOMPLETE')
+    require(all(h['situation_id'] == final['situation_id'] for h in history), 'M6_RECORDING_CROSS_AS')
+    require(any(h['kind'] == 'opened' for h in history) and history[-1]['kind'] == 'closed', 'M6_RECORDING_NOT_CLOSED')
+    return {'scene':body['scene'],'assignment':body['assignment'],
+        'actors':[{k:a[k] for k in ('id','name','role','active')} for a in body['actors']],
+        'prepared_materials':deepcopy(generated['items']), 'history':history,
+        'participant_state':deepcopy(final['runtime']), 'draft':deepcopy(final['draft']),
+        'presented_at':final['presented_at'],'closed_at':final['closed_at'],
+        'close_reason':final['close_reason'],'problems':deepcopy(problems)}
+
+
+def build(row,final,source_checksum,target,criterion,problems,package):
+    require(checksum(final) == source_checksum and final['assessment_id'] == str(row['assessment_id'])
+            and final['plan_checksum'] == row['plan_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
+    return {'schema_version':1,'assessment_id':str(row['assessment_id']),
+        'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
+            'snapshot_checksum':source_checksum,'recording':recording(final,problems)},
+        'context':{'role':{k:row['plan_json']['role'][k] for k in ('code','name')}},
+        'target':target_contract(target,criterion),'criterion':deepcopy(criterion),
+        'mechanism':deepcopy(package), 'provider':deepcopy(final['source']['provider']),
+        'request_parameters':deepcopy(final['source']['request_parameters'])}
+
+
+def messages(source):
+    payload = {k:source[k] for k in ('schema_version','assessment_id','as','context','target','criterion')}
+    return [{'role':'system','content':source['mechanism']['files']['prompt.md']},
+            {'role':'user','content':source['mechanism']['files']['request.txt']+'\n'+json.dumps(payload,ensure_ascii=False)}]

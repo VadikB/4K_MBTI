@@ -431,43 +431,9 @@ const loadCompletedAnalysisReport = async () => {
 const renderAnalysisFailure = (snapshot) => {
   clearProcessingTimer();
   state.processingServerProgress = Math.max(0, Number(snapshot?.progress_percent || 0));
-  processingStatusText.textContent =
-    snapshot?.error_message || 'Не удалось сформировать итоговый отчет. Можно повторить анализ.';
-  processingAgentsList.innerHTML =
-    '<article class="card card--inset processing-agent-card error">' +
-    '<div class="processing-agent-main"><div class="processing-agent-copy">' +
-    '<strong>Ошибка итогового анализа</strong>' +
-    '<p>Сохраненные ответы не потеряны. Повторный запуск продолжит обработку этой сессии.</p>' +
-    '</div></div>' +
-    '<button type="button" class="primary-button compact-primary" data-analysis-retry>Повторить анализ</button>' +
-    '</article>';
-  const retryButton = processingAgentsList.querySelector('[data-analysis-retry]');
-  if (retryButton) {
-    retryButton.addEventListener('click', async () => {
-      retryButton.disabled = true;
-      processingStatusText.textContent = 'Повторно запускаем итоговый анализ...';
-      try {
-        const response = await fetch(
-          '/users/' +
-            state.pendingUser.id +
-            '/assessment/' +
-            state.assessmentSessionId +
-            '/analysis-retry',
-          {
-            method: 'POST',
-            credentials: 'same-origin',
-          },
-        );
-        const nextSnapshot = await readApiResponse(response, 'Не удалось повторно запустить анализ.');
-        state.processingAgents = buildProcessingAgentsState();
-        applyServerAnalysisProgress(nextSnapshot);
-        scheduleAnalysisPoll();
-      } catch (error) {
-        processingStatusText.textContent = error.message;
-        retryButton.disabled = false;
-      }
-    });
-  }
+  processingStatusText.textContent = snapshot?.error_message || 'Обработка отчёта не завершена.';
+  processingAgentsList.innerHTML = '<article class="card card--inset processing-agent-card error">' +
+    '<strong>Обработка отчёта не завершена</strong><p>Ответы сохранены. Обратитесь к администратору организации.</p></article>';
 };
 
 const scheduleAnalysisPoll = () => {

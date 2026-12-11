@@ -23,7 +23,7 @@ def test_application_services_do_not_call_private_deepseek_api() -> None:
     for relative_path in (
         "Api/assessment/worker.py",
         "Api/agent.py",
-        "Api/communication_agent.py",
+        "Api/assessment/m6.py",
     ):
         tree = ast.parse((PROJECT_ROOT / relative_path).read_text())
         for node in ast.walk(tree):

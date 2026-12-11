@@ -15,7 +15,7 @@ from Api.llm.priority import shared_slots, reserved_slot, using_priority
 from Api.m5_case_runtime import checksum
 
 logger=logging.getLogger(__name__)
-KINDS=('prepare','review','dialogue','character')
+KINDS=('prepare','review','dialogue','character','m6_indicator')
 MAX_ATTEMPTS=3
 
 
@@ -160,6 +160,10 @@ def apply(c,row,situation,job,value,at):
 
 def process(connect,job,provider,*,at=None):
     """Внешний вызов между транзакциями; исходный ответ фиксируется даже после отмены."""
+    if job['kind']=='m6_indicator':
+        from Api.assessment import m6
+        m6.process(connect,job,provider)
+        return
     with connect() as c:request=context(c,job)
     response=None;error=None
     if request is not None:
@@ -204,7 +208,12 @@ def process(connect,job,provider,*,at=None):
 def claim(c,identity,*,at=None):
     at=at or db.now(c)
     value=c.execute("""UPDATE assessment_work SET state='running',attempt=attempt+1,attempt_token=%s,lease_until=%s
-        WHERE id=%s AND state='queued' RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity)).fetchone()
+        WHERE id=%s AND state='queued' AND (kind<>'m6_indicator' OR NOT EXISTS (
+            SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior
+            ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
+            JOIN assessment_work previous ON previous.id=prior.work_id
+            WHERE p.work_id=assessment_work.id AND previous.state IN ('queued','running')))
+        RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity)).fetchone()
     return dict(value) if value else None
 
 
@@ -215,13 +224,20 @@ class Dispatcher:
     def sync(self,*,maintenance=True):
         with self.lock:
             with database.get_connection() as c:
-                c.execute("UPDATE assessment_work SET state='queued' WHERE state='running' AND lease_until<clock_timestamp() AND kind=ANY(%s)",(list(KINDS),))
-                rows=c.execute("SELECT id,priority FROM assessment_work WHERE state='queued' AND kind=ANY(%s) ORDER BY priority,created_at,id",(list(KINDS),)).fetchall()
-                # Истечение при отсутствии пользователя тоже закрывает предъявленную AS.
+                from Api.assessment import m6
+                m6.fanout_pending(c)
                 active=c.execute("SELECT assessment_id FROM assessments WHERE started_at IS NOT NULL AND status<>'collection_closed' ORDER BY assessment_id").fetchall() if maintenance else []
                 for item in active:
                     row=db.assessment(c,item['assessment_id']);runtime.expire(c,row,db.now(c))
                 if maintenance:problems.reconcile(c)
+            with database.get_connection() as c:
+                c.execute("UPDATE assessment_work SET state='queued' WHERE state='running' AND lease_until<clock_timestamp() AND kind=ANY(%s)",(list(KINDS),))
+                rows=c.execute("""SELECT w.id,w.priority FROM assessment_work w
+                    WHERE w.state='queued' AND w.kind=ANY(%s) AND (w.kind<>'m6_indicator' OR NOT EXISTS (
+                        SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
+                        JOIN assessment_work previous ON previous.id=prior.work_id
+                        WHERE p.work_id=w.id AND previous.state IN ('queued','running')))
+                    ORDER BY w.priority,w.created_at,w.id""",(list(KINDS),)).fetchall()
             current={str(x['id']) for x in rows}
             for key in self.tickets-current:self.slots.unregister(key)
             for item in rows:self.slots.register(str(item['id']),item['priority'])
@@ -237,7 +253,11 @@ class Dispatcher:
         self.wake.set()
     def provider(self,request,job):
         with database.get_connection() as c:
-            source=c.execute('SELECT input_json FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()['input_json']
+            if job['kind']=='m6_indicator':
+                from Api.assessment.m6 import pair
+                source=pair(c,job)['input_json']
+            else:
+                source=c.execute('SELECT input_json FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()['input_json']
         contract=source['provider']
         gateway=DeepSeekGateway(base_url=contract['endpoint'].removesuffix('/chat/completions'),model=contract['model'])
         result=gateway.chat_with_trace(request,**source['request_parameters'],transport_attempts_limit=1,routing_key=str(job['id']))

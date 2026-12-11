@@ -551,44 +551,6 @@ class CompetencyEvaluationInputBuilder:
         )
 
 
-class LegacyCompetencyEvaluatorAdapter:
-    """Expose an existing stateful evaluator through the contract boundary."""
-
-    def __init__(self, agent: LegacyCompetencyAgent) -> None:
-        self._agent = agent
-
-    def evaluate(
-        self,
-        *,
-        connection: Any,
-        input_data: CompetencyEvaluationInput,
-    ) -> CompetencyEvaluationOutput:
-        contract_evaluator = getattr(self._agent, "evaluate_contract", None)
-        if callable(contract_evaluator):
-            raw_result = contract_evaluator(connection=connection, input_data=input_data)
-            raw_assessments = getattr(raw_result, "assessments", None)
-            raw_case_analyses = getattr(raw_result, "case_analyses", None)
-            if not isinstance(raw_assessments, list) or not isinstance(raw_case_analyses, list):
-                raise ValueError("Contract-aware competency evaluator returned an invalid calculation result.")
-        else:
-            raw_assessments = self._agent.evaluate_session(
-                connection=connection,
-                session_id=input_data.session_id,
-                user_id=input_data.user_id,
-            )
-            raw_case_analyses = []
-        if not isinstance(raw_assessments, list):
-            raise ValueError("Legacy competency evaluator must return a list of assessments.")
-        assessments = [SkillEvaluationOutput.model_validate(item) for item in raw_assessments]
-        case_analyses = [CaseSkillAnalysisOutput.model_validate(item) for item in raw_case_analyses]
-        return CompetencyEvaluationOutput(
-            competency_code=input_data.competency_code,
-            component_code=input_data.component_code,
-            component_version=input_data.component_version,
-            status="evaluated" if assessments else "no_assessments",
-            assessments=assessments,
-            case_analyses=case_analyses,
-        )
 
 
 competency_evaluation_input_builder = CompetencyEvaluationInputBuilder()
