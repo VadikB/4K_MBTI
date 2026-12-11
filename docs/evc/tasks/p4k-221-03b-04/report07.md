@@ -87,3 +87,12 @@ product4k_pytest_0530aeff72f1492b87d7b8fe1a204ff9 сохранены для пр
 сверка назначений, backup/deploy, публикация/readback и native TEST smoke NOT_RUN.
 Владельцу передан запрос восстановить SSH/дать работающий маршрут; этот gate
 нельзя заменить локальной synthetic БД, HTTP health или зелёным CI.
+
+Дополнение аудита: старый scripts/release_specialist_pilot.py больше не содержит
+publication/build_plan/main и исполняемого старого конструктора каталога. Оставлено
+только checksum-проверяемое чтение прежнего frozen release; текущая TEST-команда
+выбирает точный принятый Specialist 2.2 как baseline, проверяет его опубликованные
+М2/роль и сохраняет продуктовое имя вместо технического имени QA-конфигурации.
+ranked_route остаётся чистой проверкой опубликованных источников STUD, не runner.
+Исторический answer-status больше не берёт старые Cycle/AS orchestration locks;
+проверки сохраняют факты принятого ответа/ownership, проверяя именно read-only режим.

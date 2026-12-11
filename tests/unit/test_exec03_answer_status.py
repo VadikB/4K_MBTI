@@ -105,7 +105,7 @@ def test_committed_turn_remains_accepted_in_every_processing_state(setup_status,
     assert value['assessment_situation_id'] == aid
     assert value['turn'] == {'turn_id': tid, 'request_id': 'lost-response-key',
                              'speaker_type': 'assessee', 'content_text': turn['content_text']}
-    assert locks == [True]
+    assert locks == [False]  # historical read never locks or continues old execution
 
 
 def test_legacy_committed_turn_without_detached_operation_is_accepted(setup_status):
@@ -119,7 +119,7 @@ def test_absent_has_no_turn_and_no_processing_success(setup_status):
     assert value['status'] == 'absent'
     assert value['turn'] is None
     assert value['processing_status'] is None
-    assert locks == [True]
+    assert locks == [False]  # historical read never locks or continues old execution
 
 
 @pytest.mark.parametrize('change', [

@@ -64,3 +64,6 @@ def test_old_draft_and_session_writers_are_physically_removed():
     startup=(ROOT/'main.py').read_text()
     assert 'from Api.assessment.worker import dispatcher' in startup
     assert 'm7_cycle_planner' not in startup
+    from scripts import release_specialist_pilot
+    assert not hasattr(release_specialist_pilot,'build_plan')
+    assert not hasattr(release_specialist_pilot,'release')

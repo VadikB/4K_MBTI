@@ -20,15 +20,18 @@ def preview():
     role=next(r for r in package['base_roles'] if r['code']=='specialist_expert')
     definition={'schema_version':1,'kind':'base_role','methodology_version':'1.1',**role}
     return {'program':'specialist_pilot@2.3','catalog':'specialist-pilot@1.4.7',
+        'baseline_program':'specialist_pilot@2.2',
         'route':[{'id':i,'version':v} for i,v in catalog['cases']],
         'role':{'code':role['code'],'checksum':role_checksum(definition)}}
 
 
 def publish(connection,*,publisher,principal):
-    from Api import specialist_publication,assessment_methodology_publication
+    from Api import specialist_publication
     contract=preview()
-    baselines=connection.execute("SELECT id FROM assessment_configurations WHERE code=%s AND status='published'",
-        (assessment_methodology_publication.CONFIGURATION_CODE,)).fetchall()
+    baselines=connection.execute("""SELECT c.id FROM assessment_program_definitions p
+        JOIN assessment_configurations c ON c.id=p.assessment_configuration_id
+        WHERE p.code='specialist_pilot' AND p.version='2.2'
+          AND p.status='published' AND c.status='published'""").fetchall()
     roles=connection.execute("""SELECT v.id FROM assessment_role_profile_versions v
         JOIN assessment_role_profiles p ON p.id=v.role_profile_id
         WHERE p.scope='base' AND p.code=%s AND v.status='published' AND v.checksum=%s""",
