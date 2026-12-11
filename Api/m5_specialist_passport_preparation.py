@@ -56,7 +56,7 @@ def build_specialist_passport_input(snapshot: dict, *, position: int, operation_
                     for event in events if "Передаваемые материалы" in event or "Условия подготовки" in event
                 ],
                 "possible_outcomes": completion["Допустимые рабочие исходы"],
-                "opportunities": [{"Место": target["Место"], "Условие": target["Условие"]}
+                "opportunities": [{"Место": target["Место"], "Условие": target["Условие"], "Самостоятельное действие": target["Самостоятельное действие"]}
                                   for target in targets],
             },
         },

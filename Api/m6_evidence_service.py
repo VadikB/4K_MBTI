@@ -5,7 +5,7 @@ from Api.assessment_configuration import definition_checksum
 from Api.m6_contracts import validate_analysis
 from Api.m6_package import verify_mechanism
 from Api.m6_validation_retry import validation_failure
-from Api.m5_rule_engine import _gateway_for, _call_with_trace
+from Api.llm.frozen_transport import _gateway_for, _call_with_trace
 
 
 def evaluate(material, mechanism, mechanism_hash, *, gateway=None):

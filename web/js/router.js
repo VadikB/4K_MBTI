@@ -40,6 +40,7 @@ const acquaintanceReplies = authCompletePanel?.querySelector('#auth-complete-app
 acquaintanceReplies?.addEventListener('click', () => { void openParticipantReplies(acquaintanceReplies); });
 
 export const hideAllPanels = () => {
+  document.getElementById('assessment-run-panel')?.classList.add('hidden');
   document.querySelector('dialog[open] .participant-replies')?.closest('dialog').close();
   document.getElementById('session-restore-panel')?.classList.add('hidden');
   participantAreaNavigation?.classList.toggle('hidden', !state.canAdmin || state.activeArea !== 'assessment');

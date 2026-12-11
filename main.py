@@ -29,6 +29,8 @@ from Api.m5_generation_lab import ensure_lab_schema
 app = FastAPI(title="Agent_4K API", docs_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(users_router)
+from Api.assessment.routes import router as assessment_router
+app.include_router(assessment_router)
 app.include_router(integration_configurations_router)
 app.include_router(telegram_channel_router)
 app.include_router(educational_project_router)
@@ -79,6 +81,8 @@ if os.getenv("AGENT4K_ENABLE_SCREEN_PREVIEWS") == "1":
 
 @app.on_event("startup")
 def start_background_workers() -> None:
+    from Api.assessment.worker import dispatcher
+    dispatcher.start()
     assessment_preparation_queue.start()
     assessment_analysis_queue.start()
     from Api import m6_worker_v2 as m6_worker
@@ -89,6 +93,8 @@ def start_background_workers() -> None:
 
 @app.on_event("shutdown")
 def stop_background_workers() -> None:
+    from Api.assessment.worker import dispatcher
+    dispatcher.stop()
     assessment_preparation_queue.stop()
     assessment_analysis_queue.stop()
     from Api import m6_worker_v2 as m6_worker

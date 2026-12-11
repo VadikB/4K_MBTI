@@ -248,6 +248,11 @@ const bootApp = async () => {
       });
       return;
     }
+    if (screen === 'assessment-run' && params.get('assessment_id')) {
+      const { openAssessmentRun } = await import('./screens/assessment-run.js');
+      await openAssessmentRun(params.get('assessment_id'));
+      return;
+    }
     if (state.currentScreen === 'admin-organizations' && state.isAdmin) {
       void openAdminOrganizationsScreen({ preserveView: state.adminDashboard?.is_superadmin !== true });
       return;

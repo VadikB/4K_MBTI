@@ -5,16 +5,11 @@ from copy import deepcopy
 
 import pytest
 
-from Api import m5_functional_generation_service as service
-from Api.assessment_start_readiness import functional_gate
 from Api.cycle_execution_manifest import (
     M5_PARTICIPANT_GROUNDING_PACKAGE, M5_REVIEW_RESPONSE_PACKAGE, M5_SPEC02_MATERIAL_RULES_V2, ROOT,
 )
 from Api.m5_spec02_advantage import verified_advantage
-from tests.unit.test_m5_pilot_review import PilotGateway
-from tests.unit.test_m5_spec02_acceptance import (
-    ADVANTAGE, CONSISTENCY, M03, M04, M06, SCENARIO, ControlledMaterials, snapshot_for_scenario,
-)
+from tests.unit.test_m5_spec02_acceptance import ADVANTAGE, CONSISTENCY, M03, M04, M06, SCENARIO
 
 
 pytestmark = pytest.mark.unit
@@ -106,13 +101,6 @@ BASIS = {
 }
 
 
-@pytest.fixture(scope="module")
-def snapshot():
-    return snapshot_for_scenario(
-        SCENARIO, participant_grounding_package=ROOT / M5_PARTICIPANT_GROUNDING_PACKAGE,
-        review_response_package=ROOT / M5_REVIEW_RESPONSE_PACKAGE,
-        spec02_material_rules_path=ROOT / M5_SPEC02_MATERIAL_RULES_V2, package_ref={"version": "0.9"},
-    )
 
 
 def _legacy_pass(role):
@@ -123,25 +111,6 @@ def _legacy_pass(role):
     }
 
 
-class I02Gateway(ControlledMaterials):
-    def __init__(self, initial, repaired=None, *, proofs=None):
-        super().__init__(initial, repaired)
-        self.proofs = {GOOD_M06: BASIS, **(proofs or {})}
-
-    def review_response(self, routing, payload, checks):
-        role = payload["review_dispatch"]["reviewer"]
-        documents = {row["MaterialID"]: row["Текст"] for row in payload["candidate_as"]["Материалы"]}
-        for row in checks:
-            if row["check_id"] != ADVANTAGE:
-                continue
-            proof = self.proofs.get(documents["M06"])
-            if proof is None:
-                row.update(_legacy_pass(role))
-                continue
-            reason = SUPPORTED_REASONS[role].replace("89%", f"{proof['a']['value']}%")
-            row.update(status="PASS", reason=reason, evidence_paths=EVIDENCE_PATHS, i02_basis=deepcopy(proof),
-                       adversarial_review={"candidate_conflicts": [], "resolution": reason})
-        return PilotGateway.review_response(self, routing, payload, checks)
 
 
 def _row(reviewed, role, check_id=ADVANTAGE):
@@ -183,81 +152,8 @@ def _assert_sent_without_rewriting(gateway, generation, documents, *, review_rou
             assert "i02_basis" not in output_row
 
 
-@pytest.mark.parametrize(("m06", "expected"), [
-    (BAD_M06, "TECHNICAL_ERROR"), (GOOD_M06, "PASS"),
-], ids=["replayed-pass-without-an-advantage", "documented-advantage-on-one-basis"])
-def test_i02_admission_distinguishes_confirmed_slower_time_from_a_comparable_advantage(snapshot, m06, expected):
-    documents = {**DOCUMENTS, "M06": m06}
-    gateway = I02Gateway(documents)
-    result = service.prepare(snapshot, gateway)
-    assert result["repair"] is None
-    assert result["admitted_for_participant"] is (expected == "PASS")
-    _assert_sent_without_rewriting(gateway, result["generation_operation"], documents, review_round=1)
-    for role in ROLES:
-        call = _i02_provider_call(result["tester"], role)
-        raw_i02 = _i02_provider_row(json.loads(call["response_content"]))
-        assert raw_i02["status"] == "PASS"
-        if expected == "PASS":
-            assert raw_i02["reason"] == SUPPORTED_REASONS[role]
-        else:
-            assert raw_i02 == {"check_id": ADVANTAGE, **_legacy_pass(role)}
-        i02 = _row(result["tester"], role)
-        assert i02["status"] == expected
-        if expected == "TECHNICAL_ERROR":
-            assert [error["code"] for error in i02["protocol_errors"]] == ["I02_BASIS_REQUIRED"]
-        assert _row(result["tester"], role, CONSISTENCY)["status"] == "PASS"
-
-    trace = service.build_persistence_trace(snapshot, result)
-    if expected != "PASS":
-        assert result["compiled_case"] is None
-        with pytest.raises(ValueError, match="AS_NOT_ADMITTED"):
-            functional_gate(trace, operation_id=snapshot["operation_id"])
-        return
-
-    functional_gate(trace, operation_id=snapshot["operation_id"])
-    public = result["compiled_case"]["participant_presentation"]
-    materials = {row["material_id"]: row["text"] for row in public["initial_materials"]}
-    assert materials["M03"] == DOCUMENTS["M03"]
-    assert materials["M06"] == GOOD_M06
-    assert DOCUMENTS["P00"] in public["introduction"]
-    for role in ROLES:
-        assert _row(trace["tester"], role)["i02_basis"] == BASIS
-
-    # Both frozen PASS rows still claim admission. Replace their provider evidence and
-    # update the receipts so the start gate has to re-check the raw reviewer decisions.
-    for role in ROLES:
-        call = _i02_provider_call(trace["tester"], role)
-        output = json.loads(call["response_content"])
-        row = _i02_provider_row(output)
-        row.pop("i02_basis")
-        row.update(_legacy_pass(role))
-        call["response_content"] = json.dumps(output, ensure_ascii=False)
-        call["response_sha256"] = service.checksum(call["response_content"].encode("utf-8"))
-    with pytest.raises(ValueError, match="REVIEW_RESULTS_MISMATCH"):
-        functional_gate(trace, operation_id=snapshot["operation_id"])
 
 
-def test_comparison_without_an_advantage_gets_one_repair_and_both_roles_review_verbatim(snapshot):
-    wrong_m06 = GOOD_M06.replace("89%", "81%")
-    initial = {**DOCUMENTS, "M06": wrong_m06, "M03": DOCUMENTS["M03"].replace("89%", "81%")}
-    repaired = {**DOCUMENTS, "M06": GOOD_M06}
-    wrong_proof = deepcopy(BASIS)
-    wrong_proof["a"].update(value="81", quote=A_PLAN.replace("89%", "81%"))
-    wrong_proof["m06_quote"] = PLAN_COMPARISON.replace("89%", "81%")
-    gateway = I02Gateway(initial, repaired, proofs={wrong_m06: wrong_proof})
-    result = service.prepare(snapshot, gateway)
-    repair = result["repair"]
-    [request] = [request for routing, _, request in gateway.calls if ":generation:repair:" in routing]
-    assert {row["reviewer"] for row in request["blocking_failures"]} == set(ROLES)
-    assert {finding["code"] for row in request["blocking_failures"] for finding in row["findings"]} == {"I02_NO_ADVANTAGE"}
-    _assert_sent_without_rewriting(gateway, repair["original_generation_operation"], initial, review_round=1)
-    _assert_sent_without_rewriting(gateway, result["generation_operation"], repaired, review_round=2)
-    for role in ROLES:
-        assert _row(repair["original_tester"], role)["status"] == "FAIL"
-        assert _row(result["tester"], role)["status"] == "PASS"
-    assert repair["outcome"] == "PASS"
-    assert result["admitted_for_participant"]
-    functional_gate(service.build_persistence_trace(snapshot, result), operation_id=snapshot["operation_id"])
 
 
 @pytest.mark.parametrize(("claimed", "documented", "expected"), [

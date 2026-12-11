@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from Api.assessment_configuration import definition_checksum
-from Api.m5_rule_engine import _gateway_for
+from Api.llm.frozen_transport import _gateway_for
 from Api.m6_candidate_v3 import EvidenceCandidateV3, assemble_reviewed_analysis
 from Api.m6_contracts import EvidenceCandidate, assemble_analysis, validate_analysis
 from Api.m6_link_repair import address_validation_failures, collect_repair_basis, validate_link_repair

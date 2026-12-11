@@ -1,0 +1,277 @@
+"""Один provider request на durable шаг. Закрытый AS передаётся М6, но не исполняется здесь."""
+from __future__ import annotations
+import json
+import logging
+import threading
+from datetime import timedelta
+from uuid import uuid4
+from Api.assessment import storage as db, runtime, problems
+from Api.assessment.passport import messages
+from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
+from Api.config import settings
+from Api import database
+from Api.llm.deepseek_gateway import DeepSeekGateway
+from Api.llm.priority import shared_slots, reserved_slot, using_priority
+from Api.m5_case_runtime import checksum
+
+logger=logging.getLogger(__name__)
+KINDS=('prepare','review','dialogue','character')
+MAX_ATTEMPTS=3
+
+
+def context(c,job):
+    row=db.assessment(c,job['assessment_id'])
+    runtime.expire(c,row,db.now(c))
+    situation=c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()
+    situation=dict(situation)
+    if row['status']=='collection_closed' or situation['state'] in {'closed','cancelled'}:return None
+    assignment=c.execute('SELECT status,revoked_at FROM organization_assessment_assignments WHERE id=%s',(row['assignment_id'],)).fetchone()
+    if assignment['status']!='active' or assignment['revoked_at'] is not None:
+        runtime.close_collection(c,row,db.now(c),'assignment_revoked')
+        return None
+    source=situation['input_json'];kind=job['kind'];payload=job['payload']
+    require(checksum(source)==situation['input_checksum'],'AS_INPUT_CHECKSUM_MISMATCH')
+    if kind=='prepare':return messages(source,'generation',previous_error=payload.get('repair'))
+    if kind=='review':return messages(source,'review',candidate=payload['candidate'])
+    if kind=='dialogue':return messages(source,'dialogue',candidate=situation['generated_json'],
+                                      history=db.history(c,situation['situation_id']),action=payload)
+    actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
+    # Ни паспорт целиком, ни закрытые материалы других адресатов сюда не попадают.
+    return messages(source,'character',actor={k:actor[k] for k in ('id','name','role','source_quote')},
+        history=runtime.visible_history(c,situation,actor['id']),
+        visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']})
+
+
+def finish_operation(c,row,situation,job,at):
+    c.execute("UPDATE assessment_clock_intervals SET ended_at=%s WHERE operation_id=%s AND ended_at IS NULL",(at,job['action_id']))
+    db.finish_action(c,job['action_id'],runtime.project(c,row,at))
+
+
+def director(c,row,situation,job,value,at):
+    require(isinstance(value,dict) and set(value)=={'intent','basis','events','respondents','state'},'AS_DIRECTOR_FIELDS_INVALID')
+    require(value['intent'] in {'continue','submit','clarify','alternative'} and isinstance(value['state'],dict),'AS_DIRECTOR_INTENT_INVALID')
+    history=db.history(c,situation['situation_id']);body=situation['generated_json']['body'];payload=job['payload']
+    if value['intent']!='continue':
+        facts=evidence(history,value['basis'])
+        if value['intent'] in {'submit','clarify'}:require(any(x['author']=='participant' and x['kind']=='turn' for x in facts),'AS_PARTICIPANT_INTENT_REQUIRED')
+    actors={a['id']:a for a in body['actors']}
+    require(isinstance(value['respondents'],list) and len(set(value['respondents']))==len(value['respondents']),'AS_RESPONDENTS_INVALID')
+    require(all(x in actors and actors[x]['active'] and x in payload.get('recipients',[]) for x in value['respondents']),'AS_UNADDRESSED_RESPONSE')
+    applied=list(situation['runtime_json'].get('events',[]))
+    require(isinstance(value['events'],list),'AS_EVENTS_INVALID')
+    for event in value['events']:
+        require(isinstance(event,dict) and set(event)=={'id','author','recipients','items','basis','fragments'},'AS_EVENT_FIELDS_INVALID')
+        rule=next((x for x in body['events'] if x['id']==event['id']),None)
+        require(rule is not None,'AS_UNKNOWN_EVENT')
+        evidence(history,event['basis'])
+        actor=event['author']
+        require(actor in (rule['actor'] if isinstance(rule['actor'],list) else [rule['actor']]),'AS_EVENT_AUTHOR_CHANGED')
+        require(rule['repeatable'] or rule['id'] not in applied,'AS_EVENT_ALREADY_APPLIED')
+        require((event['recipients']==rule['recipients'] if rule['audience']=='fixed' else bool(event['recipients']) and set(event['recipients'])<=set(rule['recipients'])) and set(event['items'])<=set(rule['items']),'AS_EVENT_BINDING_CHANGED')
+        require(isinstance(event['fragments'],dict) and set(event['fragments'])<=set(event['items']),'AS_FRAGMENT_INVALID')
+        if value['intent'] in {'submit','alternative'} and rule['kind']=='reveal':
+            require(not rule['items'],'AS_NEW_MATERIAL_AFTER_END_FORBIDDEN')
+        if rule['kind']=='transfer':
+            known=runtime.visible_items(c,situation,actor)
+            require(set(rule['items'])<=set(known),'AS_TRANSFER_NOT_KNOWN')
+            if actor=='participant':
+                own=[h for h in evidence(history,event['basis']) if h['author']=='participant' and h['kind']=='turn']
+                require(any(set(event['recipients'])<=set(h['recipients']) for h in own),'AS_TRANSFER_NOT_ADDRESSED')
+        if rule['kind']=='transfer':
+            facts=evidence(history,event['basis'])
+            authored=[h for h in facts if h['kind']=='turn' and h['author']==actor and set(event['recipients'])<=set(h['recipients'])]
+            for material_id in event['items']:
+                fragment=event['fragments'].get(material_id)
+                if fragment is None:
+                    require(any(situation['generated_json']['items'][material_id] in h['text'] for h in authored),'AS_FULL_TRANSFER_NOT_ACTUAL')
+                    runtime.deliver(c,situation,[material_id],event['recipients'],at,actor=actor,event_id=rule['id'])
+                else:
+                    require(nonempty(fragment) and any(fragment in h['text'] for h in authored),'AS_FRAGMENT_NOT_ACTUAL')
+                    runtime.deliver_fragment(c,situation,material_id,fragment,event['recipients'],at,actor=actor,event_id=rule['id'],basis=event['basis'])
+        else:
+            require(event['items']==rule['items'] and not event['fragments'],'AS_REVEAL_BINDING_CHANGED')
+            runtime.deliver(c,situation,rule['items'],event['recipients'],at,actor=actor,event_id=rule['id'])
+            if actor not in {'system','participant'}:
+                runtime.deliver(c,situation,rule['items'],[actor],at,actor='system',event_id=rule['id'])
+        db.event(c,situation['situation_id'],'event',at,author=actor,recipients=event['recipients'],payload=event)
+        applied.append(rule['id'])
+    state={'events':applied,'participant_state':value['state']}
+    c.execute('UPDATE assessment_situations SET runtime_json=%s::jsonb WHERE situation_id=%s',(db.dump(state),situation['situation_id']))
+    situation['runtime_json']=state
+    if value['intent']=='alternative':
+        alternative=body['completion']['alternative'];require(alternative is not None,'AS_ALTERNATIVE_NOT_ALLOWED')
+        facts=evidence(history,value['basis'])
+        require(any(x['author']=='participant' and x['kind']=='turn' for x in facts),'AS_ALTERNATIVE_OWN_ACTION_MISSING')
+        needed=value['state'].get('required_respondents')
+        require(isinstance(needed,list) and set(needed)<=set(alternative['required_respondents']),'AS_ALTERNATIVE_RESPONDENTS_INVALID')
+        require(all(any(x['author']==actor and x['kind']=='turn' for x in facts) for actor in needed),'AS_ALTERNATIVE_RESPONSES_MISSING')
+        runtime.close_case(c,row,situation,at,'passport_alternative');runtime.advance(c,row,situation,at)
+        finish_operation(c,row,situation,job,at);return
+    if value['intent']=='submit':
+        runtime.close_case(c,row,situation,at,'clear_submission');runtime.advance(c,row,situation,at)
+        finish_operation(c,row,situation,job,at);return
+    if value['intent']=='clarify':
+        db.event(c,situation['situation_id'],'turn',at,author='system',recipients=['participant'],text=body['completion']['intent_clarification'],payload={'intent_clarification':True})
+    respondents=value['respondents']
+    require(not set(respondents)&set(payload.get('responded',[])),'AS_DUPLICATE_CHARACTER_RESPONSE')
+    if respondents:
+        trigger=max(h['sequence_no'] for h in history if h['author']=='participant' and h['kind']=='turn')
+        remaining=respondents[1:]
+        db.enqueue(c,row,kind='character',key=f"character:{job['action_id']}:{respondents[0]}",
+            situation_id=situation['situation_id'],action_id=job['action_id'],payload={
+                'actor':respondents[0],'remaining':remaining,'trigger_sequence':trigger,'recipients':list(dict.fromkeys(['participant',*payload['recipients']])),'responded':payload.get('responded',[])})
+    else:finish_operation(c,row,situation,job,at)
+
+
+def apply(c,row,situation,job,value,at):
+    kind=job['kind'];payload=job['payload'];source=situation['input_json']
+    if kind=='prepare':
+        validate_generated(source,value)
+        db.enqueue(c,row,kind='review',key=f"review:{job['id']}:{job['attempt']}",situation_id=situation['situation_id'],
+                   payload={'candidate':value,'generation':payload['generation']})
+    elif kind=='review':
+        candidate=payload['candidate'];result=review(source,candidate,value)
+        for finding in result['issues']:problems.record(c,row,situation,finding,phase='admission',at=at,outcome=result['status'])
+        if not result['admitted']:
+            require(payload['generation']<MAX_ATTEMPTS,'AS_REPAIR_EXHAUSTED')
+            db.enqueue(c,row,kind='prepare',key=f"repair:{job['id']}",situation_id=situation['situation_id'],
+                       payload={'generation':payload['generation']+1,'repair':result})
+            return
+        c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
+            admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
+        situation.update(state='ready',generated_json=candidate,admission_json=result)
+        if situation['position']==row['position']:
+            if row['continue_requested']:runtime.open_case(c,row,situation,at)
+            elif row['status']=='preparing':c.execute("UPDATE assessments SET status='ready' WHERE assessment_id=%s",(row['assessment_id'],))
+    elif kind=='dialogue':director(c,row,situation,job,value,at)
+    else:
+        require(isinstance(value,dict) and set(value)=={'text','refs'} and nonempty(value['text']) and isinstance(value['refs'],list),'AS_CHARACTER_RESPONSE_INVALID')
+        require(set(value['refs'])<=set(runtime.visible_items(c,situation,payload['actor'])),'AS_CHARACTER_HIDDEN_SOURCE')
+        db.event(c,situation['situation_id'],'turn',at,author=payload['actor'],recipients=payload['recipients'],text=value['text'],payload={'refs':value['refs'],'action_id':str(job['action_id'])})
+        remaining=payload['remaining']
+        if remaining:
+            db.enqueue(c,row,kind='character',key=f"character:{job['action_id']}:{remaining[0]}",situation_id=situation['situation_id'],action_id=job['action_id'],
+                       payload={**payload,'actor':remaining[0],'remaining':remaining[1:],'responded':[*payload.get('responded',[]),payload['actor']]})
+        else:
+            db.enqueue(c,row,kind='dialogue',key=f"after-responses:{job['id']}",situation_id=situation['situation_id'],action_id=job['action_id'],
+                       payload={'phase':'after_responses','trigger_sequence':payload['trigger_sequence'],'recipients':payload['recipients'],'responded':[*payload.get('responded',[]),payload['actor']]})
+
+
+def process(connect,job,provider,*,at=None):
+    """Внешний вызов между транзакциями; исходный ответ фиксируется даже после отмены."""
+    with connect() as c:request=context(c,job)
+    response=None;error=None
+    if request is not None:
+        try:response=provider(request,job)
+        except Exception as exc:
+            error=type(exc).__name__
+            response={'content':getattr(exc,'response_content',None),'provider':getattr(exc,'provider',{}),'sent':getattr(exc,'sent',{})}
+    with connect() as c:
+        row=db.assessment(c,job['assessment_id']);when=at or db.now(c);runtime.expire(c,row,when)
+        work=c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
+        situation=dict(c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone())
+        live=(work['attempt_token']==job['attempt_token'] and work['state']=='running' and row['status']!='collection_closed' and situation['state'] not in {'closed','cancelled'})
+        disposition='discarded'
+        if live:
+            try:
+                with c.transaction():
+                    if error:raise ValueError(error)
+                    value=decode_json(response['content'])
+                    apply(c,row,situation,job,value,when)
+                    c.execute("UPDATE assessment_work SET state='completed',finished_at=%s WHERE id=%s",(when,job['id']))
+                disposition='applied'
+            except Exception as exc:
+                retry_priority=3 if error is not None or job['kind'] in {'dialogue','character'} or isinstance(exc,json.JSONDecodeError) else 2
+                error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+                terminal=job['attempt']>=job['payload'].get('max_attempts',MAX_ATTEMPTS)
+                c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=NULL,priority=%s WHERE id=%s",('failed' if terminal else 'queued',error,retry_priority,job['id']))
+                if job['kind']=='prepare' and not terminal:
+                    c.execute('UPDATE assessment_work SET payload=payload||%s::jsonb WHERE id=%s',(db.dump({'repair':{'technical_error':error}}),job['id']))
+                if terminal:
+                    if situation['presented_at'] is None:c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",(situation['situation_id'],))
+                    if job['action_id']:c.execute("UPDATE assessment_actions SET state='failed' WHERE id=%s",(job['action_id'],))
+                problems.record(c,row,situation,{'cause_key':f"technical:{job['kind']}",'kind':'technical_defect','requirement':'Целостность и исполнение закреплённой AS',
+                    'premise':error,'consequence':'Повтор того же шага; материал и ответ сохранены','sources_checked':['request','assistant_response'],
+                    'evidence':{'work_id':str(job['id']),'attempt_token':str(job['attempt_token'])}},phase=job['kind'],at=when,outcome='failed' if terminal else 'retry')
+                disposition='rejected'
+        c.execute('''INSERT INTO assessment_llm_attempts(id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
+            VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s) ON CONFLICT(work_id,attempt_token) DO NOTHING''',
+            (uuid4(),job['id'],job['attempt_token'],db.dump(request or []),db.dump(response),error,disposition))
+        problems.reconcile(c)
+
+
+def claim(c,identity,*,at=None):
+    at=at or db.now(c)
+    value=c.execute("""UPDATE assessment_work SET state='running',attempt=attempt+1,attempt_token=%s,lease_until=%s
+        WHERE id=%s AND state='queued' RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity)).fetchone()
+    return dict(value) if value else None
+
+
+class Dispatcher:
+    def __init__(self):
+        self.stop_event=threading.Event();self.wake=threading.Event();self.thread=None;self.tickets=set();self.lock=threading.Lock()
+        self.slots=shared_slots(max(1,settings.deepseek_max_concurrency))
+    def sync(self,*,maintenance=True):
+        with self.lock:
+            with database.get_connection() as c:
+                c.execute("UPDATE assessment_work SET state='queued' WHERE state='running' AND lease_until<clock_timestamp() AND kind=ANY(%s)",(list(KINDS),))
+                rows=c.execute("SELECT id,priority FROM assessment_work WHERE state='queued' AND kind=ANY(%s) ORDER BY priority,created_at,id",(list(KINDS),)).fetchall()
+                # Истечение при отсутствии пользователя тоже закрывает предъявленную AS.
+                active=c.execute("SELECT assessment_id FROM assessments WHERE started_at IS NOT NULL AND status<>'collection_closed' ORDER BY assessment_id").fetchall() if maintenance else []
+                for item in active:
+                    row=db.assessment(c,item['assessment_id']);runtime.expire(c,row,db.now(c))
+                if maintenance:problems.reconcile(c)
+            current={str(x['id']) for x in rows}
+            for key in self.tickets-current:self.slots.unregister(key)
+            for item in rows:self.slots.register(str(item['id']),item['priority'])
+            self.tickets=current
+            return rows
+    def notify(self):
+        self.sync(maintenance=False)
+        self.wake.set()
+    def provider(self,request,job):
+        with database.get_connection() as c:
+            source=c.execute('SELECT input_json FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()['input_json']
+        contract=source['provider']
+        gateway=DeepSeekGateway(base_url=contract['endpoint'].removesuffix('/chat/completions'),model=contract['model'])
+        result=gateway.chat_with_trace(request,**source['request_parameters'],transport_attempts_limit=1,routing_key=str(job['id']))
+        sent=result.sent
+        if not (sent.get('provider')==contract['provider'] and sent.get('endpoint')==contract['endpoint'] and sent.get('model')==contract['model'] and sent.get('parameters')==source['request_parameters']):
+            from Api.llm.contracts import LlmGatewayError
+            raise LlmGatewayError('AS_PROVIDER_IDENTITY_MISMATCH',sent=sent,provider=result.provider,response_content=result.content)
+        return {'content':result.content,'provider':result.provider,'sent':result.sent}
+    def run_job(self,job):
+        try:
+            with reserved_slot(self.slots),using_priority(job['priority']):process(database.get_connection,job,self.provider)
+        except Exception:
+            logger.exception('Assessment work failed id=%s',job['id'])
+        finally:
+            try:self.sync()
+            except Exception:logger.exception('Assessment queue refresh failed')
+            self.slots.release();self.wake.set()
+    def run(self):
+        while not self.stop_event.is_set():
+            try:
+                for row in self.sync():
+                    key=str(row['id'])
+                    if not self.slots.take(key):break
+                    try:
+                        with database.get_connection() as c:job=claim(c,row['id'])
+                    except Exception:
+                        self.slots.release()
+                        raise
+                    if job:threading.Thread(target=self.run_job,args=(job,),daemon=True,name='assessment-request').start()
+                    else:self.slots.release()
+            except Exception:logger.exception('Assessment queue dispatch failed')
+            self.wake.wait(.5);self.wake.clear()
+    def start(self):
+        if self.thread and self.thread.is_alive():return
+        self.stop_event.clear();self.thread=threading.Thread(target=self.run,daemon=True,name='assessment-dispatch');self.thread.start()
+    def stop(self):
+        self.stop_event.set();self.wake.set()
+        if self.thread:self.thread.join(5)
+        for key in self.tickets:self.slots.unregister(key)
+        self.tickets.clear()
+
+
+dispatcher=Dispatcher()

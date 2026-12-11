@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from Api import m5_battery_scenario
+from Api.assessment import legacy_scenario_history as m5_battery_scenario
 from Api.assessment_configuration import definition_checksum
 from Api.cycle_execution_manifest import resolve_cycle_dependency
 from Api.m5_case_runtime import checksum

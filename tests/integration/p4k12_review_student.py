@@ -15,11 +15,10 @@ from Api.cycle_execution_manifest import (
     ROOT, STUDENT_BATTERY_CASE_PACKAGE, STUDENT_BATTERY_SCENARIO_PACKAGE, resolve_cycle_dependency,
 )
 from Api.database import ensure_m5_runtime_schema
-from Api.m5_battery_contract import compile_candidate, load_scenario
-from Api.m5_case_runtime import build_assessment_situation, checksum
-from Api.m5_functional_generation_service import checksum as candidate_checksum
+from Api.m5_battery_contract import load_scenario
+from Api.m5_case_runtime import checksum
+from Api.assessment.legacy_json import checksum as candidate_checksum
 from Api.m5_passport_generation import load_bank_case
-from Api.m5_rule_engine import build_m5_ai_operations_snapshot
 from Api.m5_storage import import_package_directory, save_assessment_situation
 from scripts.build_m5_case_package import OUTPUT
 

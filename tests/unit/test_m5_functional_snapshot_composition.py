@@ -6,8 +6,8 @@ from uuid import uuid4
 import pytest
 
 from Api.m5_case_runtime import checksum
-from Api.m5_functional_generation_service import checksum as functional_checksum
-from Api.m5_scenario_runtime import _as_row
+from Api.assessment.legacy_json import checksum as functional_checksum
+from Api.assessment.legacy_situation_history import _as_row
 from Api.snapshot_integrity import SNAPSHOT_COMPOSITION_MISMATCH, SnapshotIntegrityError
 
 

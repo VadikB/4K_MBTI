@@ -38,7 +38,8 @@ from Api.assessment_service import assessment_service
 from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
-from Api import m5_addressed_scenario, m5_scenario_runtime, m5_storage
+from Api import m5_storage
+from Api.assessment import legacy_situation_history as m5_scenario_runtime
 from Api.m7_planning_repository import read_plan_history
 from Api import m7_clarification_repository as m7_clarification
 from Api.assessment import history as assessment_history
@@ -6636,21 +6637,6 @@ def import_m5_runtime_package(request: Request) -> dict:
     return {"result": result, "readback": readback}
 
 
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/model-check")
-def run_m5_runtime_model_check(assessment_situation_id: UUID, payload: M5ModelCheckRequest, request: Request) -> dict:
-    _m5_superadmin(request)
-    execution_rules = json.loads((M5_PACKAGE_DIR / "execution-rules.json").read_text())
-    with get_connection() as connection:
-        try:
-            result = m5_scenario_runtime.run_model_check_case03(
-                connection, assessment_situation_id=str(assessment_situation_id), scheme=payload.scheme,
-                rules=execution_rules["model_checks"]["CASE-TDISC-03"],
-                initiated_by=payload.initiated_by, scheme_authored_by=payload.scheme_authored_by,
-                turn_id=str(payload.turn_id) if payload.turn_id else None)
-            connection.commit()
-            return result
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/admin/m5-runtime/situations/{assessment_situation_id}/trace")
@@ -6663,32 +6649,8 @@ def get_m5_runtime_trace(assessment_situation_id: UUID, request: Request) -> dic
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/c45")
-def build_m5_runtime_c45(assessment_situation_id: UUID, request: Request, mode: Literal["interim", "final"] = "final") -> dict:
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result = m5_scenario_runtime.build_c45(connection, str(assessment_situation_id), mode=mode)
-            connection.commit()
-            return result
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/technical-c45")
-def execute_m5_runtime_technical_c45(assessment_situation_id: UUID, payload: M5TechnicalC45Request,
-                                     request: Request) -> dict:
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result = m5_scenario_runtime.execute_technical_c45(
-                connection, assessment_situation_id=str(assessment_situation_id),
-                indicator_id=payload.indicator_id, mode=payload.mode,
-            )
-            connection.commit()
-            return result
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/admin/m5-runtime/situations/{assessment_situation_id}/qa-evidence")

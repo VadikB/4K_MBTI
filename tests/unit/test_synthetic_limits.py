@@ -13,76 +13,10 @@ import pytest
 from scripts.owned_process import OwnedProcess, run_bounded
 
 
-def test_strict_retry_reentry_keeps_reservation_and_deadline(monkeypatch):
-    from Api.llm import deepseek_gateway as transport
-    from Api.m5_functional_generation_service import _strict_json_call
-    calls = []
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def read(self):
-            return json.dumps({'choices': [{'message': {'content': '{invalid'}, 'finish_reason': 'stop'}]}).encode()
-    def send(*args, **kwargs):
-        calls.append(kwargs['timeout'])
-        if len(calls) % 2: raise TimeoutError('synthetic unknown outcome')
-        return Response()
-    monkeypatch.setattr(transport.request, 'urlopen', send)
-    monkeypatch.setattr(transport, 'pause_thread_connections_for_external_io', lambda: 0)
-    gateway = transport.DeepSeekGateway(api_keys=['synthetic-a', 'synthetic-b'],
-        operation_max_attempts=5, operation_timeout_seconds=2)
-    def invoke(key):
-        return _strict_json_call(gateway, [{'role': 'user', 'content': 'synthetic'}],
-            operation_id=key, max_tokens=20, temperature=0, retry_instruction='synthetic retry')
-    with pytest.raises(ValueError, match='PROVIDER_JSON_INVALID'): invoke('same')
-    budget = gateway.operation_budget('same')
-    deadline = budget.deadline
-    assert budget.used == 4
-    with pytest.raises(ValueError, match='OPERATION_ATTEMPT_LIMIT'): invoke('same')
-    print(json.dumps({'operation':'same','calls':len(calls),'limit':budget.limit,'used':budget.used,'deadline_preserved':budget.deadline==deadline}))
-    assert len(calls) == 5 and budget.used == 5 and budget.deadline == deadline
-    with pytest.raises(ValueError, match='OPERATION_ATTEMPT_LIMIT'): invoke('same')
-    assert len(calls) == 5
-    with pytest.raises(ValueError, match='PROVIDER_JSON_INVALID'): invoke('other')
-    assert len(calls) == 8  # independent operation: response/timeout/response
-    assert gateway.operation_budget('other').used == 3
-    fresh = transport.DeepSeekGateway(api_keys=['synthetic'], operation_max_attempts=1)
-    assert fresh.operation_budget('same').used == 0
-    budget.deadline = time.monotonic() - 1
-    with pytest.raises(ValueError, match='OPERATION_DEADLINE_EXCEEDED'): invoke('same')
-    assert len(calls) == 8
 
 
-def test_strict_positive_control_and_native_synthetic_guard(monkeypatch):
-    from Api.llm import deepseek_gateway as transport
-    from Api.m5_functional_generation_service import _strict_json_call
-    from tests.controlled_functional_provider import ControlledFunctionalProvider
-    monkeypatch.setenv('AGENT4K_SYNTHETIC_ONLY', '1')
-    sent = []
-    monkeypatch.setattr(transport.request, 'urlopen', lambda *a, **kw: sent.append('forbidden'))
-    # Captured native class stays blocked even if controlled installation is missing.
-    with pytest.raises(RuntimeError, match='SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN'):
-        transport.DeepSeekGateway(api_keys=['synthetic']).chat_with_trace([])
-    assert sent == []
-    controlled = ControlledFunctionalProvider()
-    value, _, failures = _strict_json_call(controlled, [{'role': 'user', 'content': json.dumps({
-        'candidate_checksum': 'synthetic', 'protected_checks': []})}], operation_id='test:tester:1',
-        max_tokens=20, temperature=0, retry_instruction='synthetic')
-    assert value == {'candidate_checksum': 'synthetic', 'checks': []} and failures == []
 
 
-def test_native_transport_positive_budget(monkeypatch):
-    from Api.llm import deepseek_gateway as transport
-    from Api.m5_functional_generation_service import _strict_json_call
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def read(self): return b'{"choices":[{"message":{"content":"{}"}}]}'
-    monkeypatch.setattr(transport.request, 'urlopen', lambda *a, **kw: Response())
-    monkeypatch.setattr(transport, 'pause_thread_connections_for_external_io', lambda: 0)
-    gateway = transport.DeepSeekGateway(api_keys=['synthetic'], operation_max_attempts=1)
-    assert _strict_json_call(gateway, [], operation_id='ok', max_tokens=20,
-        temperature=0, retry_instruction='synthetic')[0] == {}
-    assert gateway.operation_budget('ok').used == 1
 
 
 @pytest.mark.parametrize('deadline,stalled,expected', [(.15, 2, 'RUN_DEADLINE_EXCEEDED'),
@@ -290,30 +224,3 @@ def test_profiles_require_finite_positive_limits(tmp_path, invalid):
             deadline_seconds=invalid, no_progress_seconds=1, progress_file=tmp_path/'progress.json')
     with pytest.raises(ValueError, match='OPERATION_LIMITS_INVALID'):
         OperationBudget(invalid, 1)
-
-
-def test_original_l04_counterexample_default_profile(monkeypatch):
-    from Api.llm import deepseek_gateway as transport
-    from Api.m5_functional_generation_service import _strict_json_call
-    calls = []
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def read(self):
-            return b'{"choices":[{"message":{"content":"{invalid"},"finish_reason":"stop"}]}'
-    def send(*args, **kwargs):
-        calls.append(len(calls)+1)
-        if len(calls) % 2: raise TimeoutError('synthetic timeout before network')
-        return Response()
-    monkeypatch.setattr(transport.request, 'urlopen', send)
-    monkeypatch.setattr(transport, 'pause_thread_connections_for_external_io', lambda: 0)
-    gateway = transport.DeepSeekGateway(api_keys=['synthetic-key-a', 'synthetic-key-b'], model='deepseek-flash')
-    def invoke():
-        return _strict_json_call(gateway, [{'role':'user','content':'synthetic'}],
-            operation_id='audit-same-operation', max_tokens=20, temperature=0,
-            retry_instruction='synthetic diagnostic retry input')
-    with pytest.raises(ValueError, match='M5_FUNCTIONAL_PROVIDER_JSON_INVALID'): invoke()
-    assert len(calls) == 4
-    with pytest.raises(ValueError, match='OPERATION_ATTEMPT_LIMIT'): invoke()
-    assert len(calls) == 4
-    print(json.dumps({'original_counterexample':'L04','default_limit':4,'calls_after_reentry':len(calls)}))

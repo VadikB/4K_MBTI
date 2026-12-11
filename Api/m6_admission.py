@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pydantic import ValidationError
 
 from Api.assessment_configuration import definition_checksum
-from Api.m5_rule_engine import _call_with_trace, _gateway_for
+from Api.llm.frozen_transport import _call_with_trace, _gateway_for
 from Api.m6_admission_contracts import Individual, Joint, OPPORTUNITY_NOT_ARISEN, validate_refs
 from Api.m6_admission_material import resolve
 from Api.m6_admission_package import load_mechanism, verify_mechanism

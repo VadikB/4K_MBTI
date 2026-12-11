@@ -12,7 +12,7 @@ from html import escape
 
 from Api import cycle_review_provenance as provenance
 from Api.cycle_review_store import digest
-from Api.m5_functional_tester import SERVER_BOUND_REVIEW_PACKAGES, _locate_candidate_path, candidate_path_value
+from Api.assessment.legacy_review_paths import SERVER_BOUND_REVIEW_PACKAGES, _locate_candidate_path, candidate_path_value
 
 VERSION = "3"
 MISSING = "Исходный текст не сохранён."

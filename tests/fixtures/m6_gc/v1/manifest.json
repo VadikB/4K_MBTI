@@ -5,7 +5,7 @@
   "base_commit": "dd3d2cadd90a31e3b7b3141ed6a0984afbd11ef6",
   "branch": "codex/m6-task01-contracts",
   "runtime_commit": null,
-  "runtime_binding": "M6-A technical regression dependencies at Task 7; no approval of GC candidates",
+  "runtime_binding": "M6-A technical regression dependencies after Task 04 transport extraction; no approval of GC candidates",
   "sources": [
     {
       "id": "ProductArchitecture.Change01",
@@ -122,7 +122,7 @@
     },
     {
       "path": "Api/m6_evidence_service.py",
-      "sha256": "ad84d9f22e15c02b47f0499430c5c82b90145df0779cec7dd136771624e99523"
+      "sha256": "faf608e25a58407ec69e8b7967c8e2d3ad88b4a219c0ce1d85e0f11bc484d0e8"
     },
     {
       "path": "Api/m6_package.py",

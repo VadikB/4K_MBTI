@@ -187,7 +187,7 @@ def test_summary_separates_bootstrap_scope_and_requires_cleanup(tmp_path):
 
 
 def test_candidate_checksum_uses_generator_contract_not_snapshot_contract():
-    from Api.m5_functional_generation_service import checksum as candidate_checksum
+    from Api.assessment.legacy_json import checksum as candidate_checksum
     from Api.m5_case_runtime import checksum as snapshot_checksum
     from tests.assessment_first_case_evidence import functional_receipt
     candidate = {'CaseID': 'CASE.SPEC.02', 'synthetic': True}

@@ -60,7 +60,7 @@ def test_committed_stages_attempt_fence_read_only_lookup_and_once_only_delay(obs
         assert observed['delay_events']==['checking']
         diagnostic=lookup(c,result['reference'])
         assert diagnostic[0]['operation']['operation_id']=='operation'
-        assert 'test_candidate' in diagnostic[0]['owner']
+        assert 'Api/assessment/validation.py:review' in diagnostic[0]['owner']
         assert observation.read(c,'cycle','operation')['stage_started_at']==observed['stage_started_at']
     assert len([r for r in caplog.records if 'preparation_delay' in r.message])==1
     successor=uuid4()

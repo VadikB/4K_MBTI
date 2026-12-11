@@ -1,6 +1,6 @@
 from __future__ import annotations
 import json,re
-from Api.m5_rule_engine import _call_with_trace,_gateway_for
+from Api.llm.frozen_transport import _call_with_trace,_gateway_for
 from Api.m7_clarification_contracts import ClarificationQuestion
 
 def generate(value:dict,mechanism:dict,*,gateway=None):

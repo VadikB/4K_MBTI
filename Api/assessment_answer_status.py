@@ -5,7 +5,7 @@ or replays a Turn. The route verifies ownership before calling this helper.
 """
 from uuid import UUID
 
-from Api.m5_scenario_runtime import _as_row
+from Api.assessment.legacy_situation_history import _as_row
 
 
 def read(connection, *, assessment_situation_id: str, request_id: str,

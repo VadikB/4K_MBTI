@@ -9,10 +9,7 @@ import pytest
 from psycopg.rows import dict_row
 
 from Api.database import ensure_m5_runtime_schema
-from Api.m5_storage import (M5ImportConflict, import_package, package_readback,
-                            prepare_assessment_situation)
-from Api.m5_rule_engine import CharacterReply, ControlledCharacterAdapter, ControlledSemanticAdapter
-from Api.m5_scenario_runtime import trace
+from Api.m5_storage import M5ImportConflict, import_package, package_readback
 from Api.assessment.presentation import participant_trace
 from scripts.build_m5_sales_package import OUTPUT
 

@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from Api import m5_functional_generation_service as functional_service
 from scripts.build_arch_a06_acceptance_manifest import build_manifest
 from scripts.run_functional_personalization_matrix import deterministic_checks, load_inputs
 
@@ -74,80 +73,3 @@ def test_a06_all_case_function_profiles_build_valid_author_snapshots():
         assert inputs["profile"]["source"]["test_id"] == row["id"]
         assert inputs["profile"]["role_profile"]["position_or_status"] == function["label"]
         assert inputs["author_as_example"]["CaseID"] == row["case_id"]
-
-
-class _ControlledFunctionalGateway:
-    enabled = True
-
-    def chat_with_trace(self, messages, **kwargs):
-        payload = json.loads(next(
-            item["content"] for item in reversed(messages) if item["role"] == "user"
-        ))
-        if ":generation:" in kwargs["routing_key"]:
-            candidate = json.loads(json.dumps(payload["author_as_example"], ensure_ascii=False))
-            materials = [item["MaterialID"] for item in candidate["Материалы"]]
-            events = [item["EventID"] for item in candidate["События"]]
-            characters = [item["CharacterID"] for item in candidate["Активные персонажи"]]
-            for index, target in enumerate(candidate["IndicatorObservability"]):
-                target.update({
-                    "material_refs": materials[:1], "event_refs": events[:1],
-                    "character_refs": characters[:1], "authority_refs": ["participant"],
-                    "author_mapping": {"source_pointer": f"/IndicatorObservability/{index}",
-                        "source_checksum": functional_service.checksum(
-                            payload["author_as_example"]["IndicatorObservability"][index])},
-                })
-            content = json.dumps(candidate, ensure_ascii=False)
-        else:
-            required = ((payload.get("applicability_plan") or {}).get("required_checks")
-                        or payload["protected_checks"])
-            content = json.dumps({"candidate_checksum": payload.get("candidate_checksum"), "checks": [{
-                "check_id": item["check_id"],
-                "status": "PASS",
-                "reason": "controlled A06 contract fixture",
-                "findings": [],
-                "adversarial_review": {
-                    "candidate_conflicts": [],
-                    "resolution": "controlled fixture",
-                },
-            } for item in required]}, ensure_ascii=False)
-        return SimpleNamespace(
-            content=content,
-            sent={"parameters": kwargs},
-            provider={"finish_reason": "stop", "request_id": kwargs["routing_key"]},
-        )
-
-
-def test_a06_controlled_generation_tester_admission_compiles_all_27_rows():
-    matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
-    traces = set()
-    candidates = set()
-
-    for row in matrix["rows"]:
-        function = matrix["functions"][row["function"]]
-        source_row = {
-            "TestID": row["id"],
-            "CaseID": row["case_id"],
-            "BaseRole": "specialist_expert",
-            "Профессиональный контекст": function["label"],
-            "Подтверждённая для учебного теста деятельность": function["activity"],
-            "Возможное отображение": function["authority"],
-            "Данные": "SYNTHETIC_TEST_PROFILE; ARCH-A06; controlled",
-        }
-        inputs = load_inputs(source_row)
-        snapshot = functional_service.build_historical_input_snapshot(
-            case_id=row["case_id"], profile=inputs["profile"],
-            operation_id=row["id"], synthetic=True,
-            profile_checksum=inputs["profile"]["checksum"],
-        )
-        prepared = functional_service.prepare(snapshot, _ControlledFunctionalGateway())
-        trace = functional_service.build_persistence_trace(snapshot, prepared)
-
-        assert prepared["admitted_for_participant"] is True, row["id"]
-        assert prepared["tester"]["aggregation"]["status"] == "PASS", row["id"]
-        assert prepared["compiled_case"]["case_id"] == row["case_id"]
-        assert trace["source_snapshot"]["profile_checksum"] == inputs["profile"]["checksum"]
-        traces.add(trace["input_snapshot_checksum"])
-        candidates.add((row["case_id"], trace["candidate_checksum"]))
-
-    assert len(traces) == 27
-    assert len(candidates) == 9

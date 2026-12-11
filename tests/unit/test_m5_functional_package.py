@@ -6,9 +6,8 @@ import json
 import pytest
 
 from Api.assessment_case_contracts import CaseVersionV3
-from Api.m5_case_runtime import build_assessment_situation, checksum
+from Api.m5_case_runtime import checksum
 from Api.m5_package import verify_package_directory
-from Api.m5_functional_generation_service import build_historical_input_snapshot, deterministic_checks
 from Api.m5_runtime_rules import load_runtime_rule_package
 from scripts.build_m5_functional_package import OUTPUT, build
 
@@ -54,20 +53,6 @@ def test_package_05_keeps_author_sources_and_runtime_bindings_immutable():
         assert checksum(stored) == checksum(case)
 
 
-def test_static_case_as_ref_uses_immutable_imported_content_checksum():
-    case = copy.deepcopy(_package()["cases"][0])
-    case["status"] = "FROZEN"
-    case["author_case"]["Status"] = "FROZEN"
-    ref = {"id": "fixture", "version": "1", "checksum": "a" * 64}
-    situation, _ = build_assessment_situation(
-        assessment_situation_id="AS.CASE.SPEC.01", case_value=case,
-        cycle_ref=ref, session_ref=ref, profile_ref=ref,
-        profile_snapshot={"base_role": case["base_role"]},
-        methodology_refs=[ref], substitutions=[], qa_evidence=[],
-        policy={"allowed_case_statuses": ["FROZEN"], "required_evidence_scopes": []},
-    )
-    assert situation["case_ref"]["checksum"] == checksum(case)
-    assert checksum(CaseVersionV3.model_validate(case).model_dump()) != checksum(case)
 
 
 def test_all_55_indicator_targets_preserve_author_content_exactly():
@@ -120,20 +105,6 @@ def test_builder_rejects_corrupted_required_indicator_content(tmp_path, field):
         build(copied)
 
 
-@pytest.mark.parametrize("field", ["Конкретное условие", "Материалы и факты", "Что сохранить при адаптации"])
-def test_pre_admission_check_rejects_changed_author_indicator_content(field):
-    case = _package()["cases"][0]
-    snapshot = build_historical_input_snapshot(
-        case_id=case["case_id"], profile={"base_role": "specialist_expert"},
-        operation_id="a01-negative", case_value=case["author_case"],
-        author_as_example=case["author_assessment_situation"],
-    )
-    candidate = copy.deepcopy(snapshot["author_as_example"])
-    candidate["IndicatorObservability"][0][field] = [] if field == "Материалы и факты" else "искажено"
-    result = deterministic_checks(snapshot, candidate)
-    assert result["status"] == "FAIL"
-    failed = {item["code"] for item in result["checks"] if item["result"] == "FAIL"}
-    assert "indicator_author_content_preserved" in failed
 
 
 def test_functional_character_counts_and_actorless_cases_are_exact():

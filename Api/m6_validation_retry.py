@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from pydantic import ValidationError
 
-from Api.m5_rule_engine import _call_with_trace
+from Api.llm.frozen_transport import _call_with_trace
 from Api.m6_contracts import ValidationIssues, candidate_records, check_fragment_span, fragment_turn, quote_position
 
 

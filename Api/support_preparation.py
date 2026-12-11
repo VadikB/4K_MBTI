@@ -146,7 +146,7 @@ def list_failures(connection, *, before=None, organization_id=None, history=Fals
                                          limit=_PAGE_SIZE + 1, history=history)
     rows = sorted([*failed, *alarms], key=lambda row: row["cursor"], reverse=True)
     return {
-        "items": [preparation_alarms.project(row) if row["kind"] in {"route", "deficit", "context_case"} else _project(row)
+        "items": [preparation_alarms.project(row) if row["kind"] in {"route", "deficit", "context_case", "assessment_case"} else _project(row)
                   for row in rows[:_PAGE_SIZE]],
         "next_before": rows[_PAGE_SIZE - 1]["cursor"] if len(rows) > _PAGE_SIZE else None,
     }
@@ -168,6 +168,12 @@ def handoff(problem, *, origin, mode, version):
     """Собрать пакет из разрешённых полей. Передача выполняется оператором."""
     organization_url = build_public_link(origin, {"screen": "admin-organizations",
                                                   "org": str(problem["organization_id"])}, mode=mode)
+    if problem.get("kind") == "assessment_case":
+        import json
+        return "\n".join(["Проблема Assessment", f"Номер: {problem['reference']}",
+            f"Оценка: {problem['assessment_id']}", f"AS: {problem['situation_id']}",
+            json.dumps(problem.get('finding',{}),ensure_ascii=False),
+            json.dumps(problem.get('history',[]),ensure_ascii=False)])
     if problem.get("status") == "alarm":
         return "\n".join([
             {"route": "Расхождение маршрута оценки", "deficit": "Дефицит данных ситуации",

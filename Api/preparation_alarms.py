@@ -335,6 +335,8 @@ def reconcile(connection, *, operation_id=None):
     """).fetchone()
     if not row or not row["writable"]:
         return
+    from Api.assessment.problems import reconcile as reconcile_assessment
+    reconcile_assessment(connection)
     operations = connection.execute("""
         SELECT id, operation_id, specialist_alarm_events_json
         FROM product_cycle_preparation_operations
@@ -381,16 +383,19 @@ def reconcile(connection, *, operation_id=None):
 
 
 def list_rows(connection, *, before, organization_id, limit, history=False):
-    return connection.execute(_SELECT + """
+    from Api.assessment.problems import list_rows as assessment_rows
+    legacy = connection.execute(_SELECT + """
         AND alarm.status = CASE WHEN %(history)s THEN 'resolved' ELSE 'alarm' END
         AND (%(before)s::bigint IS NULL OR alarm.id * 3 < %(before)s)
         AND (%(organization_id)s::bigint IS NULL OR a.organization_id = %(organization_id)s)
         ORDER BY alarm.id DESC LIMIT %(limit)s
     """, {"before": before, "organization_id": organization_id, "limit": limit, "history": history}).fetchall()
+    return sorted([*legacy,*assessment_rows(connection,before=before,organization_id=organization_id,limit=limit,history=history)],key=lambda x:x["cursor"],reverse=True)[:limit]
 
 
 def read(connection, reference):
-    return connection.execute(_SELECT + f" AND {REFERENCE_SQL} = %s", (reference,)).fetchone()
+    from Api.assessment.problems import read as read_assessment
+    return read_assessment(connection,reference) or connection.execute(_SELECT + f" AND {REFERENCE_SQL} = %s", (reference,)).fetchone()
 
 
 def _outcome(row, scope):
@@ -412,6 +417,9 @@ def _outcome(row, scope):
 
 
 def project(row, *, detail=False):
+    if row["kind"]=="assessment_case":
+        from Api.assessment.problems import project as project_assessment
+        return project_assessment(row,detail=detail)
     scope = row["scope_json"]
     outcome = _outcome(row, scope)
     stage = row["stage"] if row["stage"] in observation.STAGES else None

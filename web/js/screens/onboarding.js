@@ -160,8 +160,8 @@ let passiveDashboardEntry = false;
 let dashboardEntryCycleId = null;
 
 const readinessStep = () => {
-  if (model?.assigned_assessment?.status === 'planned') {
-    return { title: 'План оценки сохранён', description: 'Прохождение пока недоступно.', status: 'planned' };
+  if (model?.assigned_assessment && model.assigned_assessment.status !== 'awaiting_profile') {
+    return { title: 'Оценка назначена', description: 'План и профиль закреплены. Откройте оценку, чтобы подготовить материалы или продолжить.', button: 'Перейти к оценке', action: 'assessment_run' };
   }
   const hasObservation = Boolean(model?.preparation_operation?.preparation);
   let status = preparationView(model, hasObservation && ['read', 'network', 'service'].includes(preparationError?.kind) ? null : preparationError);
@@ -745,6 +745,10 @@ const advance = async (override = null) => {
         if (!isCurrent(owner, epoch, run)) return;
         await interview.startAssessmentInterview({ preparedCycleId: cycleId });
       } else startReadbackAdmitted = true;
+    } else if (step.action === 'assessment_run') {
+      const { openAssessmentRun } = await import('./assessment-run.js');
+      await openAssessmentRun(model.assigned_assessment.assessment_id);
+      return;
     } else if (step.action === 'start') {
       startReadbackAdmitted = false;
       const cycleId = model.prepared_plan?.cycle_id;

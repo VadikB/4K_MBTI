@@ -78,7 +78,7 @@ def test_specialist_preparation_reads_each_frozen_passport(case_id, version, ord
         for event in scenario["События"] if "Передаваемые материалы" in event
     ]
     assert body["opportunities"] == [
-        {key: goal[key] for key in ("Место", "Условие")} for goal in goals["Наблюдаемость"]
+        {key: goal[key] for key in ("Место", "Условие", "Самостоятельное действие")} for goal in goals["Наблюдаемость"]
     ]
     server = snapshot["server"]
     assert server["opening"]["recipients"] == start["Получатели первоначальной выдачи"]

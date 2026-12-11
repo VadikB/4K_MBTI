@@ -29,7 +29,6 @@ from Api.schemas import PersonalizedProfileSelection
 from Api import participant_profile
 from scripts.build_m5_functional_package import OUTPUT as FUNCTIONAL_OUTPUT
 from scripts.build_m5_sales_package import build_execution_rules
-from tests.integration.test_m10_product_path_db import _add_turn
 from tests.conftest import test_database_url as configured_database_url
 
 pytestmark = pytest.mark.integration

@@ -3,10 +3,9 @@ from copy import deepcopy
 
 import pytest
 
-from Api.assessment_start_readiness import functional_gate, plan_gate
+from Api.assessment_start_readiness import plan_gate
 from Api.m5_case_runtime import checksum
-from Api.m5_functional_generation_service import checksum as candidate_checksum
-from Api.m5_functional_tester import aggregate
+from Api.assessment.legacy_json import checksum as candidate_checksum
 from Api.pilot_plan_admission import project_plan
 from tests.unit.test_pilot_plan_admission import inputs, snapshot
 
@@ -42,31 +41,6 @@ def accepted_plan():
     return deepcopy(plan), deepcopy(cycle)
 
 
-def functional_trace(*, warning=False, repair=False):
-    checks = [{"check_id": "synthetic-protected", "mandatory": True, "protected": True, "status": "PASS"}]
-    if warning:
-        checks.append({"check_id": "synthetic-warning", "mandatory": True, "protected": False,
-                       "status": "FAIL", "findings": [{"severity": "non_blocking",
-                           "code": "SYNTHETIC_WARNING", "paths": ["candidate_as"],
-                           "reason": "synthetic presentation issue", "requirement_ref": "synthetic-warning"}]})
-    candidate = {"CaseID": "synthetic-case", "CaseVersion": "1"}
-    trace = {"accepted_as": candidate, "candidate_checksum": candidate_checksum(candidate),
-             "admitted_for_participant": True,
-             "deterministic_validation": {"status": "PASS", "checks": [{"result": "PASS"}]},
-             "generation_operation": {"operation_id": "synthetic:repair" if repair else "synthetic:generation",
-                                      "input_checksum": "c" * 64,
-                                      "kind": "generation_repair" if repair else "generation"}}
-    tester = {"checks": checks, "aggregation": aggregate(trace["deterministic_validation"], checks)}
-    for name in ("provider_operation", "challenger_operation"):
-        batches = [{"operation_id": "synthetic:" + name, "input_checksum": "d" * 64,
-                    "required_check_ids": [row["check_id"] for row in checks
-                                           if name == "provider_operation" or row["protected"]]}]
-        tester[name] = {"batches": batches, "input_checksum": candidate_checksum([row["input_checksum"] for row in batches])}
-    trace["tester"] = tester
-    trace["tester_input_checksum"] = tester["provider_operation"]["input_checksum"]
-    if repair:
-        trace["repair"] = {"repair_generation_operation": deepcopy(trace["generation_operation"])}
-    return trace
 
 
 def test_exact_accepted_limited_is_design_admissible_without_changing_full_m2():
@@ -99,29 +73,3 @@ def test_missing_approval_or_foreign_scope_never_becomes_ready(mutate):
     mutate(plan, cycle)
     with pytest.raises(ValueError, match="PILOT_PLAN_"):
         plan_gate(plan, cycle)
-
-
-@pytest.mark.parametrize("warning", [False, True])
-@pytest.mark.parametrize("repair", [False, True])
-def test_terminal_pass_or_warnings_with_all_required_stages(warning, repair):
-    trace = functional_trace(warning=warning, repair=repair)
-    functional_gate(trace)
-
-
-@pytest.mark.parametrize("mutate", [
-    lambda t: t.update(admitted_for_participant=False),
-    lambda t: t.update(candidate_checksum="0" * 64),
-    lambda t: t.pop("generation_operation"),
-    lambda t: t["tester"].pop("provider_operation"),
-    lambda t: t["tester"].pop("challenger_operation"),
-    lambda t: t["tester"]["challenger_operation"]["batches"].clear(),
-    lambda t: t["tester"]["provider_operation"]["batches"][0]["required_check_ids"].clear(),
-    lambda t: t["tester"]["aggregation"].update(status="INCOMPLETE"),
-    lambda t: t["tester"]["aggregation"].update(status="FAIL"),
-    lambda t: t["repair"]["repair_generation_operation"].update(operation_id="other-candidate"),
-])
-def test_warnings_do_not_bypass_final_stage_or_candidate_checks(mutate):
-    trace = functional_trace(warning=True, repair=True)
-    mutate(trace)
-    with pytest.raises(ValueError, match="PILOT_PLAN_"):
-        functional_gate(trace)

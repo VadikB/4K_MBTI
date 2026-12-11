@@ -182,3 +182,18 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         assert row["plan_json"]["role"]["code"] == "student"
         assert all(item["targets"] for item in row["plan_json"]["route"])
         assert connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone() is None
+
+    # №04 использует тот же результат обычного назначения STUD, без Cycle/Session.
+    from Api.assessment import runtime
+    from tests.integration.test_assessment_runtime_db import drain
+    from datetime import datetime,timezone
+    now=datetime.now(timezone.utc)
+    with release_db() as connection:
+        ready=runtime.prepare(connection,planned['assessment_id'],participant,at=now)
+        assert ready['state']=='preparing'
+    assert drain(release_db,at=now)==2
+    with release_db() as connection:
+        opened=runtime.command(connection,planned['assessment_id'],participant,'student-start',{'kind':'start'},at=now)
+        assert opened['state']=='active' and opened['remaining_seconds']==3583
+        assert opened['current_situation']['materials']
+        assert connection.execute('SELECT 1 FROM m5_cycles WHERE assignment_id=%s',(assignment_id,)).fetchone() is None

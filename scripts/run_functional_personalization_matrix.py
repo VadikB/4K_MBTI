@@ -20,7 +20,6 @@ if str(ROOT) not in sys.path:
 
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from scripts.run_evidence import bundle_reference, matrix_output, receipt, write_json
-from Api import m5_functional_generation_service as functional_service
 from Api.m5_passport_generation import load_bank_case
 
 
@@ -168,75 +167,12 @@ def _provider_record(response: Any, *, operation_id: str, kind: str, input_check
     }
 
 
-def _passport_snapshot(case_id: str, profile: dict, test_id: str) -> dict:
-    case, package = load_bank_case(case_id)
-    return functional_service.build_passport_snapshot(
-        case_version=case, package_ref=package, profile=profile, operation_id=test_id, synthetic=True,
-        profile_checksum=profile["checksum"],
-    )
 
 
-def generate_one(row: dict[str, Any], gateway: DeepSeekGateway) -> dict[str, Any]:
-    profile = build_synthetic_profile(row)
-    snapshot = _passport_snapshot(row["CaseID"], profile, row["TestID"])
-    generated = functional_service.generate(snapshot, gateway)
-    return {
-        "schema_version": 1,
-        "test_id": row["TestID"],
-        "case_id": row["CaseID"],
-        "synthetic_test_data": True,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "input_refs": snapshot["refs"],
-        "profile": profile,
-        "candidate_as": generated["candidate_as"],
-        "candidate_checksum": generated["candidate_checksum"],
-        "response_envelope_depth": generated["response_envelope_depth"],
-        "deterministic_validation": generated["deterministic_validation"],
-        "provider_operation": generated["provider_operation"],
-    }
 
 
-def test_one(generation: dict[str, Any], gateway: DeepSeekGateway) -> dict[str, Any]:
-    snapshot = _passport_snapshot(generation["case_id"], generation["profile"], generation["test_id"])
-    if generation["input_refs"] != snapshot["refs"]:
-        raise ValueError("M5_QA_SNAPSHOT_MISMATCH")
-    tested = functional_service.test_candidate(snapshot, generation, gateway)
-    aggregation = tested["aggregation"]
-    conclusion = {"status": aggregation["status"], "checks": tested["checks"],
-                  "defects": aggregation["blocking_failures"] + aggregation["review_required"],
-                  "admitted_for_participant": aggregation["admitted_for_participant"]}
-    return {
-        "schema_version": 2,
-        "test_id": generation["test_id"],
-        "case_id": generation["case_id"],
-        "candidate_checksum": generation["candidate_checksum"],
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "structurally_valid": aggregation["status"] not in {"INCOMPLETE"},
-        "conclusion": conclusion,
-        "aggregation": aggregation,
-        "provider_operation": tested["provider_operation"],
-    }
 
 
-def repair_one(generation: dict[str, Any], tested: dict[str, Any], gateway: DeepSeekGateway, attempt_no: int) -> dict[str, Any]:
-    snapshot = _passport_snapshot(generation["case_id"], generation["profile"], generation["test_id"])
-    if generation["input_refs"] != snapshot["refs"]:
-        raise ValueError("M5_QA_SNAPSHOT_MISMATCH")
-    repaired = functional_service.repair_candidate(snapshot, generation, tested, gateway)
-    history = list(generation.get("repair_history", []))
-    history.append({
-        "attempt_no": attempt_no,
-        "previous_candidate_checksum": generation["candidate_checksum"],
-        "tester_status": tested["conclusion"].get("status"),
-        "defects": tested["conclusion"].get("defects", []),
-        "tester_operation": tested["provider_operation"],
-    })
-    return {
-        **generation,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        **repaired,
-        "repair_history": history,
-    }
 
 
 def report_path(path: Path) -> str:
@@ -291,86 +227,3 @@ def summarize_existing(rows: list[dict[str, Any]], output: Path, errors: list[di
         "errors": sorted(known_errors.values(), key=lambda item: item["test_id"]),
         "methodology_admission": "NOT_RUN",
     }
-
-
-def run_profile(row: dict[str, Any], output: Path, gateway: DeepSeekGateway, force: bool, max_repairs: int) -> dict[str, Any]:
-    stem = row["TestID"].lower().replace(".", "-")
-    generated_path, tested_path = output / "generations" / f"{stem}.json", output / "tester" / f"{stem}.json"
-    generation = read_json(generated_path) if generated_path.exists() and not force else generate_one(row, gateway)
-    if not generated_path.exists() or force:
-        write_json(generated_path, generation)
-    tested = read_json(tested_path) if tested_path.exists() and not force else test_one(generation, gateway)
-    attempt_no = len(generation.get("repair_history", []))
-    while (attempt_no < max_repairs and
-           (tested["aggregation"]["blocking_failures"] or tested["aggregation"]["deterministic_failures"])):
-        audit = output / "attempts" / stem
-        write_json(audit / f"{attempt_no + 1:02d}-generation.json", generation)
-        write_json(audit / f"{attempt_no + 1:02d}-tester.json", tested)
-        attempt_no += 1
-        generation = repair_one(generation, tested, gateway, attempt_no)
-        tested = test_one(generation, gateway)
-    write_json(generated_path, generation)
-    write_json(tested_path, tested)
-    return {
-        "test_id": row["TestID"], "case_id": row["CaseID"],
-        "generation": generation["deterministic_validation"]["status"],
-        "tester": tested["conclusion"].get("status", "INDETERMINATE"),
-        "admitted_for_participant": bool(tested["structurally_valid"] and tested["conclusion"].get("status") == "PASS" and tested["conclusion"].get("admitted_for_participant") is True),
-        "generation_path": generated_path.relative_to(output).as_posix(),
-        "tester_path": tested_path.relative_to(output).as_posix(),
-        "candidate_checksum": generation["candidate_checksum"],
-    }
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--input", type=Path, help="Сохранённый запуск для --summarize-only")
-    parser.add_argument("--profile", action="append", default=[])
-    parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--max-repairs", type=int, default=2)
-    parser.add_argument("--force", action="store_true")
-    parser.add_argument("--summarize-only", action="store_true")
-    args = parser.parse_args()
-    with matrix_output("functional-personalization", args.output) as output:
-        run(args, output)
-
-
-def run(args, output):
-    rows = read_json(SOURCE / "07_generation/Professional_profile_test_matrix_v0.2.json")
-    if args.profile:
-        rows = [row for row in rows if row["TestID"] in set(args.profile)]
-    if not rows:
-        raise SystemExit("No selected profiles")
-    if args.summarize_only:
-        summary = summarize_existing(rows, args.input or (output if args.output else PASSPORT_OUTPUT), bundle=output)
-        write_json(output / "matrix-summary.json", summary)
-        receipt(output, "functional-personalization", "summary", "FAIL" if summary["failed"] else "PASS", [])
-        print(json.dumps({k: summary[k] for k in ("selected", "completed", "failed")}, ensure_ascii=False))
-        return
-    gateway = DeepSeekGateway()
-    if not gateway.enabled:
-        raise SystemExit("DeepSeek is not configured")
-    results: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
-    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(run_profile, row, output, gateway, args.force, max(0, args.max_repairs)): row for row in rows}
-        for future in as_completed(futures):
-            row = futures[future]
-            try:
-                result = future.result()
-                results.append(result)
-                print(f"{result['test_id']} generation={result['generation']} tester={result['tester']}", flush=True)
-            except Exception as exc:  # matrix must preserve failures and continue
-                errors.append({"test_id": row["TestID"], "case_id": row["CaseID"], "error_type": type(exc).__name__, "error": str(exc)})
-                print(f"{row['TestID']} ERROR {type(exc).__name__}: {exc}", flush=True)
-    summary = summarize_existing(rows, output, errors)
-    write_json(output / "matrix-summary.json", summary)
-    print(json.dumps({k: summary[k] for k in ("selected", "completed", "failed")}, ensure_ascii=False))
-    receipt(output, "functional-personalization", "local-diagnostic", "FAIL" if errors else "PASS", [])
-    if errors:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()

@@ -71,6 +71,7 @@ const reasonLabels = {
 
 function problemTitle(model) {
   if (model.kind === 'route') return 'Расхождение маршрута оценки';
+  if (model.kind === 'assessment_case') return caseCode(model.case_id) + ' · проблема AS';
   if (model.kind === 'context_case') return caseCode(model.case_id) + ' · расхождение контекста';
   if (model.kind === 'deficit') return caseCode(model.case_id) + ' · дефицит данных';
   if (model.preparation_kind === 'assessment') {
@@ -86,7 +87,7 @@ function coverageLabel(coverage) {
 }
 
 function queueSummary(model) {
-  if (['deficit', 'context_case'].includes(model.kind)) return model.summary;
+  if (['deficit', 'context_case', 'assessment_case'].includes(model.kind)) return model.summary;
   if (model.kind !== 'route') return '';
   const coverage = model.coverage;
   const omitted = coverage.excluded_cases.map((item) => caseCode(item.case_id)).join(', ');
@@ -237,7 +238,7 @@ function alarmHtml(model, queueUrl, handoffUrl) {
     '<div class="support-actions"><a class="support-button support-primary" href="' + escapeHtml(handoffUrl) +
     '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
-    '<div class="support-grid">' + (route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
+    '<div class="support-grid">' + (model.kind === 'assessment_case' ? '<section class="support-card"><h2>Основания и история AS</h2>' + definitions([['Assessment', model.assessment_id], ['AS', model.situation_id], ['Требование', model.finding.requirement], ['Предпосылка', model.finding.premise], ['Последствие', model.finding.consequence], ['Проверенные источники', JSON.stringify(model.finding.sources_checked)], ['Факты и история', JSON.stringify(model.history)]]) + '</section>' : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
       ? contextCaseSections(model) : alarmDeficitSections(model)) +
     '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([
       ['Номер проблемы', model.reference],
