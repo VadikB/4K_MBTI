@@ -61,16 +61,15 @@ def client(monkeypatch):
         yield http, connection
 
 
-def test_single_prepare_refuses_self_assignment_before_query(client):
+def test_removed_single_session_preparation_never_queries_or_executes(client):
     http, connection = client
     response = http.post("/users/admin/organizations/3/members/18/prepare-assessment")
-    assert response.status_code == 403
+    assert response.status_code == 404
     assert connection.queries == []
 
 
-def test_bulk_prepare_excludes_the_acting_user(client):
+def test_removed_bulk_session_preparation_never_queries_or_executes(client):
     http, connection = client
     response = http.post("/users/admin/organizations/3/prepare-assessments")
-    assert response.status_code == 202
-    assert response.json()["total_participants"] == 0
-    assert any("AND u.id <> %s" in sql for sql, _params in connection.queries)
+    assert response.status_code == 404
+    assert connection.queries == []

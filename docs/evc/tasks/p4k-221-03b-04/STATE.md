@@ -392,3 +392,101 @@ engine и их исполняемые QA-потребители. Сохране�
   Причины исправляются/перепроверяются; PASS всего набора пока не заявляется.
 
 Автовыкладка остаётся `&& false`, deploy=false до №07. Задачи №05–07 не начаты.
+
+### №04 · Кандидат 2.2.1 и передача в №05
+
+Полностью удалены также AssessmentService/старая очередь подготовки Session,
+case_generation/interview mixins и браузерный interview; исполняемые start/message/
+pause/prepare-команды Session, прежние генераторные QA-команды и Telegram-вызовы
+больше не зарегистрированы. Telegram использует тот же Assessment runtime.
+Общие auth/web sessions, M4-профили, транспорт, публикация, независимые расчёты,
+кабинет, обращения и исторические отчёты сохранены. Read-only legacy_* не создают
+ситуаций и не выполняют старый планировщик. Неизменяемые опубликованные source
+packages и их checksum-loaders оставлены для проверки прежних публикаций/истории;
+они не выбирают исполнитель. Старый runtime для STUD отсутствует.
+
+Команды ограждены expected_position + situation_id + revision; повтор request_id
+сверяется по checksum исходного payload. Нельзя применить ответ старой вкладки к
+следующей AS с такой же revision=0. Ссылки на Problems включаются в фактическую
+историю до закрытия, поздняя находка не меняет closed snapshot. Внешний вызов
+выполняется между транзакциями; исходный assistant сохраняется даже при отмене.
+
+`npm run ready:prepare -- --candidate 2.2.1` — PASS; main на момент подготовки
+`297215b94f8c5c376c525d9390db9502bef8f7cf`. Номер не повышается повторно.
+Штатный deploy-test по-прежнему отключён `&& false`, workflow не ослаблялся.
+Управляющие документы не менялись. Кодовая контрольная точка `326104c7` сохранена;
+последующая очистка включается в общий PR №04, не является самостоятельным выпуском.
+
+Сохранённые в №03 назначения использованы на их прежних синтетических БД
+localhost:55439, без повторного назначения и без изменения plan/checksum.
+После подготовки первой AS и ровно одной следующей первая AS закрыта с частичной
+сдачей, Assessment между кейсами (position=1), уникальная работа М6 priority=3 queued.
+Обработчик М6 не запускался. Полные request/response/admission/history/snapshot/work
+хранятся вне Git в `/private/tmp/p4k04-handoff-5gd7obhp`; summary.json содержит
+область `SYNTHETIC_CONTRACT_ONLY_CONTROLLED_PROVIDER_NO_METHODOLOGICAL_PASS`.
+
+- Specialist: БД `p4k_03_handoff_test_37475e2e`, Assessment `349922ba-831b-4b93-91fe-86f7160bbd4e`,
+  назначение `1`, AS `795e958f-b2b6-4baa-927a-abb298e5c13c`,
+  M6 work `0628f15e-8510-4168-b7eb-17912ef32d1a`.
+  Plan SHA-256 `71aff81310cf2fdfb8321f80ff0a6bd70d56f0a6500ab70673c0532c7b10f5fb`;
+  closed AS SHA-256 `0b468e80279c7a9bb033e076aec9343f59af8d752d82ad47e6dc0b4157fb66aa`.
+  Trace `/private/tmp/p4k04-handoff-5gd7obhp/p4k_03_handoff_test_37475e2e.json`,
+  SHA-256 `c60dc1225ef910c0558fc128299fdd1873f944c74905a701e086f876a1630b52`.
+
+- STUD: БД `p4k_03_handoff_test_010fe244`, Assessment `a058311f-4a54-47b1-a074-ce29b00383b1`,
+  назначение `1`, AS `351ca41c-0a46-413b-b99b-42a7b9ac668a`,
+  M6 work `67d2075d-f007-4043-a30b-daa58c383690`.
+  Plan SHA-256 `9ba5f9ccb60a262e14de75c97f8dca1a23fe4cc2755543fd83bbc5e4490a8686`;
+  closed AS SHA-256 `308d1574a698ed2a7fc7091e2e13061034de573d287bd8b73357419b99aab9c4`.
+  Trace `/private/tmp/p4k04-handoff-5gd7obhp/p4k_03_handoff_test_010fe244.json`,
+  SHA-256 `ef5a6573ba8136e42351b7ff09751b6ae2a7ddc68bfd499531bbfc434a2e459d`.
+
+Эти БД, собственный PostgreSQL и рабочее дерево нужны №05/приёмке; не удалять.
+Реальный провайдер не вызывался: проверены управляемые ответы и штатный gateway
+с подставным HTTP transport. Это не методологический PASS и не внешняя LLM-проверка.
+Новый пакет assessment_case/v1 — интеграционный draft со frozen текстами/хешами,
+не утверждение новой методологии и не публикация официальной default configuration.
+Публикационный lifecycle прежних методологии/программы/каталога не изменён.
+Реестр долга ART-05: прежний prompt_builder/fallback физически удалён; общие
+остаточные prompts М4/М6/М8 и методологический допуск здесь не объявляются закрытыми.
+
+Итоговые проверки и точный PR/head/CI фиксируются ниже после завершения прогонов.
+Человеческая приёмка №04 ещё не получена; review №03 на этот результат не переносится.
+Обезличенная сверка реальных прежних назначений и автовыкладка остаются до №07.
+
+### №04 · Локальный минимум итогового кандидата
+
+PASS (exit 0):
+- `DB_POOL_MIN_SIZE=0 npm run test:backend` — 1497 passed, 474 deselected,
+  `/private/tmp/p4k04-backend-final.log`.
+- `npm run test:backend:http` — 203 passed, 15 deselected,
+  `/private/tmp/p4k04-http-final.log`.
+- `TEST_DATABASE_URL=<owned localhost:55439 test DB> npm run test:backend:integration`
+  — 267 passed, 1704 deselected, `/private/tmp/p4k04-integration-final.log`.
+- Дополнительно весь `test_assessment_runtime_db.py` после последней защиты partial
+  draft — 15 passed, `/private/tmp/p4k04-runtime-closed-final.log`.
+- `npm run lint:js`, `npm run build:web`; `node --test tests/frontend/*.test.mjs`
+  — 300 passed, `/private/tmp/p4k04-{lint-final,build-final,frontend-candidate}.log`.
+- Три harness receipt/evidence набора из штатного CI — 77 passed,
+  `/private/tmp/p4k04-harness-final.log`.
+- Browser real owned HTTP/PG runtime — 4 passed,
+  `/private/tmp/p4k04-browser-runtime.log`; браузерные Assessment и знакомство
+  после итоговой вёрстки — 9 passed, `/private/tmp/p4k04-browser-layout-final.log`.
+  Проверены возврат в кабинет/защита от позднего ответа и отсутствие overflow.
+- Полный промежуточный fast: 343 passed / 44 skipped / 4 failed. Причины четырёх
+  падений: старая считанная до bump версия и прежние ожидания readiness/замены AS.
+  Исправлены; адресная регрессия auth — 17 passed, затем новый Assessment/W02 —
+  9 passed. Полный fast точного PR head обязан повториться в штатном CI.
+- `scripts/check_release_version.py --base-ref origin/main` — 2.2.1 PASS;
+  `scripts/check_run_artifacts.py --base 297215b9` и `git diff --check` — PASS.
+  Сверка frontend с Git выполняется после фиксации полного SHA.
+
+Визуально просмотрены три скриншота синтетического Assessment (1440/390/320):
+`.test-stand/evidence/playwright/run-ky9iq7sa/browser-output/assessment-run-*`.
+Экран расположен перед правовым подвалом; материалы/черновик, адресаты и действия
+доступны на мобильной ширине. Эти изображения не содержат реальных данных.
+
+Предыдущие FAIL в промежуточных прогонах не скрыты и не считаются итоговым PASS.
+Устаревшие тесты исполняемого Session удалены вместе с ним; оставшиеся общие тесты
+переведены на новые границы/историческое чтение. Штатные checks не отключены.
+[Отчёт и трассировка критериев](report04.md), [HTTP/snapshot-контракт](assessment-contract.md).

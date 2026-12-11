@@ -8,7 +8,7 @@ import {
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
 import { initAppHeader } from '../components/app-header.js';
-import { handleAssessmentEntryClick } from './interview.js';
+import { openAssignedAssessment } from './assessment-run.js';
 import { readApiResponse } from '../api.js';
 import { readParticipantAppeals, renderParticipantAppeals } from '../components/participant-appeals.js';
 import { assessmentMetadata, formatAssessmentDate } from '../dashboard-presentation.js';
@@ -112,7 +112,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.currentScreen === 'dashboard') void refreshDashboard();
 });
 
-const performCardAction = async (card, event) => {
+const performCardAction = async (card, _event) => {
   if (card.cycle_id) {
     state.productCycleId = card.cycle_id;
     state.assessmentRuntimeKind = 'cycle';
@@ -145,13 +145,7 @@ const performCardAction = async (card, event) => {
     await openOnboardingScreen({ readOnlyEntry: true, expectedCycleId: card.cycle_id || null });
     return;
   }
-  if (card.action === 'continue' && card.cycle_id) {
-    const { loadInterview } = await import('../screen-loaders.js');
-    const interview = await loadInterview();
-    interview.openInterview(); // The saved return-flow still requires its explicit Continue.
-    return;
-  }
-  await handleAssessmentEntryClick(event);
+  await openAssignedAssessment();
 };
 
 const appendCardAction = (article, card, { primaryEntry, history }) => {

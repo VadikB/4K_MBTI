@@ -91,19 +91,6 @@ def test_interviewer_prompt_is_resolved_from_session_snapshot() -> None:
     assert text == "Frozen prompt for communication"
 
 
-@pytest.mark.unit
-def test_deepseek_facade_does_not_read_database_when_snapshot_is_present(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "Api.deepseek_client.get_connection",
-        lambda: (_ for _ in ()).throw(AssertionError("database lookup is not allowed")),
-    )
-    client = DeepSeekClient()
-    assert client._get_interviewer_prompt_text(
-        "case_follow_up",
-        "fallback",
-        prompt_snapshot=PROMPT_SNAPSHOT,
-        skills="teamwork",
-    ) == "Frozen prompt for teamwork"
 
 
 @pytest.mark.unit

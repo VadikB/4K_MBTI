@@ -228,6 +228,7 @@ def command(c,identity,owner,request_id,request,*,at=None):
         return saved['result_json'] or {'action_id':str(saved['id']),'state':saved['state'],'accepted':True}
     expire(c,row,at)
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
+    require(request.get('expected_position')==row['position'],'ASSESSMENT_POSITION_CONFLICT')
     situation=db.current(c,row)
     kind=request['kind']
     pending=c.execute("SELECT 1 FROM assessment_actions WHERE assessment_id=%s AND state IN ('pending','failed')",
@@ -244,9 +245,10 @@ def command(c,identity,owner,request_id,request,*,at=None):
             row.update(status='waiting',continue_requested=True)
     elif kind in {'turn','submit'}:
         require(situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
+        require(str(request.get('situation_id'))==str(situation['situation_id']),'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
         require(request.get('expected_revision')==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
         body=situation['generated_json']['body']
-        recipients=request.get('recipients') or body['default_recipients']
+        recipients=request['recipients'] if 'recipients' in request else body['default_recipients']
         allowed={'participant'}|{a['id'] for a in body['actors']}
         require(isinstance(recipients,list) and set(recipients)<=allowed,'ASSESSMENT_AUDIENCE_INVALID')
         text=request.get('text','')
@@ -255,10 +257,10 @@ def command(c,identity,owner,request_id,request,*,at=None):
             turn_id=request.get('turn_id') or str(uuid4())
             db.event(c,situation['situation_id'],'turn',at,author='participant',recipients=recipients,
                      text=text,payload={'request_id':request_id,'submission':kind=='submit'},identity=UUID(turn_id))
-        c.execute('UPDATE assessment_situations SET revision=revision+1,draft_json=\'{}\' WHERE situation_id=%s',
-                  (situation['situation_id'],))
+        c.execute("UPDATE assessment_situations SET revision=revision+1,draft_json=CASE WHEN %s THEN '{}'::jsonb ELSE draft_json END WHERE situation_id=%s",
+                  (bool(text),situation['situation_id']))
         situation['revision']+=1
-        situation['draft_json']={}
+        if text:situation['draft_json']={}
         if kind=='submit':
             close_case(c,row,situation,at,'explicit_submission')
             advance(c,row,situation,at)
@@ -285,6 +287,7 @@ def command(c,identity,owner,request_id,request,*,at=None):
             c.execute("UPDATE assessment_actions SET state='pending' WHERE id=%s",(failed['action_id'],))
     else:
         raise ValueError('ASSESSMENT_COMMAND_UNKNOWN')
+    db.finish_action(c,action_id,{})
     result=project(c,row,at)
     db.finish_action(c,action_id,result)
     return result

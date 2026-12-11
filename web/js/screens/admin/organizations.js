@@ -1823,39 +1823,7 @@ export const revokeAdminOrganizationMemberInvitation = async (organizationId, in
   }
 };
 
-export const prepareAdminOrganizationMemberAssessment = async (organizationId, userId) => {
-  try {
-    const response = await fetch(
-      '/users/admin/organizations/' + organizationId + '/members/' + userId + '/prepare-assessment',
-      { method: 'POST', credentials: 'same-origin' },
-    );
-    const job = await readApiResponse(response, 'Не удалось запустить предварительную подготовку кейсов.');
-    setStatus('Предварительная подготовка кейсов запущена.', 'success');
-    await loadAdminOrganizations();
-    const operationId = String(job.operation_id || '');
-    if (!operationId) return;
-    for (let attempt = 0; attempt < 120; attempt += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2000));
-      const statusResponse = await fetch('/users/assessment/preparation/' + encodeURIComponent(operationId), {
-        credentials: 'same-origin',
-      });
-      const status = await readApiResponse(statusResponse, 'Не удалось получить статус подготовки кейсов.');
-      if (status.status === 'completed') {
-        await loadAdminOrganizations();
-        setStatus('Кейсы для пользователя подготовлены заранее.', 'success');
-        return;
-      }
-      if (status.status === 'failed') {
-        await loadAdminOrganizations();
-        setStatus(status.error_message || 'Предварительная подготовка кейсов завершилась ошибкой.', 'error');
-        return;
-      }
-    }
-    setStatus('Подготовка продолжается в фоне. Статус обновится при следующем открытии раздела.', 'muted');
-  } catch (error) {
-    setStatus(error.message || 'Не удалось подготовить кейсы.', 'error');
-  }
-};
+
 
 const renderOrganizationBatchProgress = (organizationId) => {
   const batch = state.adminOrganizationPreparationBatches?.[organizationId];
@@ -1932,36 +1900,7 @@ const pollOrganizationPreparationBatch = async (organizationId, batchId) => {
   }
 };
 
-export const prepareAdminOrganizationAssessments = async (organizationId) => {
-  try {
-    const response = await fetch('/users/admin/organizations/' + organizationId + '/prepare-assessments', {
-      method: 'POST',
-      credentials: 'same-origin',
-    });
-    const batch = await readApiResponse(response, 'Не удалось запустить массовую подготовку кейсов.');
-    state.adminOrganizationPreparationBatches = {
-      ...(state.adminOrganizationPreparationBatches || {}),
-      [organizationId]: {
-        ...batch,
-        status: 'in_progress',
-        processed_participants: Number(batch.completed_participants || 0) + Number(batch.skipped_participants || 0),
-        remaining_participants:
-          Number(batch.total_participants || 0) -
-          Number(batch.completed_participants || 0) -
-          Number(batch.skipped_participants || 0),
-        failed_participants: 0,
-        current_participant: null,
-      },
-    };
-    renderAdminOrganizations();
-    setStatus('Массовая подготовка кейсов запущена.', 'success');
-    void pollOrganizationPreparationBatch(organizationId, batch.batch_id).catch((error) => {
-      setStatus(error.message || 'Не удалось обновить прогресс массовой подготовки.', 'error');
-    });
-  } catch (error) {
-    setStatus(error.message || 'Не удалось запустить массовую подготовку кейсов.', 'error');
-  }
-};
+
 
 export const importAdminOrganizationMembers = async (organizationId, source, form) => {
   const picker = form?.querySelector('[data-choose-member-file]');

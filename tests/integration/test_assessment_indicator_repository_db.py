@@ -5,7 +5,6 @@ import pytest
 from psycopg.rows import dict_row
 
 from Api.assessment_indicator_repository import AssessmentIndicatorResultRepository
-from Api.assessment_service import freeze_session_case_indicators
 from tests.unit.test_assessment_indicator_repository import input_data, output
 
 
@@ -109,19 +108,3 @@ def test_indicator_repository_is_idempotent(indicator_connection) -> None:
     assert assessment_count == 1
     assert evidence_count == 1
     assert row == {"evidence_state": "observed", "assessed_level_code": "L0"}
-
-
-@pytest.mark.integration
-def test_case_indicator_snapshot_is_idempotent(indicator_connection) -> None:
-    for _ in range(2):
-        assert freeze_session_case_indicators(
-            indicator_connection,
-            session_case_id=31,
-            case_registry_id=41,
-            methodology_version_id=2,
-            indicator_codes=["K1.I01"],
-        ) == 1
-    count = indicator_connection.execute(
-        "SELECT COUNT(*) AS count FROM session_case_indicators"
-    ).fetchone()["count"]
-    assert count == 1

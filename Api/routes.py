@@ -34,7 +34,6 @@ from Api.app_version import get_app_version
 from Api.auth_service import AuthAccessDeniedError, AuthRateLimitError, auth_service, normalize_email
 from Api.config import settings
 from Api.email_service import EmailDeliveryError, EmailDeliveryUncertainError, send_auth_action_email
-from Api.assessment_service import assessment_service
 from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
@@ -71,7 +70,6 @@ from Api.assessment_role_profiles import (
     publish_base_roles,
     select_role_profile_for_user,
 )
-from Api.assessment_preparation_queue import assessment_preparation_queue
 from Api.assessment.preparation_history import read_operation, public_operation
 from Api import preparation_observation as preparation_observation, support_invitations, support_preparation, support_reports
 from Api.assessment_analysis_queue import assessment_analysis_queue
@@ -119,9 +117,6 @@ from Api.report_growth_logic import (
 from Api.regression_tests import (
     cleanup_autotest_data,
     get_regression_status,
-    run_full_regression,
-    run_offline_regression,
-    run_smoke_regression,
     run_technical_regression,
 )
 from Api.web_session_service import web_session_service
@@ -3590,22 +3585,8 @@ def get_admin_regression_tests(request: Request) -> AdminRegressionTestStatusRes
     return get_regression_status()
 
 
-@router.post("/admin/regression-tests/run", response_model=AdminRegressionTestRunResponse)
-def run_admin_regression_tests(request: Request) -> AdminRegressionTestRunResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-    return run_smoke_regression()
 
 
-@router.post("/admin/regression-tests/run-offline", response_model=AdminRegressionTestRunResponse)
-def run_admin_offline_regression_tests(request: Request) -> AdminRegressionTestRunResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-    return run_offline_regression()
 
 
 @router.post("/admin/regression-tests/run-technical", response_model=AdminRegressionTestRunResponse)
@@ -3617,13 +3598,6 @@ def run_admin_technical_regression_tests(request: Request) -> AdminRegressionTes
     return run_technical_regression()
 
 
-@router.post("/admin/regression-tests/run-full", response_model=AdminRegressionTestRunResponse)
-def run_admin_full_regression_tests(request: Request) -> AdminRegressionTestRunResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-    return run_full_regression()
 
 
 @router.post("/admin/regression-tests/cleanup")
@@ -5417,53 +5391,6 @@ def reset_admin_organization_member_password(organization_id: int, email: str, r
         return _build_admin_organizations(connection)
 
 
-@router.post(
-    "/admin/organizations/{organization_id}/members/{user_id}/prepare-assessment",
-    response_model=AssessmentPreparationEnqueueResponse,
-    status_code=202,
-)
-def prepare_admin_organization_member_assessment(
-    organization_id: int,
-    user_id: int,
-    request: Request,
-) -> AssessmentPreparationEnqueueResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token)
-    if current_user is not None and int(current_user.id) == int(user_id):
-        raise HTTPException(status_code=403, detail="Нельзя назначить оценку самому себе.")
-    operation_id = request.headers.get("X-Agent4K-Operation-Id") or uuid4().hex
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-        row = connection.execute(
-            USER_SELECT_SQL
-            + """
-            JOIN organization_memberships om ON om.user_id = u.id
-            WHERE u.id = %s
-              AND om.organization_id = %s
-              AND om.is_participant = TRUE
-            """,
-            (user_id, organization_id),
-        ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Organization member not found")
-    user = _user_response_from_row(row)
-    if not evaluate_profile_state(user).is_complete:
-        raise HTTPException(
-            status_code=400,
-            detail="Сначала заполните роль, должностные обязанности и сферу деятельности пользователя.",
-        )
-    operation_progress_service.begin(
-        operation_id,
-        title="Предварительно готовим кейсы",
-        message="Задание поставлено в очередь фоновой подготовки.",
-        steps=ASSESSMENT_START_STEPS,
-    )
-    queued = assessment_preparation_queue.enqueue(
-        operation_id=operation_id,
-        user=user,
-        prepare_only=True,
-    )
-    return AssessmentPreparationEnqueueResponse(**queued)
 
 
 def _build_assessment_preparation_batch_status(
@@ -5541,109 +5468,6 @@ def _build_assessment_preparation_batch_status(
     )
 
 
-@router.post(
-    "/admin/organizations/{organization_id}/prepare-assessments",
-    response_model=AssessmentPreparationBatchEnqueueResponse,
-    status_code=202,
-)
-def prepare_admin_organization_assessments(
-    organization_id: int,
-    request: Request,
-) -> AssessmentPreparationBatchEnqueueResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token)
-    batch_id = uuid4().hex
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-        organization = connection.execute(
-            "SELECT id FROM organizations WHERE id = %s AND is_active = TRUE",
-            (organization_id,),
-        ).fetchone()
-        if organization is None:
-            raise HTTPException(status_code=404, detail="Active organization not found")
-        rows = connection.execute(
-            USER_SELECT_SQL
-            + """
-            JOIN organization_memberships om ON om.user_id = u.id
-            WHERE om.organization_id = %s
-              AND om.is_participant = TRUE
-              AND u.id <> %s
-            ORDER BY u.id
-            """,
-            (organization_id, current_user.id if current_user else -1),
-        ).fetchall()
-        connection.execute(
-            """
-            INSERT INTO assessment_preparation_batches (
-                batch_id, organization_id, created_by_user_id
-            )
-            VALUES (%s, %s, %s)
-            """,
-            (batch_id, organization_id, current_user.id if current_user else None),
-        )
-
-    queued_count = 0
-    completed_count = 0
-    skipped_count = 0
-    for row in rows:
-        user = _user_response_from_row(row)
-        with get_connection() as connection:
-            prepared = connection.execute(
-                """
-                SELECT 1
-                FROM user_sessions
-                WHERE user_id = %s
-                  AND assessment_code = 'competencies_4k'
-                  AND status IN ('created', 'active')
-                LIMIT 1
-                """,
-                (user.id,),
-            ).fetchone()
-        if prepared is not None:
-            initial_status = "completed"
-            status_message = "Кейсы уже были подготовлены."
-            operation_id = None
-            completed_count += 1
-        elif not evaluate_profile_state(user).is_complete:
-            initial_status = "skipped"
-            status_message = "Не заполнены роль, обязанности или сфера деятельности."
-            operation_id = None
-            skipped_count += 1
-        else:
-            requested_operation_id = uuid4().hex
-            operation_progress_service.begin(
-                requested_operation_id,
-                title="Предварительно готовим кейсы",
-                message="Задание поставлено в очередь фоновой подготовки.",
-                steps=ASSESSMENT_START_STEPS,
-            )
-            queued = assessment_preparation_queue.enqueue(
-                operation_id=requested_operation_id,
-                user=user,
-                prepare_only=True,
-            )
-            initial_status = str(queued["status"])
-            status_message = "Поставлен в очередь подготовки."
-            operation_id = str(queued["operation_id"])
-            queued_count += 1
-        with get_connection() as connection:
-            connection.execute(
-                """
-                INSERT INTO assessment_preparation_batch_items (
-                    batch_id, user_id, operation_id, initial_status, status_message
-                )
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (batch_id, user.id, operation_id, initial_status, status_message),
-            )
-    return AssessmentPreparationBatchEnqueueResponse(
-        batch_id=batch_id,
-        organization_id=organization_id,
-        total_participants=len(rows),
-        queued_participants=queued_count,
-        completed_participants=completed_count,
-        skipped_participants=skipped_count,
-    )
 
 
 @router.get(
@@ -6866,285 +6690,12 @@ def create_prompt_lab_prompt(payload: PromptLabPromptCreateRequest, request: Req
     )
 
 
-@router.post("/admin/prompt-lab/case-runs", response_model=PromptLabCaseRunResponse)
-def create_prompt_lab_case_run(payload: PromptLabCaseRunRequest, request: Request) -> PromptLabCaseRunResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token) if token else None
-    operation_id = request.headers.get("X-Agent4K-Operation-Id")
-    prompt_source = str(payload.prompt_source or "custom").strip().lower()
-    use_file_prompt = prompt_source in {"file", "files", "default", "production"}
-    prompt_text = None
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-        if use_file_prompt:
-            production_prompt_row = connection.execute(
-                """
-                SELECT instruction_text
-                FROM case_text_build_instructions
-                WHERE is_active = TRUE
-                  AND applies_to_type_code IS NULL
-                ORDER BY priority ASC, version DESC, id DESC
-                LIMIT 1
-                """
-            ).fetchone()
-            prompt_text = str((production_prompt_row or {}).get("instruction_text") or "").strip()
-            if not prompt_text:
-                raise HTTPException(status_code=400, detail="Production system prompt is not configured")
-        if not use_file_prompt:
-            prompt_text = str(payload.prompt_text or "").strip()
-            if not prompt_text:
-                raise HTTPException(status_code=400, detail="Prompt text is required")
-
-    selected_case_codes: list[str] = []
-    seen_case_codes: set[str] = set()
-    for raw_code in [payload.case_id_code, *(payload.case_id_codes or [])]:
-        case_code = str(raw_code or "").strip()
-        if not case_code or case_code in seen_case_codes:
-            continue
-        selected_case_codes.append(case_code)
-        seen_case_codes.add(case_code)
-    if not selected_case_codes:
-        raise HTTPException(status_code=400, detail="At least one case must be selected")
-
-    def _run_case_preview(*, use_llm_personalization: bool) -> dict:
-        if "__all__" in selected_case_codes:
-            return assessment_service.preview_personalized_case_batch(
-                user_id=payload.user_id,
-                case_id_codes=all_case_codes,
-                use_llm_personalization=use_llm_personalization,
-                case_generation_system_prompt=prompt_text,
-                full_name=payload.full_name,
-                role_id=payload.role_id,
-                position=payload.position,
-                duties=payload.duties,
-                company_industry=payload.company_industry,
-                user_profile_override=payload.user_profile,
-                progress_operation_id=operation_id,
-            )
-        if len(selected_case_codes) > 1:
-            return assessment_service.preview_personalized_case_batch(
-                user_id=payload.user_id,
-                case_id_codes=selected_case_codes,
-                use_llm_personalization=use_llm_personalization,
-                case_generation_system_prompt=prompt_text,
-                full_name=payload.full_name,
-                role_id=payload.role_id,
-                position=payload.position,
-                duties=payload.duties,
-                company_industry=payload.company_industry,
-                user_profile_override=payload.user_profile,
-                progress_operation_id=operation_id,
-            )
-        return assessment_service.preview_personalized_case(
-            user_id=payload.user_id,
-            case_id_code=selected_case_codes[0],
-            use_llm_personalization=use_llm_personalization,
-            case_generation_system_prompt=prompt_text,
-            full_name=payload.full_name,
-            role_id=payload.role_id,
-            position=payload.position,
-            duties=payload.duties,
-            company_industry=payload.company_industry,
-            user_profile_override=payload.user_profile,
-        )
-
-    try:
-        progress_cases: list[tuple[str, str]] = []
-        if "__all__" in selected_case_codes:
-            with get_connection() as connection:
-                all_case_rows = connection.execute(
-                    """
-                    SELECT case_id_code, title
-                    FROM cases_registry
-                    WHERE status = 'ready'
-                    ORDER BY case_id_code ASC
-                    """
-                ).fetchall()
-            all_case_codes = [
-                str((row or {}).get("case_id_code") or "").strip()
-                for row in all_case_rows
-                if str((row or {}).get("case_id_code") or "").strip()
-            ]
-            progress_cases = [
-                (
-                    str((row or {}).get("case_id_code") or "").strip(),
-                    str((row or {}).get("title") or "").strip(),
-                )
-                for row in all_case_rows
-                if str((row or {}).get("case_id_code") or "").strip()
-            ]
-            if not all_case_codes:
-                raise HTTPException(status_code=400, detail="No cases available in the system")
-            operation_progress_service.begin(
-                operation_id,
-                title="Формируем кейсы",
-                message=f"Подготавливаем генерацию {len(all_case_codes)} кейсов.",
-                steps=[{"label": "Подготовка", "description": "Готовим набор шаблонов для генерации."}] + [
-                    {
-                        "label": f"Кейс {index} из {len(progress_cases)}",
-                        "description": f"{code} · {title}" if title else code,
-                    }
-                    for index, (code, title) in enumerate(progress_cases, start=1)
-                ],
-            )
-            artifacts = _run_case_preview(use_llm_personalization=True)
-        elif len(selected_case_codes) > 1:
-            with get_connection() as connection:
-                selected_rows = connection.execute(
-                    """
-                    SELECT case_id_code, title
-                    FROM cases_registry
-                    WHERE case_id_code = ANY(%s)
-                    ORDER BY case_id_code ASC
-                    """,
-                    (selected_case_codes,),
-                ).fetchall()
-            progress_cases = [
-                (
-                    str((row or {}).get("case_id_code") or "").strip(),
-                    str((row or {}).get("title") or "").strip(),
-                )
-                for row in selected_rows
-                if str((row or {}).get("case_id_code") or "").strip()
-            ]
-            operation_progress_service.begin(
-                operation_id,
-                title="Формируем кейсы",
-                message=f"Подготавливаем генерацию {len(selected_case_codes)} кейсов.",
-                steps=[{"label": "Подготовка", "description": "Готовим выбранные шаблоны кейсов."}] + [
-                    {
-                        "label": f"Кейс {index} из {len(progress_cases)}",
-                        "description": f"{code} · {title}" if title else code,
-                    }
-                    for index, (code, title) in enumerate(progress_cases, start=1)
-                ],
-            )
-            artifacts = _run_case_preview(use_llm_personalization=True)
-        else:
-            operation_progress_service.begin(
-                operation_id,
-                title="Формируем кейс",
-                message="Подготавливаем генерацию кейса.",
-                steps=[
-                    {"label": "Подготовка", "description": "Готовим выбранный шаблон кейса."},
-                    {"label": "Генерация", "description": selected_case_codes[0]},
-                ],
-            )
-            operation_progress_service.advance(
-                operation_id,
-                1,
-                title="Формируем кейс",
-                message=f"Генерируем кейс {selected_case_codes[0]}",
-            )
-            artifacts = _run_case_preview(use_llm_personalization=True)
-    except ValueError as exc:
-        operation_progress_service.fail(operation_id, message=str(exc))
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        operation_progress_service.fail(operation_id, message=str(exc))
-        raise HTTPException(
-            status_code=502,
-            detail="DeepSeek не смог персонализировать кейс. Повторите попытку позже.",
-        ) from exc
-    except HTTPException as exc:
-        operation_progress_service.fail(operation_id, message=str(exc.detail))
-        raise
-    except Exception as exc:
-        operation_progress_service.fail(operation_id, message=str(exc))
-        raise
-
-    operation_progress_service.complete(
-        operation_id,
-        title="Кейсы готовы",
-        message="Генерация кейсов завершена.",
-    )
-
-    generated_at = datetime.utcnow()
-    generated_run_id = int(generated_at.timestamp() * 1000)
-
-    return PromptLabCaseRunResponse(
-        id=generated_run_id,
-        prompt=None,
-        created_at=generated_at,
-        **artifacts,
-    )
 
 
-@router.get("/admin/prompt-lab/system-case-preview", response_model=PromptLabSystemCasePreviewResponse)
-def get_prompt_lab_system_case_preview(
-    request: Request,
-    user_id: int,
-    case_id_code: str,
-) -> PromptLabSystemCasePreviewResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token) if token else None
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-    try:
-        artifacts = assessment_service.preview_personalized_case(
-            user_id=user_id,
-            case_id_code=case_id_code,
-            use_llm_personalization=True,
-        )
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="DeepSeek не смог персонализировать кейс. Повторите попытку позже.",
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return PromptLabSystemCasePreviewResponse(
-        user=artifacts["user"],
-        case=artifacts["case"],
-        base_context=artifacts["base_context"],
-        base_task=artifacts["base_task"],
-        system_personalized_context=artifacts.get("system_personalized_context"),
-        system_personalized_task=artifacts.get("system_personalized_task"),
-    )
 
 
-@router.post("/admin/prompt-lab/dialog-preview", response_model=PromptLabDialoguePreviewResponse)
-def create_prompt_lab_dialog_preview(payload: PromptLabDialoguePreviewRequest, request: Request) -> PromptLabDialoguePreviewResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token) if token else None
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-    try:
-        result = assessment_service.preview_prompt_lab_dialog(
-            user_id=payload.user_id,
-            case_id_code=payload.case_id_code,
-            use_llm_personalization=True,
-            case_generation_prompt_text=payload.case_generation_prompt_text,
-        )
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="DeepSeek не смог персонализировать кейс. Повторите попытку позже.",
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return PromptLabDialoguePreviewResponse(**result)
 
 
-@router.post("/admin/prompt-lab/dialog-turn", response_model=PromptLabDialogueTurnResponse)
-def create_prompt_lab_dialog_turn(payload: PromptLabDialogueTurnRequest, request: Request) -> PromptLabDialogueTurnResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token) if token else None
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-    try:
-        result = assessment_service.simulate_prompt_lab_dialog_turn(
-            system_prompt=payload.system_prompt,
-            case_title=payload.case_title,
-            case_skills=payload.case_skills,
-            methodical_context=payload.methodical_context,
-            dialogue=payload.dialogue,
-            interviewer_prompt_text=payload.interviewer_prompt_text,
-            user_message=payload.user_message,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return PromptLabDialogueTurnResponse(**result)
 
 
 @router.get("/admin/methodology", response_model=AdminMethodologyResponse)
@@ -7982,40 +7533,6 @@ def confirm_agent_profile(payload: AgentProfileConfirmRequest, request: Request,
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
-@router.post(
-    "/{user_id}/assessment/start",
-    response_model=AssessmentPreparationEnqueueResponse,
-    status_code=202,
-)
-def start_assessment(user_id: int, request: Request) -> AssessmentPreparationEnqueueResponse:
-    _require_matching_session_user(request, user_id)
-    with get_connection() as connection:
-        _require_unmanaged_profile_path(connection, user_id=user_id)
-    operation_id = request.headers.get("X-Agent4K-Operation-Id") or uuid4().hex
-    operation_progress_service.begin(
-        operation_id,
-        title="Подготавливаем ассессмент",
-        message="Задание поставлено в очередь подготовки.",
-        steps=ASSESSMENT_START_STEPS,
-    )
-    with get_connection() as connection:
-        row = connection.execute(
-            USER_SELECT_SQL
-            + """
-            WHERE u.id = %s
-            """,
-            (user_id,),
-        ).fetchone()
-
-    if row is None:
-        operation_progress_service.fail(operation_id, message="Пользователь не найден.")
-        raise HTTPException(status_code=404, detail="User not found")
-
-    queued = assessment_preparation_queue.enqueue(
-        operation_id=operation_id,
-        user=_user_response_from_row(row),
-    )
-    return AssessmentPreparationEnqueueResponse(**queued)
 
 
 @router.get(
@@ -8023,7 +7540,9 @@ def start_assessment(user_id: int, request: Request) -> AssessmentPreparationEnq
     response_model=AssessmentPreparationStatusResponse,
 )
 def get_assessment_preparation(operation_id: str, request: Request) -> AssessmentPreparationStatusResponse:
-    job = assessment_preparation_queue.get_status(operation_id)
+    with get_connection() as connection:
+        saved=connection.execute('SELECT * FROM assessment_preparation_jobs WHERE operation_id=%s',(operation_id,)).fetchone()
+        job=dict(saved) if saved else None
     if job is None:
         raise HTTPException(status_code=404, detail="Задание подготовки ассессмента не найдено.")
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -8041,38 +7560,6 @@ def get_assessment_preparation(operation_id: str, request: Request) -> Assessmen
     )
 
 
-@router.post("/assessment/message", response_model=AssessmentMessageResponse)
-def process_assessment_message(payload: AssessmentMessageRequest, request: Request) -> AssessmentMessageResponse:
-    _require_assessment_session_owner(request, payload.session_code)
-    operation_id = request.headers.get("X-Agent4K-Operation-Id")
-    try:
-        operation_progress_service.begin(
-            operation_id,
-            title="Обрабатываем ответ по кейсу",
-            message="Сохраняем ответ и подготавливаем следующий шаг интервью.",
-            steps=ASSESSMENT_MESSAGE_STEPS,
-        )
-        result = interviewer_agent.continue_case_interview(
-            session_code=payload.session_code,
-            message=payload.message,
-            progress_operation_id=operation_id,
-        )
-        assessment_completed = bool(getattr(result, "assessment_completed", False))
-        if assessment_completed:
-            assessment_analysis_queue.notify()
-        operation_progress_service.complete(
-            operation_id,
-            title="Итоговый анализ запущен" if assessment_completed else "Следующий шаг готов",
-            message=(
-                "Все кейсы обработаны. Итоговый профиль формируется в фоне."
-                if assessment_completed
-                else "Интервью обновлено. Можно продолжать работу с кейсом."
-            ),
-        )
-        return result
-    except ValueError as exc:
-        operation_progress_service.fail(operation_id, message=str(exc))
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(
@@ -8139,14 +7626,6 @@ def log_assessment_client_event(payload: AssessmentClientEventRequest, request: 
     return {"ok": True}
 
 
-@router.post("/assessment/pause")
-def pause_assessment_timer(payload: AssessmentTimerControlRequest, request: Request) -> dict:
-    _require_assessment_session_owner(request, payload.session_code)
-    try:
-        assessment_service.pause_assessment_dialogue(payload.session_code)
-        return {"ok": True}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/{user_id}/assessment/{session_id}/skill-assessments", response_model=list[SkillAssessmentResponse])

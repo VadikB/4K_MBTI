@@ -82,3 +82,11 @@ def test_duplicate_assistant_fields_are_a_technical_failure():
     from Api.assessment.validation import decode_json
     with pytest.raises(ValueError,match='AS_DUPLICATE_JSON_FIELD'):
         decode_json('{"body":{},"items":{"M01":"one","M01":"two"}}')
+
+
+def test_assessment_request_uses_saved_prompt_after_current_files_change(monkeypatch):
+    import Api.assessment.passport as contract
+    source=prepare_input(plan(),0,'saved-operation')
+    expected=messages(source,'generation')
+    monkeypatch.setattr(contract,'prompts',lambda: (_ for _ in ()).throw(AssertionError('current package read')))
+    assert messages(source,'generation')==expected

@@ -33,14 +33,7 @@ export const loadProfile = () => loadModule('profile', () => import('./entries/p
 export const loadReports = () => loadModule('reports', () => import('./entries/reports.js'));
 export const loadDashboard = () => loadModule('dashboard', () => import('./entries/dashboard.js'));
 export const loadAssessment = () => loadModule('assessment', () => import('./entries/assessment.js'));
-export const loadInterview = async () => {
-  const module = await loadModule('interview', () => import('./entries/interview.js'));
-  if (!initialized.has('interview')) {
-    module.initInterview();
-    initialized.add('interview');
-  }
-  return module;
-};
+export const loadAssessmentRun = () => loadModule('assessment-run', () => import('./screens/assessment-run.js'));
 export const loadAdminDashboard = () =>
   loadModule('admin-dashboard', () => import('./entries/admin-dashboard.js'));
 export const loadAdminOrganizations = () =>

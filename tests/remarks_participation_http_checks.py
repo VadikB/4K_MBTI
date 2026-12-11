@@ -102,10 +102,10 @@ def assert_managed_guards(client, user_id, role_id):
         ('GET', '/users/assessment/profile/options', None),
         ('PUT', '/users/role-profiles/selection', {'version_id': role_id}),
         ('POST', '/users/session/reopen-profile', None),
-        ('POST', f'/users/{user_id}/assessment/start', None),
     ]
     for method, path, payload in paths:
         client.request(method, path, payload=payload, expected=409, code='W02_MANAGED_ASSIGNMENT:')
+    client.request('POST',f'/users/{user_id}/assessment/start',expected=404)
     after = snapshot()
     SNAPSHOTS.append({'context': 'managed_guards', 'user_id': user_id,
         'before': before, 'after': after, 'unchanged': before == after})

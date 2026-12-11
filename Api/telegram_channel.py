@@ -612,6 +612,8 @@ def _apply_channel_action(
                 if action_input.get('command') not in allowed:raise ValueError('ACTION_INPUT_INVALID')
                 execution['assessment_id']=state['assessment']['assessment_id']
                 execution['assessment_revision']=(state['runtime']['current_situation'] or {}).get('revision')
+                execution['assessment_position']=state['runtime']['position']
+                execution['situation_id']=(state['runtime']['current_situation'] or {}).get('situation_id')
             elif not cycle_id:
                 payload = action["presentation"]["participant_payload"] or {}
                 if action_type == "acquaintance_consent":
@@ -657,8 +659,8 @@ def _apply_channel_action(
             value=execution['input'];identity=execution['assessment_id']
             if value['command']=='prepare':runner.prepare(connection,identity,user_id)
             else:runner.command(connection,identity,user_id,'telegram:'+idempotency_key,{
-                'kind':value['command'],'expected_revision':execution['assessment_revision'],
-                'text':value.get('text',''),'recipients':value.get('recipients',[])})
+                'kind':value['command'],'expected_position':execution['assessment_position'],'situation_id':execution['situation_id'],'expected_revision':execution['assessment_revision'],
+                'text':value.get('text',''),**({'recipients':value['recipients']} if 'recipients' in value else {})})
         from Api.assessment.worker import dispatcher
         dispatcher.notify()
     elif not cycle_id:

@@ -6,7 +6,7 @@ plan включает программу, профиль, каталог, пас
 
 HTTP: `/users/assessment/{assessment_id}/runtime` (GET), `/prepare` (POST),
 `/commands` (POST), `/{situation_id}/draft` (PUT). Автор — только сессия владельца
-активного назначения. Команда содержит request_id, kind, expected_revision,
+активного назначения. Команда содержит request_id, kind, expected_position, situation_id, expected_revision,
 turn_id, text, recipients. Виды: start/next/turn/submit/finish/retry.
 Один request_id с тем же payload возвращает сохранённый receipt; другой payload
 даёт conflict. Новая команда хода требует текущую revision и отсутствие

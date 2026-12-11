@@ -13,10 +13,12 @@ router=APIRouter(prefix='/users/assessment')
 class Command(BaseModel):
     request_id: str=Field(min_length=1,max_length=160)
     kind: Literal['start','next','turn','submit','finish','retry']
+    expected_position: int=Field(ge=0)
+    situation_id: UUID | None=None
     expected_revision: int | None=None
     turn_id: UUID | None=None
     text: str=Field(default='',max_length=100000)
-    recipients: list[str]=Field(default_factory=list,max_length=100)
+    recipients: list[str] | None=Field(default=None,max_length=100)
 
 class Draft(BaseModel):
     expected_version: int=Field(ge=0)
@@ -62,7 +64,7 @@ def prepare(assessment_id:UUID,request:Request):return invoke(request,assessment
 
 @router.post('/{assessment_id}/runtime/commands')
 def command(assessment_id:UUID,payload:Command,request:Request):
-    value=payload.model_dump(mode='json',exclude={'request_id'})
+    value=payload.model_dump(mode='json',exclude={'request_id'},exclude_none=True)
     return invoke(request,assessment_id,runtime.command,payload.request_id,value)
 
 @router.put('/{assessment_id}/runtime/{situation_id}/draft')

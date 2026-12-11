@@ -197,9 +197,6 @@ export const openProcessing = ({ cycleId = state.productCycleId, confirmedCollec
     processingLegacy.classList.add('hidden');
     renderCycleOutcome(view, 'confirming');
     processingOutcomeTitle.focus();
-    void import('./interview.js').then((module) => {
-      if (isCycleViewCurrent(view)) module.recoverCompletedInterviewAnswers(view.cycleId);
-    }).catch(() => { /* Keep pending receipts for later recovery. */ });
     if (completion) {
       void completion.then((receipt) => {
         if (!isCycleViewCurrent(view)) return;

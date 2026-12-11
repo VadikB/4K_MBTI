@@ -1,4 +1,4 @@
-import { loadInterview } from './screen-loaders.js';
+import { loadAssessmentRun } from './screen-loaders.js';
 import { APP_RELEASE } from './config.js';
 import { authPanel, emailInput, authTokenForm, magicTokenInput, authStatus, authError } from './dom.js';
 import { renderReleaseVersion, resolveReleaseVersion } from './release-version.js';
@@ -329,8 +329,8 @@ const bootApp = async () => {
           });
           return;
         }
-        if (journey?.next_action === 'resume_assessment' && state.assessmentRuntimeKind === 'cycle' && state.productCycleId) {
-          (await loadInterview()).openInterview();
+        if (journey?.next_action === 'resume_assessment') {
+          await (await loadAssessmentRun()).openAssignedAssessment();
           return;
         }
         if (journey?.next_action === 'resume_assessment' && state.assessmentSessionCode) {

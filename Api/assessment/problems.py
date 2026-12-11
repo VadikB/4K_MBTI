@@ -12,10 +12,13 @@ def record(c,row,situation,cause,*,phase,at,turn_id=None,outcome='pending'):
         'plan_checksum':row['plan_checksum'],'source_checksum':situation['input_checksum']})
     previous=c.execute('SELECT payload FROM assessment_problem_outbox WHERE situation_id=%s AND cause_key=%s',(situation['situation_id'],cause['cause_key'])).fetchone()
     payload['history']=[*((previous['payload'].get('history') or []) if previous else []),dict(payload)]
-    c.execute('''INSERT INTO assessment_problem_outbox(problem_id,situation_id,cause_key,payload)
+    recorded=c.execute('''INSERT INTO assessment_problem_outbox(problem_id,situation_id,cause_key,payload)
         VALUES(%s,%s,%s,%s::jsonb) ON CONFLICT(situation_id,cause_key) DO UPDATE
-        SET payload=EXCLUDED.payload,revision=assessment_problem_outbox.revision+1''',
-        (uuid4(),situation['situation_id'],cause['cause_key'],db.dump(payload)))
+        SET payload=EXCLUDED.payload,revision=assessment_problem_outbox.revision+1 RETURNING problem_id,revision''',
+        (uuid4(),situation['situation_id'],cause['cause_key'],db.dump(payload))).fetchone()
+    actual=c.execute('SELECT state FROM assessment_situations WHERE situation_id=%s',(situation['situation_id'],)).fetchone()
+    if actual['state']!='closed':
+        db.event(c,situation['situation_id'],'problem',at,payload={'problem_id':str(recorded['problem_id']),'cause_key':cause['cause_key'],'revision':recorded['revision'],'phase':phase,'turn_id':turn_id})
 
 
 def reconcile(c):

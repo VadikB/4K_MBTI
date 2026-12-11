@@ -10,7 +10,6 @@ from enum import StrEnum
 from threading import BoundedSemaphore, Lock
 from uuid import uuid4
 
-from Api.assessment_service import assessment_service
 from Api.assessment_configuration import load_default_methodology_roles
 from Api.config import settings
 from Api.database import get_connection
@@ -3664,105 +3663,7 @@ class InterviewerAgent:
             detected_role_rationale=role_match.rationale if role_match else None,
         )
 
-    def start_case_interview(
-        self,
-        *,
-        user: UserResponse,
-        progress_operation_id: str | None = None,
-        execution_snapshot: dict | None = None,
-        preparation_job_id: int | None = None,
-    ) -> AssessmentStartResponse:
-        if not _is_assessment_allowed_for_user(user):
-            raise ValueError("Для пользователя не определена роль. Завершите настройку профиля и выберите роль.")
-        slot_acquired = self._assessment_preparation_slots.acquire(
-            timeout=max(0.1, settings.assessment_preparation_queue_timeout_seconds)
-        )
-        if not slot_acquired:
-            raise ValueError(
-                "Сейчас одновременно подготавливается много ассессментов. "
-                "Подождите немного и нажмите «Начать» ещё раз."
-            )
-        try:
-            plan = assessment_service.ensure_assessment_session(
-                user,
-                progress_operation_id=progress_operation_id,
-                execution_snapshot=execution_snapshot,
-                preparation_job_id=preparation_job_id,
-            )
-        finally:
-            self._assessment_preparation_slots.release()
-        if plan is None:
-            raise ValueError("Не удалось подготовить assessment-сессию для пользователя.")
 
-        reply = assessment_service.open_assessment_dialogue(plan.session_code)
-        return AssessmentStartResponse(
-            session_code=reply.session_code,
-            session_id=reply.session_id,
-            session_case_id=reply.session_case_id,
-            case_title=reply.case_title,
-            case_number=reply.case_number,
-            total_cases=reply.total_cases,
-            message=reply.message,
-            assessment_completed=reply.assessment_completed,
-            case_completed=reply.case_completed,
-            case_time_limit_minutes=reply.case_time_limit_minutes,
-            planned_case_duration_minutes=reply.planned_case_duration_minutes,
-            case_started_at=reply.case_started_at,
-            case_time_remaining_seconds=reply.case_time_remaining_seconds,
-            time_expired=reply.time_expired,
-            history_match_case=reply.history_match_case,
-            history_match_case_text=reply.history_match_case_text,
-            history_match_type=reply.history_match_type,
-            history_last_used_at=reply.history_last_used_at,
-            history_use_count=reply.history_use_count,
-            history_flag=reply.history_flag,
-            history_is_new=reply.history_is_new,
-            is_dialog_case=reply.is_dialog_case,
-            pending_auto_finish=reply.pending_auto_finish,
-            auto_finish_delay_ms=reply.auto_finish_delay_ms,
-        )
-
-    def continue_case_interview(
-        self,
-        *,
-        session_code: str,
-        message: str,
-        progress_operation_id: str | None = None,
-    ) -> AssessmentMessageResponse:
-        reply = assessment_service.process_case_message(
-            session_code=session_code,
-            message=message,
-            progress_operation_id=progress_operation_id,
-        )
-        return AssessmentMessageResponse(
-            session_code=reply.session_code,
-            session_id=reply.session_id,
-            session_case_id=reply.session_case_id,
-            case_title=reply.case_title,
-            case_number=reply.case_number,
-            total_cases=reply.total_cases,
-            message=reply.message,
-            case_completed=reply.case_completed,
-            assessment_completed=reply.assessment_completed,
-            result_status=reply.result_status,
-            completion_score=reply.completion_score,
-            evaluator_summary=reply.evaluator_summary,
-            case_time_limit_minutes=reply.case_time_limit_minutes,
-            planned_case_duration_minutes=reply.planned_case_duration_minutes,
-            case_started_at=reply.case_started_at,
-            case_time_remaining_seconds=reply.case_time_remaining_seconds,
-            time_expired=reply.time_expired,
-            history_match_case=reply.history_match_case,
-            history_match_case_text=reply.history_match_case_text,
-            history_match_type=reply.history_match_type,
-            history_last_used_at=reply.history_last_used_at,
-            history_use_count=reply.history_use_count,
-            history_flag=reply.history_flag,
-            history_is_new=reply.history_is_new,
-            is_dialog_case=reply.is_dialog_case,
-            pending_auto_finish=reply.pending_auto_finish,
-            auto_finish_delay_ms=reply.auto_finish_delay_ms,
-        )
 
 
 interviewer_agent = InterviewerAgent()

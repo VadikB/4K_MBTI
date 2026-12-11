@@ -37,13 +37,14 @@ def context(c,job):
                                       history=db.history(c,situation['situation_id']),action=payload)
     actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
     # Ни паспорт целиком, ни закрытые материалы других адресатов сюда не попадают.
-    return messages(source,'character',actor={k:actor[k] for k in ('id','name','role','source_quote')},
+    return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
         history=runtime.visible_history(c,situation,actor['id']),
         visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']})
 
 
 def finish_operation(c,row,situation,job,at):
     c.execute("UPDATE assessment_clock_intervals SET ended_at=%s WHERE operation_id=%s AND ended_at IS NULL",(at,job['action_id']))
+    db.finish_action(c,job['action_id'],{})
     db.finish_action(c,job['action_id'],runtime.project(c,row,at))
 
 
@@ -226,6 +227,11 @@ class Dispatcher:
             for item in rows:self.slots.register(str(item['id']),item['priority'])
             self.tickets=current
             return rows
+    def stats(self):
+        with database.get_connection() as c:
+            rows=c.execute("SELECT state,count(*) AS n FROM assessment_work GROUP BY state").fetchall()
+        counts={x['state']:x['n'] for x in rows}
+        return {key:counts.get(key,0) for key in ('queued','running','failed')}
     def notify(self):
         self.sync(maintenance=False)
         self.wake.set()
