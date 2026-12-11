@@ -7,6 +7,7 @@ Run from the established TEST checkout, before deployment; no schema initializat
 from __future__ import annotations
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -20,7 +21,8 @@ def reference(kind,value):
 def inventory(c):
     names=('organization_assessment_assignments','m5_cycles','m5_cycle_sessions','m5_assessment_situations',
         'user_sessions','assessment_answers','assessment_answer_drafts','m6_assessments','m8_results','m8_reports',
-        'assessments','assessment_situations','assessment_m6_results','assessment_totals')
+        'assessments','assessment_situations','assessment_m6_results','assessment_totals',
+        'assessment_program_definitions','organization_assessment_source_bindings')
     columns={name:{r['column_name'] for r in c.execute('''SELECT column_name FROM information_schema.columns
         WHERE table_schema=current_schema() AND table_name=%s''',(name,)).fetchall()} for name in names}
     counts={name:c.execute(f'SELECT count(*) AS n FROM {name}').fetchone()['n'] for name in names if columns[name]}
@@ -38,12 +40,28 @@ def inventory(c):
     sessions=[]
     if 'status' in columns['user_sessions']:
         for row in c.execute('SELECT status,count(*) AS n FROM user_sessions GROUP BY status ORDER BY status').fetchall():sessions.append(dict(row))
-    terminal={'collection_closed','calculation_pending','calculated','failed'}
+    programs=[];bindings=[];new_refs=set()
+    if columns['assessment_program_definitions']:
+        programs=[dict(r) for r in c.execute('''SELECT id,code,version,status,definition_checksum
+            FROM assessment_program_definitions ORDER BY id''').fetchall()]
+    if columns['organization_assessment_source_bindings']:
+        bindings=[{'assignment_ref':reference('assignment',r['assignment_id']),
+            'configuration_id':r['assessment_configuration_id'],'role_version_id':r['role_profile_version_id']}
+            for r in c.execute('''SELECT assignment_id,assessment_configuration_id,role_profile_version_id
+                FROM organization_assessment_source_bindings ORDER BY id''').fetchall()]
+    if columns['assessments']:
+        new_refs={reference('assignment',r['assignment_id']) for r in c.execute('SELECT assignment_id FROM assessments').fetchall()}
+    # A closed collection without a completed calculation still needs an explicit
+    # disposition; this command neither classifies it as migrated nor restarts it.
+    terminal={'calculated'}
     pending=[x for x in cycles if x['usage_scope']=='assessment' and x['status'] not in terminal]
+    finished_refs={x['assignment_ref'] for x in cycles if x['usage_scope']=='assessment' and x['status'] in terminal}
+    unmapped=[x['ref'] for x in assignments if x['status']=='active' and x['ref'] not in new_refs|finished_refs]
     return {'contract':'assessment-test-inventory/1','mode':'READ_ONLY_ANONYMIZED','table_counts':counts,
         'legacy_cycles':cycles,'assignments':assignments,'legacy_session_statuses':sessions,
+        'programs':programs,'source_bindings':bindings,'unmapped_active_assignment_refs':unmapped,
         'unfinished_legacy_assessments':pending,
-        'switch_gate':'OWNER_DECISION_REQUIRED' if pending else 'NO_UNFINISHED_LEGACY_CYCLE',
+        'switch_gate':'OWNER_DECISION_REQUIRED' if pending or unmapped else 'NO_UNFINISHED_LEGACY_ASSIGNMENTS',
         'migration_applied':False}
 
 
@@ -54,6 +72,8 @@ def main():
     if (BASE_DIR!=TEST_CHECKOUT or DEPLOYMENT_PUBLIC_ORIGIN!='https://test.4k-assistant.ru'
         or settings.db_name!='agent4k_test' or settings.db_host not in {'localhost','127.0.0.1','::1'}):
         raise ValueError('TEST_TARGET_REQUIRED')
+    if os.getenv('PGSERVICE') or os.getenv('PGHOSTADDR','127.0.0.1') not in {'127.0.0.1','::1'}:
+        raise ValueError('TEST_LIBPQ_TARGET_REQUIRED')
     from Api.database import get_connection
     with get_connection() as c:
         c.execute('SET TRANSACTION READ ONLY')

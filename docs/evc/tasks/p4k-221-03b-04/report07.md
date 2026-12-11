@@ -96,3 +96,9 @@ publication/build_plan/main и исполняемого старого конс�
 ranked_route остаётся чистой проверкой опубликованных источников STUD, не runner.
 Исторический answer-status больше не берёт старые Cycle/AS orchestration locks;
 проверки сохраняют факты принятого ответа/ownership, проверяя именно read-only режим.
+
+Inventory дополнен только техническими refs опубликованных программ/версий/
+checksums и bindings config/role. Любой прежний Cycle без calculated и активное
+назначение без нового Assessment либо завершённого старого результата требуют
+отдельного решения владельца; нет автоматической миграции по одному совпадению роли.
+Регрессия не допускает SELECT * / users / email / answers/history JSON.
