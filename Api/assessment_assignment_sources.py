@@ -268,6 +268,9 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     )
     if latest and specialist and latest["assessment_configuration_id"] != configuration_id:
         raise ValueError("M5_SPECIALIST_PREPARATION_ASSIGNMENT_CONFIGURATION_CHANGED")
+    from Api.assessment.assignment import record_assignment
+
+    record_assignment(connection, assignment, program_binding)
     values = (assignment_id, questionnaire_revision_id, configuration_id, role_version_id, actor_user_id, operation_id)
     if specialist is None:
         return dict(connection.execute("""INSERT INTO organization_assessment_source_bindings
@@ -281,16 +284,6 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
 
 
 def _new_specialist_preparation_binding(connection, program: dict | None, configuration_id: int) -> dict | None:
-    if program and (program.get('program_code'), program.get('program_version')) == ('specialist_pilot', '2.3'):
-        assigned = connection.execute('SELECT * FROM assessment_program_definitions WHERE id=%s',
-                                      (program['program_definition_id'],)).fetchone()
-        if (not assigned or assigned['assessment_configuration_id'] != configuration_id
-                or assigned['catalog_version_id'] != program['catalog_version_id']):
-            raise ValueError('SPECIALIST_ASSIGNMENT_PROGRAM_MISMATCH')
-        execution = assigned['source_refs_json']['assignment_execution']
-        return {'assignment_execution': execution, 'program_ref': {
-            'id': assigned['id'], 'code': assigned['code'], 'version': assigned['version'],
-            'checksum': assigned['definition_checksum']}}
     if not program or program.get("program_code") != "specialist_pilot" or program.get("program_version") != "2.2":
         return None
     from Api import m5_specialist_policy, pilot_plan_binding

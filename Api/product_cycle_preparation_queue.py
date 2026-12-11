@@ -25,8 +25,6 @@ from Api import preparation_observation as observation
 from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
 from Api.m5_situation_review_policy import unavailable_calls
 from Api.m5_spec02_facts import SNAPSHOT_KEY as SPEC02_FACT_SNAPSHOT
-from Api.m5_specialist_passport_preparation import DEPENDENCY as SPECIALIST_PASSPORT_DEPENDENCY
-from Api.m5_specialist_passport_preparation import build_specialist_passport_input
 
 logger = logging.getLogger("agent4k.product_cycle_preparation")
 HEARTBEAT_INTERVAL_SECONDS = 30.0
@@ -973,20 +971,6 @@ class ProductCyclePreparationQueue:
                     if not profile or profile["checksum"] != frozen_cycle["profile_ref_json"]["checksum"]:
                         raise ValueError("PRODUCT_CYCLE_PREPARATION_PROFILE_SCOPE_CHANGED")
                     frozen_profile = dict(profile["content_json"])
-                    execution_manifest = frozen_cycle["execution_manifest_json"] or {}
-                    dependencies = execution_manifest.get("dependencies", {})
-                    if SPECIALIST_PASSPORT_DEPENDENCY in dependencies:
-                        snapshot = build_specialist_passport_input(
-                            frozen_cycle, case_id=decision["selected_case_id"],
-                            case_version=decision["selected_case_version"], profile=frozen_profile,
-                            operation_id=str(job["operation_id"]), profile_checksum=profile["checksum"],
-                            profile_sources={key: profile[key + "_version_id"] for key in (
-                                "organization_context", "role_profile", "user_context",
-                            )},
-                        )
-                        failure_result.update(stage="functional_input_ready", passport=snapshot["refs"]["case"])
-                        # The v1.5 input is ready for integration with the corresponding AS consumer.
-                        raise ValueError("M5_SPECIALIST_PASSPORT_AS_CONSUMER_UNAVAILABLE")
                     catalog_db_id = (frozen_cycle["catalog_ref_json"] or {}).get("db_id")
                     frozen_case_row = connection.execute(
                         "SELECT cv.id,cv.content_json,cv.content_checksum,member.runtime_rule_version_id,"
@@ -1005,6 +989,8 @@ class ProductCyclePreparationQueue:
                         "compiler": {"source_schema_profile": "functional-passport-v1"},
                     }
                     selected_base_role = resolve_cycle_base_role(connection, frozen_cycle, frozen_profile)
+                    execution_manifest = frozen_cycle["execution_manifest_json"] or {}
+                    dependencies = execution_manifest.get("dependencies", {})
                     as_package = (resolve_cycle_dependency(dict(frozen_cycle), "m5_functional_as")
                                   if "m5_functional_as" in dependencies else AS_PACKAGE)
                     project_role = execution_manifest.get("runtime_refs", {}).get("project_role")

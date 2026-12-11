@@ -1,0 +1,223 @@
+"""Assignment-owned assessment identity and immutable plan for PM-03/PM-04."""
+
+from __future__ import annotations
+
+import json
+from uuid import uuid4
+
+from Api.m5_case_runtime import checksum
+from Api.pilot_plan_admission import PUBLISHER_CONTRACT
+
+
+def ensure_schema(connection) -> None:
+    connection.execute("""CREATE TABLE IF NOT EXISTS assessments (
+        assessment_id UUID PRIMARY KEY,
+        assignment_id BIGINT NOT NULL UNIQUE REFERENCES organization_assessment_assignments(id) ON DELETE RESTRICT,
+        owner_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        program_definition_id BIGINT NOT NULL REFERENCES assessment_program_definitions(id) ON DELETE RESTRICT,
+        program_checksum TEXT NOT NULL,
+        catalog_version_id BIGINT NOT NULL REFERENCES m5_catalogs(id) ON DELETE RESTRICT,
+        profile_id BIGINT REFERENCES assessment_personalized_profiles(id) ON DELETE RESTRICT,
+        plan_json JSONB,
+        plan_checksum TEXT,
+        position INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+        status TEXT NOT NULL DEFAULT 'awaiting_profile',
+        elapsed_seconds INTEGER NOT NULL DEFAULT 0 CHECK (elapsed_seconds >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT assessment_plan_state CHECK (
+            (status = 'awaiting_profile' AND profile_id IS NULL AND plan_json IS NULL AND plan_checksum IS NULL)
+            OR (status = 'planned' AND profile_id IS NOT NULL AND plan_json IS NOT NULL AND plan_checksum IS NOT NULL)
+        )
+    )""")
+    connection.execute("""CREATE OR REPLACE FUNCTION prevent_assessment_plan_change()
+        RETURNS trigger AS $$ BEGIN
+            IF (NEW.assessment_id,NEW.assignment_id,NEW.owner_user_id,NEW.program_definition_id,
+                NEW.program_checksum,NEW.catalog_version_id,NEW.created_at) IS DISTINCT FROM
+               (OLD.assessment_id,OLD.assignment_id,OLD.owner_user_id,OLD.program_definition_id,
+                OLD.program_checksum,OLD.catalog_version_id,OLD.created_at)
+                OR (OLD.plan_json IS NOT NULL AND (NEW.profile_id,NEW.plan_json,NEW.plan_checksum) IS DISTINCT FROM
+                    (OLD.profile_id,OLD.plan_json,OLD.plan_checksum)) OR NEW.elapsed_seconds < OLD.elapsed_seconds THEN
+                RAISE EXCEPTION 'Assessment identity, frozen plan and elapsed time are protected';
+            END IF;
+            RETURN NEW;
+        END $$ LANGUAGE plpgsql""")
+    connection.execute("DROP TRIGGER IF EXISTS assessment_plan_immutable ON assessments")
+    connection.execute("""CREATE TRIGGER assessment_plan_immutable BEFORE UPDATE ON assessments
+        FOR EACH ROW EXECUTE FUNCTION prevent_assessment_plan_change()""")
+
+
+def schema_available(connection) -> bool:
+    row = connection.execute("SELECT to_regclass(current_schema()||'.assessments') AS relation").fetchone()
+    return bool(row and row.get("relation"))
+
+
+def supports_program(program: dict) -> bool:
+    refs = program.get("source_refs_json") or {}
+    return refs.get("assessment_execution") is not None or (
+        program.get("assignment_ref") == "student-pilot"
+        and (refs.get("pilot_plan_admission") or {}).get("contract") == PUBLISHER_CONTRACT
+    )
+
+
+def record_assignment(connection, assignment: dict, program: dict | None) -> None:
+    """Assign the program in the same transaction as the ordinary assignment."""
+    if not program or not supports_program(program):
+        return
+    connection.execute("""INSERT INTO assessments
+        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
+        VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (assignment_id) DO NOTHING""",
+        (uuid4(), assignment["id"], assignment["recipient_user_id"], program["program_definition_id"],
+         program["definition_checksum"], program["catalog_version_id"]))
+
+
+def _verified_program(connection, assessment: dict, binding: dict) -> dict:
+    from Api.assessment_programs import definition_checksum
+
+    program = connection.execute("SELECT * FROM assessment_program_definitions WHERE id=%s",
+                                 (assessment["program_definition_id"],)).fetchone()
+    roles = [row["role_profile_version_id"] for row in connection.execute("""SELECT role_profile_version_id
+        FROM assessment_program_allowed_roles WHERE program_definition_id=%s""",
+        (assessment["program_definition_id"],)).fetchall()]
+    if not program or program["status"] not in ("published", "retired") or (
+        program["assessment_configuration_id"] != binding["assessment_configuration_id"]
+        or program["catalog_version_id"] != assessment["catalog_version_id"]
+        or binding["role_profile_version_id"] not in roles
+    ):
+        raise ValueError("ASSESSMENT_PROGRAM_SCOPE_MISMATCH")
+    actual = definition_checksum(code=program["code"], version=program["version"], name=program["name"],
+        assignment_ref=program["assignment_ref"], mode=program["mode"],
+        configuration_id=program["assessment_configuration_id"], role_version_ids=roles,
+        catalog_version_id=program["catalog_version_id"], source_refs=program["source_refs_json"])
+    if actual != program["definition_checksum"] or actual != assessment["program_checksum"]:
+        raise ValueError("ASSESSMENT_PROGRAM_CHECKSUM_MISMATCH")
+    return program
+
+
+def _execution(program: dict) -> dict:
+    refs = program["source_refs_json"]
+    if "assessment_execution" in refs:
+        execution = refs["assessment_execution"]
+        if execution["schema_version"] != 1:
+            raise ValueError("ASSESSMENT_PLAN_VERSION_UNSUPPORTED")
+        return execution
+    # The current Student publication already has an immutable ordered route
+    # and effective timing. Project that data without changing the publication.
+    from Api.pilot_plan_admission import validate_snapshot
+
+    design = validate_snapshot(refs["pilot_plan_admission"])
+    return {
+        "route": [{"id": item["case_id"], "version": item["version"], "checksum": item["admitted_checksum"]}
+                  for item in design["proposed_primary_route"]],
+        "timing": design["timing_basis"],
+        "catalog_checksum": design["catalog_ref"]["manifest_checksum"],
+    }
+
+
+def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[dict]:
+    members = connection.execute("""SELECT member.id,member.case_id,member.case_version,member.base_role,
+            member.content_json,member.content_checksum
+        FROM m5_catalog_case_versions catalog_member
+        JOIN m5_case_versions member ON member.id=catalog_member.case_version_id
+        WHERE catalog_member.catalog_db_id=%s""", (catalog["id"],)).fetchall()
+    bank = {(member["case_id"], member["case_version"]): member for member in members}
+    entries = execution["route"]
+    references = [(item["id"], item["version"]) for item in entries]
+    if not references or len(set(references)) != len(references) or set(references) - bank.keys():
+        raise ValueError("ASSESSMENT_ROUTE_INVALID")
+    route = []
+    for item in entries:
+        case = bank[item["id"], item["version"]]
+        source = case["content_json"]
+        if checksum(source) != case["content_checksum"] or item["checksum"] != case["content_checksum"]:
+            raise ValueError("ASSESSMENT_CASE_CHECKSUM_MISMATCH")
+        if case["base_role"] != role["code"]:
+            raise ValueError("ASSESSMENT_CASE_ROLE_MISMATCH")
+        targets = connection.execute("""SELECT indicator_id,m2_version,skill_id,component_id,target_json
+            FROM m5_case_targets WHERE case_version_id=%s ORDER BY display_order""", (case["id"],)).fetchall()
+        if not targets:
+            raise ValueError("ASSESSMENT_CASE_TARGETS_REQUIRED")
+        route.append({"case": {**item, "db_id": case["id"]}, "source": source, "targets": targets})
+    return route
+
+
+def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, profile_id: int) -> None:
+    from Api.m5_catalog_integrity import catalog_readback
+    from Api.participant_profile import profile_for_start
+
+    if not schema_available(connection):
+        return
+    row = connection.execute("""SELECT a.* FROM assessments a
+        JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+        WHERE a.assignment_id=%s AND a.owner_user_id=%s
+          AND assignment.status='active' AND assignment.revoked_at IS NULL FOR UPDATE OF a""",
+        (assignment_id, owner_user_id)).fetchone()
+    if row is None:
+        return
+    if row["plan_json"] is not None:
+        if profile_id != row["profile_id"] or checksum(row["plan_json"]) != row["plan_checksum"]:
+            raise ValueError("ASSESSMENT_FROZEN_PLAN_MISMATCH")
+        return
+    profile = profile_for_start(connection, user_id=owner_user_id, profile_id=profile_id)
+    binding = connection.execute("""SELECT * FROM organization_assessment_source_bindings
+        WHERE assignment_id=%s ORDER BY id DESC LIMIT 1""", (assignment_id,)).fetchone()
+    if not binding or (profile["assessment_configuration_id"], profile["role_profile_version_id"]) != (
+        binding["assessment_configuration_id"], binding["role_profile_version_id"]
+    ):
+        raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
+    program = _verified_program(connection, row, binding)
+    execution = _execution(program)
+    catalog = catalog_readback(connection, row["catalog_version_id"])
+    if catalog["manifest_checksum"] != execution["catalog_checksum"]:
+        raise ValueError("ASSESSMENT_CATALOG_CHECKSUM_MISMATCH")
+    timing = {key: execution["timing"][key] for key in ("time_budget_seconds", "calendar_window_seconds")}
+    if any(type(value) is not int or value <= 0 for value in timing.values()):
+        raise ValueError("ASSESSMENT_PROGRAM_TIMING_INVALID")
+    role = connection.execute("""SELECT profile.code,version.id,version.version,version.checksum,
+            version.definition_json->'description'->>'name' AS name
+        FROM assessment_role_profile_versions version
+        JOIN assessment_role_profiles profile ON profile.id=version.role_profile_id
+        WHERE version.id=%s""", (binding["role_profile_version_id"],)).fetchone()
+    content = profile["content_json"]
+    plan = {
+        "schema_version": 1,
+        "program": {"id": program["id"], "code": program["code"], "version": program["version"],
+                    "checksum": row["program_checksum"]},
+        "catalog": {"db_id": catalog["id"], "id": catalog["catalog_id"], "version": catalog["catalog_version"],
+                    "checksum": catalog["manifest_checksum"], "package": catalog["manifest"]["package_ref"],
+                    "m2_checksum": catalog["manifest"]["m2_checksum"]},
+        "profile": {"id": profile["id"], "checksum": profile["checksum"], "content": content,
+                    "content_checksum": checksum(content),
+                    "sources": {key: profile[key + "_version_id"]
+                                for key in ("organization_context", "role_profile", "user_context")}},
+        "role": dict(role),
+        "route": _route(connection, catalog=catalog, execution=execution, role=role),
+        "timing": timing,
+    }
+    connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
+        WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
+                                    row["assessment_id"]))
+
+
+def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> dict | None:
+    if not schema_available(connection):
+        return None
+    row = connection.execute("""SELECT a.assessment_id,a.assignment_id,a.status,a.position,a.elapsed_seconds,
+            a.plan_json,a.plan_checksum,p.code,p.version,a.program_checksum
+        FROM assessments a
+        JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+        JOIN assessment_program_definitions p ON p.id=a.program_definition_id
+        WHERE a.assignment_id=%s AND a.owner_user_id=%s
+          AND assignment.status='active' AND assignment.revoked_at IS NULL""",
+        (assignment_id, owner_user_id)).fetchone()
+    if not row:
+        return None
+    plan = row["plan_json"]
+    public = {"assessment_id": str(row["assessment_id"]), "assignment_id": row["assignment_id"],
+              "status": row["status"], "position": row["position"], "elapsed_seconds": row["elapsed_seconds"],
+              "program": {"code": row["code"], "version": row["version"], "checksum": row["program_checksum"]}}
+    if plan is not None:
+        if checksum(plan) != row["plan_checksum"]:
+            raise ValueError("ASSESSMENT_PLAN_CHECKSUM_MISMATCH")
+        public.update(timing=plan["timing"], catalog=plan["catalog"],
+                      route=[{key: item["case"][key] for key in ("id", "version")} for item in plan["route"]])
+    return public

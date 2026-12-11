@@ -186,8 +186,6 @@ def resolve_profile_base_role(connection, *, role_profile_version_id: int) -> di
 
 
 def resolve_configuration_catalog(connection, *, configuration_id: int, usage_scope: str) -> dict[str, Any]:
-    from Api import m5_specialist_passport_catalog as specialist_passports
-
     has_binding = connection.execute(
         "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() "
         "AND table_name='assessment_configurations' AND column_name='catalog_version_id'"
@@ -213,20 +211,15 @@ def resolve_configuration_catalog(connection, *, configuration_id: int, usage_sc
         raise ValueError("M5_CATALOG_REF_REQUIRED")
     if row["usage_scope"] != usage_scope and not (row["usage_scope"] == "qa" and usage_scope == "qa"):
         raise ValueError("M5_CATALOG_USAGE_SCOPE_MISMATCH")
+    catalog_manifest = row["catalog_manifest"]
+    if checksum(catalog_manifest) != row["manifest_checksum"]:
+        raise ValueError("M5_CATALOG_CONTENT_MISMATCH")
     ref = {
         "db_id": int(row["id"]), "id": row["catalog_id"], "version": row["catalog_version"],
         "checksum": row["manifest_checksum"], "package_db_id": int(row["package_db_id"]),
-        "package_checksum": row["package_checksum"], "m2_checksum": (row["catalog_manifest"]["m2_checksum"]
-                        if row["manifest_json"].get("id") == specialist_passports.PACKAGE_ID
-                        else row["manifest_json"]["dependencies"]["m2"]),
+        "package_checksum": row["package_checksum"], "m2_checksum": catalog_manifest["m2_checksum"],
         "organization_id": row["organization_id"], "usage_scope": row["usage_scope"],
     }
-    if (ref["id"], ref["version"]) == (specialist_passports.CATALOG_ID, specialist_passports.CATALOG_VERSION):
-        if ((row["manifest_json"].get("id"), row["manifest_json"].get("version")) != (
-                specialist_passports.PACKAGE_ID, specialist_passports.PACKAGE_VERSION)
-                or checksum(row["catalog_manifest"]) != row["manifest_checksum"]):
-            raise ValueError("M5_SPECIALIST_PASSPORT_BINDING_INVALID")
-        ref["package_version"] = specialist_passports.PACKAGE_VERSION
     if row["catalog_manifest"].get("diagnostic_only") is True:
         ref.update(diagnostic_only=True, package_version=row["manifest_json"]["version"],
                    runtime_rule_ref=row["catalog_manifest"]["runtime_rule_ref"])
@@ -429,7 +422,7 @@ def publish_catalog(
     if existing:
         if "case_type_catalog_ref" not in existing["manifest_json"]:
             # Catalogs published before the CaseType source was pinned used this request shape.
-            request.pop("case_type_catalog_ref")
+            request.pop("case_type_catalog_ref", None)
             request_hash = checksum(request)
         if existing["request_hash"] != request_hash:
             raise ValueError("IDEMPOTENCY_CONFLICT")
@@ -438,9 +431,11 @@ def publish_catalog(
     manifest = {"schema_version": 1, "catalog_id": catalog_id, "catalog_version": catalog_version,
                 "package_ref": {"id": plan["package_id"], "version": plan["package_version"],
                                 "checksum": plan["package_checksum"]},
-                "m2_checksum": plan["m2_checksum"], "case_type_catalog_ref": plan["case_type_catalog_ref"],
+                "m2_checksum": plan["m2_checksum"],
                 "organization_id": organization_id,
                 "usage_scope": usage_scope, "case_version_ids": plan["case_version_ids"]}
+    if "case_type_catalog_ref" in plan:
+        manifest["case_type_catalog_ref"] = plan["case_type_catalog_ref"]
     if plan.get("diagnostic_only"):
         manifest["diagnostic_only"] = True
     if publisher_release is not None:

@@ -144,7 +144,8 @@ jobs:
         run: python scripts/check_run_artifacts.py --clean
 
   deploy-test:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # P4K 2.2, этапы 03–06. Этап 07 восстанавливает автоматическую выкладку.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:

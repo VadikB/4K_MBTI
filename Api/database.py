@@ -4911,8 +4911,6 @@ def ensure_core_schema() -> None:
         connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS uq_org_assessment_assignment_active
             ON organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref)
             WHERE status='active' AND revoked_at IS NULL""")
-        from Api.specialist_assessment import ensure_schema as ensure_specialist_assessment_schema
-        ensure_specialist_assessment_schema(connection)
         from Api.assessment_assignment_cancellation import ensure_schema as ensure_assignment_cancellation_schema
         ensure_assignment_cancellation_schema(connection)
         connection.execute(
@@ -4936,6 +4934,8 @@ def ensure_core_schema() -> None:
         ensure_cycle_review_schema(connection)
         from Api.assessment_programs import ensure_schema as ensure_assessment_program_schema
         ensure_assessment_program_schema(connection)
+        from Api.assessment.assignment import ensure_schema as ensure_assessment_schema
+        ensure_assessment_schema(connection)
         from Api.deletion_ledger import ensure_receipt_schema
         ensure_receipt_schema(connection)
         from Api.acquaintance_state_store import ensure_schema as ensure_acquaintance_scope_schema
