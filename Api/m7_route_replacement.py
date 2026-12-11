@@ -56,38 +56,6 @@ def ensure_schema(connection) -> None:
         EXCEPTION WHEN duplicate_object THEN NULL; END $$""")
 
 
-def attach_initial(connection, *, decision_id, as_db_id: int) -> dict:
-    decision = connection.execute(
-        "SELECT cycle_db_id,plan_revision_id,selected_case_id,selected_case_version,expected_targets_json "
-        "FROM m7_route_decisions WHERE id=%s", (decision_id,),
-    ).fetchone()
-    existing = connection.execute(
-        "SELECT * FROM m7_route_positions WHERE current_as_db_id=%s", (as_db_id,),
-    ).fetchone()
-    if existing:
-        return dict(existing)
-    position_no = int(connection.execute(
-        "SELECT COALESCE(MAX(position_no),0)+1 AS value FROM m7_route_positions WHERE cycle_db_id=%s",
-        (decision["cycle_db_id"],),
-    ).fetchone()["value"])
-    position_id = uuid4()
-    row = connection.execute("""INSERT INTO m7_route_positions
-        (id,cycle_db_id,plan_revision_id,position_no,case_id,case_version,expected_targets_json,state,current_as_db_id)
-        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb,'not_presented',%s) RETURNING *""",
-        (position_id, decision["cycle_db_id"], decision["plan_revision_id"], position_no,
-         decision["selected_case_id"], decision["selected_case_version"],
-         json.dumps(decision["expected_targets_json"]), as_db_id)).fetchone()
-    connection.execute("""INSERT INTO m7_route_position_as_history
-        (position_id,assessment_situation_db_id,ordinal,disposition)
-        VALUES(%s,%s,1,'current')""", (position_id, as_db_id))
-    return dict(row)
-
-
-def mark_presented(connection, as_db_id: int) -> None:
-    connection.execute("""UPDATE m7_route_positions SET state='in_progress',updated_at=NOW()
-        WHERE current_as_db_id=%s AND state='not_presented'""", (as_db_id,))
-
-
 def is_excluded(connection, as_db_id: int) -> bool:
     return connection.execute("""SELECT 1 FROM m7_route_position_as_history
         WHERE assessment_situation_db_id=%s AND disposition='replaced'""", (as_db_id,)).fetchone() is not None

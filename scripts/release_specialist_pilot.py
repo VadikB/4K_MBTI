@@ -19,7 +19,7 @@ from Api.m5_package import digest
 from Api.m5_passport_generation import read_as_package
 from Api.m5_runtime_rules import import_runtime_rule_version, load_runtime_rule_package
 from Api.m5_storage import import_package
-from Api.m7_cycle_planner import _catalog
+from Api.assessment.catalog_design import _catalog
 from Api.m7_planning_package import PACKAGE as M7_PACKAGE, load_rules, methodology_targets
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT, _require, project_plan, validate_program
 from scripts.plan_specialist_program_release import (

@@ -14,7 +14,7 @@ from test_m8_recommendation_basis_db import saved_chain
 from tests.m6_admission_fixture import RecordedAdmissionGateway
 from Api import m6_cycle_aggregation_repository as calculations, m8_results, m8_report_access
 from Api.m6_admission_material import resolve
-from Api.m7_completion import read_c46
+from Api.assessment.history import read_c46
 from Api.m5_case_runtime import checksum
 
 pytestmark = pytest.mark.integration
@@ -71,11 +71,11 @@ def test_detached_admission_and_m8_provider_phases_hold_no_db_context(database):
 
 
 def add_original_plan(factory):
-    from Api.m7_planning_repository import save_plan
+    from tests.historical_assessment_fixture import insert_original_plan
     with factory() as c:
         cycle=dict(c.execute('SELECT * FROM m5_cycles').fetchone())
         targets=c.execute('SELECT snapshot_json FROM m5_assessment_situations').fetchone()['snapshot_json']['indicator_targets']
-        save_plan(c,cycle=cycle,profile_ref={},full_targets=targets,planned_targets=targets,
+        insert_original_plan(c,cycle=cycle,profile_ref={},full_targets=targets,planned_targets=targets,
                   requirements=[{'indicator_id':x['indicator_id'],'distinct_as_required':1} for x in targets],
                   rules={'snapshot_checksum':'a'*64},content={'status':'READY','route':[],'goal':'synthetic admission regression'},
                   created_by=99,key='synthetic-original-plan',request_hash='b'*64)

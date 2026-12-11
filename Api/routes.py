@@ -38,14 +38,12 @@ from Api.assessment_service import assessment_service
 from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
-from Api import m5_addressed_scenario, m5_cycle_runtime, m5_scenario_runtime, m5_storage
+from Api import m5_addressed_scenario, m5_scenario_runtime, m5_storage
 from Api.m7_planning_repository import read_plan_history
-from Api.m7_planning_contracts import CreateCyclePlanRequest, NextSituationRequest, PresentSituationRequest
-from Api import m7_clarification
-from Api.m7_clarification_contracts import CreateClarificationRequest,PresentClarificationRequest,ClarificationAnswerRequest,ClarificationOutcomeRequest
-from Api import m7_completion
-from Api import m7_return_integration
-from Api.m7_completion_contracts import CompletionRequest,CycleControlRequest,AdditionalSessionRequest,BlockingWaitRequest,ReconcileC46Request,ReturnContinueRequest
+from Api import m7_clarification_repository as m7_clarification
+from Api.assessment import history as assessment_history
+from Api.assessment import legacy_results
+from Api.m7_completion_contracts import ReconcileC46Request
 from Api import m6_cycle_aggregation_repository
 from Api.m6_cycle_aggregation_contracts import CreateAggregationRequest, CreateSubstantiveAggregationRequest
 from Api.profile_access import require_unchanged_email
@@ -63,11 +61,7 @@ from Api import m8_report_comparison
 from Api.typst_pdf_renderer import TypstRenderError
 from Api.m8_results_contracts import (CreateResultsRequest, CreateReportRequest,
     PrepareReportCorrectionRequest, PublishReportCorrectionRequest)
-from Api import m10_product_flow, m10_orchestration
-from Api.m10_contracts import (
-    ProductCycleStartRequest, ProductCycleActionRequest, ProductNextRequest,
-    ProductNextPreparationRequest, ProductNextPresentationRequest,
-)
+from Api.assessment import presentation as assessment_presentation
 from scripts.build_m5_case_package import OUTPUT as M5_PACKAGE_DIR
 from Api.assessment_role_profiles import (
     create_organization_role_profile_draft,
@@ -77,7 +71,7 @@ from Api.assessment_role_profiles import (
     select_role_profile_for_user,
 )
 from Api.assessment_preparation_queue import assessment_preparation_queue
-from Api.product_cycle_preparation_queue import product_cycle_preparation_queue, public_operation
+from Api.assessment.preparation_history import read_operation, public_operation
 from Api import preparation_observation as preparation_observation, support_invitations, support_preparation, support_reports
 from Api.assessment_analysis_queue import assessment_analysis_queue
 from Api.assessment_authoring_service import assessment_authoring_service, ENTITY_CONFIG
@@ -708,7 +702,7 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
         deadline = None
         if cycle['started_at'] and cycle['status'] in {'active', 'paused', 'interrupted'}:
             try:
-                deadline = m7_completion.read_status(connection, cycle_id).get('calendar_deadline')
+                deadline = assessment_history.read_status(connection, cycle_id).get('calendar_deadline')
             except ValueError:
                 deadline = None
         card_preparation = None
@@ -725,61 +719,8 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                 total_cases=total_cases, **progress, journey_state=status, report_id=history.get('report_id'),
                 closed_at=cycle['collection_closed_at']))
             continue
-        if cycle['status'] == 'prepared':
-            from Api.assessment_start_readiness import read as read_start_readiness
-            start_decision = read_start_readiness(connection, cycle_id=cycle_id, user_id=int(user.id))
-            same_assignment = (acquaintance_state.get('assignment_id') == cycle['assignment_id']
-                and acquaintance_state.get('late_readiness', {}).get('personalized_profile_id') == cycle['personalized_profile_id'])
-            operation = (acquaintance_state.get('preparation_operation') or {}) if same_assignment else {}
-            card_preparation = operation.get('preparation')
-            if operation.get('status') == 'failed':
-                journey_state, label, description, action, button = (
-                    'preparation_failed', 'Не удалось подготовить оценку',
-                    'Ваши ответы сохранены. Проверьте состояние подготовки.', 'open_readiness', 'Проверить состояние')
-            elif operation.get('status') in {'queued', 'running'}:
-                journey_state, label, description, action, button = (
-                    'preparing', 'Подготовка оценки',
-                    'Готовим план и первую ситуацию. Ваши ответы знакомства сохранены. Время оценки ещё не идёт.',
-                    'open_readiness', 'Посмотреть состояние')
-            elif (start_decision['can_start'] and total_cases
-                    and start_decision.get('plan_revision_id') == progress['plan_revision_id']):
-                journey_state, label, description, action, button = (
-                    'ready', 'Готова к началу',
-                    'План и первая ситуация подготовлены. Перед началом вы сможете прочитать инструкцию.',
-                    'open_readiness', 'Перейти к готовности →')
-            elif start_decision.get('reasons'):
-                journey_state, label, description, action, button = (
-                    'readiness_error', 'Не удалось подтвердить готовность',
-                    'Сохранённая оценка не прошла проверку готовности. Откройте её состояние.',
-                    'open_readiness', 'Проверить состояние')
-            else:
-                journey_state, label, description, action, button = (
-                    'not_ready', 'Готовность пока не подтверждена',
-                    'Проверьте сохранённое состояние оценки перед началом.', 'open_readiness', 'Проверить готовность')
-        else:
-            journey_state, label, description, action, button = (
-                'active', 'Оценка идёт', 'Продолжите прохождение с текущей ситуации.',
-                'continue', 'Продолжить оценку →')
-            if progress['between_situations']:
-                from Api.product_cycle_preparation_queue import latest_next_operation
-                try:
-                    card_preparation = (latest_next_operation(connection, cycle_id=cycle_id, user_id=int(user.id)) or {}).get('preparation')
-                except ValueError:
-                    card_preparation = None
-                journey_state, label, description = ('between_situations',
-                    'Между ситуациями', 'Ответы сохранены. Следующую ситуацию вы начнёте сами.')
-            elif progress['current_position_no'] is not None:
-                from Api.m7_return_integration import read_return_state
-                try:
-                    returning = read_return_state(connection, cycle_id=cycle_id, owner_user_id=int(user.id))
-                except ValueError:
-                    returning = {}  # Legacy Cycle without a saved return policy.
-                if returning.get('allowed_action') == 'continue_current':
-                    journey_state, label, description, button = ('return_required', 'Можно продолжить',
-                        'Вернитесь к той же сохранённой ситуации и переписке.', 'Вернуться к оценке →')
-        if cycle['status'] != 'prepared' and history.get('status') == 'failed':
-            journey_state, label, description = ('runtime_error', 'Не удалось продолжить оценку',
-                'Ваши ответы сохранены. Откройте оценку, чтобы проверить состояние.')
+        journey_state, label, description, action, button = (
+            'historical', 'Сохранённая оценка', 'Материалы прежнего прохождения сохранены.', None, None)
         if not current_assessments:
             help_organization_id = cycle['organization_id']
         current_assessments.append(ParticipantAssessmentCard(
@@ -1341,7 +1282,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             if row.get('cycle_status') in {'collection_closed','calculation_pending','calculated','failed'}:
                 row['preparation'] = preparation_observation.report_status(connection, str(row['cycle_id']))
             elif row.get('cycle_id'):
-                from Api.product_cycle_preparation_queue import latest_next_operation
+                from Api.assessment.preparation_history import latest_next_operation
                 try:
                     next_operation = latest_next_operation(connection, cycle_id=str(row['cycle_id']), user_id=int(row['recipient_user_id']))
                 except ValueError:
@@ -1349,7 +1290,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 if next_operation and next_operation['status'] in {'queued','running','failed'}:
                     row['preparation'] = next_operation.get('preparation')
             if not row.get('preparation') and row.get('preparation_operation_id'):
-                operation = product_cycle_preparation_queue.get_owned_status(str(row['preparation_operation_id']), int(row['recipient_user_id']))
+                operation = read_operation(str(row['preparation_operation_id']), int(row['recipient_user_id']))
                 row['preparation'] = operation.get('preparation') if operation else None
             if row.get('cycle_status') == 'prepared':
                 from Api.assessment_start_readiness import read as read_start_readiness
@@ -1953,7 +1894,6 @@ def _build_admin_dashboard(connection, scope: AdminScope, period_key: str = "30d
         activity_period_key="30d",
         activity_period_label="",
     )
-
 
 
 def _build_admin_methodology(connection) -> AdminMethodologyResponse:
@@ -6627,54 +6567,6 @@ def get_m5_lab_run(run_id: UUID, request: Request) -> dict:
         return result
 
 
-@router.post("/admin/m5-lab/runs")
-def create_m5_lab_run(payload: M5LabRuntimeRequest, request: Request) -> dict:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token) if token else None
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-        try:
-            existing = connection.execute("""
-                SELECT r.*, s.assessment_situation_id, s.status AS as_status, s.snapshot_json
-                FROM m5_runtime_lab_runs r JOIN m5_assessment_situations s ON s.id=r.assessment_situation_db_id
-                WHERE r.run_id=%s
-            """, (payload.run_id,)).fetchone()
-            request_checksum = m5_generation_lab.digest(m5_generation_lab.json_bytes(payload.model_dump(mode="json")))
-            if existing:
-                if existing["created_by"] != int(user.id) or existing["request_checksum"] != request_checksum:
-                    raise ValueError("run_id уже использован с другим запросом")
-                result = dict(existing)
-                result["trace"] = m5_scenario_runtime.trace(connection, str(existing["assessment_situation_id"]))
-                return result
-            m5_storage.import_package_directory(connection, M5_PACKAGE_DIR)
-            policy = json.loads((M5_PACKAGE_DIR / "admission-policy.json").read_text())
-            cycle, session = m5_cycle_runtime.create_cycle_session_for_case(
-                connection, personalized_profile_id=payload.personalized_profile_id,
-                case_id=payload.case_id, case_version=payload.case_version,
-                created_by=int(user.id), usage_scope="qa",
-            )
-            prepared = m5_storage.prepare_assessment_situation(
-                connection, assessment_situation_id=str(uuid4()), case_id=payload.case_id,
-                case_version=payload.case_version, personalized_profile_id=payload.personalized_profile_id,
-                cycle_db_id=int(cycle["id"]), session_db_id=int(session["id"]),
-                substitutions=payload.substitutions, policy=policy, usage_scope="qa", qa_authorized_by=int(user.id),
-            )
-            started = m5_scenario_runtime.start(connection, prepared["assessment_situation_id"])
-            lab_row = connection.execute("""
-                INSERT INTO m5_runtime_lab_runs
-                    (run_id,created_by,assessment_situation_db_id,request_checksum,status)
-                VALUES (%s,%s,%s,%s,'active') RETURNING *
-            """, (payload.run_id, int(user.id), prepared["id"], request_checksum)).fetchone()
-            connection.commit()
-            return {**dict(lab_row), "assessment_situation_id": prepared["assessment_situation_id"],
-                    "cycle_id": str(cycle["cycle_id"]), "session_id": str(session["session_id"]),
-                    "as_status": "active", "snapshot_json": prepared["snapshot"],
-                    "participant_payload": started["participant_payload"],
-                    "trace": m5_scenario_runtime.trace(connection, prepared["assessment_situation_id"])}
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
 def _m5_superadmin(request: Request):
     token = request.cookies.get(SESSION_COOKIE_NAME)
     user = web_session_service.get_user_by_token(token) if token else None
@@ -6731,31 +6623,6 @@ def _m7_owned_clarification(request:Request,decision_id:str):
     return user
 
 
-def _m7_require_explicit_return(connection, *, owner_user_id: int,
-                                cycle_id: str | None = None,
-                                assessment_situation_id: str | None = None) -> None:
-    """Keep already saved return receipts scoped to the assessment owner."""
-    if cycle_id is None:
-        row = connection.execute("""SELECT c.id FROM m5_assessment_situations s
-            JOIN m5_cycles c ON c.id=s.cycle_db_id
-            WHERE s.assessment_situation_id=%s AND c.owner_user_id=%s""",
-            (UUID(str(assessment_situation_id)), owner_user_id)).fetchone()
-    else:
-        row = connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s AND owner_user_id=%s",
-                                 (UUID(str(cycle_id)), owner_user_id)).fetchone()
-    if row and row.get("id") and m7_return_integration.recognized_absence(connection, cycle_db_id=row["id"]):
-        raise HTTPException(status_code=409, detail="M7_RETURN_EXPLICIT_CONTINUE_REQUIRED")
-
-
-def _persist_time_expiry_for_situation(assessment_situation_id:str):
-    with get_connection() as connection:
-        row=connection.execute('SELECT c.cycle_id,c.created_by FROM m5_assessment_situations s JOIN m5_cycles c ON c.id=s.cycle_db_id WHERE s.assessment_situation_id=%s',(UUID(assessment_situation_id),)).fetchone()
-        if row:
-            try:m7_completion.complete(connection,cycle_id=str(row['cycle_id']),key='automatic-expiry',action='time_limit',reason='automatic',initiated_by=row['created_by'])
-            except ValueError:connection.rollback();return
-            connection.commit()
-
-
 @router.post("/admin/m5-runtime/import")
 def import_m5_runtime_package(request: Request) -> dict:
     _m5_superadmin(request)
@@ -6767,73 +6634,6 @@ def import_m5_runtime_package(request: Request) -> dict:
         readback = m5_storage.package_readback(connection, result["package_db_id"])
         connection.commit()
     return {"result": result, "readback": readback}
-
-
-@router.post("/admin/m5-runtime/situations")
-def prepare_m5_runtime_situation(payload: M5PrepareSituationRequest, request: Request) -> dict:
-    user = _m5_superadmin(request)
-    policy = json.loads((M5_PACKAGE_DIR / "admission-policy.json").read_text())
-    try:
-        with get_connection() as connection:
-            cycle, session = m5_cycle_runtime.create_cycle_session_for_case(
-                connection, personalized_profile_id=payload.personalized_profile_id,
-                case_id=payload.case_id, case_version=payload.case_version,
-                created_by=int(user.id), usage_scope="qa",
-            )
-            result = m5_storage.prepare_assessment_situation(
-                connection, assessment_situation_id=str(uuid4()), case_id=payload.case_id,
-                case_version=payload.case_version, personalized_profile_id=payload.personalized_profile_id,
-                cycle_db_id=int(cycle["id"]), session_db_id=int(session["id"]),
-                substitutions=payload.substitutions, policy=policy, usage_scope="qa", qa_authorized_by=int(user.id),
-            )
-            connection.commit()
-            return {**result, "cycle_id": str(cycle["cycle_id"]), "session_id": str(session["session_id"])}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/start")
-def start_m5_runtime_situation(assessment_situation_id: UUID, request: Request) -> dict:
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result = m5_scenario_runtime.start(connection, str(assessment_situation_id))
-            connection.commit()
-            return result
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/turns")
-def submit_m5_runtime_turn(assessment_situation_id: UUID, payload: M5QATurnRequest, request: Request) -> dict:
-    _m5_superadmin(request)
-    try:
-        return m5_scenario_runtime.submit_turn_detached(
-            assessment_situation_id=str(assessment_situation_id), request_id=payload.request_id,
-            turn_id=str(payload.turn_id), content=payload.content,
-            semantic_adapter=(m5_scenario_runtime.ControlledSemanticAdapter(payload.controlled_outcomes)
-                              if payload.controlled_outcomes is not None else None),
-            character_adapter=(m5_scenario_runtime.ControlledCharacterAdapter(payload.controlled_character_responses)
-                               if payload.controlled_character_responses is not None else None),
-            connection_factory=get_connection,
-        )
-    except m5_addressed_scenario.SemanticTurnError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/transitions")
-def transition_m5_runtime_situation(assessment_situation_id: UUID, payload: M5TransitionRequest, request: Request) -> dict:
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result = m5_scenario_runtime.transition(connection, assessment_situation_id=str(assessment_situation_id),
-                                                    action=payload.action, reason=payload.reason, request_id=payload.request_id)
-            connection.commit()
-            return result
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/admin/m5-runtime/situations/{assessment_situation_id}/model-check")
@@ -6905,82 +6705,6 @@ def record_m5_runtime_qa_evidence(assessment_situation_id: UUID, payload: M5QAEv
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/assessment/m5/situations/{assessment_situation_id}/start")
-def start_owned_m5_situation(assessment_situation_id: UUID, request: Request) -> dict:
-    _m5_owned_situation(request, str(assessment_situation_id))
-    try:
-        with get_connection() as connection:
-            result = m5_scenario_runtime.start(connection, str(assessment_situation_id))
-            connection.commit()
-            return result
-    except ValueError as exc:
-        if str(exc)=='M7_TIME_LIMIT_REACHED':_persist_time_expiry_for_situation(str(assessment_situation_id))
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/assessment/m5/situations/{assessment_situation_id}/turns")
-def submit_owned_m5_turn(assessment_situation_id: UUID, payload: M5TurnRequest, request: Request) -> dict:
-    user = _m5_owned_situation(request, str(assessment_situation_id))
-    try:
-        with get_connection() as connection:
-            receipt = m5_scenario_runtime.read_applied_turn_receipt(
-                connection, assessment_situation_id=str(assessment_situation_id),
-                request_id=payload.request_id, turn_id=str(payload.turn_id), content=payload.content,
-            )
-            if receipt is not None:
-                connection.commit()
-                return receipt
-            _m7_require_explicit_return(connection, owner_user_id=int(user.id),
-                                        assessment_situation_id=str(assessment_situation_id))
-            semantic_adapter=character_adapter=None
-            from Api.m10_test_gateway import enabled as browser_test_gateway_enabled
-            if browser_test_gateway_enabled():
-                from Api.m5_rule_engine import ControlledCharacterAdapter,ControlledSemanticAdapter
-                from Api.m10_test_gateway import acceptance_fixture
-                fixture=acceptance_fixture()
-                matched=bool(fixture and payload.content==fixture['character_answer'])
-                controlled_outcomes={}
-                if fixture:
-                    controlled_outcomes[fixture['mandatory_material_id']+':mandatory']='TRUE'
-                if matched:
-                    controlled_outcomes[fixture['character_material_id']+':character_reaction']='TRUE'
-                semantic_adapter=ControlledSemanticAdapter(controlled_outcomes)
-                character_adapter=ControlledCharacterAdapter({fixture['character_material_id']:fixture['character_response']} if matched else {})
-            connection.commit()
-        return m5_scenario_runtime.submit_turn_detached(
-            assessment_situation_id=str(assessment_situation_id), request_id=payload.request_id,
-            turn_id=str(payload.turn_id), content=payload.content, semantic_adapter=semantic_adapter,
-            character_adapter=character_adapter, connection_factory=get_connection, enqueue_interim_by=int(user.id),
-        )
-    except m5_addressed_scenario.SemanticTurnError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except ValueError as exc:
-        if str(exc)=='M7_TIME_LIMIT_REACHED':_persist_time_expiry_for_situation(str(assessment_situation_id))
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/assessment/m5/situations/{assessment_situation_id}/transitions")
-def transition_owned_m5_situation(assessment_situation_id: UUID, payload: M5TransitionRequest, request: Request) -> dict:
-    user=_m5_owned_situation(request, str(assessment_situation_id))
-    try:
-        with get_connection() as connection:
-            # Pause/resume check saved receipts before any presence mutation.
-            if payload.action not in {'pause','resume'}:
-                _m7_require_explicit_return(connection, owner_user_id=int(user.id),
-                                            assessment_situation_id=str(assessment_situation_id))
-            result = m5_scenario_runtime.transition(connection, assessment_situation_id=str(assessment_situation_id),
-                                                    action=payload.action, reason=payload.reason, request_id=payload.request_id,
-                                                    participant_command=True)
-            if payload.action=='scenario_end':
-                handoff=m5_scenario_runtime.build_c45(connection,str(assessment_situation_id),mode='interim')
-                queued=m10_orchestration.enqueue_handoff(connection,handoff_id=str(handoff['handoff_id']),created_by=int(user.id))
-                result={**result,'interim_processing_request_id':str(queued['id'])}
-            connection.commit()
-            return result
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
 class AssessmentDraftWrite(BaseModel):
     slot_id: str = Field(min_length=1, max_length=200)
     expected_version: int = Field(ge=0)
@@ -7018,8 +6742,6 @@ def get_owned_answer_draft(assessment_situation_id: UUID, request: Request, resp
     response.headers['Cache-Control'] = 'no-store'
     try:
         with get_connection() as connection:
-            _m7_require_explicit_return(connection, owner_user_id=int(user.id),
-                                        assessment_situation_id=str(assessment_situation_id))
             return assessment_drafts.read(connection, assessment_situation_id=str(assessment_situation_id),
                                           owner_user_id=int(user.id))
     except ValueError as exc:
@@ -7034,8 +6756,6 @@ def save_owned_answer_draft(assessment_situation_id: UUID, payload: AssessmentDr
     response.headers['Cache-Control'] = 'no-store'
     try:
         with get_connection() as connection:
-            _m7_require_explicit_return(connection, owner_user_id=int(user.id),
-                                        assessment_situation_id=str(assessment_situation_id))
             return assessment_drafts.save(connection, assessment_situation_id=str(assessment_situation_id),
                                           owner_user_id=int(user.id), **payload.model_dump())
     except ValueError as exc:
@@ -7064,9 +6784,7 @@ def get_owned_assessment_answer_status(assessment_situation_id: UUID, request: R
 def get_owned_m5_trace(assessment_situation_id: UUID, request: Request) -> dict:
     user = _m5_owned_situation(request, str(assessment_situation_id))
     with get_connection() as connection:
-        _m7_require_explicit_return(connection, owner_user_id=int(user.id),
-                                    assessment_situation_id=str(assessment_situation_id))
-        return m10_product_flow.participant_trace(m5_scenario_runtime.trace(connection, str(assessment_situation_id)))
+        return assessment_presentation.participant_trace(m5_scenario_runtime.trace(connection, str(assessment_situation_id)))
 
 
 @router.get('/assessment/assignments/{assignment_id}/assessment')
@@ -7106,13 +6824,11 @@ def prepare_assignment_assessment(assignment_id: int, request: Request):
         raise HTTPException(409, detail=str(exc)) from exc
 
 
-
-
 @router.get('/assessment/cycles/preparation/{operation_id}')
 def read_owned_assessment_cycle_preparation(operation_id: str, request: Request):
     token=request.cookies.get(SESSION_COOKIE_NAME);user=web_session_service.get_user_by_token(token) if token else None
     if user is None:raise HTTPException(status_code=401,detail='Сессия не найдена. Войдите заново.')
-    operation=product_cycle_preparation_queue.get_owned_status(operation_id, int(user.id))
+    operation=read_operation(operation_id, int(user.id))
     if operation is None:raise HTTPException(status_code=404,detail='Операция подготовки Cycle не найдена.')
     saved_scope = operation.get('request_json') or {}
     if saved_scope.get('assignment_ref'):
@@ -7138,51 +6854,19 @@ def read_owned_assessment_cycle_preparation(operation_id: str, request: Request)
     return public_operation(operation)
 
 
-
-
 @router.get('/assessment/cycles/{cycle_id}/runtime')
 def read_owned_assessment_runtime(cycle_id:UUID,request:Request):
     user=_m7_owned_cycle(request,str(cycle_id))
     try:
         with get_connection() as connection:
-            _m7_require_explicit_return(connection,owner_user_id=int(user.id),cycle_id=str(cycle_id))
-            return m10_product_flow.read_runtime(connection,cycle_id=str(cycle_id))
+            return {'historical': True, **assessment_history.read_status(connection, str(cycle_id)), 'next_action': None}
     except ValueError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
-
-
-
-
-
-
-
-
-@router.post('/assessment/m7/clarifications/{decision_id}/answers')
-def answer_owned_clarification(decision_id:UUID,payload:ClarificationAnswerRequest,request:Request):
-    user=_m7_owned_clarification(request,str(decision_id))
-    try:
-        with get_connection() as connection:
-            result=m7_clarification.answer(connection,decision_id=str(decision_id),request_id=payload.request_id,
-                turn_id=str(payload.turn_id),content=payload.content)
-            if result.get('handoff_id'):
-                m10_orchestration.enqueue_handoff(connection,handoff_id=str(result['handoff_id']),created_by=int(user.id))
-            connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
-@router.post('/assessment/m7/clarifications/{decision_id}/outcomes')
-def outcome_owned_clarification(decision_id:UUID,payload:ClarificationOutcomeRequest,request:Request):
-    _m7_owned_clarification(request,str(decision_id))
-    try:
-        with get_connection() as connection:
-            result=m7_clarification.record_outcome(connection,decision_id=str(decision_id),request_id=payload.request_id,
-                outcome=payload.outcome);connection.commit();return result
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
 
 
 @router.get('/assessment/m7/cycles/{cycle_id}')
 def get_owned_m7_cycle(cycle_id:UUID,request:Request):
     _m7_owned_cycle(request,str(cycle_id))
-    with get_connection() as connection:return m7_completion.read_status(connection,str(cycle_id))
+    with get_connection() as connection:return assessment_history.read_status(connection,str(cycle_id))
 
 
 @router.get('/assessment/m7/cycles/{cycle_id}/return-state')
@@ -7190,23 +6874,15 @@ def get_owned_m7_return_state(cycle_id:UUID,request:Request):
     user=_m7_owned_cycle(request,str(cycle_id))
     try:
         with get_connection() as connection:
-            return m7_return_integration.read_return_state(connection,cycle_id=str(cycle_id),owner_user_id=int(user.id))
+            return assessment_history.read_return_state(connection,cycle_id=str(cycle_id),owner_user_id=int(user.id))
     except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
-
-
-
-
-
-
 
 
 @router.get('/admin/m7-cycles/{cycle_id}/c46')
 def read_m7_c46(cycle_id:UUID,request:Request):
     _m5_superadmin(request)
     try:
-        with get_connection() as connection:return m7_completion.read_c46(connection,str(cycle_id))
+        with get_connection() as connection:return assessment_history.read_c46(connection,str(cycle_id))
     except ValueError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
 
 
@@ -7215,13 +6891,9 @@ def reconcile_m7_c46(cycle_id:UUID,payload:ReconcileC46Request,request:Request):
     _m5_superadmin(request)
     try:
         with get_connection() as connection:
-            result=m7_completion.reconcile_c46(connection,cycle_id=str(cycle_id),expected_composition_checksum=payload.expected_composition_checksum,
+            result=legacy_results.reconcile_c46(connection,cycle_id=str(cycle_id),expected_composition_checksum=payload.expected_composition_checksum,
                 calculation_ref=payload.calculation_ref,coverage=payload.coverage,skill_outcomes=payload.skill_outcomes);connection.commit();return result
     except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
-
-
 
 
 @router.post("/admin/prompt-lab/prompts", response_model=PromptLabPromptVersion)
@@ -8882,7 +8554,6 @@ def create_m6_cycle_calculation(cycle_id: UUID, payload: CreateAggregationReques
         raise HTTPException(409, detail=str(exc)) from exc
 
 
-
 @router.post('/admin/m6-cycles/{cycle_id}/substantive-calculations', status_code=201)
 def create_m6_substantive_calculation(cycle_id: UUID, payload: CreateSubstantiveAggregationRequest, request: Request):
     user = _m5_superadmin(request)
@@ -9007,7 +8678,7 @@ def read_owned_m8_history(request: Request):
 def read_owned_m8_status(cycle_id: UUID, request: Request):
     _m8_owned_cycle(request, str(cycle_id))
     with get_connection() as connection:
-        cycle = m7_completion.read_status(connection, str(cycle_id))
+        cycle = assessment_history.read_status(connection, str(cycle_id))
         pipeline, failure, _ = read_processing_status(connection, str(cycle_id))
         cycle = {**cycle, 'failure_stage': failure,
                  'preparation': preparation_observation.report_status(connection, str(cycle_id))
@@ -9057,30 +8728,6 @@ def read_owned_m8_status(cycle_id: UUID, request: Request):
                     'pipeline_stage':pipeline['stage'] if pipeline else None,'processing_error':None,
                     'processing':{'contract_version':'m10-processing-recovery/1.0.0','status':'processing',
                                   'message':'Результат обрабатывается.','allowed_actions':[]}}
-
-
-@router.post('/admin/assessment/m8/cycles/{cycle_id}/processing-recovery', status_code=202)
-def request_m8_processing_recovery(cycle_id: UUID, payload: M10ProcessingRecoveryRequest, request: Request):
-    user = _assessment_definition_user(request)
-    try:
-        with get_connection() as connection:
-            require_platform_permission(connection, user, "configuration.publish")
-            scope = _get_admin_scope_or_403(connection, user)
-            if not scope.is_superadmin:
-                raise PermissionError("Service recovery requires superadmin authority")
-            cycle = connection.execute("SELECT organization_id FROM m5_cycles WHERE cycle_id=%s", (cycle_id,)).fetchone()
-            if cycle is None:
-                raise ValueError("M5_CYCLE_NOT_FOUND")
-            result = m10_orchestration.request_processing_recovery(
-                connection, cycle_id=str(cycle_id), idempotency_key=payload.idempotency_key,
-                created_by=int(user.id), expected_pipeline_revision=payload.expected_pipeline_revision)
-            connection.commit()
-            return {"recovery_id":str(result['id']),"status":result['status'],
-                    "contract_version":"m10-processing-recovery/1.0.0"}
-    except PermissionError as exc:
-        raise HTTPException(403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.get('/assessment/m8/cycles/{cycle_id}/results')
@@ -9296,52 +8943,9 @@ def get_m7_plan(cycle_id: UUID, request: Request):
     except ValueError as exc:raise HTTPException(404,detail=str(exc)) from exc
 
 
-
-
-
-
-@router.post('/admin/m7-clarifications',status_code=201)
-def create_m7_clarification(payload:CreateClarificationRequest,request:Request):
-    user=_m5_superadmin(request)
-    try:
-        return m7_clarification.decide_detached(c54_revision_id=payload.c54_revision_id,
-            key=payload.idempotency_key,created_by=int(user.id),connection_factory=get_connection)
-    except (ValueError,KeyError,OSError) as exc:raise HTTPException(409,detail=str(exc)) from exc
-
-
-@router.post('/admin/m7-clarifications/{decision_id}/present')
-def present_m7_clarification(decision_id:UUID,payload:PresentClarificationRequest,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result=m7_clarification.present(connection,decision_id=str(decision_id),expected_c54_revision_id=payload.expected_c54_revision_id)
-            connection.commit();return result
-    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
-
-
 @router.get('/admin/m7-clarifications/{decision_id}')
 def read_m7_clarification(decision_id:UUID,request:Request):
     _m5_superadmin(request)
     try:
         with get_connection() as connection:return m7_clarification.read(connection,str(decision_id))
     except ValueError as exc:raise HTTPException(404,detail=str(exc)) from exc
-
-
-@router.post('/admin/m7-clarifications/{decision_id}/answers')
-def answer_m7_clarification(decision_id:UUID,payload:ClarificationAnswerRequest,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result=m7_clarification.answer(connection,decision_id=str(decision_id),request_id=payload.request_id,
-                turn_id=payload.turn_id,content=payload.content);connection.commit();return result
-    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
-
-
-@router.post('/admin/m7-clarifications/{decision_id}/outcomes')
-def record_m7_clarification_outcome(decision_id:UUID,payload:ClarificationOutcomeRequest,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result=m7_clarification.record_outcome(connection,decision_id=str(decision_id),request_id=payload.request_id,outcome=payload.outcome)
-            connection.commit();return result
-    except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc

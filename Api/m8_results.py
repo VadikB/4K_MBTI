@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from Api.assessment_processing_status import PARTICIPANT_MESSAGES, failure_stage
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api import m7_completion
+from Api.assessment import legacy_results as saved_results
 from Api.assessment.history import read_c46, read_cycle_record
 from Api import m6_cycle_aggregation_repository as calculations
 from Api.m8_report_package import load_package as load_report_package
@@ -371,7 +371,7 @@ def _build_payload(cycle: dict, c46: dict, calculation: dict, target_profile: di
 
 def create_results(connection, *, cycle_id: str, calculation_id: str, key: str,
                    target_profile: dict | None, created_by: int) -> dict:
-    cycle = m7_completion._cycle(connection, cycle_id)
+    cycle = saved_results._cycle(connection, cycle_id)
     if cycle["status"] != "calculated":
         raise ValueError("M8_INPUT_NOT_READY")
     calculation = calculations.read(connection, calculation_id)

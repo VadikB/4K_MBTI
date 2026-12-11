@@ -201,7 +201,7 @@ def attach(connection, operation, *, source='cycle', kind=None):
             tuple(operation.get(key) for key in time_fields)).fetchone()
         operation.update(normalized)
     if source == 'cycle':
-        from Api.product_cycle_preparation_queue import retry_allowed
+        from Api.assessment.preparation_history import retry_allowed
         operation['retry_allowed'] = retry_allowed(operation)
     observed = read(connection, source, operation['operation_id'])
     if operation.get('status') == 'running' and operation.get('attempt_token') and observed and observed['attempt_token'] != str(operation['attempt_token']):

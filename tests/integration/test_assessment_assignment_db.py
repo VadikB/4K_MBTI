@@ -11,8 +11,8 @@ from Api import web_session_service as sessions
 from Api.config import settings
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from Api.m5_specialist_passport_catalog import CATALOG_PATH, load_catalog
-from tests.integration.test_m5_spec02_v010_product_db import confirm_profile, create_assignment
-from tests.integration.test_specialist_pilot_release_db import release_db, seed_baseline
+from tests.assessment_assignment_fixtures import confirm_profile, create_assignment
+from tests.assessment_assignment_fixtures import release_db, seed_baseline
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]

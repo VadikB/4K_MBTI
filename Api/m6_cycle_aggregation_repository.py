@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from Api.m5_case_runtime import checksum
 from Api.assessment_configuration import definition_checksum
-from Api import m7_completion
+from Api.assessment import legacy_results as saved_results
 from Api.m6_aggregation_package import hierarchy_for, load_package
 from Api.m6_cycle_aggregation import calculate
 from Api.cycle_execution_manifest import resolve_cycle_dependency
@@ -26,11 +26,11 @@ def ensure_schema(connection):
 
 
 def _inputs(connection, cycle_id: str, expected_composition_checksum: str):
-    cycle = m7_completion._cycle(connection, cycle_id)
-    c46 = m7_completion.read_c46(connection, cycle_id)
+    cycle = saved_results._cycle(connection, cycle_id)
+    c46 = saved_results.read_c46(connection, cycle_id)
     if c46["composition_checksum"] != expected_composition_checksum:
         raise ValueError("COMPOSITION_MISMATCH")
-    _, situations, identity, actual = m7_completion._composition(connection, cycle)
+    _, situations, identity, actual = saved_results._composition(connection, cycle)
     if actual != expected_composition_checksum:
         raise ValueError("COMPOSITION_MISMATCH")
     if cycle["status"] not in {"collection_closed", "calculation_pending", "calculated"}:
@@ -124,7 +124,7 @@ def create(connection, *, cycle_id: str, key: str, expected_composition_checksum
         (calculation_id,cycle["id"],revision_no,key,request_hash,expected_composition_checksum,json.dumps(value,ensure_ascii=False),checksum(value),
          json.dumps(result,ensure_ascii=False),checksum(result),json.dumps(c56,ensure_ascii=False),checksum(c56),created_by))
     flat = result["coverage"]["cycle_plan"]
-    m7_completion.reconcile_c46(connection, cycle_id=cycle_id, expected_composition_checksum=expected_composition_checksum,
+    saved_results.reconcile_c46(connection, cycle_id=cycle_id, expected_composition_checksum=expected_composition_checksum,
         calculation_ref=c56["calculation_ref"], coverage={k: flat[k] for k in ("opportunities","indicator_assessments","admissible_contributions","components_with_score","complete_components")},
         skill_outcomes=[{"skill_id": x["skill_id"], "outcome": x["outcome"]} for x in result["skill_outcomes"]])
     return read(connection, calculation_id)
@@ -139,7 +139,7 @@ def read(connection, calculation_id):
 
 
 def read_latest_for_cycle(connection, cycle_id):
-    cycle = m7_completion._cycle(connection, cycle_id, lock=False)
+    cycle = saved_results._cycle(connection, cycle_id, lock=False)
     row = connection.execute("SELECT id FROM m6_cycle_calculations WHERE cycle_db_id=%s ORDER BY revision_no DESC LIMIT 1", (cycle["id"],)).fetchone()
     if not row: raise ValueError("M6_CYCLE_CALCULATION_NOT_FOUND")
     return read(connection, row["id"])

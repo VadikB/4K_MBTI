@@ -1,5 +1,5 @@
-from Api.m10_product_flow import participant_trace, participant_presentation
-from Api.m10_product_flow import participant_plan
+from Api.assessment.presentation import participant_trace, participant_presentation
+from Api.assessment.presentation import participant_plan
 
 
 def test_owner_trace_excludes_hidden_scenario_and_ai_payloads():

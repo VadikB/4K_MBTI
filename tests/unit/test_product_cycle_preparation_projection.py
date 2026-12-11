@@ -1,6 +1,6 @@
 import pytest
 
-from Api.product_cycle_preparation_queue import latest_scope_operation, needs_functional_generation, public_operation, retry_allowed
+from Api.assessment.preparation_history import latest_scope_operation, public_operation, retry_allowed
 
 
 def test_latest_scope_operation_keeps_safe_terminal_reason_after_reload() -> None:
@@ -59,13 +59,13 @@ def test_public_operation_whitelists_each_status() -> None:
 
 
 @pytest.mark.parametrize("error_code", ["TimeoutError", "ConnectionError", "LlmGatewayError"])
-def test_only_explicit_technical_failure_allows_retry(error_code: str) -> None:
+def test_historical_operations_do_not_offer_execution_retry(error_code: str) -> None:
     operation = {"operation_id": "technical", "status": "failed", "error_code": error_code,
                  "error_message": "private provider diagnostic"}
-    assert retry_allowed(operation) is True
+    assert retry_allowed(operation) is False
     public = public_operation(operation)
-    assert public["retry_allowed"] is True
-    assert public["error"]["code"] == "ASSESSMENT_CYCLE_PREPARATION_TECHNICAL_FAILURE"
+    assert public["retry_allowed"] is False
+    assert public["error"]["code"] == "ASSESSMENT_CYCLE_PREPARATION_FAILED"
     assert "private provider diagnostic" not in str(public)
 
 
@@ -117,27 +117,6 @@ def test_new_assignment_without_a_route_shows_stopped_reason_on_reopen() -> None
     assert value["retry_allowed"] is False
     assert value["error"] == {"code": "ASSESSMENT_NO_AVAILABLE_SITUATIONS", "message": "Нет доступных ситуаций."}
     assert value["preparation"] == {"reference": "P4K-00112233445566778899AABB", "allowed_actions": []}
-
-
-@pytest.mark.parametrize(
-    "status",
-    ["WAITING_CURRENT_AS", "OUT_OF_TIME", "COLLECTION_CLOSED", "NO_ADMISSIBLE_CASE"],
-)
-def test_functional_generation_is_skipped_for_normal_nonselected_decisions(status: str) -> None:
-    assert needs_functional_generation(
-        functional=True,
-        decision={"status": status, "explanation": {"code": f"M7_{status}"}},
-    ) is False
-
-
-def test_functional_generation_runs_only_for_unassigned_selected_decision() -> None:
-    selected = {"status": "SELECTED", "assigned_as_db_id": None}
-    assert needs_functional_generation(functional=True, decision=selected) is True
-    assert needs_functional_generation(
-        functional=True,
-        decision={**selected, "assigned_as_db_id": 42},
-    ) is False
-    assert needs_functional_generation(functional=False, decision=selected) is False
 
 
 @pytest.mark.parametrize('error_code', ['ValueError', 'LlmGatewayError'])

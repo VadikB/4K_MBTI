@@ -1,7 +1,7 @@
 """Служебное чтение сбоев подготовки и сообщений о дефиците данных."""
 from Api import preparation_alarms
 from Api import preparation_observation as observation
-from Api.product_cycle_preparation_queue import PUBLIC_FAILURE, PUBLIC_FAILURES_BY_PREFIX
+from Api.assessment.preparation_history import PUBLIC_FAILURE, PUBLIC_FAILURES_BY_PREFIX
 from Api.public_origin import build_public_link
 
 

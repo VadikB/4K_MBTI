@@ -107,37 +107,3 @@ def test_no_arbitrary_limited_optin_route_or_timing_is_permitted(mutate):
     mutate(plan, cycle)
     with pytest.raises(ValueError, match="PILOT_PLAN_"):
         component_plan_gate(plan, cycle, real_gate=plan_gate)
-
-
-@pytest.mark.parametrize("variant,budget,calendar", [("budget", 30, 259200), ("deadline", 3600, 30)])
-def test_short_timing_is_frozen_before_preparing_as(monkeypatch, variant, budget, calendar):
-    from scripts.browser_stand import prepare_time_variant
-    calls = []
-    plan = {"cycle_id": "synthetic-cycle", "revision_id": "synthetic-initial-revision"}
-    def create(connection, **kwargs):
-        calls.append(("create", kwargs))
-        return plan
-    def prepare(connection, **kwargs):
-        calls.append(("prepare", kwargs))
-        return {"plan": plan}
-    monkeypatch.setattr("Api.m7_cycle_planner.create_plan", create)
-    monkeypatch.setattr("Api.m10_product_flow.prepare", prepare)
-    prepare_time_variant(object(), variant=variant, user_id=1, profile_id=2)
-    assert [name for name, _ in calls] == ["create", "prepare"]
-    assert calls[0][1]["usage_scope"] == "qa"
-    assert calls[0][1]["time_budget_seconds"] == budget
-    assert calls[0][1]["calendar_window_seconds"] == calendar
-
-
-def test_short_timing_fixture_rejects_different_revision(monkeypatch):
-    from scripts.browser_stand import prepare_time_variant
-    monkeypatch.setattr("Api.m7_cycle_planner.create_plan", lambda *a, **kw: {"cycle_id": "c", "revision_id": "initial"})
-    monkeypatch.setattr("Api.m10_product_flow.prepare", lambda *a, **kw: {"plan": {"cycle_id": "c", "revision_id": "stale"}})
-    with pytest.raises(ValueError, match="BROWSER_TIME_PREPARATION_PLAN_MISMATCH"):
-        prepare_time_variant(object(), variant="budget", user_id=1, profile_id=2)
-
-
-def test_short_timing_fixture_has_no_unknown_variant_fallback():
-    from scripts.browser_stand import prepare_time_variant
-    with pytest.raises(ValueError, match="BROWSER_TIME_VARIANT_INVALID"):
-        prepare_time_variant(object(), variant="unknown", user_id=1, profile_id=2)

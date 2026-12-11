@@ -24,7 +24,7 @@ def test_port_probe_rejects_live_listener_and_allows_closed_connection():
     check_port(port)
 
 
-def test_two_empty_database_application_starts_and_owner_http_reports(tmp_path):
+def test_two_empty_database_application_starts_and_owner_http_boundary(tmp_path):
     # This is deliberately FAIL, not skip, when explicitly running integration without its DB.
     url=os.getenv('TEST_DATABASE_URL')
     assert url,'TEST_DATABASE_URL required for clean bootstrap regression'
@@ -35,7 +35,8 @@ def test_two_empty_database_application_starts_and_owner_http_reports(tmp_path):
         if result.returncode:
             logs='\n'.join(p.read_text()[-5000:] for p in (tmp_path/str(index)).glob('*.log'))
             pytest.fail(result.stdout+result.stderr+logs)
-        assert (tmp_path/str(index)/'report.pdf').read_bytes().startswith(b'%PDF')
+        import json
+        assert json.loads((tmp_path/str(index)/'smoke.json').read_text())['retired_cycle_execution'] == 'absent'
 
 
 def test_bootstrap_rejects_unknown_state_and_detects_structural_drift(tmp_path):

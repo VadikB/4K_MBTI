@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from Api import routes, assessment_start_readiness, m7_return_integration
+from Api import routes
 from Api.m5_case_runtime import checksum
 from Api.schemas import UserResponse
 
@@ -84,9 +84,7 @@ def cabinet(monkeypatch):
     monkeypatch.setattr(routes.acquaintance, 'read_state', lambda *_args, **_kwargs: model)
     monkeypatch.setattr(routes.m8_results, 'list_owned_cycles', lambda *_args: history)
     monkeypatch.setattr(routes.m8_results, 'list_owned_reports', lambda *_args: [])
-    monkeypatch.setattr(routes.m7_completion, 'read_status', lambda *_args: {'calendar_deadline': None})
-    monkeypatch.setattr(assessment_start_readiness, 'read', lambda *_args, **_kwargs: admission)
-    monkeypatch.setattr(m7_return_integration, 'read_return_state', lambda *_args, **_kwargs: returning)
+    monkeypatch.setattr(routes.assessment_history, 'read_status', lambda *_args: {'calendar_deadline': None})
     app = FastAPI(); app.include_router(routes.router)
     with TestClient(app) as client:
         client.cookies.set(routes.SESSION_COOKIE_NAME, 'owner')
@@ -99,7 +97,7 @@ def dashboard(cabinet):
     return response.json()['dashboard']
 
 
-def test_full_plan_eight_not_materialized_one_and_read_entry_has_no_writes(cabinet):
+def test_historical_full_plan_eight_not_materialized_one_and_read_entry_has_no_writes(cabinet):
     _client, db, *_ = cabinet
     db.cycle.update(status='prepared', started_at=None)
     db.positions = [db.position(1, 'not_presented')]
@@ -108,8 +106,8 @@ def test_full_plan_eight_not_materialized_one_and_read_entry_has_no_writes(cabin
         card = dashboard(cabinet)['current_assessments'][0]
         assert card['planned_total'] == card['total_cases'] == 8
         assert card['current_position_no'] is None
-        assert card['journey_state'] == 'ready'
-        assert card['action'] == 'open_readiness'
+        assert card['journey_state'] == 'historical'
+        assert card['action'] is None
     assert db.cycle['started_at'] is None
     assert len(db.positions) == 1
 
@@ -142,7 +140,7 @@ def test_between_positions_does_not_present_admitted_next_as(cabinet):
     next_position = db.position(4, 'not_presented'); next_position.update(started_at=None, as_status='admitted')
     db.positions.append(next_position)
     card = dashboard(cabinet)['current_assessments'][0]
-    assert card['journey_state'] == 'between_situations'
+    assert card['journey_state'] == 'historical'
     assert card['current_position_no'] is None
     assert card['last_completed_position_no'] == 3
 
@@ -157,23 +155,11 @@ def test_other_plan_revision_does_not_invent_current_position(cabinet):
     assert card['planned_total'] == 8
 
 
-@pytest.mark.parametrize('job,expected', [('queued', 'preparing'), ('running', 'preparing'), ('failed', 'preparation_failed')])
-def test_preparation_and_confirmed_failure_are_distinct(cabinet, job, expected):
-    _client, db, model, admission, *_ = cabinet
-    db.cycle.update(status='prepared', started_at=None)
-    admission.update(can_start=False, reasons=['AS_PLAN_REVISION_MISMATCH'])
-    model['preparation_operation'] = {'status': job}
-    card = dashboard(cabinet)['current_assessments'][0]
-    assert card['journey_state'] == expected
-    assert 'заблокирован' not in card['status_label']
-    assert card['action'] == 'open_readiness'
-
-
-def test_return_is_read_only_and_retains_explicit_continue_route(cabinet):
+def test_historical_return_is_read_only_without_continue_route(cabinet):
     cabinet[4]['allowed_action'] = 'continue_current'
     card = dashboard(cabinet)['current_assessments'][0]
-    assert card['journey_state'] == 'return_required'
-    assert card['action'] == 'continue'
+    assert card['journey_state'] == 'historical'
+    assert card['action'] is None
     assert card['current_position_no'] == 3
 
 
@@ -202,15 +188,6 @@ def test_owner_bootstrap_rejects_missing_and_foreign_identity(cabinet):
     assert client.get('/users/8/session-bootstrap').status_code == 401
 
 
-def test_confirmed_readiness_error_is_visible_and_unknown_read_is_not_a_block(cabinet):
-    _client, db, _model, admission, *_ = cabinet
-    db.cycle.update(status='prepared', started_at=None)
-    admission.update(can_start=False, reasons=['CHECKSUM_MISMATCH'])
-    assert dashboard(cabinet)['current_assessments'][0]['journey_state'] == 'readiness_error'
-    admission['reasons'] = []
-    assert dashboard(cabinet)['current_assessments'][0]['journey_state'] == 'not_ready'
-
-
 def test_no_cycle_preparation_uses_saved_job_and_missing_organization_data(cabinet):
     _client, db, model, *_ = cabinet
     db.cycles = []
@@ -231,15 +208,15 @@ def test_unknown_current_as_is_not_mislabelled_as_a_break(cabinet):
     assert card['last_completed_position_no'] == 2
     assert card['current_position_no'] is None
     assert card['between_situations'] is False
-    assert card['journey_state'] == 'active'
+    assert card['journey_state'] == 'historical'
 
 
-def test_confirmed_runtime_failure_remains_visible_in_the_active_cycle(cabinet):
+def test_saved_runtime_failure_does_not_reenable_execution(cabinet):
     _client, db, _model, _admission, _returning, history = cabinet
     history.append({'cycle_id': db.cycle_id, 'status': 'failed', 'processing_status': 'failed'})
     card = dashboard(cabinet)['current_assessments'][0]
-    assert card['journey_state'] == 'runtime_error'
-    assert card['action'] == 'continue'
+    assert card['journey_state'] == 'historical'
+    assert card['action'] is None
     assert card['current_position_no'] == 3
     assert dashboard(cabinet)['completed_assessments'] == []
 
@@ -270,27 +247,3 @@ def test_unmanaged_entry_keeps_existing_m4_gate_when_profile_is_not_ready(cabine
     assert card['button_label'] == 'Продолжить знакомство'
     model['mandatory_complete'] = False
     assert dashboard(cabinet)['current_assessments'][0]['action'] == 'acquaintance'
-
-
-@pytest.mark.parametrize('scene', ['active', 'preparing', 'prepared_preparing', 'ready', 'return', 'result'])
-def test_cabinet_copy_matches_exact_v10_without_changing_actions(cabinet, scene):
-    import json
-    from pathlib import Path
-    expected = json.loads((Path(__file__).parents[1] / 'fixtures/postw02-reference-copy.json').read_text())['scenes']
-    _client, db, model, _admission, returning, history = cabinet
-    if scene == 'preparing':
-        db.cycles = []
-        model['preparation_operation'] = {'status': 'queued'}
-    elif scene in {'ready', 'prepared_preparing'}:
-        db.cycle.update(status='prepared', started_at=None)
-        if scene == 'prepared_preparing': model['preparation_operation'] = {'status': 'queued'}
-    elif scene == 'return':
-        returning['allowed_action'] = 'continue_current'
-    elif scene == 'result':
-        db.cycle.update(status='calculated', collection_closed_at=datetime(2026, 10, 17, tzinfo=timezone.utc))
-        history.append({'cycle_id': db.cycle_id, 'status': 'report_ready', 'report_id': 'saved-report'})
-    result = dashboard(cabinet)
-    card = (result['completed_assessments'] if scene == 'result' else result['current_assessments'])[0]
-    assert {key: card[key] for key in ('status_label', 'description', 'button_label')} == expected['preparing' if scene == 'prepared_preparing' else scene]
-    expected_action = 'open_report' if scene == 'result' else 'continue' if scene in {'active', 'return'} else 'open_readiness'
-    assert card['action'] == expected_action

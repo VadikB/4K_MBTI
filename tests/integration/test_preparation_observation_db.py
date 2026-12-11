@@ -5,10 +5,8 @@ import json
 import psycopg
 from psycopg.rows import dict_row
 import pytest
-from Api import preparation_observation as observation, m10_product_flow
+from Api import preparation_observation as observation
 from scripts.preparation_diagnostics import lookup
-from tests.integration.test_m10_product_path_db import product_db  # noqa: F401
-from tests.integration.test_m10_product_path_db import test_functional_catalog_builds_a_separate_product_cycle_without_legacy_cases as first_preparation
 
 pytestmark = pytest.mark.integration
 
@@ -77,88 +75,6 @@ def test_committed_stages_attempt_fence_read_only_lookup_and_once_only_delay(obs
         assert rows[0]['history_json']!=rows[1]['history_json']
     with pytest.raises(RuntimeError,match='ATTEMPT_STALE'):
         observation.begin('cycle','operation',token,'assessment','plan',factory=factory)
-
-
-def test_real_sync_next_entry_exposes_intermediate_stage_before_provider_returns(observation_db,monkeypatch):
-    factory=observation_db
-    monkeypatch.setattr(m10_product_flow,'_policy',lambda *_a,**_k:{})
-    def provider(connection,**kwargs):
-        with factory() as other:
-            saved=observation.read(other,'sync','sync-next')
-            assert saved['stage']=='next' and saved['status']=='running'
-            assert observation.sync_owned(other,'sync-next',100) is None
-            assert observation.sync_owned(other,'sync-next',99)['preparation']['stage_label']=='Готовим следующую ситуацию'
-        return {'status':'SELECTED'}
-    monkeypatch.setattr(m10_product_flow.m7_cycle_planner,'choose_next',provider)
-    monkeypatch.setattr(m10_product_flow.m7_cycle_planner,'read_plan',lambda *_a:{'cycle_id':'saved-cycle'})
-    with observation.synchronous('sync-next','next',{'user_id':99,'cycle_id':'saved-cycle'},factory=factory):
-        with factory() as c:
-            m10_product_flow._prepare_next(c,plan={'cycle_id':'saved-cycle','revision_id':'saved-revision'},user_id=99,key='key')
-    with factory() as c:
-        assert observation.read(c,'sync','sync-next')['status']=='completed'
-
-
-def test_real_first_worker_records_material_and_checking_before_completion(product_db,monkeypatch,tmp_path):
-    stages=[]
-    original=observation.record
-    def capture(observer,stage=None,**kwargs):
-        result=original(observer,stage,**kwargs)
-        if stage and observer:
-            with product_db() as c:
-                observed=observation.read(c,observer[0],observer[1])
-                assert observed['stage']==stage
-                if observer[0]=='cycle':
-                    assert c.execute('SELECT status FROM product_cycle_preparation_operations WHERE operation_id=%s',(observer[1],)).fetchone()['status']=='running'
-            stages.append(stage)
-        return result
-    monkeypatch.setattr(observation,'record',capture)
-    first_preparation(product_db,monkeypatch,tmp_path,True,False,None,None,first_case_only=True)
-    assert 'first' in stages and 'checking' in stages
-    assert stages.index('first')<stages.index('checking')
-
-
-def test_report_entry_stages_and_ready_with_no_material(product_db,monkeypatch):
-    from tests.integration.test_m10_product_path_db import test_s10_d_closed_cycle_without_presented_material_has_no_result_report as report_only
-    from Api import m10_orchestration
-    seen=[]
-    def instrument(module,name,expected):
-        original=getattr(module,name)
-        def invoke(*args,**kwargs):
-            with product_db() as c:
-                stage=c.execute("SELECT stage FROM preparation_observations WHERE source='report' ORDER BY id DESC LIMIT 1").fetchone()
-                assert stage['stage']==expected
-                seen.append(expected)
-            return original(*args,**kwargs)
-        monkeypatch.setattr(module,name,invoke)
-    instrument(m10_orchestration.m6_cycle_aggregation_repository,'create_substantive_detached','results')
-    instrument(m10_orchestration.m8_results,'create_report_detached','report')
-    report_only(product_db)
-    assert seen==['results','report']
-    with product_db() as c:
-        cycle=c.execute('SELECT cycle_id FROM m5_cycles').fetchone()['cycle_id']
-        public=observation.report_status(c,str(cycle))
-        assert public['status']=='ready' and public['stage_label']=='Отчёт готов' and not public['delayed']
-
-
-def test_report_clock_does_not_start_with_an_open_cycle_interim_marker(product_db):
-    # Persisted upstream pipeline marker is a synthetic fixture. No Dialogue,
-    # material interpretation or provider result is asserted by this boundary test.
-    from tests.integration.test_m10_product_path_db import create_plan, complete
-    from Api import m10_orchestration
-    with product_db() as c:
-        plan=create_plan(c,personalized_profile_id=product_db.profile_id,selected_skills=['K1','K2','K3','K4'],
-            created_by=99,key='progress-clock-plan',usage_scope='assessment')
-        cycle_id=str(plan['cycle_id'])
-        cycle_db_id=c.execute('SELECT id FROM m5_cycles WHERE cycle_id=%s',(cycle_id,)).fetchone()['id']
-        m10_orchestration._set_state(c,cycle_db_id,status='processing',stage='evidence_queued')
-        assert observation.read(c,'report',cycle_id) is None
-        c.commit()
-        complete(c,cycle_id=cycle_id,key='progress-clock-close',action='complete',reason='no_presented_material',initiated_by=99)
-        closed_at=c.execute('SELECT collection_closed_at FROM m5_cycles WHERE cycle_id=%s',(cycle_id,)).fetchone()['collection_closed_at']
-        m10_orchestration._observe_report_queue(c)
-        observed=observation.read(c,'report',cycle_id)
-        assert observed['stage']=='answers'
-        assert observed['started_at']==observed['stage_started_at']==closed_at
 
 
 def test_public_numbers_resolve_distinct_real_operations_attempts_and_owners(observation_db):

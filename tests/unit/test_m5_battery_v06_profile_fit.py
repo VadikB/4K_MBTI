@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from Api.m10_product_flow import participant_plan
+from Api.assessment.presentation import participant_plan
 from Api.m5_battery_contract import load_scenario
 from Api.m5_battery_profile import review, verified_receipt
 from Api.m5_case_runtime import checksum
 from Api.m7_planning_package import methodology_targets
 from Api.pilot_plan_admission import project_eligible_route
-from Api.product_cycle_preparation_queue import public_operation
+from Api.assessment.preparation_history import public_operation
 
 
 pytestmark = pytest.mark.unit

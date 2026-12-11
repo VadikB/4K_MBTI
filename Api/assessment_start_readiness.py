@@ -520,7 +520,7 @@ def read(connection, *, cycle_id: str, user_id: int) -> dict:
             fit = plan["content_json"]["route"][0].get("profile_fit")
             evidence_scope = None
             if fit and "profile_evidence_scope" in fit:
-                from Api.product_cycle_preparation_queue import profile_evidence_scope_for_cycle
+                from Api.assessment.preparation_history import profile_evidence_scope_for_cycle
 
                 evidence_scope = profile_evidence_scope_for_cycle(connection, cycle,
                     policy_ref=plan["content_json"]["specialist_preparation_policy_ref"],

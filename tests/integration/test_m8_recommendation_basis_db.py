@@ -14,7 +14,8 @@ from Api.m6_worker import run_request
 from Api.m6_assessment_worker import run_request as run_assessment
 from Api.m6_assessment_package import load_mechanism
 from Api.m6_cycle_aggregation_repository import create
-from Api.m7_completion import complete, read_c46
+from Api.assessment.history import read_c46
+from tests.historical_assessment_fixture import insert_collection_snapshot
 from Api.m8_recommendations import load_package
 from Api.m8_recommendation_basis import resolve
 from Api.m5_case_runtime import checksum
@@ -30,7 +31,7 @@ def saved_chain(database, *, mode='positive'):
         c.execute('INSERT INTO organizations VALUES(1,TRUE)')
         c.execute('INSERT INTO organization_memberships VALUES(99,1)')
         c.execute('UPDATE m5_cycles SET organization_id=1')
-        from Api.m10_orchestration import ensure_schema
+        from Api.assessment.processing_history import ensure_schema
         ensure_schema(c)
         request=enqueue(c,handoff,key='r11-evidence');c.commit()
     action=load_package()['templates']['supported_actions'][1]['confirmed_action']
@@ -39,7 +40,7 @@ def saved_chain(database, *, mode='positive'):
         def chat(self,messages,**kwargs):
             material=json.loads(messages[1]['content']);value=empty_output(material)
             index=2 if mode=='mixed' else 0
-            criterion=material['criteria'][index];indicator=criterion['id'];turn=material['turns'][0]
+            criterion=material['criteria'][index];indicator=criterion['id'];turn=next(t for t in material['turns'] if t['speaker_type']=='assessee')
             value['fragments']=[{'id':'f1','turn_id':turn['turn_id'],'start':0,'end':len(turn['content']),'quote':turn['content']}]
             value['signals']=[{'id':'bs1','fragment_id':'f1','observation':'Синтетическая запись действия',
                               'form_description':'прямой ответ','context_refs':[]}]
@@ -76,7 +77,7 @@ def saved_chain(database, *, mode='positive'):
     with factory() as c:
         assert m6_assessment_repository.read_request(c,ia_request['id'])['status']=='succeeded'
         cycle=str(c.execute('SELECT cycle_id FROM m5_cycles').fetchone()['cycle_id'])
-        complete(c,cycle_id=cycle,key='r11-close',action='complete',reason='synthetic',initiated_by=99)
+        insert_collection_snapshot(c, dict(c.execute('SELECT * FROM m5_cycles').fetchone()))
         rows=c.execute('''SELECT i.indicator_id,r.id,r.content_json FROM m6_indicator_assessment_revisions r
                           JOIN m6_indicator_assessments i ON i.id=r.indicator_assessment_id''').fetchall()
         decisions=[{'indicator_id':row['indicator_id'],'included_revision_ids':[str(row['id'])] if row['content_json']['outcome']=='L1' else [],

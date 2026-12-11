@@ -54,7 +54,6 @@ def client(monkeypatch):
     # An accepted readback after expiry/close must not invoke new-write guards.
     def guard(*_args, **_kwargs):
         raise AssertionError('Readback invoked write/return admission')
-    monkeypatch.setattr(routes, '_m7_require_explicit_return', guard)
     app = FastAPI()
     app.include_router(routes.router)
     with TestClient(app) as http:

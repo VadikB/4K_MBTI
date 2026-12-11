@@ -52,11 +52,7 @@ def test_all_m6_endpoints_require_admin(client):
         cycle=str(uuid4());decision=str(uuid4())
         assert http.get('/users/admin/m7-plans/'+cycle).status_code==expected
         clarification=str(uuid4());c54=str(uuid4())
-        assert http.post('/users/admin/m7-clarifications',json={'c54_revision_id':c54,'idempotency_key':'c','synthetic_material_confirmed':True}).status_code==expected
         assert http.get('/users/admin/m7-clarifications/'+clarification).status_code==expected
-        assert http.post('/users/admin/m7-clarifications/'+clarification+'/present',json={'expected_c54_revision_id':c54}).status_code==expected
-        assert http.post('/users/admin/m7-clarifications/'+clarification+'/answers',json={'request_id':'a','turn_id':str(uuid4()),'content':'answer'}).status_code==expected
-        assert http.post('/users/admin/m7-clarifications/'+clarification+'/outcomes',json={'request_id':'o','outcome':'no_answer'}).status_code==expected
         assert http.get('/users/admin/m7-cycles/'+cycle+'/c46').status_code==expected
         aggregation={'idempotency_key':'aggregate','expected_composition_checksum':'a'*64,
             'admission_mechanism_version':'m6-admission-manual/1.0','decisions':[],

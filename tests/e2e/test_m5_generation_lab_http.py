@@ -54,50 +54,11 @@ def payload():
             "personalized_profile_id": 17}
 
 
-def test_lab_requires_superadmin_before_runtime_access(client):
-    http, _, _ = client
-    for expected, token in ((401, None), (403, "member")):
-        if token: http.cookies.set(routes.SESSION_COOKIE_NAME, token)
-        assert http.get("/users/admin/m5-lab").status_code == expected
-        assert http.post("/users/admin/m5-lab/runs", json=payload()).status_code == expected
-
-
 def test_lab_catalog_uses_real_profiles_and_marks_working_cases(client):
     http, _, _ = client; http.cookies.set(routes.SESSION_COOKIE_NAME, "admin")
     catalog = http.get("/users/admin/m5-lab").json()
     assert catalog["qa_scope"] is True and catalog["profiles"][0]["id"] == 17
     assert catalog["cases"][0]["admitted_for_assessment"] is False
-
-
-def test_lab_creates_qa_as_through_common_storage_and_runtime(client):
-    http, monkeypatch, _ = client; http.cookies.set(routes.SESSION_COOKIE_NAME, "admin")
-    calls = {}
-    monkeypatch.setattr(routes.m5_storage, "import_package_directory", lambda *_: {"created": False})
-    monkeypatch.setattr(
-        routes.m5_cycle_runtime, "create_cycle_session_for_case",
-        lambda *_args, **_kwargs: (
-            {"id": 41, "cycle_id": "21111111-1111-4111-8111-111111111111"},
-            {"id": 42, "session_id": "31111111-1111-4111-8111-111111111111"},
-        ),
-    )
-    def prepare(_connection, **kwargs):
-        calls.update(kwargs)
-        return {"id": 51, "assessment_situation_id": "11111111-1111-4111-8111-111111111111",
-                "snapshot": {"case_ref": {"id": "CASE-TDISC-04"}, "base_role": "team_lead",
-                             "participant_payload": {}, "indicator_targets": [],
-                             "admission": {"code": "CASE_NOT_ADMITTED"}}}
-    monkeypatch.setattr(routes.m5_storage, "prepare_assessment_situation", prepare)
-    monkeypatch.setattr(routes.m5_scenario_runtime, "start", lambda *_: {"participant_payload": {"initial_situation": "QA"}})
-    monkeypatch.setattr(routes.m5_scenario_runtime, "trace", lambda *_: {"turns": [], "events": []})
-    response = http.post("/users/admin/m5-lab/runs", json=payload())
-    assert response.status_code == 200
-    assert calls["usage_scope"] == "qa" and calls["qa_authorized_by"] == 7
-    assert response.json()["snapshot_json"]["admission"]["code"] == "CASE_NOT_ADMITTED"
-
-
-def test_client_cannot_supply_usage_scope(client):
-    http, _, _ = client; http.cookies.set(routes.SESSION_COOKIE_NAME, "admin")
-    assert http.post("/users/admin/m5-lab/runs", json=payload() | {"usage_scope": "assessment"}).status_code == 422
 
 
 def test_profile_migration_requires_superadmin_and_records_server_actor(client):

@@ -303,7 +303,7 @@ def read_state(connection, *, user_id: int) -> dict:
     assignment_id = int(binding["assignment_id"]) if binding else assignment_id if assigned else None
     assessment = connection.execute('SELECT name FROM assessment_configurations WHERE id=%s',
         (binding['assessment_configuration_id'],)).fetchone() if binding else None
-    from Api.product_cycle_preparation_queue import latest_scope_operation
+    from Api.assessment.preparation_history import latest_scope_operation
 
     if assigned:
         timing = {"status": "resolved", **assigned["timing"]} if "timing" in assigned else None
@@ -404,7 +404,7 @@ def _prepared_plan_snapshot(connection, *, personalized_profile_id: int | None,
     from Api.assessment_start_readiness import read as start_readiness
     owner = connection.execute("SELECT owner_user_id FROM m5_cycles WHERE cycle_id=%s",
                                (row["cycle_id"],)).fetchone()
-    from Api.m10_product_flow import participant_plan
+    from Api.assessment.presentation import participant_plan
     return {
         "cycle_id": str(snapshot["cycle_id"]),
         "revision_id": str(snapshot["revision_id"]),

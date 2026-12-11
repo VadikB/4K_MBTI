@@ -53,26 +53,6 @@ def ensure_schema(connection) -> None:
     ensure_replacement_schema(connection)
 
 
-def save_plan(connection, *, cycle: dict, profile_ref: dict, full_targets: list, planned_targets: list,
-              requirements: list, rules: dict, content: dict, created_by: int, key: str, request_hash: str) -> dict:
-    existing = connection.execute("SELECT p.* FROM m7_plan_request_keys k JOIN m7_cycle_plans p ON p.id=k.plan_id WHERE k.created_by=%s AND k.key=%s",
-                                  (created_by,key)).fetchone()
-    if existing:
-        saved_hash = connection.execute("SELECT request_hash FROM m7_plan_request_keys WHERE created_by=%s AND key=%s",(created_by,key)).fetchone()["request_hash"]
-        if saved_hash != request_hash: raise ValueError("IDEMPOTENCY_CONFLICT")
-        return dict(existing)
-    plan_id, revision_id = uuid4(), uuid4()
-    row=connection.execute("""INSERT INTO m7_cycle_plans
-        (id,cycle_db_id,profile_ref_json,full_target_set_json,planned_target_set_json,observation_requirements_json,
-         rules_json,rules_checksum,status,created_by) VALUES (%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s::jsonb,%s::jsonb,%s,%s,%s) RETURNING *""",
-        (plan_id,cycle["id"],json.dumps(profile_ref),json.dumps(full_targets),json.dumps(planned_targets),json.dumps(requirements),
-         json.dumps(rules),rules["snapshot_checksum"],content["status"],created_by)).fetchone()
-    connection.execute("INSERT INTO m7_plan_revisions VALUES (%s,%s,%s,1,%s::jsonb,%s,'initial_plan',NOW())",
-                       (revision_id,plan_id,cycle["id"],json.dumps(content,ensure_ascii=False),checksum(content)))
-    connection.execute("INSERT INTO m7_plan_request_keys VALUES (%s,%s,%s,%s)",(created_by,key,request_hash,plan_id))
-    return dict(row)
-
-
 def read_plan(connection, cycle_id: str) -> dict:
     row=connection.execute("""SELECT p.*,c.cycle_id,c.status AS cycle_status,c.time_budget_seconds,c.calendar_window_seconds,
         r.id AS revision_id,r.revision_no,r.content_json,r.content_checksum
@@ -82,42 +62,6 @@ def read_plan(connection, cycle_id: str) -> dict:
     if not row: raise ValueError("M7_PLAN_NOT_FOUND")
     if checksum(row["content_json"]) != row["content_checksum"]: raise ValueError("CHECKSUM_MISMATCH")
     return dict(row)
-
-
-def save_parameter_revision(connection, *, plan: dict, content: dict, reason: str) -> dict:
-    revision_no = int(plan["revision_no"]) + 1
-    row = connection.execute("""INSERT INTO m7_plan_revisions
-        (id,plan_id,cycle_db_id,revision_no,content_json,content_checksum,reason)
-        VALUES(%s,%s,%s,%s,%s::jsonb,%s,%s) RETURNING *""",
-        (uuid4(), plan["id"], plan["cycle_db_id"], revision_no,
-         json.dumps(content, ensure_ascii=False), checksum(content), reason)).fetchone()
-    return dict(row)
-
-
-def existing_next(connection, cycle_db_id: int, key: str, request_hash: str):
-    row=connection.execute("SELECT * FROM m7_next_as_requests WHERE cycle_db_id=%s AND key=%s",(cycle_db_id,key)).fetchone()
-    if not row:return None
-    if row["request_hash"] != request_hash: raise ValueError("IDEMPOTENCY_CONFLICT")
-    return read_decision(connection,row["decision_id"])
-
-
-def save_decision(connection, *, plan: dict, session_db_id: int, key: str, request_hash: str, decision: dict) -> dict:
-    decision_id=uuid4()
-    row=connection.execute("""INSERT INTO m7_route_decisions
-        (id,cycle_db_id,session_db_id,plan_revision_id,status,trigger_json,facts_json,considered_json,
-         selected_case_id,selected_case_version,expected_targets_json,explanation_json)
-        VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s,%s,%s::jsonb,%s::jsonb) RETURNING *""",
-        (decision_id,plan["cycle_db_id"],session_db_id,plan["revision_id"],decision["status"],json.dumps(decision["trigger"]),
-         json.dumps(decision["facts"]),json.dumps(decision["considered"]),decision.get("selected_case_id"),
-         decision.get("selected_case_version"),json.dumps(decision.get("expected_targets",[])),json.dumps(decision["explanation"]))).fetchone()
-    connection.execute("INSERT INTO m7_next_as_requests VALUES (%s,%s,%s,%s)",(plan["cycle_db_id"],key,request_hash,decision_id))
-    return dict(row)
-
-
-def attach_prepared_as(connection, decision_id, as_db_id: int) -> None:
-    connection.execute("INSERT INTO m7_route_assignments(decision_id,assessment_situation_db_id) VALUES (%s,%s)",(decision_id,as_db_id))
-    from Api.m7_route_replacement import attach_initial
-    attach_initial(connection, decision_id=decision_id, as_db_id=as_db_id)
 
 
 def read_decision(connection, decision_id) -> dict:
