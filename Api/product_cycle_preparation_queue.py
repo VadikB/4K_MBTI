@@ -22,7 +22,7 @@ from Api import cycle_review_capture, cycle_review_store
 from Api import m5_context_case_review as context_review
 from Api.m5_profile_references import preparation_scope, ProfileReferenceError
 from Api import preparation_observation as observation
-from Api.assessment_assignment_sources import SPECIALIST_POLICY_REF, specialist_preparation_binding
+from Api.assessment_assignment_sources import ASSIGNMENT_SCOPE_CHANGED, SPECIALIST_POLICY_REF, specialist_preparation_binding
 from Api.m5_situation_review_policy import unavailable_calls
 from Api.m5_spec02_facts import SNAPSHOT_KEY as SPEC02_FACT_SNAPSHOT
 
@@ -30,7 +30,6 @@ logger = logging.getLogger("agent4k.product_cycle_preparation")
 HEARTBEAT_INTERVAL_SECONDS = 30.0
 SPECIALIST_FIT_SNAPSHOT = "specialist_profile_fit"
 NO_AVAILABLE_SITUATIONS = "SPECIALIST_NO_AVAILABLE_SITUATIONS"
-ASSIGNMENT_SCOPE_CHANGED = "PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED"
 
 
 def _canonical(value: dict) -> str:

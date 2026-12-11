@@ -5,6 +5,7 @@ import json
 
 from Api.assessment_role_profiles import load_published_role_profile
 
+ASSIGNMENT_SCOPE_CHANGED = "PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED"
 SPECIALIST_POLICY_REF = "specialist_preparation_policy_ref"
 
 

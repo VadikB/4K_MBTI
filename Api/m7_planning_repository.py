@@ -127,3 +127,17 @@ def read_decision(connection, decision_id) -> dict:
         LEFT JOIN m5_assessment_situations s ON s.id=a.assessment_situation_db_id WHERE d.id=%s""",(UUID(str(decision_id)),)).fetchone()
     if not row: raise ValueError("M7_DECISION_NOT_FOUND")
     return dict(row)
+
+
+def read_plan_history(connection, cycle_id: str) -> dict:
+    """Project the recorded plan and decisions without running a planner."""
+    row = read_plan(connection, cycle_id)
+    decisions = connection.execute("""SELECT id FROM m7_route_decisions
+        WHERE cycle_db_id=%s ORDER BY created_at""", (row["cycle_db_id"],)).fetchall()
+    return {
+        "cycle_id": row["cycle_id"], "cycle_status": row["cycle_status"], "plan_id": row["id"],
+        "revision_id": row["revision_id"], "revision_no": row["revision_no"], "content_checksum": row["content_checksum"],
+        "plan": row["content_json"], "profile_ref": row["profile_ref_json"],
+        "rules_ref": {"checksum": row["rules_checksum"], "algorithm_version": row["rules_json"]["algorithm_version"]},
+        "decisions": [read_decision(connection, decision["id"]) for decision in decisions],
+    }

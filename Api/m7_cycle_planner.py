@@ -13,6 +13,7 @@ from Api.m7_planning_package import load_rules, methodology_targets
 from Api.m7_parameter_resolution import resolve as resolve_parameters
 from Api.m7_return_integration import policy_snapshot_for_plan
 from Api import m7_planning_repository as repo
+from Api.m7_planning_repository import read_plan_history as read_plan
 from Api.m5_catalog_integrity import (
     case_admission,
     resolve_configuration_catalog,
@@ -408,16 +409,6 @@ def present(connection, *, decision_id:str, expected_revision:int) -> dict:
     from Api.m7_route_replacement import mark_presented
     mark_presented(connection, int(decision["assigned_as_db_id"]))
     return {"decision":repo.read_decision(connection,decision_id),"presentation":presentation}
-
-
-def read_plan(connection, cycle_id:str) -> dict:
-    row=repo.read_plan(connection,cycle_id)
-    decisions=connection.execute("SELECT id FROM m7_route_decisions WHERE cycle_db_id=%s ORDER BY created_at",(row["cycle_db_id"],)).fetchall()
-    return {"cycle_id":row["cycle_id"],"cycle_status":row["cycle_status"],"plan_id":row["id"],"revision_id":row["revision_id"],
-            "revision_no":row["revision_no"],"content_checksum":row["content_checksum"],
-            "plan":row["content_json"],"profile_ref":row["profile_ref_json"],
-            "rules_ref":{"checksum":row["rules_checksum"],"algorithm_version":row["rules_json"]["algorithm_version"]},
-            "decisions":[repo.read_decision(connection,x["id"]) for x in decisions]}
 
 
 def revise_prepared_parameters(connection, *, cycle_id: str, created_by: int,

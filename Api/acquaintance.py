@@ -399,7 +399,7 @@ def _prepared_plan_snapshot(connection, *, personalized_profile_id: int | None,
     ).fetchone()
     if row is None:
         return None
-    from Api.m7_cycle_planner import read_plan
+    from Api.m7_planning_repository import read_plan_history as read_plan
     snapshot = read_plan(connection, str(row["cycle_id"]))
     from Api.assessment_start_readiness import read as start_readiness
     owner = connection.execute("SELECT owner_user_id FROM m5_cycles WHERE cycle_id=%s",
