@@ -346,7 +346,8 @@ def test_transport_retry_is_priority_three_and_does_not_replace_as(assigned):
 
 
 @pytest.mark.parametrize('assigned',['CASE.SPEC.01'],indirect=True)
-def test_spec01_m03_initial_m02_only_after_actual_request(assigned):
+@pytest.mark.parametrize('redundant_full_fragment',[False,True])
+def test_spec01_m03_initial_m02_only_after_actual_request(assigned,redundant_full_fragment):
     connect,identity,owner,_=assigned
     def provider(request,job):
         p=json.loads(request[0]['content'])
@@ -362,6 +363,7 @@ def test_spec01_m03_initial_m02_only_after_actual_request(assigned):
             value={'intent':'continue','basis':[],'respondents':[],'state':{},'events':[{
                 'id':'E01_DOCUMENT','author':'customer','items':['M02'],'recipients':['participant'],'fragments':{},
                 'basis':[{'history_id':turn['id'],'quote':turn['text']}]}]}
+            if redundant_full_fragment:value['events'][0]['fragments']={'M02':p['situation']['items']['M02']}
         return {'content':json.dumps(value,ensure_ascii=False),'provider':{'controlled':True},'sent':{'messages':request}}
     with connect() as c:runtime.prepare(c,identity,owner,at=T)
     drain(connect,provider=provider)
@@ -373,6 +375,11 @@ def test_spec01_m03_initial_m02_only_after_actual_request(assigned):
     with connect() as c:
         shown=runtime.read(c,identity,owner,at=T+timedelta(seconds=10))
         assert 'M02' in shown['current_situation']['materials']
+        attempt=c.execute("SELECT response_json FROM assessment_llm_attempts WHERE work_id IN (SELECT id FROM assessment_work WHERE kind='dialogue')").fetchone()['response_json']
+        if redundant_full_fragment:
+            assert json.loads(attempt['content'])['events'][0]['fragments']['M02']==shown['current_situation']['materials']['M02']
+            assert attempt['wire_normalization'][0]['redundant_full_fragments']==['M02']
+        else:assert 'wire_normalization' not in attempt
         command(c,identity,owner,'submit',{'kind':'submit','expected_revision':1,'text':'Частичный итог с вопросом','recipients':['customer']},at=T+timedelta(seconds=10))
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==3
         assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE kind='m6'").fetchone()['n']==1
@@ -495,3 +502,40 @@ def test_dialogue_repair_retains_same_as_and_records_completed_respondents(assig
         work=c.execute("SELECT state,error_code FROM assessment_work WHERE kind='dialogue' AND payload->>'phase'='after_responses'").fetchone()
         assert dict(work)=={'state':'completed','error_code':None}
         assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts WHERE error_code='AS_DUPLICATE_CHARACTER_RESPONSE'").fetchone()['n']==1
+
+
+@pytest.mark.parametrize('assigned',['CASE.SPEC.06'],indirect=True)
+def test_omitted_already_visible_reveal_items_preserve_raw_response_and_frozen_as(assigned):
+    connect,identity,owner,_=assigned
+    def prepared(request,job):
+        response=fake(request,job)
+        if job['kind']=='prepare':
+            value=json.loads(response['content'])
+            next(e for e in value['body']['events'] if e['id']=='E01_DISCUSS')['items']=['M01','M02','M03']
+            response['content']=json.dumps(value)
+        return response
+    with connect() as c:runtime.prepare(c,identity,owner,at=T)
+    assert drain(connect,provider=prepared)==2
+    with connect() as c:state=command(c,identity,owner,'start',{'kind':'start'},at=T)
+    sid=state['current_situation']['situation_id']
+    with connect() as c:
+        frozen=c.execute('SELECT input_checksum,generated_checksum FROM assessment_situations WHERE situation_id=%s',(sid,)).fetchone()
+        command(c,identity,owner,'wire-turn',{'kind':'turn','expected_revision':0,'text':'Уточните ограничения'},at=T)
+    raw=[]
+    def provider(request,job):
+        payload=json.loads(request[0]['content']);own=next(h for h in reversed(payload['history']) if h['kind']=='turn' and h['author']=='participant')
+        value={'intent':'continue','basis':[],'respondents':[],'state':{},'events':[{
+            'id':'E01_DISCUSS','author':'system','recipients':['participant'],'items':[],'fragments':{},
+            'basis':[{'history_id':own['id'],'quote':own['text']}]}]}
+        content=json.dumps(value);raw.append(content)
+        return {'content':content,'provider':{'controlled':True},'sent':{'messages':request}}
+    assert drain(connect,provider=provider)==1
+    with connect() as c:
+        restored=runtime.read(c,identity,owner,at=T)
+        assert restored['pending_action'] is None and restored['current_situation']['situation_id']==sid
+        assert c.execute('SELECT input_checksum,generated_checksum FROM assessment_situations WHERE situation_id=%s',(sid,)).fetchone()==frozen
+        attempt=c.execute("SELECT response_json,disposition FROM assessment_llm_attempts WHERE work_id IN (SELECT id FROM assessment_work WHERE kind='dialogue')").fetchone()
+        assert attempt['disposition']=='applied' and attempt['response_json']['content']==raw[0]
+        assert attempt['response_json']['wire_normalization'][0]['already_delivered_items']==['M01','M02','M03']
+        event=next(h for h in db.history(c,sid) if h['kind']=='event')
+        assert event['payload']['items']==['M01','M02','M03']

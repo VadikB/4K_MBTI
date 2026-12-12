@@ -980,3 +980,54 @@ SSH host pin, проверки release/SHA, bootstrap/deploy/rollback и ост�
 не меняются. Этот завершающий workflow commit получает собственный полный CI;
 merge только после его SUCCESS. Дополнительного разрешения на уже порученные
 операции не требуется. Старые девять назначений и их данные не переписываются.
+
+### №07 — выпуск 2.2.4 на общий TEST и результат новых назначений
+
+Владельцем подтверждена приёмка head55d62310 и явно разрешены restore workflow,
+CI/merge/TEST/publication/новые synthetic назначения. Итоговый workflow head
+466be39b0d089cc7b61bc970492e2302054b4556: локальные 36 deploy-regressions PASS,
+CI48894487146 / Full48894487150 SUCCESS. PR #353 MERGED, main
+ d2735a8f0d5f1078e1fd666f1bdf4724a81b1ba1; deploy48896073729 SUCCESS.
+Публичный TEST version2.2.4, readiness ready, gateway_mode provider.
+Штатная publication: Specialist2.3 ID7 checksum
+ d1889c9be34a51c1b6caad840a03f3c7cd7d38274db0a3ffc929023d6f6751b8,
+readback PASS; STUD1.0 ID4 result existing, immutable публикация сохранена.
+После выкладки read-only сверка: прежние 16 assignment refs/statuses неизменны;
+14 Cycle target/manifest checksums, 13 AS snapshot checksums, 6 result revision
+checksums и 4 report checksums совпадают с исходными. Все девять оставлены историей.
+
+Созданы новые synthetic организации/участники/назначения, старые не использованы.
+На TEST реально подтверждены подготовка/start/переходы Specialist первых пяти AS,
+М6 во время AS2, draft/reentry/timer; STUD начал AS1. Полный сквозной PASS пока
+НЕ получен: dialogue Specialist AS6 и STUD AS1 отвергнуты
+AS_REVEAL_BINDING_CHANGED. По шесть реальных provider-попыток соответствующего
+шага, включая один явный retry; сырые ответы и проблемы сохранены. Повторять
+вслепую не продолжаем. Адресное исправление эквивалентных wire-представлений и
+ограничения описаны в task07-reveal.md; следующий PATCH2.2.5 ожидает отдельного
+согласования версии. Готовый исправленный кандидат требует review и полного CI.
+
+### №07 — адресное wire-исправление подготовлено локально
+
+Ветка codex/p4k-225-07-reveal, код 4f96d108: нормализуются только эквивалентные
+reveal wire-формы, raw provider response и frozen AS не меняются, аудит сохраняется.
+Адресные unit9 PASS; полный backend1270 PASS; integration242 PASS;
+HTTP197 PASS; diff/artifact guards PASS. Первые FAIL ограниченного ps sandbox
+и неточной новой synthetic fixture описаны в report07-reveal.md вместе с
+исправлением условий и успешными повторными проверками. Готовность к выпуску
+пока не заявляется: новая версия ожидает ответа владельца, текущая 2.2.4 не
+проходит release gate для следующего продуктового diff. Полный CI исправления,
+новая приёмка, merge/deploy и продолжение live TEST E2E ещё NOT_RUN.
+
+Пара М6 нового Specialist восстановлена штатным retry: принята на attempt5,
+state completed/error_code null; первые пять закрытых AS имеют 35/35 принятых пар.
+Ни raw ответа, ни уровня/фрагментов оператор вручную не изменял.
+
+### №07 — владелец согласовал следующий PATCH2.2.5
+
+12.12.2026 получен прямой ответ «Да, выпустить исправление как 2.2.5».
+Release-version стоп закрыт. PR #354 создан отдельно от успешно слитого #353;
+штатная ready:prepare --candidate 2.2.5 выполнена от main d2735a8f.
+Код исправления 4f96d108, документы и релизная сборка получают итоговый head;
+перед Ready проверяются version/artifact guards, lint/build и frontend-набор.
+Новое человеческое review исправления и полный CI точного head ещё ожидаются;
+общий TEST пока 2.2.4, те же новые назначения сохранены для продолжения.

@@ -193,6 +193,10 @@ def process(connect,job,provider,*,at=None):
                 with c.transaction():
                     if error:raise ValueError(error)
                     value=decode_json(response['content'])
+                    if job['kind']=='dialogue':
+                        from Api.assessment.reveal_wire import canonicalize
+                        value,audit=canonicalize(value,situation['generated_json'],db.history(c,situation['situation_id']))
+                        if audit:response={**response,'wire_normalization':audit}
                     apply(c,row,situation,job,value,when)
                     c.execute("UPDATE assessment_work SET state='completed',finished_at=%s,error_code=NULL WHERE id=%s",(when,job['id']))
                 disposition='applied'
