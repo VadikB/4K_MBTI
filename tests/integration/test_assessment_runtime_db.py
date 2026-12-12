@@ -167,9 +167,10 @@ def test_problem_delivery_failure_does_not_rollback_closed_snapshot_and_deduplic
 
 @pytest.mark.parametrize("pool_max,pool_timeout", [(1, 0.4), (15, 10.0)])
 def test_platform_reads_organizations_and_problems_during_pending_delivery(
-    assigned, monkeypatch, pool_max, pool_timeout,
+    assigned, monkeypatch, pool_max, pool_timeout, test_database_url,
 ):
     from fastapi.responses import JSONResponse
+    from psycopg.conninfo import make_conninfo
     from psycopg.errors import LockNotAvailable
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool, PoolTimeout
@@ -216,7 +217,7 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(
             (source, operation_id, attempt_token, kind, stage, scope_json, status)
             VALUES ('alarm', %s, 'alarm', 'context_case', 'alarm', %s::jsonb, 'resolved')
         """, (legacy_source, db.dump(legacy_scope)))
-        dsn = connection.info.dsn
+        dsn = make_conninfo(test_database_url, dbname=connection.info.dbname)
 
     reading_problems = Event()
     list_failures = routes.support_preparation.list_failures
