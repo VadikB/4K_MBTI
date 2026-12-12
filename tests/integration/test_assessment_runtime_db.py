@@ -1,11 +1,11 @@
 """Управляемый provider; изолированные test/pytest БД, без внешнего LLM."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 from threading import Event
-from time import perf_counter
+from time import perf_counter, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 import pytest
@@ -165,7 +165,10 @@ def test_problem_delivery_failure_does_not_rollback_closed_snapshot_and_deduplic
         assert support_preparation.read(c,card['reference'])['finding']['cause_key']=='same-defect'
 
 
-def test_platform_reads_organizations_and_problems_during_pending_delivery(assigned, monkeypatch):
+@pytest.mark.parametrize("pool_max,pool_timeout", [(1, 0.4), (15, 10.0)])
+def test_platform_reads_organizations_and_problems_during_pending_delivery(
+    assigned, monkeypatch, pool_max, pool_timeout,
+):
     from fastapi.responses import JSONResponse
     from psycopg.errors import LockNotAvailable
     from psycopg.rows import dict_row
@@ -239,7 +242,7 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(assig
     problems_url = "/users/admin/support/preparation"
     timings = []
 
-    with ConnectionPool(dsn, min_size=1, max_size=1, timeout=0.4,
+    with ConnectionPool(dsn, min_size=1, max_size=pool_max, timeout=pool_timeout,
                         kwargs={"row_factory": dict_row}, open=False) as pool:
         pool.wait()
 
@@ -268,7 +271,10 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(assig
             with connect() as connection:
                 connection.execute("UPDATE assessment_problem_outbox SET revision = 2 WHERE problem_id = %s",
                                    (reference_source,))
-            with connect() as locked, ThreadPoolExecutor(max_workers=1) as executor:
+            with connect() as locked, ThreadPoolExecutor(max_workers=1) as executor, ExitStack() as occupied:
+                # Exercise the last available connection of both pool configurations.
+                for _ in range(pool_max - 1):
+                    occupied.enter_context(pool.connection())
                 locked.execute("SELECT 1 FROM assessment_problem_outbox WHERE problem_id = %s FOR UPDATE",
                                (reference_source,))
                 pending = executor.submit(read, problems_url, organization_id=organization_id)
@@ -300,6 +306,8 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(assig
                     "SELECT revision, delivered_revision FROM assessment_problem_outbox WHERE problem_id = %s",
                     (reference_source,),
                 ).fetchone() == {"revision": 2, "delivered_revision": 1}
+                if pool_max > 1:
+                    print(f"pool=1/{pool_max}/{pool_timeout:g}s, held={pool_max - 1}, HTTP={timings}")
 
     with connect() as connection:
         problems.reconcile(connection)
@@ -307,6 +315,116 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(assig
             "SELECT revision, delivered_revision FROM assessment_problem_outbox WHERE problem_id = %s",
             (reference_source,),
         ).fetchone() == {"revision": 2, "delivered_revision": 2}
+
+
+def test_platform_problem_delivery_survives_dispatcher_restart(assigned, monkeypatch):
+    from Api import routes
+    from Api.org_access import LOCAL_SUPERADMIN_EMAIL
+
+    connect, identity, owner, publisher = assigned
+    with connect() as connection:
+        assert runtime.prepare(connection, identity, owner, at=T)["state"] == "preparing"
+    assert drain(connect) == 2
+    with connect() as connection:
+        organization_id = db.assessment(connection, identity)["organization_id"]
+    actor = SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL)
+    monkeypatch.setattr(routes.web_session_service, "get_user_by_token", lambda _token: actor)
+    monkeypatch.setattr(routes, "get_connection", connect)
+    app = FastAPI()
+    app.include_router(routes.router)
+    endpoint = "/users/admin/support/preparation"
+
+    def record_findings(indices):
+        with connect() as connection:
+            assessment = db.assessment(connection, identity)
+            situation = db.current(connection, assessment)
+            for index in indices:
+                problems.record(connection, assessment, situation, {
+                    "cause_key": f"delivery-{index}", "premise": f"Проблема {index}",
+                }, phase="runtime", at=T)
+        return perf_counter()
+
+    def outbox():
+        with connect() as connection:
+            return connection.execute("""SELECT problem_id, revision, delivered_revision, payload, last_error
+                FROM assessment_problem_outbox ORDER BY problem_id""").fetchall()
+
+    def wait_for_delivery(count):
+        deadline = perf_counter() + 8
+        while perf_counter() < deadline:
+            rows = outbox()
+            if len(rows) == count and all(row["revision"] == row["delivered_revision"] for row in rows):
+                return rows
+            sleep(0.05)
+        pytest.fail(f"Delivery of {count} committed problems did not finish")
+
+    provider_called = Event()
+
+    def no_provider(*_args):
+        provider_called.set()
+        raise AssertionError("No provider work is expected for delivery")
+
+    first_pass = Event()
+    initial = worker.Dispatcher()
+    original_sync = initial.sync
+
+    def observe_first_pass():
+        result = original_sync()
+        first_pass.set()
+        return result
+
+    monkeypatch.setattr(initial, "sync", observe_first_pass)
+    monkeypatch.setattr(initial, "provider", no_provider)
+    initial.start()
+    try:
+        assert first_pass.wait(5)
+        recorded_at = record_findings([0])
+        wait_for_delivery(1)
+        with TestClient(app) as client:
+            response = client.get(endpoint, params={"organization_id": organization_id})
+            assert response.status_code == 200 and len(response.json()["items"]) == 1
+        normal_ms = round(1000 * (perf_counter() - recorded_at))
+    finally:
+        initial.stop()
+    assert not initial.thread.is_alive()
+
+    record_findings(range(56))  # Includes a new revision and more than one batch of 50.
+    pending = outbox()
+    assert len(pending) == 56
+    assert all(row["revision"] > row["delivered_revision"] for row in pending)
+
+    restarted = worker.Dispatcher()
+    monkeypatch.setattr(restarted, "provider", no_provider)
+    with TestClient(app) as client:
+        assert len(client.get(endpoint, params={"organization_id": organization_id}).json()["items"]) == 1
+        assert outbox() == pending
+        restarted_at = perf_counter()
+        restarted.start()
+        try:
+            delivered = wait_for_delivery(56)
+
+            def pages(**params):
+                items = []
+                while True:
+                    response = client.get(endpoint, params=params)
+                    assert response.status_code == 200
+                    page = response.json()
+                    items.extend(page["items"])
+                    if page["next_before"] is None:
+                        return items
+                    params["before"] = page["next_before"]
+
+            scoped = pages(organization_id=organization_id)
+            restored_ms = round(1000 * (perf_counter() - restarted_at))
+            global_items = [item for item in pages() if item["organization_id"] == organization_id]
+            assert scoped == global_items
+            assert len({item["reference"] for item in scoped}) == len(scoped) == 56
+            assert [{**row, "delivered_revision": row["revision"]} for row in pending] == delivered
+            print(f"commit to HTTP/1={normal_ms}ms; restart to HTTP/56={restored_ms}ms")
+        finally:
+            restarted.stop()
+    assert not restarted.thread.is_alive()
+    assert not provider_called.is_set()
 
 
 def test_http_owner_revision_and_replay(assigned,monkeypatch):
