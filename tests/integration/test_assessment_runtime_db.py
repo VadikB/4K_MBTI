@@ -1,7 +1,12 @@
 """Управляемый provider; изолированные test/pytest БД, без внешнего LLM."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
+from threading import Event
+from time import perf_counter
+from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from fastapi import FastAPI
@@ -158,6 +163,150 @@ def test_problem_delivery_failure_does_not_rollback_closed_snapshot_and_deduplic
         result=support_preparation.list_failures(c)
         card=next(x for x in result['items'] if x['kind']=='assessment_case')
         assert support_preparation.read(c,card['reference'])['finding']['cause_key']=='same-defect'
+
+
+def test_platform_reads_organizations_and_problems_during_pending_delivery(assigned, monkeypatch):
+    from fastapi.responses import JSONResponse
+    from psycopg.errors import LockNotAvailable
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool, PoolTimeout
+    from Api import auth_service, preparation_observation, routes
+    from Api.org_access import LOCAL_SUPERADMIN_EMAIL
+
+    connect, identity, _, publisher = assigned
+    monkeypatch.setattr(auth_service, "get_connection", connect)
+    auth_service.auth_service.ensure_schema()
+    open_first(assigned)
+    with connect() as connection:
+        assessment = db.assessment(connection, identity)
+        organization_id = assessment["organization_id"]
+        situation = db.current(connection, assessment)
+        for index in range(17):
+            problems.record(connection, assessment, situation, {
+                "cause_key": f"synthetic-{index}", "premise": f"Синтетическая проблема {index}",
+                "requirement": "Требование", "consequence": "Последствие", "sources_checked": [],
+            }, phase="runtime", at=T)
+        problems.reconcile(connection)
+        reference_source = connection.execute(
+            "SELECT problem_id FROM assessment_problem_outbox WHERE cause_key = 'synthetic-0'"
+        ).fetchone()["problem_id"]
+        empty_id = connection.execute(
+            "INSERT INTO organizations (code, name) VALUES ('empty', 'Пустая организация') RETURNING id"
+        ).fetchone()["id"]
+        legacy_cycle = uuid4()
+        connection.execute("""INSERT INTO m5_cycles
+            (cycle_id, owner_user_id, organization_id, assignment_id, personalized_profile_id, profile_ref_json,
+             selected_role_ref_json, target_set_json, target_set_checksum, time_budget_seconds,
+             calendar_window_seconds, parameter_sources_json, usage_scope, status, created_by)
+            VALUES (%s, %s, %s, %s, %s, '{}', '{}', '{}', 'synthetic', 60, 120, '{}', 'assessment', 'calculated', %s)
+        """, (legacy_cycle, assessment["owner_user_id"], organization_id, assessment["assignment_id"],
+              assessment["profile_id"], publisher))
+        legacy_source = "legacy-context-alarm"
+        legacy_scope = {
+            "cycle_id": str(legacy_cycle), "origin_operation_id": "legacy-operation",
+            "case_id": "CASE.SYNTH.LEGACY", "case_version": "1.0", "outcome": "corrected",
+            "finding": {"premise": "Историческая находка"}, "receipt": {}, "history": [],
+            "selected": None, "situation_id": None, "decision_id": None, "versions": {},
+            "questionnaire_revision_id": "1",
+        }
+        connection.execute("""INSERT INTO preparation_observations
+            (source, operation_id, attempt_token, kind, stage, scope_json, status)
+            VALUES ('alarm', %s, 'alarm', 'context_case', 'alarm', %s::jsonb, 'resolved')
+        """, (legacy_source, db.dump(legacy_scope)))
+        dsn = connection.info.dsn
+
+    reading_problems = Event()
+    list_failures = routes.support_preparation.list_failures
+
+    def observed_list(*args, **kwargs):
+        if kwargs["organization_id"] == organization_id:
+            reading_problems.set()
+        return list_failures(*args, **kwargs)
+
+    actor = SimpleNamespace(id=publisher, email=LOCAL_SUPERADMIN_EMAIL)
+    monkeypatch.setattr(routes.web_session_service, "get_user_by_token",
+                        lambda token: actor if token == "synthetic-superadmin" else None)
+    monkeypatch.setattr(routes.support_preparation, "list_failures", observed_list)
+    app = FastAPI()
+    app.include_router(routes.router)
+
+    @app.exception_handler(LockNotAvailable)
+    @app.exception_handler(PoolTimeout)
+    async def unavailable(_request, error):
+        return JSONResponse({"error": type(error).__name__}, status_code=500)
+
+    organizations_url = "/users/admin/organizations"
+    problems_url = "/users/admin/support/preparation"
+    timings = []
+
+    with ConnectionPool(dsn, min_size=1, max_size=1, timeout=0.4,
+                        kwargs={"row_factory": dict_row}, open=False) as pool:
+        pool.wait()
+
+        @contextmanager
+        def admin_connection():
+            with pool.connection() as connection:
+                connection.execute("SET LOCAL lock_timeout = '1200ms'")
+                yield connection
+
+        monkeypatch.setattr(routes, "get_connection", admin_connection)
+        with TestClient(app) as client:
+            client.cookies.set(routes.SESSION_COOKIE_NAME, "synthetic-superadmin")
+
+            def read(url, **params):
+                started = perf_counter()
+                response = client.get(url, params=params)
+                timings.append((url, response.status_code, round(1000 * (perf_counter() - started)),
+                                response.json().get("error") if response.status_code == 500 else None))
+                return response
+
+            initial = read(organizations_url)
+            assert initial.status_code == 200
+            assert {item["id"] for item in initial.json()["items"]} == {organization_id, empty_id}
+            global_list = read(problems_url)
+            assert global_list.status_code == 200
+            with connect() as connection:
+                connection.execute("UPDATE assessment_problem_outbox SET revision = 2 WHERE problem_id = %s",
+                                   (reference_source,))
+            with connect() as locked, ThreadPoolExecutor(max_workers=1) as executor:
+                locked.execute("SELECT 1 FROM assessment_problem_outbox WHERE problem_id = %s FOR UPDATE",
+                               (reference_source,))
+                pending = executor.submit(read, problems_url, organization_id=organization_id)
+                assert reading_problems.wait(2)
+                returned = read(organizations_url)
+                scoped = pending.result(timeout=5)
+                assert (scoped.status_code, returned.status_code) == (200, 200), timings
+                assert scoped.json() == global_list.json()
+                assert scoped.json()["next_before"] is None
+                assert len({item["reference"] for item in scoped.json()["items"]}) == 17
+                assert {item["organization_id"] for item in scoped.json()["items"]} == {organization_id}
+                reference = preparation_observation.reference("alarm", reference_source)
+                detail = read(f"{problems_url}/{reference}")
+                assert detail.status_code == 200
+                assert detail.json()["assessment_id"] == str(identity)
+                assert read(problems_url, organization_id=empty_id).json() == {"items": [], "next_before": None}
+                history = read(problems_url, organization_id=organization_id, history=True)
+                legacy_reference = preparation_observation.reference("alarm", legacy_source)
+                assert history.status_code == 200
+                assert [item["reference"] for item in history.json()["items"]] == [legacy_reference]
+                legacy = read(f"{problems_url}/{legacy_reference}")
+                assert legacy.status_code == 200
+                assert legacy.json()["cycle_id"] == str(legacy_cycle)
+                assert legacy.json()["summary"] == "Историческая находка"
+                with connect() as delivery:
+                    delivery.execute("SET LOCAL lock_timeout = '500ms'")
+                    problems.reconcile(delivery)
+                assert locked.execute(
+                    "SELECT revision, delivered_revision FROM assessment_problem_outbox WHERE problem_id = %s",
+                    (reference_source,),
+                ).fetchone() == {"revision": 2, "delivered_revision": 1}
+
+    with connect() as connection:
+        problems.reconcile(connection)
+        assert connection.execute(
+            "SELECT revision, delivered_revision FROM assessment_problem_outbox WHERE problem_id = %s",
+            (reference_source,),
+        ).fetchone() == {"revision": 2, "delivered_revision": 2}
 
 
 def test_http_owner_revision_and_replay(assigned,monkeypatch):

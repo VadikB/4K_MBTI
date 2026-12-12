@@ -24,7 +24,10 @@ def record(c,row,situation,cause,*,phase,at,turn_id=None,outcome='pending'):
 def reconcile(c):
     available=c.execute("SELECT to_regclass('assessment_problem_outbox') IS NOT NULL AS ok").fetchone()
     if not available or not available['ok']:return
-    rows=c.execute('SELECT * FROM assessment_problem_outbox WHERE delivered_revision<revision ORDER BY problem_id LIMIT 50').fetchall()
+    # Claim the outbox row before changing its projection. Another writer
+    # can hold that row while it saves a new revision of the same problem.
+    rows = c.execute('''SELECT * FROM assessment_problem_outbox WHERE delivered_revision < revision
+        ORDER BY problem_id LIMIT 50 FOR UPDATE SKIP LOCKED''').fetchall()
     for row in rows:
         try:
             with c.transaction():

@@ -67,7 +67,9 @@ _SELECT = f"""
         AND current_as.cycle_db_id = c.id
     LEFT JOIN preparation_observations route_alarm ON route_alarm.source = 'alarm'
         AND route_alarm.operation_id = alarm.scope_json->>'route_alarm_key' AND route_alarm.attempt_token = 'alarm'
-    WHERE alarm.source = 'alarm' AND alarm.attempt_token = 'alarm' AND (alarm.status = 'alarm' OR (alarm.kind = 'context_case' AND alarm.status = 'resolved'))
+    WHERE alarm.source = 'alarm' AND alarm.attempt_token = 'alarm'
+        AND alarm.kind IN ('route', 'deficit', 'context_case')
+        AND (alarm.status = 'alarm' OR (alarm.kind = 'context_case' AND alarm.status = 'resolved'))
 """
 
 
@@ -303,8 +305,8 @@ def reconcile(connection, *, operation_id=None):
     """).fetchone()
     if not row or not row["writable"]:
         return
-    from Api.assessment.problems import reconcile as reconcile_assessment
-    reconcile_assessment(connection)
+    # Assessment delivers through its worker. Support GETs only read the
+    # delivered Assessment projection and retain recovery for legacy records.
     operations = connection.execute("""
         SELECT id, operation_id, specialist_alarm_events_json
         FROM product_cycle_preparation_operations
@@ -363,7 +365,9 @@ def list_rows(connection, *, before, organization_id, limit, history=False):
 
 def read(connection, reference):
     from Api.assessment.problems import read as read_assessment
-    return read_assessment(connection,reference) or connection.execute(_SELECT + f" AND {REFERENCE_SQL} = %s", (reference,)).fetchone()
+    return read_assessment(connection, reference) or connection.execute(
+        _SELECT + f" AND {REFERENCE_SQL} = %s", (reference,),
+    ).fetchone()
 
 
 def _outcome(row, scope):

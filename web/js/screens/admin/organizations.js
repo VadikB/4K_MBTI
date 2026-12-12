@@ -66,9 +66,14 @@ let platformOrganizationView = 'registry';
 let organizationCreatePending = null;
 let organizationCreateInFlight = false;
 let preparationProblemCounts = null;
-let preparationProblemReadGeneration = 0;
+let preparationProblemCountRead;
+let platformRead;
 
 const closePlatformAvailability = () => {
+  platformRead?.abort();
+  platformRead = null;
+  preparationProblemCountRead?.abort();
+  preparationProblemCountRead = null;
   stopPlatformChecks?.();
   stopPlatformChecks = null;
   restoreProblemView = null;
@@ -595,7 +600,6 @@ const clearAdminOrganizationsSessionState = () => {
   organizationCreatePending = null;
   organizationCreateInFlight = false;
   preparationProblemCounts = null;
-  preparationProblemReadGeneration += 1;
   if (adminOrganizationNameInput) adminOrganizationNameInput.value = '';
   if (adminOrganizationCodeInput) adminOrganizationCodeInput.value = '';
   adminOrganizationsList?.replaceChildren();
@@ -926,33 +930,44 @@ const markOrganizationsReadStale = (reason) => {
   renderAdminOrganizations();
 };
 
+const isCancelledRead = (error, signal) =>
+  signal?.aborted || ['AbortError', 'StaleApiResponseError'].includes(error?.name);
+
+const organizationsReadError = (error) => {
+  if ([401, 403].includes(error?.status)) return 'Доступ к организациям недоступен.';
+  if (error?.name === 'RequestDeadlineError') return 'Сервер не ответил вовремя. Попробуйте обновить список.';
+  return 'Не удалось получить ответ сервера.';
+};
+
 export const refreshAdminOrganizationsSafely = async ({ isCurrent = () => true, announce = true } = {}) => {
   const identityEpoch = state.identityEpoch;
   const identityKey = currentIdentityKey();
   const requestGeneration = organizationsRequestGeneration + 1;
+  const signal = state.currentScreen === 'admin-organizations' ? platformRead?.signal : undefined;
+  const isReadCurrent = () => !signal?.aborted && isCurrent() && state.identityEpoch === identityEpoch &&
+    currentIdentityKey() === identityKey;
   try {
     const data = await requestOrganizations(
       '/users/admin/organizations',
-      { method: 'GET', headers: {}, cache: 'no-store' },
-      'Не удалось обновить организации.', { isCurrent },
+      { method: 'GET', headers: {}, cache: 'no-store', signal },
+      'Не удалось обновить организации.', { isCurrent: isReadCurrent },
     );
-    if (!data || !isCurrent()) return false;
-    if (data.is_superadmin && preparationProblemCounts === null && state.currentScreen === 'admin-organizations') {
-      void loadPreparationProblemCounts(() => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
-        state.currentScreen === 'admin-organizations');
+    if (!data || !isReadCurrent()) return false;
+    if (data.is_superadmin && state.currentScreen === 'admin-organizations') {
+      void loadPreparationProblemCounts(() => isReadCurrent() && state.currentScreen === 'admin-organizations');
     }
     if (announce) setStatus('Состояние организаций обновлено.', 'success', undefined, { focus: false });
     return true;
   } catch (error) {
-    if (!isCurrent() || state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey ||
+    if (isCancelledRead(error, signal) || !isReadCurrent() ||
         organizationsRequestGeneration !== requestGeneration) return false;
-    markOrganizationsReadStale(error instanceof TypeError ? 'Не удалось получить ответ сервера.' : error.message || 'Не удалось обновить организации.');
+    markOrganizationsReadStale(organizationsReadError(error));
     if (announce) setStatus('Состояние не обновлено. Последние показанные данные могут быть устаревшими.', 'error', undefined, { focus: false });
     return false;
   }
 };
 
-export const loadAdminOrganizations = async ({ isCurrent = () => true } = {}) => {
+export const loadAdminOrganizations = async ({ isCurrent = () => true, signal } = {}) => {
   const identityEpoch = state.identityEpoch;
   const identityKey = currentIdentityKey();
   const requestGeneration = organizationsRequestGeneration + 1;
@@ -960,13 +975,13 @@ export const loadAdminOrganizations = async ({ isCurrent = () => true } = {}) =>
   try {
     data = await requestOrganizations(
       '/users/admin/organizations',
-      { method: 'GET', headers: {} },
+      { method: 'GET', headers: {}, signal },
       'Не удалось загрузить организации.', { isCurrent },
     );
   } catch (error) {
-    if (!isCurrent() || state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey ||
+    if (isCancelledRead(error, signal) || !isCurrent() || state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey ||
         organizationsRequestGeneration !== requestGeneration) return null;
-    markOrganizationsReadStale(error.message || 'Не удалось загрузить организации.');
+    markOrganizationsReadStale(organizationsReadError(error));
     throw error;
   }
   if (!data || !isCurrent() || state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey) return null;
@@ -3189,17 +3204,18 @@ registryQuery?.addEventListener('input', renderOrganizationRegistry);
 registryFilter?.addEventListener('change', renderOrganizationRegistry);
 
 const loadPreparationProblemCounts = async (isCurrent) => {
-  const generation = ++preparationProblemReadGeneration;
-  preparationProblemCounts = null;
-  renderPreparationProblemCounts();
+  preparationProblemCountRead?.abort();
+  const controller = new AbortController();
+  preparationProblemCountRead = controller;
+  const { signal } = controller;
   const counts = new Map();
   let before = null;
   try {
     do {
       const response = await fetch('/users/admin/support/preparation' + (before === null ? '' : '?before=' + before),
-        { credentials: 'same-origin', cache: 'no-store' });
+        { credentials: 'same-origin', cache: 'no-store', signal });
       const data = await readApiResponse(response, 'Не удалось прочитать проблемы организаций.');
-      if (!isCurrent() || generation !== preparationProblemReadGeneration || !Array.isArray(data?.items)) return;
+      if (!isCurrent() || signal.aborted || !Array.isArray(data?.items)) return;
       for (const item of data.items) {
         const id = Number(item.organization_id);
         if (id > 0) counts.set(id, (counts.get(id) || 0) + 1);
@@ -3211,6 +3227,9 @@ const loadPreparationProblemCounts = async (isCurrent) => {
     preparationProblemCounts = counts;
     renderPreparationProblemCounts();
   } catch { /* The queue link is available even if its case count cannot be read. */ }
+  finally {
+    if (preparationProblemCountRead === controller) preparationProblemCountRead = null;
+  }
 };
 
 adminOrganizationsPanel?.addEventListener('click', (event) => {
@@ -3833,6 +3852,8 @@ export const openAdminOrganizations = async ({
   openRegistry = false, preserveUrl = false,
 } = {}) => {
   closePlatformAvailability();
+  platformRead = new AbortController();
+  const { signal } = platformRead;
   const screenGeneration = ++platformScreenGeneration;
   const sessionGeneration = getSessionGeneration();
   captureAdminOrganizationsDraft();
@@ -3875,7 +3896,6 @@ export const openAdminOrganizations = async ({
   adminOrganizationsList.closest('.admin-organizations-list-card')?.classList.remove('hidden');
   document.getElementById('admin-organization-create-form')?.closest('section')?.classList.add('hidden');
   if (platformAccess) {
-    preparationProblemReadGeneration += 1;
     preparationProblemCounts = null;
     document.getElementById('platform-problems')?.classList.add('hidden');
     document.getElementById('platform-checks')?.classList.add('hidden');
@@ -3887,10 +3907,10 @@ export const openAdminOrganizations = async ({
   }
   adminOrganizationsList.innerHTML = '<p class="report-empty-state" role="status">Загружаем организации...</p>';
   showAdminOrganizationsPanel();
-  const isCurrent = () => screenGeneration === platformScreenGeneration && sessionGeneration === getSessionGeneration() &&
+  const isCurrent = () => !signal.aborted && screenGeneration === platformScreenGeneration && sessionGeneration === getSessionGeneration() &&
     state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey && state.currentScreen === 'admin-organizations';
   try {
-    const data = await loadAdminOrganizations({ isCurrent });
+    const data = await loadAdminOrganizations({ isCurrent, signal });
     if (!data || !isCurrent()) return;
     if (requestedOrganization && data.is_superadmin && !data.items?.some((org) => Number(org.id) === requestedOrganization)) {
       platformOrganizationView = 'registry';
@@ -3901,7 +3921,7 @@ export const openAdminOrganizations = async ({
   } catch (error) {
     if (!isCurrent()) return;
     if (!platformAccess) {
-      adminOrganizationsList.innerHTML = '<p class="report-empty-state">' + escapeHtml(error.message) + '</p>';
+      adminOrganizationsList.innerHTML = '<p class="report-empty-state">' + escapeHtml(organizationsReadError(error)) + '</p>';
     }
     return;
   }
@@ -3914,6 +3934,8 @@ export const openPlatformAvailability = (section, { isRouteCurrent, navigate }) 
   if (section === 'problems' && state.currentScreen === screen &&
     restoreProblemView?.(isRouteCurrent)) return;
   closePlatformAvailability();
+  platformRead = new AbortController();
+  const { signal } = platformRead;
   const screenGeneration = ++platformScreenGeneration;
   const sessionGeneration = getSessionGeneration();
   const identityEpoch = state.identityEpoch;
@@ -3935,7 +3957,7 @@ export const openPlatformAvailability = (section, { isRouteCurrent, navigate }) 
   showAdminOrganizationsPanel();
   if (section === 'problems') {
     checks.replaceChildren();
-    restoreProblemView = mountPreparationProblems(problems, { isCurrent, isRouteCurrent });
+    restoreProblemView = mountPreparationProblems(problems, { isCurrent, isRouteCurrent, signal });
   } else {
     problems.replaceChildren();
     stopPlatformChecks = mountPlatformChecks(checks, {

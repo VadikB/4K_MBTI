@@ -238,15 +238,21 @@ function alarmHtml(model, queueUrl, handoffUrl) {
     '<div class="support-actions"><a class="support-button support-primary" href="' + escapeHtml(handoffUrl) +
     '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
-    '<div class="support-grid">' + (model.kind === 'assessment_case' ? '<section class="support-card"><h2>Основания и история AS</h2>' + definitions([['Assessment', model.assessment_id], ['AS', model.situation_id], ['Требование', model.finding.requirement], ['Предпосылка', model.finding.premise], ['Последствие', model.finding.consequence], ['Проверенные источники', JSON.stringify(model.finding.sources_checked)], ['Факты и история', JSON.stringify(model.history)]]) + '</section>' : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
+    '<div class="support-grid">' + (model.kind === 'assessment_case' ? '<section class="support-card"><h2>Основания и история AS</h2>' +
+      definitions([
+        ['Assessment', model.assessment_id], ['AS', model.situation_id],
+        ['Требование', model.finding.requirement], ['Предпосылка', model.finding.premise],
+        ['Последствие', model.finding.consequence], ['Проверенные источники', JSON.stringify(model.finding.sources_checked)],
+        ['Факты и история', JSON.stringify(model.history)],
+      ]) + '</section>' : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
       ? contextCaseSections(model) : alarmDeficitSections(model)) +
     '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([
       ['Номер проблемы', model.reference],
-      ['Код подготовки', model.preparation_reference],
+      ...(model.preparation_reference ? [['Код подготовки', model.preparation_reference]] : []),
       ['Назначение', '#' + model.assignment_id],
       ['Организация', '#' + model.organization_id],
-      ['Cycle', model.cycle_id],
-      ['Редакция ответов', model.questionnaire_revision_id],
+      ...(model.cycle_id ? [['Cycle', model.cycle_id]] : []),
+      ...(model.questionnaire_revision_id ? [['Редакция ответов', model.questionnaire_revision_id]] : []),
       ...(model.case_id ? [['Ситуация', caseCode(model.case_id) + ' · ' + model.case_version]] : []),
       ...(model.position ? [['Позиция', model.position]] : []),
       ...(model.situation_id ? [['Экземпляр ситуации', model.situation_id]] : []),
@@ -255,8 +261,9 @@ function alarmHtml(model, queueUrl, handoffUrl) {
       ...Object.entries(model.versions || {}).map(([name, value]) => [versionNames[name], versionLabel(value)]),
       ['Последний сохранённый факт', date(model.last_confirmed_at)],
     ]) + '<div class="support-actions"><a class="support-button" href="' +
-    escapeHtml(organizationUrl(model.organization_id)) + '">К организации</a><a class="support-button" href="' +
-    escapeHtml(byReference(model.preparation_reference)) + '">Подготовка</a>' +
+    escapeHtml(organizationUrl(model.organization_id)) + '">К организации</a>' +
+    (model.preparation_reference ? '<a class="support-button" href="' +
+      escapeHtml(byReference(model.preparation_reference)) + '">Подготовка</a>' : '') +
     (model.route_alarm_reference ? '<a class="support-button" href="' +
       escapeHtml(byReference(model.route_alarm_reference)) + '">Расхождение маршрута</a>' : '') +
     '</div></section></div>';
@@ -464,7 +471,7 @@ const addressWithoutView = (params) => {
   return address.toString();
 };
 
-export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
+export function mountPreparationProblems(root, { isCurrent, isRouteCurrent, signal }) {
   const params = new URLSearchParams(window.location.search);
   const reference = (params.get('issue') || '').trim().toUpperCase();
   const positive = (key) => {
@@ -495,7 +502,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
   const queueUrl = workspaceUrl(queueFields);
   const content = document.createElement('div');
   root.replaceChildren(content);
-  const active = () => root.contains(content) && isCurrent() && isRouteCurrent();
+  const active = () => !signal.aborted && root.contains(content) && isCurrent() && isRouteCurrent();
   let view = params.get('view') === 'handoff' ? 'handoff' : 'problem';
   let model = null;
   let stale = false;
@@ -538,7 +545,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
       const path = endpoint + '/' + encodeURIComponent(cycleId || reference);
       const lookup = reportId ? '?' + new URLSearchParams({ report_id: reportId }) : '';
       const candidate = await readApiResponse(await fetchWithDeadline(path + lookup,
-        { credentials: 'same-origin', cache: 'no-store' }, 10000), 'Не удалось проверить состояние.');
+        { credentials: 'same-origin', cache: 'no-store', signal }, 10000), 'Не удалось проверить состояние.');
       if (!active()) return;
       if (!candidate?.handoff_text || (reportCase
         ? candidate.cycle_id !== cycleId || (reportId && candidate.report_id !== reportId && candidate.report_status !== 'not_found')
@@ -589,7 +596,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent }) {
     target.innerHTML = '<p class="support-empty" role="status">Загружаем проблемы…</p>';
     try {
       const response = await fetchWithDeadline(endpoint + (filters.size ? '?' + filters : ''),
-        { credentials: 'same-origin', cache: 'no-store' }, 10000);
+        { credentials: 'same-origin', cache: 'no-store', signal }, 10000);
       const data = await readApiResponse(response, 'Не удалось загрузить проблемы.');
       if (!active()) return;
       if (!Array.isArray(data?.items)) throw new Error('Invalid preparation list');
