@@ -758,15 +758,18 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
     try {
       await link('organizations').click();
       await waitForRead(orgApi, readStart);
+      const cancelledRead = page.waitForEvent('requestfailed', {
+        predicate: (request) => new URL(request.url()).pathname === orgApi,
+        timeout: 10000,
+      });
       await link('problems').click();
       await assertSection('problems', 'admin-platform-problems');
-      const oldResponse = page.waitForResponse((response) => new URL(response.url()).pathname === orgApi);
+      expect((await cancelledRead).failure()?.errorText).toBe('net::ERR_ABORTED');
       releaseOrgs({ is_superadmin: true, items: [{ ...tenant, name: 'Просроченная организация' }], assessment_programs: [] });
-      await (await oldResponse).finished();
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(panel.getByText(/Неразрешённых сбоев/)).toBeVisible();
       await expect(panel.locator('.admin-organizations-shell')).toBeHidden();
-      await record('Быстрый переход · завершился предыдущий запрос');
+      await expect(panel.locator('[data-organizations-stale]')).toBeHidden();
+      await record('Быстрый переход · отменён предыдущий запрос');
     } finally { releaseOrgs({ is_superadmin: true, items: [] }); }
 
     const checkStart = requests.length;

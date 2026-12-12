@@ -21,6 +21,139 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await preview?.close(); });
 
+const nativeProblem = (organizationId, index) => ({
+  reference: 'P4K-' + (organizationId * 100 + index).toString(16).padStart(24, '0').toUpperCase(),
+  organization_id: organizationId, kind: 'assessment_case', state: 'alarm', status: 'alarm',
+  case_id: 'CASE.SYNTH.' + index, summary: 'Синтетическая находка ' + index,
+  active: true, outcome_label: 'Зафиксирована', last_confirmed_at: '2026-12-11T12:00:00Z',
+});
+
+test('Organization problems, isolated empty view and recovery after failed reads', async ({ page }) => {
+  const organizations = '/users/admin/organizations';
+  const orgItems = [3, 4, 5].map(id => ({
+    id, code: 'synthetic-' + id, name: 'Организация ' + id, is_active: true,
+    members_count: 0, reports_count: 0, domains: [], admins: [], members: [],
+  }));
+  const issues = [...Array.from({ length: 17 }, (_, index) => nativeProblem(3, index + 1)), nativeProblem(4, 99)];
+  const requests = [];
+  let failProblems = false;
+  let failOrganizations = false;
+  await page.route('**/users/admin/**', async route => {
+    const url = new URL(route.request().url());
+    const org = url.searchParams.get('organization_id');
+    if (url.pathname === organizations) {
+      requests.push('organizations');
+      if (failOrganizations) return route.abort('failed');
+      return route.fulfill({ json: { is_superadmin: true, items: orgItems } });
+    }
+    if (url.pathname === endpoint + '/' + issues[0].reference) {
+      return route.fulfill({ json: { ...issues[0], assignment_id: 23, assessment_id: 'synthetic-assessment',
+        situation_id: 'synthetic-situation', finding: { premise: issues[0].summary, requirement: 'Паспорт',
+          consequence: 'Материал сохранён', sources_checked: [] }, history: [], handoff_text: 'Синтетическая запись' } });
+    }
+    if (url.pathname !== endpoint) return route.fallback();
+    requests.push('problems:' + (org || 'all'));
+    if (org && failProblems) return route.abort('failed');
+    return route.fulfill({ json: {
+      items: org ? issues.filter(item => item.organization_id === Number(org)) : issues, next_before: null,
+    } });
+  });
+  const problemArea = page.locator('#platform-problems');
+  const nav = page.locator('.platform-navigation');
+  const openRegistry = () => nav.getByRole('link', { name: 'Организации', exact: true }).click();
+  const problemLink = id => page.getByRole('link', { name: new RegExp('^Проблемы · Организация ' + id + '\\.') });
+  await page.goto(preview.base + '/demo/superadmin/confirmed/');
+  await expect(problemLink(3)).toHaveText('17 проблем');
+  await expect(problemLink(5)).toHaveText('Нет проблем');
+  expect(requests.slice(0, 2)).toEqual(['organizations', 'problems:all']);
+
+  await page.getByRole('link', { name: 'Организация 3', exact: true }).click();
+  await page.getByRole('link', { name: 'Открыть список' }).click();
+  await expect(problemArea.locator('tbody tr')).toHaveCount(17);
+  expect(requests.at(-1)).toBe('problems:3');
+  await problemArea.getByRole('link', { name: 'SYNTH.1 · проблема AS', exact: true }).click();
+  await expect(problemArea.getByRole('heading', { name: 'Основания и история AS' })).toBeVisible();
+  await expect(problemArea).toContainText('synthetic-assessment');
+  await expect(problemArea.getByRole('link', { name: 'Подготовка', exact: true })).toHaveCount(0);
+  await expect(problemArea.locator('dt').filter({ hasText: /^Cycle$/ })).toHaveCount(0);
+  await openRegistry();
+  await problemLink(4).click();
+  await expect(problemArea.locator('tbody tr')).toHaveCount(1);
+  await expect(problemArea).toContainText('Синтетическая находка 99');
+  await expect(problemArea).not.toContainText('Синтетическая находка 17');
+  await openRegistry();
+  await problemLink(5).click();
+  await expect(problemArea.locator('.support-empty')).toContainText('сбоев');
+
+  await openRegistry();
+  failProblems = true;
+  await problemLink(3).click();
+  const retryProblems = problemArea.getByRole('button', { name: 'Повторить чтение' });
+  await expect(retryProblems).toBeVisible();
+  await openRegistry();
+  await expect(problemLink(3)).toHaveText('17 проблем');
+  await expect(page.locator('[data-organizations-stale]')).toBeHidden();
+
+  await problemLink(3).click();
+  await expect(retryProblems).toBeVisible();
+  failProblems = false;
+  await retryProblems.click();
+  await expect(problemArea.locator('tbody tr')).toHaveCount(17);
+  failOrganizations = true;
+  const sessionCookie = (await page.context().cookies()).find(cookie => cookie.name === 'adm_preview');
+  await openRegistry();
+  const stale = page.locator('[data-organizations-stale]');
+  await expect(stale).toContainText('Показано последнее подтверждённое состояние.');
+  await expect(stale).not.toContainText('Failed to fetch');
+  failOrganizations = false;
+  await stale.getByRole('button', { name: 'Обновить безопасно' }).click();
+  await expect(stale).toBeHidden();
+  await expect(problemLink(3)).toHaveText('17 проблем');
+  expect((await page.context().cookies()).find(cookie => cookie.name === 'adm_preview')).toEqual(sessionCookie);
+});
+
+test('Leaving Problems aborts its read without interrupting the organization registry', async ({ page }) => {
+  const pendingResponse = Promise.withResolvers();
+  await page.addInitScript(path => {
+    const fetch = window.fetch;
+    window.abortedOrganizationProblemReads = [];
+    window.fetch = (input, options) => {
+      const url = new URL(input, location.href);
+      if (url.pathname === path && url.searchParams.has('organization_id')) {
+        options?.signal?.addEventListener('abort', () => {
+          window.abortedOrganizationProblemReads.push(url.searchParams.get('organization_id'));
+        }, { once: true });
+      }
+      return fetch(input, options);
+    };
+  }, endpoint);
+  const item = nativeProblem(3, 1);
+  await page.route('**' + endpoint + '**', async route => {
+    if (new URL(route.request().url()).searchParams.has('organization_id')) {
+      await pendingResponse.promise;
+    }
+    await route.fulfill({ json: { items: [item], next_before: null } }).catch(() => {});
+  });
+  const nav = page.locator('.platform-navigation');
+  const problemArea = page.locator('#platform-problems');
+  try {
+    await page.goto(preview.base + '/demo/superadmin/confirmed/');
+    const problemLink = page.getByRole('link', { name: /^Проблемы · Синтетическая ИТ-организация/u });
+    await expect(problemLink).toHaveText('1 проблема');
+    const started = page.waitForRequest(request => new URL(request.url()).searchParams.get('organization_id') === '3');
+    await problemLink.click();
+    await started;
+    await expect(problemArea.getByRole('status')).toHaveText('Загружаем проблемы…');
+    await nav.getByRole('link', { name: 'Организации', exact: true }).click();
+    await expect(problemLink).toHaveText('1 проблема');
+    await expect.poll(() => page.evaluate(() => window.abortedOrganizationProblemReads)).toEqual(['3']);
+    await expect(page.locator('[data-organizations-stale]')).toBeHidden();
+    await expect(problemArea).toBeHidden();
+  } finally {
+    pendingResponse.resolve();
+  }
+});
+
 for (const width of [1440, 390, 320]) {
   test('UX-05 case queue, stale read and handoff at ' + width + 'px', async ({ page, context }, info) => {
     await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 });
