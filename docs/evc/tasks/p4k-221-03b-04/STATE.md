@@ -1031,3 +1031,37 @@ Release-version стоп закрыт. PR #354 создан отдельно о�
 перед Ready проверяются version/artifact guards, lint/build и frontend-набор.
 Новое человеческое review исправления и полный CI точного head ещё ожидаются;
 общий TEST пока 2.2.4, те же новые назначения сохранены для продолжения.
+
+### №07 — 2.2.5 принята и выпущена, STUD завершён на TEST
+
+Владелец подтвердил review PR #354 head7105dca26e2cdb65f302b17214843366a7e3963b.
+CI48900010450 / Full48900010628 SUCCESS, PR #354 MERGED main
+8812f11aefb31d2bd9975a1e82e1329e71c4a8fd; deploy48962245227 SUCCESS.
+Публичная версия TEST2.2.5 подтверждена; те же Assessment/AS продолжены.
+STUD152c681f-8996-4e1b-b979-4aac29b72f4d: 5/5 cases, 39/39 М6,
+report2635ae2d-3e37-4d43-9b6a-3575d2a44ad0 и PDF получены, plan_completed=true.
+Specialist6873c85b-be97-4850-8d5b-5651b86da862: 8/9 cases, 50/50 М6;
+последний dialogue шесть раз отклонён AS_EVENT_BINDING_CHANGED: модель возвращает
+R_SPECIALIST вместо frozen participant. Строгий guard не ослабляется.
+Адресное дополнение технического контекста exact actor/audience/recipient IDs —
+task07-bindings.md; предлагаемый следующий PATCH2.2.6 ещё требует решения владельца.
+Новый код на TEST не выкладывается до приёмки и полного CI.
+
+Автоматическая проверка отклонила экспорт архива с owner_token. Не выполнялся
+ни прямой, ни обходной экспорт токена. Безопасная альтернатива — браузер на самом
+TEST, где cookie остаётся на сервере; локально сохраняются только метрики.
+
+STUD TEST дополнительно проверен: native browser на сервере 1440/390/320 PASS,
+radar6/mobile bars14, no overflow/PDF200. Токены не экспортированы. Отдельная
+безопасная передача только synthetic PDF после exact SQL/owner ACL разрешена
+автоматической проверкой; Poppler6 A4 pages отрисованы и визуально проверены.
+Независимые Fraction-средние совпали: 9 indicators/9 components/6 skills;
+L0=6/L1=2/L2=1, 30 non-numeric исключены, old Cycle0/старые calculation refs NULL.
+Backend нового технического контекста1270 PASS, адресный integration19 PASS,
+HTTP197 PASS. Общая готовность №07 пока не заявляется из-за Specialist AS9.
+
+Точный кандидат следующего PATCH2.2.6 подготовлен как предложение в отдельной ветке
+для draft review: код только проецирует participant/recipient и event actor/audience/
+recipients из frozen body. Integration243 PASS, backend1270 PASS, HTTP197 PASS,
+frontend300/lint/build PASS. Самостоятельно выпуск/Ready не разрешались; владелец
+получит конкретный head для совмещённого решения о 2.2.6 и review.
