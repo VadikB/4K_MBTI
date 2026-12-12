@@ -35,10 +35,13 @@ def context(c,job):
     if kind=='review':return messages(source,'review',candidate=payload['candidate'],previous_error=payload.get('repair'))
     if kind=='dialogue':
         body=situation['generated_json']['body']
-        constraints={'respondent_ids_already_completed':payload.get('responded',[]),
+        constraints={'participant_id':'participant',
+            'recipient_ids':['participant',*[a['id'] for a in body['actors']]],
+            'respondent_ids_already_completed':payload.get('responded',[]),
             'eligible_respondent_ids':[a['id'] for a in body['actors'] if a['active']
                 and a['id'] in payload.get('recipients',[]) and a['id'] not in payload.get('responded',[])],
-            'event_bindings':[{'id':e['id'],'kind':e['kind'],'items':e['items'],
+            'event_bindings':[{'id':e['id'],'kind':e['kind'],'actor':e['actor'],
+                'audience':e['audience'],'recipients':e['recipients'],'items':e['items'],
                 'fragments':{} if e['kind']=='reveal' else 'exact_actual_transferred_text_only'} for e in body['events']]}
         return messages(source,'dialogue',candidate=situation['generated_json'],
             history=db.history(c,situation['situation_id']),action={**payload,'execution_constraints':constraints},previous_error=payload.get('repair'))

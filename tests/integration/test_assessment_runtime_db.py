@@ -539,3 +539,57 @@ def test_omitted_already_visible_reveal_items_preserve_raw_response_and_frozen_a
         assert attempt['response_json']['wire_normalization'][0]['already_delivered_items']==['M01','M02','M03']
         event=next(h for h in db.history(c,sid) if h['kind']=='event')
         assert event['payload']['items']==['M01','M02','M03']
+
+
+@pytest.mark.parametrize('assigned',['CASE.SPEC.09'],indirect=True)
+def test_unknown_passport_recipient_is_rejected_then_retry_uses_exact_frozen_bindings(assigned):
+    connect,identity,owner,_=assigned
+    def prepared(request,job):
+        response=fake(request,job)
+        if job['kind']=='prepare':
+            value=json.loads(response['content']);source=json.loads(request[0]['content'])['spec']['body']['actors']
+            value['body']['actors']=[{'id':'R_MANAGER','name':'Руководитель','role':'Синтетическая роль','active':True,
+                'source_quote':source if isinstance(source,str) else json.dumps(source,ensure_ascii=False),'initial_items':[]}]
+            value['body']['default_recipients']=['R_MANAGER']
+            for e in value['body']['events']:
+                if e['id']=='E01_MANAGER_ANSWER':e['actor']='R_MANAGER'
+            response['content']=json.dumps(value)
+        return response
+    with connect() as c:runtime.prepare(c,identity,owner,at=T)
+    assert drain(connect,provider=prepared)==2
+    with connect() as c:
+        state=command(c,identity,owner,'start',{'kind':'start'},at=T);sid=state['current_situation']['situation_id']
+        frozen=c.execute('SELECT input_checksum,generated_checksum FROM assessment_situations WHERE situation_id=%s',(sid,)).fetchone()
+        command(c,identity,owner,'manager-question',{'kind':'turn','expected_revision':0,'text':'Уточните ограничения','recipients':['R_MANAGER']},at=T)
+    def provider(request,job):
+        p=json.loads(request[0]['content']);constraints=p['action']['execution_constraints']
+        assert constraints['participant_id']=='participant'
+        assert constraints['recipient_ids']==['participant','R_MANAGER']
+        binding=next(e for e in constraints['event_bindings'] if e['id']=='E01_MANAGER_ANSWER')
+        assert {k:binding[k] for k in ['actor','audience','recipients']}=={
+            'actor':'R_MANAGER','audience':'fixed','recipients':['participant']}
+        own=next(h for h in p['history'] if h['kind']=='turn' and h['author']=='participant')
+        recipients=['R_SPECIALIST']
+        if job['attempt']>3:
+            assert p['previous_attempt_error']=={'technical_error':'AS_EVENT_BINDING_CHANGED'}
+            recipients=binding['recipients']
+        value={'intent':'continue','basis':[],'respondents':[],'state':{},'events':[{
+            'id':binding['id'],'author':binding['actor'],'recipients':recipients,'items':[],
+            'fragments':{},'basis':[{'history_id':own['id'],'quote':own['text']}]}]}
+        return {'content':json.dumps(value),'provider':{'controlled':True},'sent':{'messages':request}}
+    assert drain(connect,provider=provider)==3
+    with connect() as c:
+        failed=runtime.read(c,identity,owner,at=T)
+        assert failed['pending_action']['state']=='failed'
+        assert not any(h['kind']=='event' for h in db.history(c,sid))
+        command(c,identity,owner,'retry-recipient',{'kind':'retry'},at=T)
+    assert drain(connect,provider=provider)==1
+    with connect() as c:
+        assert runtime.read(c,identity,owner,at=T)['pending_action'] is None
+        assert c.execute('SELECT input_checksum,generated_checksum FROM assessment_situations WHERE situation_id=%s',(sid,)).fetchone()==frozen
+        attempts=c.execute("SELECT error_code,disposition,response_json FROM assessment_llm_attempts WHERE work_id IN (SELECT id FROM assessment_work WHERE kind='dialogue') ORDER BY created_at,id").fetchall()
+        assert len(attempts)==4
+        rejected=[a for a in attempts if a['disposition']=='rejected']
+        assert len(rejected)==3 and all(a['error_code']=='AS_EVENT_BINDING_CHANGED' for a in rejected)
+        assert all(json.loads(a['response_json']['content'])['events'][0]['recipients']==['R_SPECIALIST'] for a in rejected)
+        assert [h['recipients'] for h in db.history(c,sid) if h['kind']=='event']==[['participant']]
