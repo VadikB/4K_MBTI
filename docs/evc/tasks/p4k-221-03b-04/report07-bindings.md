@@ -1,5 +1,7 @@
 # №07 · Технические event bindings и результат STUD на общем TEST
 
+Актуальный итог №07: [report07-final.md](report07-final.md); ниже сохранён ход соответствующего этапа.
+
 Исходный main8812f11a (принятая 2.2.5), рабочая ветка codex/p4k-226-07-bindings.
 Источник/границы/откат — [task07-bindings.md](task07-bindings.md).
 STUD завершён; №07 целиком пока НЕ PASS: Specialist остановлен на последнем Case.

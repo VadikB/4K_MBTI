@@ -1,0 +1,276 @@
+{
+  "contract": "p4k-task07-test-receipt/1",
+  "status": "TECHNICAL_E2E_PASS",
+  "version": "2.2.6",
+  "archive_sha256": "542a57aa19fc7ecfc6c884ebf5dd5651e40bd743cfa775a33c1bcff7355cbdb6",
+  "pr": 355,
+  "reviewed_head": "1ebb4a1ed2198796783600654f21695ea7fbdeb1",
+  "product_merge_sha": "71cad2f779c9688c5f2525ff7694a434e92eba1f",
+  "ci": {
+    "fast": 48965444623,
+    "full": 48965444589,
+    "deploy": 48966342577,
+    "result": "SUCCESS"
+  },
+  "acceptance": {
+    "git_sha": "71cad2f779c9688c5f2525ff7694a434e92eba1f",
+    "subjects": {
+      "specialist": {
+        "assessment_id": "6873c85b-be97-4850-8d5b-5651b86da862",
+        "assignment_id": 52,
+        "result_revision_id": "20c5424f-4ae7-4036-9507-4af67871f25e",
+        "report_id": "1851c55e-8bcb-45dc-8e2f-9ff2cc6f4e3f",
+        "report_checksum": "3f7012a032e2908f44c86fb7adfba79fbd240c52030ef23ae413a70320869f4c",
+        "description_status": "ready",
+        "semantic_validation": "accepted",
+        "completed_cases": 9,
+        "m6_pairs": 55,
+        "plan_completed": true,
+        "elapsed_seconds": 13,
+        "budget_seconds": 7200,
+        "llm_attempts": 138,
+        "provider_response_ids": 138,
+        "llm_total_tokens": 1430492,
+        "models": [
+          "deepseek-flash"
+        ],
+        "rejected_errors": {
+          "AS_SOURCE_POINTER_UNRESOLVED": 4,
+          "AS_REVIEW_QUOTE_NOT_FOUND": 1,
+          "M6_OUTPUT_SCHEMA_INVALID": 4,
+          "M6_FRAGMENT_NOT_PARTICIPANT_TURN": 4,
+          "AS_REVEAL_BINDING_CHANGED": 7,
+          "AS_ALTERNATIVE_OMITTED": 1,
+          "AS_EVENT_BINDING_CHANGED": 10
+        },
+        "job_priorities": {
+          "m6_indicator:3": 55,
+          "prepare:2": 11,
+          "review:2": 11,
+          "dialogue:1": 13,
+          "character:1": 13,
+          "m6:3": 9,
+          "dialogue:3": 4,
+          "report:3": 1
+        },
+        "registered_problems": 17,
+        "all_work_completed": true,
+        "addressing_recovery": {
+          "attempt": 7,
+          "priority": 3,
+          "explicit_participant_id": "participant",
+          "raw_event_recipients": [
+            [
+              "participant"
+            ]
+          ],
+          "wire_normalization": false,
+          "provider_request_id_present": true
+        }
+      },
+      "student": {
+        "assessment_id": "152c681f-8996-4e1b-b979-4aac29b72f4d",
+        "assignment_id": 53,
+        "result_revision_id": "8d075223-721e-47fe-a7e1-f4d8f3dc8013",
+        "report_id": "2635ae2d-3e37-4d43-9b6a-3575d2a44ad0",
+        "report_checksum": "e058325b285106d6e5a4e7aacac32ee01c121968c5641b5af32d3849f6055237",
+        "description_status": "ready",
+        "semantic_validation": "accepted",
+        "completed_cases": 5,
+        "m6_pairs": 39,
+        "plan_completed": true,
+        "elapsed_seconds": 11,
+        "budget_seconds": 3600,
+        "llm_attempts": 76,
+        "provider_response_ids": 76,
+        "llm_total_tokens": 856904,
+        "models": [
+          "deepseek-flash"
+        ],
+        "rejected_errors": {
+          "AS_REVEAL_BINDING_CHANGED": 9,
+          "AS_SOURCE_POINTER_UNRESOLVED": 2
+        },
+        "job_priorities": {
+          "review:2": 5,
+          "prepare:2": 5,
+          "character:1": 7,
+          "m6:3": 5,
+          "report:3": 1,
+          "dialogue:3": 2,
+          "m6_indicator:3": 39,
+          "dialogue:1": 7
+        },
+        "registered_problems": 6,
+        "all_work_completed": true
+      }
+    },
+    "programs": [
+      {
+        "id": 4,
+        "code": "student_pilot",
+        "version": "1.0",
+        "status": "published",
+        "definition_checksum": "b449ddf479a1b7f0a776085a55370c9c63f888406366613370283668f8535814"
+      },
+      {
+        "id": 7,
+        "code": "specialist_pilot",
+        "version": "2.3",
+        "status": "published",
+        "definition_checksum": "d1889c9be34a51c1b6caad840a03f3c7cd7d38274db0a3ffc929023d6f6751b8"
+      }
+    ],
+    "version": {
+      "version": "2.2.6",
+      "public_origin": "https://test.4k-assistant.ru"
+    },
+    "health": {
+      "status": "ready",
+      "database": "ready",
+      "llm_enabled": true,
+      "gateway_mode": "provider"
+    }
+  },
+  "independent_fraction_checks": [
+    {
+      "kind": "student",
+      "fraction_recalculation": "PASS",
+      "revision_id": "8d075223-721e-47fe-a7e1-f4d8f3dc8013",
+      "pairs": 39,
+      "numeric_indicators": 9,
+      "components": 9,
+      "skills": 6,
+      "levels": {
+        "L0": 6,
+        "L1": 2,
+        "L2": 1
+      },
+      "excluded_non_numeric": 30,
+      "plan_completed": true,
+      "old_cycles": 0
+    },
+    {
+      "kind": "specialist",
+      "fraction_recalculation": "PASS",
+      "revision_id": "20c5424f-4ae7-4036-9507-4af67871f25e",
+      "pairs": 55,
+      "numeric_indicators": 20,
+      "components": 17,
+      "skills": 12,
+      "levels": {
+        "L1": 11,
+        "L0": 6,
+        "L2": 5
+      },
+      "excluded_non_numeric": 33,
+      "plan_completed": true,
+      "old_cycles": 0
+    }
+  ],
+  "browser": [
+    {
+      "kind": "specialist",
+      "metrics": [
+        {
+          "width": 1440,
+          "points": 12,
+          "bars": 0,
+          "pdf_status": 200,
+          "status": "PASS"
+        },
+        {
+          "width": 390,
+          "points": 0,
+          "bars": 14,
+          "pdf_status": 200,
+          "status": "PASS"
+        },
+        {
+          "width": 320,
+          "points": 0,
+          "bars": 14,
+          "pdf_status": 200,
+          "status": "PASS"
+        }
+      ],
+      "credentials_exported": false
+    },
+    {
+      "kind": "student",
+      "metrics": [
+        {
+          "width": 1440,
+          "points": 6,
+          "bars": 0,
+          "pdf_status": 200,
+          "status": "PASS"
+        },
+        {
+          "width": 390,
+          "points": 0,
+          "bars": 14,
+          "pdf_status": 200,
+          "status": "PASS"
+        },
+        {
+          "width": 320,
+          "points": 0,
+          "bars": 14,
+          "pdf_status": 200,
+          "status": "PASS"
+        }
+      ],
+      "credentials_exported": false
+    }
+  ],
+  "pdf": {
+    "specialist": {
+      "http_status": 200,
+      "pages": 6,
+      "paper": "A4",
+      "all_pages_rendered_and_visually_checked": true,
+      "sha256": "06dc6c8c298665f45e1f58208d7d30b2fbbe9574dfcc72714b06cd65bb88472a"
+    },
+    "student": {
+      "http_status": 200,
+      "pages": 6,
+      "paper": "A4",
+      "all_pages_rendered_and_visually_checked": true,
+      "sha256": "128cf8d3ead6c3dabaf704d2920228f307d5ff1512c088701d87bc15c3a50d28"
+    }
+  },
+  "preservation": {
+    "same_assessment": true,
+    "unchanged_closed_cases": 8,
+    "unchanged_m6_results": 50,
+    "unchanged_initial_attempts": 130,
+    "same_profile_plan_all_input_generated_checksums": true
+  },
+  "old_history": {
+    "status": "PASS",
+    "unchanged_assignments": 16,
+    "unchanged_historical_checksums": {
+      "m5_cycles": 14,
+      "m5_assessment_situations": 13,
+      "m8_result_revisions": 6,
+      "m8_reports": 4
+    },
+    "legacy_counts_unchanged": true,
+    "original_history_metadata_sha256": "7eaec2df1cb5986a81695762d5209548fd7f7ee30e052752863014c65715da57",
+    "final_history_metadata_sha256": "2f5f7987febe5d0b57b3f489567c734dede1bd8697d1bd4cc95d66b452ef8480"
+  },
+  "cleanup": {
+    "created_sessions_revoked": 6,
+    "credential_fields_scrubbed": true,
+    "materials_results_reports_preserved": true
+  },
+  "evidence_sha256": {
+    "p4k07-final-audit.json": "bc97772a6c1fdc7db023fcc37a01c3e5b008d07ccfb7aaa1233fe9cca2e5a53e",
+    "p4k07-specialist-before226.json": "579cf0f1e8420b137959a5b54f4e717e9595d07e319abe93333c69cc2fde95ab",
+    "p4k07-specialist-after226.json": "68600791edef35b38d57845602385e1343d8ef314149baf4a42286599d215f50",
+    "p4k07-numeric-final.jsonl": "3bf9719b7248639e1f01f9dc92094f45cbaafa7f7d5cc651e9dfbcae706895aa",
+    "p4k07-browser-final.log": "88c10eac69c9cb910aeac36bed06fa2c821f016785122807aec1cfecf9228440",
+    "p4k07-test-history-final.json": "2f5f7987febe5d0b57b3f489567c734dede1bd8697d1bd4cc95d66b452ef8480"
+  }
+}
