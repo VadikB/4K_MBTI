@@ -1065,3 +1065,36 @@ HTTP197 PASS. Общая готовность №07 пока не заявляе
 recipients из frozen body. Integration243 PASS, backend1270 PASS, HTTP197 PASS,
 frontend300/lint/build PASS. Самостоятельно выпуск/Ready не разрешались; владелец
 получит конкретный head для совмещённого решения о 2.2.6 и review.
+
+### №07 — итоговый TEST E2E PASS, 12.12.2026
+
+Владелец согласовал 2.2.6/приёмку PR #355 head1ebb4a1ed2198796783600654f21695ea7fbdeb1
+и поручил review/полный CI/merge/deploy/завершение существующего Specialist.
+Техническое review PASS: LLM переданы exact frozen recipient/actor/audience;
+неизвестный адресат по-прежнему rejected, alias не переписывается кодом.
+CI48965444623 / Full48965444589 SUCCESS; PR #355 MERGED main
+71cad2f779c9688c5f2525ff7694a434e92eba1f; deploy48966342577 SUCCESS.
+TEST2.2.6 / readiness ready / gateway provider / DeepSeek deepseek-flash.
+
+Существующий Specialist6873c85b-be97-4850-8d5b-5651b86da862 (assignment52)
+завершён до9/9 Case, 55/55 М6, Total/report1851c55e-8bcb-45dc-8e2f-9ff2cc6f4e3f.
+Та же AS9 принята на attempt7: raw recipient participant, без wire normalization.
+Прежние 8 closed AS/50 accepted М6/130 исходных attempts и профиль/план/input/generated
+checksums сохранены и сверены. STUD152c681f-8996-4e1b-b979-4aac29b72f4d остаётся
+5/5 Case,39/39 М6, report2635ae2d-3e37-4d43-9b6a-3575d2a44ad0.
+Оба descriptive ready/semantic accepted, plan_completed=true, все work completed.
+
+Независимые Fraction-средние обоих Total совпали: L0 включён как0, нечисловые
+исходы исключены из среднего и сохранены в основаниях/покрытии. Три приоритета,
+таймер/draft/reentry/фоновый М6 и Problems registry подтверждены. Native UI обоих
+отчётов1440/390/320, radar/mobile bars/PDF200 PASS; оба PDF6A4, все12 страниц
+отрисованы и визуально проверены. Cookie остаются на TEST; 6 созданных сессий
+закрыты, credential-поля state очищены; данные/отчёты/исходные ошибки сохранены.
+
+Обе программы published/readback: Specialist2.3 ID7 и STUD1.0 ID4, immutable
+checksums прежние. Исходные 16 assignment statuses и old14Cycle/13AS/6result/4report
+checksums неизменны; все9 старых незавершённых назначений оставлены историей.
+Нового старого Cycle/calculation для обоих прогонов нет; старый исполнитель не восстановлен.
+Полный итог/команды/границы/откат — report07-final.md, безопасная машинная
+квитанция — release07-receipt.json. Далее только документальная фиксация принятого
+выпуска с её обязательным CI; нового продуктового изменения/номера нет.
