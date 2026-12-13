@@ -9,19 +9,26 @@ from Api.m5_case_runtime import checksum
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
+ADDRESSABLE_VERSION = '2.0.0'
+LEGACY_VERSION = '1.0.0'
 SOURCE_REGISTRY = ROOT/'docs/methodology/source-sets/2026-10-01/manifest.json'
 
 
-def prompt_package():
-    raw = (PACKAGE/'manifest.json').read_bytes()
+def prompt_package(version=LEGACY_VERSION):
+    require(version in {LEGACY_VERSION, ADDRESSABLE_VERSION}, 'M6_PROMPT_PACKAGE_INVALID')
+    directory = PACKAGE if version == LEGACY_VERSION else PACKAGE.with_name('v2')
+    raw = (directory/'manifest.json').read_bytes()
     manifest = json.loads(raw)
-    require((manifest['id'],manifest['version']) == ('assessment-m6','1.0.0'), 'M6_PROMPT_PACKAGE_INVALID')
+    require((manifest['id'],manifest['version']) == ('assessment-m6',version), 'M6_PROMPT_PACKAGE_INVALID')
     files = {}
     for artifact in manifest['artifacts']:
-        data = (PACKAGE/artifact['name']).read_bytes()
+        data = (directory/artifact['name']).read_bytes()
         require(hashlib.sha256(data).hexdigest() == artifact['sha256'], 'M6_PROMPT_CHECKSUM_MISMATCH')
         files[artifact['name']] = data.decode('utf-8')
-    require(set(files) == {'prompt.md','request.txt','source-m6-v1.9.txt'}, 'M6_PROMPT_PACKAGE_INCOMPLETE')
+    expected = {'prompt.md', 'request.txt', 'source-m6-v1.9.txt'}
+    if version == ADDRESSABLE_VERSION:
+        expected.update({'response.schema.json', 'repair.txt'})
+    require(set(files) == expected, 'M6_PROMPT_PACKAGE_INCOMPLETE')
     return {'ref':{'id':manifest['id'],'version':manifest['version'],'checksum':hashlib.sha256(raw).hexdigest()},
             'manifest':manifest,'files':files}
 
@@ -119,7 +126,24 @@ def build(row,final,source_checksum,target,criterion,problems,package):
         'request_parameters':deepcopy(final['source']['request_parameters'])}
 
 
-def messages(source):
+def is_addressable(source):
+    return source['mechanism']['ref']['version'] == ADDRESSABLE_VERSION
+
+
+def messages(source, *, repair=None, previous=None):
     payload = {k:source[k] for k in ('schema_version','assessment_id','as','context','target','criterion')}
-    return [{'role':'system','content':source['mechanism']['files']['prompt.md']},
-            {'role':'user','content':source['mechanism']['files']['request.txt']+'\n'+json.dumps(payload,ensure_ascii=False)}]
+    files = source['mechanism']['files']
+    request = files['request.txt']
+    if is_addressable(source):
+        history = payload['as']['recording']['history']
+        payload['allowed_refs'] = {
+            'history_ids': [h['id'] for h in history],
+            'participant_turn_ids': [h['id'] for h in history if h['kind']=='turn' and h['author']=='participant'],
+        }
+        request += '\n' + files['response.schema.json']
+    messages = [{'role':'system','content':files['prompt.md']},
+                {'role':'user','content':request+'\n'+json.dumps(payload,ensure_ascii=False)}]
+    if repair:
+        feedback = {'feedback': repair, 'previous_output': (previous or '')[:96000]}
+        messages.append({'role':'user','content':files['repair.txt']+'\n'+json.dumps(feedback,ensure_ascii=False)})
+    return messages

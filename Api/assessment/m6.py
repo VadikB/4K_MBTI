@@ -1,8 +1,10 @@
 """Фоновый М6 v1.9: одна работа и один принятый результат AS×IndicatorID."""
+from datetime import timedelta
+from json import JSONDecodeError
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import m6_input, m6_result, problems
+from Api.assessment import m6_input, m6_result, m6_retry, problems
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -45,7 +47,9 @@ def fanout(c,row,root):
     targets = final['source']['targets']
     require(bool(targets) and len({t['indicator_id'] for t in targets}) == len(targets), 'M6_TARGET_SET_MISMATCH')
     criteria = m6_input.resolve_criteria(c,row)
-    package = m6_input.prompt_package()
+    mechanism = row['plan_json'].get('m6_mechanism')
+    package = m6_input.prompt_package(mechanism['version'] if mechanism else m6_input.LEGACY_VERSION)
+    require(not mechanism or package['ref'] == mechanism, 'M6_PROMPT_CHECKSUM_MISMATCH')
     issues = related_problems(c,situation['situation_id'])
     for ordinal,target in enumerate(targets):
         existing = c.execute('SELECT source_checksum FROM assessment_m6_pairs WHERE situation_id=%s AND indicator_id=%s',
@@ -92,29 +96,83 @@ def pair(c,job):
     return dict(found)
 
 
+def decode_result(response, source, previous=None):
+    content = response.get('content')
+    if not isinstance(content, str):
+        raise JSONDecodeError('Expected JSON content', '', 0)
+    value = decode_json(content)
+    if m6_input.is_addressable(source):
+        return m6_result.canonicalize(value, source, previous), []
+    decoded, alignment = m6_result.align_fragments(value, source)
+    return m6_result.validate(decoded, source), alignment
+
+
+def repair_context(c, work_id, repair):
+    if not repair:
+        return None, None
+    prior = c.execute(
+        "SELECT response_json FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s",
+        (work_id, UUID(repair['m6_repair_attempt_token']))).fetchone()
+    require(prior is not None, 'M6_REPAIR_SOURCE_MISSING')
+    content = prior['response_json'].get('content')
+    try:
+        value = decode_json(content) if content else None
+    except ValueError:
+        value = None
+    return content, value
+
+
+def replay_context(c, work_id, prior, source):
+    repair = prior['response_json'].get('m6_repair_request')
+    content, value = repair_context(c, work_id, repair)
+    request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None, previous=content)
+    require(prior['messages_json'] == request, 'M6_REVALIDATION_SOURCE_CHANGED')
+    return request, value
+
+
 def process(connect,job,provider):
     request = None
     response = None
     error = None
+    feedback = None
+    addressable = False
+    repair = None
+    previous_value = None
     try:
         with connect() as c:
             item = pair(c,job)
             if c.execute('SELECT 1 FROM assessment_m6_results WHERE pair_id=%s',(item['id'],)).fetchone():
                 c.execute("UPDATE assessment_work SET state='completed',finished_at=clock_timestamp() WHERE id=%s",(job['id'],))
                 return
-            request = m6_input.messages(item['input_json'])
+            source = item['input_json']
+            addressable = m6_input.is_addressable(source)
+            repair = None
+            if addressable and job['payload'].get('m6_repair'):
+                repair = {key: job['payload'][key] for key in ('m6_repair', 'm6_repair_attempt_token')}
+            previous_output, previous_value = repair_context(c, job['id'], repair)
+            request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None,
+                                        previous=previous_output)
         if job['payload'].get('revalidate_attempt_id'):
             with connect() as c:
                 prior=c.execute('SELECT messages_json,response_json FROM assessment_llm_attempts WHERE id=%s AND work_id=%s',
                     (UUID(job['payload']['revalidate_attempt_id']),job['id'])).fetchone()
-                require(prior is not None and prior['messages_json']==request,'M6_REVALIDATION_SOURCE_CHANGED')
+                require(prior is not None, 'M6_REVALIDATION_SOURCE_CHANGED')
+                request, previous_value = replay_context(c, job['id'], prior, source)
                 from copy import deepcopy
                 response=deepcopy(prior['response_json'])
                 response['replay']={'attempt_id':job['payload']['revalidate_attempt_id'],'network_call':False}
-        else:response = provider(request,job)
+        else:
+            try:
+                response = provider(request,job)
+            except Exception as exc:
+                if addressable:
+                    feedback = m6_retry.provider_feedback(exc)
+                raise
     except Exception as exc:
         error = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
         response = {'content':getattr(exc,'response_content',None),'provider':getattr(exc,'provider',{}),'sent':getattr(exc,'sent',{})}
+    if repair:
+        response = {**response, 'm6_repair_request': repair}
     with connect() as c:
         row = db.assessment(c,job['assessment_id'])
         work = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
@@ -126,8 +184,12 @@ def process(connect,job,provider):
                     if error:
                         raise ValueError(error)
                     item = pair(c,job)
-                    decoded,alignment=m6_result.align_fragments(decode_json(response['content']),item['input_json'])
-                    result = m6_result.validate(decoded,item['input_json'])
+                    try:
+                        result, alignment = decode_result(response, item['input_json'], previous_value)
+                    except ValueError as exc:
+                        if addressable:
+                            feedback = m6_retry.response_feedback(exc, response.get('content'))
+                        raise
                     final = {'contract':'assessment-m6-result/1','assessment_id':str(row['assessment_id']),
                         'as_id':str(item['situation_id']),'case':item['input_json']['as']['case'],
                         'source_checksum':item['source_checksum'],'input_checksum':item['input_checksum'],
@@ -143,8 +205,18 @@ def process(connect,job,provider):
             except Exception as exc:
                 error = 'M6_OUTPUT_SCHEMA_INVALID' if isinstance(exc,ValidationError) else str(exc) if isinstance(exc,ValueError) else type(exc).__name__
                 terminal = job['attempt'] >= job['payload'].get('max_attempts',3)
-                c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=NULL WHERE id=%s",
-                          ('failed' if terminal else 'queued',error,job['id']))
+                next_payload, delayed = job['payload'], False
+                if addressable:
+                    if feedback:
+                        error = feedback['code']
+                        response = {**response, 'm6_feedback': feedback}
+                    candidate, delayed = m6_retry.next_attempt(job['payload'], feedback, job['attempt_token'])
+                    terminal = terminal or candidate is None or bool(job['payload'].get('revalidate_attempt_id'))
+                    if not terminal:
+                        next_payload = candidate
+                retry_after = db.now(c) + timedelta(seconds=2) if delayed and not terminal else None
+                c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=%s,payload=%s::jsonb WHERE id=%s",
+                          ('failed' if terminal else 'queued',error,retry_after,db.dump(next_payload),job['id']))
                 disposition = 'rejected'
             if disposition == 'applied' or terminal:
                 problems.update_m6(c, row, terminal=terminal)
@@ -163,13 +235,14 @@ def retry(c,identity,work_id,*,revalidate=False):
         item=pair(c,dict(work))
         prior=c.execute("""SELECT id,messages_json,response_json FROM assessment_llm_attempts
             WHERE work_id=%s AND NOT (response_json ? 'replay') ORDER BY created_at DESC,id DESC LIMIT 1""",(work['id'],)).fetchone()
-        require(prior is not None and prior['messages_json']==m6_input.messages(item['input_json']),'M6_REVALIDATION_SOURCE_CHANGED')
+        require(prior is not None, 'M6_REVALIDATION_SOURCE_CHANGED')
+        _, previous = replay_context(c,work['id'],prior,item['input_json'])
         require(isinstance(prior['response_json'],dict) and isinstance(prior['response_json'].get('content'),str),
                 'M6_REVALIDATION_RESPONSE_UNAVAILABLE')
-        decoded,_=m6_result.align_fragments(decode_json(prior['response_json']['content']),item['input_json'])
-        m6_result.validate(decoded,item['input_json'])
+        decode_result(prior['response_json'],item['input_json'],previous)
         payload.update(revalidate_attempt_id=str(prior['id']),max_attempts=work['attempt']+1)
-    c.execute("UPDATE assessment_work SET state='queued',error_code=NULL,payload=(payload-'revalidate_attempt_id')||%s::jsonb WHERE id=%s",
+    c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+        payload=(payload-ARRAY['revalidate_attempt_id','m6_repair','m6_repair_attempt_token','m6_transport_retried'])||%s::jsonb WHERE id=%s""",
               (db.dump(payload),work['id']))
     problems.update_m6(c, row)
     return {'queued':True,'work_id':str(work['id'])}

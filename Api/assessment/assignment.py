@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
+from Api.config import settings
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -201,6 +202,9 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         "route": _route(connection, catalog=catalog, execution=execution, role=role),
         "timing": timing,
     }
+    if settings.assessment_m6_addressable_enabled:
+        from Api.assessment.m6_input import ADDRESSABLE_VERSION, prompt_package
+        plan["m6_mechanism"] = prompt_package(ADDRESSABLE_VERSION)["ref"]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
         WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
                                     row["assessment_id"]))

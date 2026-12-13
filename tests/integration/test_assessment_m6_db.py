@@ -14,7 +14,7 @@ from tests.integration.test_assessment_runtime_db import fake,drain,command,T
 pytestmark=pytest.mark.integration
 
 @pytest.fixture
-def assessed(release_db,monkeypatch):
+def assessed(release_db,monkeypatch,request):
     worker.dispatcher.stop()  # предыдущий owned DB может оставить только ожидающие test tickets
     monkeypatch.setattr(db,'now',lambda c:T)
     with release_db() as c:
@@ -32,6 +32,8 @@ def assessed(release_db,monkeypatch):
             'catalog':{'db_id':catalog['id'],'checksum':catalog['manifest_checksum'],'m2_checksum':catalog['manifest']['m2_checksum']},
             'role':role,'profile':{'id':profile['id'],'checksum':profile['checksum'],'content':profile['content_json'],'content_checksum':checksum(profile['content_json']),'sources':{key:profile[key+'_version_id'] for key in ('organization_context','role_profile','user_context')}},
             'route':assignment._route(c,catalog=catalog,execution=execution,role=role),'timing':execution['timing']}
+        if getattr(request, 'param', None) == 'v2':
+            plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.ADDRESSABLE_VERSION)['ref']
         aid=c.execute('''INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
             operation_id,request_fingerprint) VALUES(%s,%s,'m6-synthetic','m6-fixture','m6-fixture') RETURNING id''',(org,owner)).fetchone()['id']
         identity=uuid4()
@@ -452,3 +454,83 @@ def test_terminal_m6_root_is_durable_and_its_private_error_is_not_projected(asse
         assert resolved['reference']==issue['reference']
         payload,=c.execute("SELECT input_json FROM assessment_m6_pairs ORDER BY ordinal LIMIT 1").fetchone().values()
         assert all(item['phase']!='m6' for item in payload['as']['recording']['problems'])
+
+
+def evaluate_v2(request,job):
+    original_fields=json.loads(request[1]['content'].splitlines()[-1])
+    legacy_request=[request[0],{'role':'user','content':'fixture\n'+json.dumps(original_fields)}]
+    response=evaluate(legacy_request,job)
+    result=json.loads(response['content'])
+    result.pop('indicator_id')
+    result.pop('m2_version')
+    for fragment in result['fragments']:
+        fragment.pop('start')
+        fragment.pop('end')
+    return {'content':json.dumps(result,ensure_ascii=False),'sent':{'messages':request}}
+
+
+@pytest.mark.parametrize('assessed',['v2'],indirect=True)
+def test_m6_v2_provider_backoff_then_one_addressable_repair(assessed):
+    from Api.llm.contracts import LlmGatewayError
+    connect,identity,_,_,_=assessed
+    close_current(assessed)
+    fanout(connect)
+    with connect() as c:
+        first=c.execute("SELECT id,work_id,input_checksum FROM assessment_m6_pairs WHERE ordinal=0").fetchone()
+        job=worker.claim(c,first['work_id'],at=T)
+    calls=[]
+
+    def provider(request,job):
+        calls.append(request)
+        if len(calls)==1:
+            raise LlmGatewayError('synthetic timeout',sent={},provider={'transport_attempts':[{'outcome':'timeout'}]})
+        reply=evaluate_v2(request,job)
+        if len(calls)==2:
+            value=json.loads(reply['content'])
+            value['fragments'][0]['quote']=''
+            reply['content']=json.dumps(value)
+        return reply
+
+    worker.process(connect,job,provider)
+    with connect() as c:
+        assert worker.claim(c,first['work_id'],at=T) is None
+        job=worker.claim(c,first['work_id'],at=T+timedelta(seconds=2))
+    worker.process(connect,job,provider)
+    assert calls[0]==calls[1]
+    with connect() as c:
+        job=worker.claim(c,first['work_id'],at=T+timedelta(seconds=2))
+    worker.process(connect,job,provider)
+    assert calls[2][:2]==calls[1]
+    repair=json.loads(calls[2][2]['content'].splitlines()[-1])
+    assert repair['feedback']['issues'][0]['path']==['fragments',0,'quote']
+    assert json.loads(repair['previous_output'])['fragments'][0]['quote']==''
+    assert pairs(connect,evaluate_v2)>0
+    with connect() as c:
+        result=c.execute("SELECT result_json FROM assessment_m6_results WHERE pair_id=%s",(first['id'],)).fetchone()['result_json']
+        assert result['contract']=='assessment-m6-result/1'
+        assert result['mechanism_ref']['version']=='2.0.0'
+        assert result['result']['level']=='L2'
+        assert result['result']['fragments'][0]['start']==0
+        assert result['input_checksum']==first['input_checksum']
+        assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts WHERE work_id=%s",(first['work_id'],)).fetchone()['n']==3
+
+
+@pytest.mark.parametrize('assessed',['v2'],indirect=True)
+def test_m6_v2_repeated_schema_failure_goes_to_registry_without_third_call(assessed):
+    connect,identity,_,_,_=assessed
+    close_current(assessed)
+    fanout(connect)
+    with connect() as c:
+        first=c.execute("SELECT work_id FROM assessment_m6_pairs WHERE ordinal=0").fetchone()['work_id']
+
+    def provider(request,job):
+        return {'content':'{}'} if job['id']==first else evaluate_v2(request,job)
+
+    pairs(connect,provider)
+    with connect() as c:
+        attempts=c.execute("SELECT disposition FROM assessment_llm_attempts WHERE work_id=%s",(first,)).fetchall()
+        assert attempts==[{'disposition':'rejected'},{'disposition':'rejected'}]
+        problems.reconcile(c)
+        problem,=support_preparation.list_failures(c)['items']
+        assert problem['stage_label']=='М6'
+        assert c.execute("SELECT state FROM assessment_work WHERE id=%s",(first,)).fetchone()['state']=='failed'

@@ -226,12 +226,13 @@ def process(connect,job,provider,*,at=None):
 def claim(c,identity,*,at=None):
     at=at or db.now(c)
     value=c.execute("""UPDATE assessment_work SET state='running',attempt=attempt+1,attempt_token=%s,lease_until=%s
-        WHERE id=%s AND state='queued' AND (kind<>'m6_indicator' OR NOT EXISTS (
+        WHERE id=%s AND state='queued' AND (kind<>'m6_indicator' OR NOT (payload ? 'm6_transport_retried') OR lease_until IS NULL OR lease_until<=%s)
+        AND (kind<>'m6_indicator' OR NOT EXISTS (
             SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior
             ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
             JOIN assessment_work previous ON previous.id=prior.work_id
             WHERE p.work_id=assessment_work.id AND previous.state IN ('queued','running')))
-        RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity)).fetchone()
+        RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity,at)).fetchone()
     return dict(value) if value else None
 
 
@@ -253,7 +254,10 @@ class Dispatcher:
             with database.get_connection() as c:
                 c.execute("UPDATE assessment_work SET state='queued' WHERE state='running' AND lease_until<clock_timestamp() AND kind=ANY(%s)",(list(KINDS),))
                 rows=c.execute("""SELECT w.id,w.priority FROM assessment_work w
-                    WHERE w.state='queued' AND w.kind=ANY(%s) AND (w.kind<>'m6_indicator' OR NOT EXISTS (
+                    WHERE w.state='queued' AND w.kind=ANY(%s)
+                    AND (w.kind<>'m6_indicator' OR NOT (w.payload ? 'm6_transport_retried')
+                         OR w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
+                    AND (w.kind<>'m6_indicator' OR NOT EXISTS (
                         SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
                         JOIN assessment_work previous ON previous.id=prior.work_id
                         WHERE p.work_id=w.id AND previous.state IN ('queued','running')))

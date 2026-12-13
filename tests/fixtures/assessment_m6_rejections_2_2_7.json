@@ -1,0 +1,1018 @@
+[
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K1.I01",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "extra_8": null,
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K1.I13",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K1.I13",
+    "attempt": 2,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K1.I13",
+    "attempt": 3,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K4.I06",
+    "attempt": 1,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K4.I06",
+    "attempt": 2,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.01",
+    "indicator": "K4.I06",
+    "attempt": 3,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I03",
+    "attempt": 1,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I03",
+    "attempt": 2,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I03",
+    "attempt": 3,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I05",
+    "attempt": 1,
+    "shape": {
+      "level": "L3",
+      "extra_1": null,
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I05",
+    "attempt": 2,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I05",
+    "attempt": 3,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I12",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I12",
+    "attempt": 2,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I12",
+    "attempt": 3,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I13",
+    "attempt": 1,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I14",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I14",
+    "attempt": 2,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I14",
+    "attempt": 3,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I16",
+    "attempt": 1,
+    "shape": {
+      "level": "L3",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I16",
+    "attempt": 2,
+    "shape": {
+      "level": "L2",
+      "extra_8": null,
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I17",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "extra_1": null,
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I17",
+    "attempt": 2,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K4.I17",
+    "attempt": 3,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.02",
+    "indicator": "K1.I09",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "extra_1": null,
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 79,
+          "quote": "[скрыто]",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 260,
+          "quote": "[скрыто]",
+          "start": 80,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 420,
+          "quote": "[скрыто]",
+          "start": 261,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 700,
+          "quote": "[скрыто]",
+          "start": 421,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 900,
+          "quote": "[скрыто]",
+          "start": 701,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 1200,
+          "quote": "[скрыто]",
+          "start": 901,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 1500,
+          "quote": "[скрыто]",
+          "start": 1201,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 1800,
+          "quote": "[скрыто]",
+          "start": 1501,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 2100,
+          "quote": "[скрыто]",
+          "start": 1801,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 2400,
+          "quote": "[скрыто]",
+          "start": 2101,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 2700,
+          "quote": "[скрыто]",
+          "start": 2401,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 3000,
+          "quote": "[скрыто]",
+          "start": 2701,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 3300,
+          "quote": "[скрыто]",
+          "start": 3001,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 3600,
+          "quote": "[скрыто]",
+          "start": 3301,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 3900,
+          "quote": "[скрыто]",
+          "start": 3601,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 4200,
+          "quote": "[скрыто]",
+          "start": 3901,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 4500,
+          "quote": "[скрыто]",
+          "start": 4201,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 4800,
+          "quote": "[скрыто]",
+          "start": 4501,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 5100,
+          "quote": "[скрыто]",
+          "start": 4801,
+          "turn_id": "[скрыто]"
+        },
+        {
+          "end": 5200,
+          "quote": "[скрыто]",
+          "start": 5101,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.03",
+    "indicator": "K2.I06",
+    "attempt": 1,
+    "shape": {
+      "level": "L2",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  },
+  {
+    "case": "CASE.SPEC.03",
+    "indicator": "K1.I15",
+    "attempt": 1,
+    "shape": {
+      "level": "L1",
+      "outcome": "level",
+      "fragments": [
+        {
+          "end": 0,
+          "quote": "",
+          "start": 0,
+          "turn_id": "[скрыто]"
+        }
+      ],
+      "rationale": "[скрыто]",
+      "m2_version": "[скрыто]",
+      "opportunity": {
+        "basis": "[скрыто]",
+        "status": "present",
+        "history_ids": [
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]",
+          "[скрыто]"
+        ]
+      },
+      "indicator_id": "[скрыто]"
+    }
+  }
+]

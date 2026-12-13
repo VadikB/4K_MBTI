@@ -1,6 +1,6 @@
 """Единственный результат AS×Indicator. Только техническая проверка фактов."""
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from Api.assessment.validation import require
 
 class Record(BaseModel):
@@ -82,3 +82,109 @@ def align_fragments(value,source):
                           'provider_start':start,'provider_end':end,'start':first,'end':first+len(quote)})
         f.update(start=first,end=first+len(quote))
     return output,alignment
+
+
+class Quote(Record):
+    turn_id: str = Field(min_length=1)
+    quote: str = Field(min_length=1)
+
+
+class WireResult(Record):
+    outcome: Literal['level', 'no_opportunity', 'insufficient_data', 'technical_failure']
+    level: Literal['L0', 'L1', 'L2', 'L3'] | None
+    opportunity: Opportunity
+    fragments: list[Quote]
+    rationale: str = Field(min_length=1)
+
+
+class ResponseIssue(ValueError):
+    def __init__(self, code, path, expected, *, allowed_refs=None):
+        super().__init__(code)
+        self.issue = {'code': code, 'path': path, 'expected': expected}
+        if allowed_refs is not None:
+            self.issue['allowed_refs'] = allowed_refs
+
+
+def _coordinates(text, quote):
+    start = text.find(quote)
+    if start < 0:
+        return None
+    return (start, start + len(quote)) if text.find(quote, start + 1) < 0 else ()
+
+
+def _participant_turns(source):
+    return {entry['id']: entry['text'] for entry in source['as']['recording']['history']
+            if entry['kind'] == 'turn' and entry['author'] == 'participant'}
+
+
+def canonicalize(value, source, previous=None):
+    """Convert wire v2 into the existing canonical storage/calculation contract."""
+    result = WireResult.model_validate(value)
+    require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
+    turns = _participant_turns(source)
+    fragments = []
+    used = set()
+    for index, item in enumerate(result.fragments):
+        path = ['fragments', index]
+        if item.turn_id not in turns:
+            raise ResponseIssue('M6_FRAGMENT_NOT_PARTICIPANT_TURN', path + ['turn_id'],
+                                'refer to an actual participant turn in this AS', allowed_refs=list(turns))
+        text = turns[item.turn_id]
+        location = _coordinates(text, item.quote) if item.quote.strip() else None
+        if location is None:
+            raise ResponseIssue('M6_FRAGMENT_QUOTE_MISMATCH', path + ['quote'],
+                                'copy a non-empty exact substring from the specified turn')
+        if not location:
+            raise ResponseIssue('M6_FRAGMENT_QUOTE_AMBIGUOUS', path + ['quote'],
+                                'extend the exact quote until it occurs once in this turn')
+        key = (item.turn_id, item.quote)
+        if key in used:
+            raise ResponseIssue('M6_FRAGMENT_DUPLICATE', path, 'include each confirmed fragment once')
+        used.add(key)
+        start, end = location
+        fragments.append({**item.model_dump(), 'start': start, 'end': end})
+    if isinstance(previous, dict):
+        prior = (previous.get('outcome'), previous.get('level'))
+        if prior[0] == 'level' and prior[1] in ('L0', 'L1', 'L2', 'L3') and prior != (result.outcome, result.level):
+            raise ResponseIssue('M6_REPAIR_CHANGED_LEVEL', ['level'], 'preserve the original level claim during technical repair')
+        prior_fragments = previous.get('fragments')
+        for fragment in prior_fragments if isinstance(prior_fragments, list) else ():
+            try:
+                # The old response may contain unsupported coordinates/extra fields.
+                old = Quote.model_validate({k: fragment[k] for k in ('turn_id', 'quote')})
+            except (TypeError, KeyError, ValidationError):
+                continue
+            if old.turn_id not in turns or not old.quote.strip():
+                continue
+            location = _coordinates(turns[old.turn_id], old.quote)
+            if location is None:
+                continue
+            retained = ((old.turn_id, old.quote) in used if location else
+                        any(old.turn_id == turn_id and old.quote in quote for turn_id, quote in used))
+            if not retained:
+                raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'],
+                                    'preserve exact prior evidence and extend ambiguous quotes to resolve them')
+    history = source['as']['recording']['history']
+    if result.outcome == 'no_opportunity' and (not result.opportunity.history_ids or fragments):
+        raise ResponseIssue('M6_NO_OPPORTUNITY_INCONSISTENT', ['opportunity', 'history_ids'],
+                            'cite checked events and use an empty fragments array', allowed_refs=[h['id'] for h in history])
+    try:
+        return validate({**result.model_dump(), 'fragments': fragments,
+                         **{k: source['target'][k] for k in ('indicator_id', 'm2_version')}}, source)
+    except ValueError as exc:
+        fields = {
+            'M6_OPPORTUNITY_REFERENCE_INVALID': (['opportunity', 'history_ids'], 'use unique event IDs from this AS'),
+            'M6_RATIONALE_REQUIRED': (['rationale'], 'provide non-blank rationale and opportunity basis'),
+            'M6_LEVEL_REQUIRES_OPPORTUNITY': (['opportunity'], 'provide present opportunity and its level'),
+            'M6_LEVEL_REQUIRES_FRAGMENTS': (['fragments'], 'provide at least one confirmed quote for L1–L3'),
+            'M6_EMPTY_L0_REQUIRES_EPISODE': (['opportunity', 'history_ids'], 'reference the observed opportunity for empty L0'),
+            'M6_ABSENCE_HAS_LEVEL': (['level'], 'use null for an outcome without a level'),
+            'M6_NO_OPPORTUNITY_INCONSISTENT': (['opportunity', 'status'], 'record absent opportunity and its basis'),
+            'M6_INSUFFICIENT_DATA_REQUIRES_FRAGMENTS': (['fragments'], 'provide disputed quotes and explain uncertainty'),
+        }
+        code = str(exc)
+        if code not in fields:
+            raise
+        path, expected = fields[code]
+        refs = [h['id'] for h in history] if path == ['opportunity', 'history_ids'] else None
+        raise ResponseIssue(code, path, expected, allowed_refs=refs) from exc
