@@ -118,7 +118,12 @@ def test_actual_check_sigint_stops_audit_descendant(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, 'OwnedProcess', FixtureOwner)
     monkeypatch.setattr(runner, 'subprocess', SimpleNamespace(run=run, STDOUT=subprocess.STDOUT))
     monkeypatch.setattr(runner.urllib.request, 'urlopen', lambda *a, **kw: BytesIO(b'{"status":"ready"}'))
-    with pytest.raises(KeyboardInterrupt): runner.check(tmp_path, 18999)
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            runner.check(tmp_path, 18999)
+    finally:
+        signal.signal(signal.SIGINT, previous)
     assert_tree_stopped(wait_state(tmp_path/'tree.json'))
     print(json.dumps({'actual_signal':'SIGINT','tree':wait_state(tmp_path/'tree.json'),'actions':actions,'external_ps':'no_running_members'}))
     assert actions == ['create', 'bootstrap', 'seed', 'smoke', 'destroy']
