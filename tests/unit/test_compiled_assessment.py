@@ -82,7 +82,7 @@ def test_compiled_character_context_uses_only_material_available_to_the_audience
 
 
 def test_frozen_m6_packages_remain_resolvable():
-    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0'):
+    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0','3.5.0'):
         assert m6_input.prompt_package(version)['ref']['version']==version
 
 
@@ -90,7 +90,7 @@ def test_m6_action_proof_distinguishes_pending_action_and_a_performed_plan():
     from Api.assessment.m6_result import canonicalize
     quote = 'Предлагаю передать проект координатору во вторник.'
     sequence = [{'id':'turn-1','kind':'turn','sequence_no':1,'author':'participant','text':quote}]
-    frozen = {'schema_version':2,'mechanism':m6_input.prompt_package(m6_input.FACTUAL_VERSION),
+    frozen = {'schema_version':2,'mechanism':m6_input.prompt_package('3.4.0'),
               'target':{'indicator_id':'synthetic','m2_version':'v1.1'},
               'as':{'recording':{'opening_delivery':{'unconfirmed_material_ids':[]},'history':sequence}}}
     response = {'outcome':'level','level':'L1','opportunity':{
@@ -121,7 +121,7 @@ def test_reply_accepts_only_shared_turn_refs_and_records_them_separately():
     job={'id':'work','action_id':'a','payload':{'actor':'peer','recipients':['participant'],
          'responded':[],'remaining':[],'trigger_sequence':1,'original_recipients':['peer'],
          'replies':{'peer':{'rule':'clarify','mode':'reply'}}}}
-    situation={'situation_id':'case','input_json':frozen}
+    situation={'situation_id':'case','input_json':frozen,'state':'active'}
     with patch.object(runtime,'visible_history',return_value=[turn]),         patch.object(runtime,'visible_items',return_value={'P00':'Поручение'}),         patch.object(storage,'event') as event, patch.object(storage,'enqueue'):
         save_character(Mock(),{},situation,job,{'text':'По вашему вопросу…','refs':['visible-turn','P00']},None)
         payload=event.call_args_list[0].kwargs['payload']
@@ -129,3 +129,67 @@ def test_reply_accepts_only_shared_turn_refs_and_records_them_separately():
         with pytest.raises(ValueError,match='AS_CHARACTER_HIDDEN_SOURCE'):
             save_character(Mock(),{},situation,job,{'text':'Ответ','refs':['private-turn']},None)
         assert event.call_count==2
+
+def test_generation_repairs_only_missing_required_slot_without_replacing_accepted_content():
+    frozen=source()
+    response=content()
+    opening=response['materials'].pop('P00')
+    with pytest.raises(compiled_as.MissingContent) as caught:
+        compiled_as.complete_content(frozen,response,None)
+    retained=caught.value.retained
+    assert caught.value.details=={'missing_material_ids':['P00']}
+    schema=compiled_as.content_schema(frozen,retained)
+    assert schema['required']==['materials']
+    assert schema['properties']['materials']['required']==['P00']
+    with pytest.raises(ValueError,match='AS_MATERIAL_ID_OR_TEXT_INVALID'):
+        compiled_as.complete_content(frozen,{'materials':{'P00':opening,'M01':'Замена'}},retained)
+    full=compiled_as.complete_content(frozen,{'materials':{'P00':opening}},retained)
+    assert full['materials']==content()['materials']
+    assert compiled_as.assemble(frozen,full)['body']['opening']['items']==['P00']
+
+
+def test_confirmed_automatic_delivery_is_scoped_to_the_current_operation_and_idempotent():
+    frozen=source()
+    frozen['as_structure']['events']['give'].update(automatic_after=['clarify'],after_any=['clarify'])
+    generated=compiled_as.assemble(frozen,content())
+    h=[{'id':'t1','kind':'turn','sequence_no':1,'author':'participant','recipients':['peer'],'text':'Вопрос','payload':{}},
+       {'id':'old','kind':'event','sequence_no':2,'author':'peer','recipients':['participant'],
+        'payload':{'operation_id':'old','id':'clarify','mode':'reply'}}]
+    s={'state':'active','situation_id':'s','input_json':frozen,'generated_json':generated}
+    job={'action_id':'a','payload':{'trigger_sequence':1,'original_recipients':['peer','observer']}}
+    def remember(c,sid,kind,at,**kwargs):
+        h.append({'id':str(len(h)+1),'sequence_no':len(h)+1,'kind':kind,**kwargs})
+    with patch.object(storage,'history',return_value=h), patch.object(storage,'event',side_effect=remember),         patch.object(runtime,'deliver') as delivery:
+        compiled_dialogue.complete_confirmed_deliveries(Mock(),s,job,None)
+        assert not delivery.called
+        h.append({**h[-1],'id':'now','payload':{**h[-1]['payload'],'operation_id':'a'}})
+        compiled_dialogue.complete_confirmed_deliveries(Mock(),s,job,None)
+        assert not delivery.called
+        job['payload']['original_recipients']=['peer']
+        compiled_dialogue.complete_confirmed_deliveries(Mock(),s,job,None)
+        compiled_dialogue.complete_confirmed_deliveries(Mock(),s,job,None)
+        assert delivery.call_count==1 and delivery.call_args.args[2:4]==(['M01'],['participant'])
+        assert h[-1]['payload']['confirmed_rule_ids']==['clarify']
+
+
+def test_current_m6_contract_does_not_duplicate_a_proven_citation():
+    from Api.assessment.m6_result import canonicalize
+    quote='Предложил конкретный способ сверки заявок.'
+    source={'schema_version':2,'mechanism':m6_input.prompt_package(m6_input.FACTUAL_VERSION),
+            'target':{'indicator_id':'synthetic','m2_version':'v1.1'},'as':{'recording':{
+              'opening_delivery':{'unconfirmed_material_ids':[]},
+              'history':[{'id':'turn','sequence_no':1,'kind':'turn','author':'participant','text':quote}]}}}
+    response={'outcome':'level','level':'L1','opportunity':{'status':'present','basis':'Задание','history_ids':['turn']},
+              'fragments':[{'turn_id':'turn','quote':quote}],'rationale':'Сформулирован способ сверки заявок.',
+              'action_proof':{'manifestation':'performed','object_identified':True}}
+    assert canonicalize(response,source)['level']=='L1'
+    response['action_proof']['object_identified']=False
+    with pytest.raises(ValueError,match='M6_ACTION_OBJECT_UNIDENTIFIED'):
+        canonicalize(response,source)
+    response['action_proof']['object_identified']=True
+    response['fragments'][0]['quote']='Служебное знание'
+    with pytest.raises(ValueError,match='M6_FRAGMENT_QUOTE_MISMATCH'):
+        canonicalize(response,source)
+    response['fragments'][0]['turn_id']='character'
+    with pytest.raises(ValueError,match='M6_FRAGMENT_NOT_PARTICIPANT_TURN'):
+        canonicalize(response,source)

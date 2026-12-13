@@ -72,7 +72,10 @@ def apply(c, row, situation, job, value, at, finish):
     responded = set(payload.get('responded', []))
     applied = [event['payload']['id'] for event in history if event['kind']=='event']
     replies = {}
-    available = context(situation['input_json'], situation, history, payload)['allowed_actions']
+    proposal_context = context(situation['input_json'], situation, history, payload)
+    available = proposal_context['allowed_actions']
+    visible_history = proposal_context['history']
+    modern = situation['input_json']['prompts']['ref']['version']=='2.4.0'
     executed = set()
     for action in value['actions']:
         key = action['rule_id']
@@ -82,7 +85,8 @@ def apply(c, row, situation, job, value, at, finish):
         rule = rules[key]
         mode = rule['mode']
         refs = action['basis']
-        facts = evidence(history, refs)
+        evidence_history = visible_history if modern else history
+        facts = evidence(evidence_history, refs)
         if not any(fact['id']==own['id'] for fact in facts):
             continue
         recipients = _audience(rule, payload)
@@ -156,6 +160,42 @@ def character_context(c, situation, payload):
     return history,items
 
 
+def complete_confirmed_deliveries(c, situation, job, at):
+    if situation['state']!='active':
+        return
+    rules = situation['input_json']['as_structure']['events']
+    automatic = {key:rule for key,rule in rules.items() if rule.get('automatic_after')}
+    if not automatic:
+        return
+    history = db.history(c,situation['situation_id'])
+    operation = str(job['action_id'])
+    applied = {event['payload']['id'] for event in history if event['kind']=='event'}
+    replies = [event for event in history if event['kind']=='event' and event['payload'].get('mode')=='reply'
+               and event['payload'].get('operation_id')==operation]
+    addressed = set(job['payload'].get('original_recipients', [])) - {'participant'}
+    if not addressed or not addressed <= {event['author'] for event in replies}:
+        return
+    confirmed = {event['payload']['id'] for event in replies}
+    trigger = next((event for event in history if event['sequence_no']==job['payload']['trigger_sequence']
+                    and event['kind']=='turn' and event['author']=='participant'),None)
+    if trigger is None:
+        return
+    for key,rule in automatic.items():
+        if key in applied or not confirmed.intersection(rule['automatic_after']):
+            continue
+        require(rule['mode']=='delivery' and len(rule['actors'])==1 and not rule.get('addressed')
+                and set(rule['automatic_after'])<=set(rule['after_any']),
+                'AS_COMPILED_AUTOMATIC_DELIVERY_INVALID')
+        actor, = rule['actors']
+        if rule.get('source_arrival'):
+            runtime.deliver(c,situation,rule['materials'],[actor],at,event_id=key)
+        runtime.deliver(c,situation,rule['materials'],['participant'],at,actor=actor,event_id=key)
+        db.event(c,situation['situation_id'],'event',at,author=actor,recipients=['participant'],
+                 payload={'id':key,'mode':'delivery','operation_id':operation,
+                          'confirmed_rule_ids':sorted(confirmed.intersection(rule['automatic_after'])),
+                          'trigger_turn_id':trigger['id']})
+
+
 def save_character(c,row,situation,job,value,at):
     payload = job['payload']
     actor = payload['actor']
@@ -183,6 +223,7 @@ def save_character(c,row,situation,job,value,at):
                    payload={**payload,'actor':next_actor,'recipients':payload['replies'][next_actor]['audience'],
                             'remaining':remaining,'responded':responded})
     else:
+        complete_confirmed_deliveries(c,situation,job,at)
         db.enqueue(c,row,kind='dialogue',key=f"after-responses:{job['id']}",
                    situation_id=situation['situation_id'],action_id=job['action_id'],
                    payload={'phase':'after_responses','trigger_sequence':payload['trigger_sequence'],

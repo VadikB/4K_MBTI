@@ -9,7 +9,7 @@ from Api.assessment.validation import decode_json, nonempty, require, validate_g
 from Api.m5_case_runtime import checksum
 
 _PACKAGE = (Path(__file__).resolve().parents[2] /
-            'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.0.0')
+            'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.1.0')
 _FACILITATOR = 'FACILITATOR'
 _TEMPLATE_SLOT = re.compile(r'\[[^\[\]\n]+\]')
 
@@ -77,6 +77,49 @@ def decode_content(text):
         return decode_json(text[:error.pos]), True
 
 
+def addressable_content(source):
+    return source.get('prompts', {}).get('ref', {}).get('version') == '2.4.0'
+
+
+def _material_ids(source):
+    return [row['id'] for row in source['spec']['demand']['items']]
+
+
+def content_schema(source, retained=None):
+    text = {'type':'string','minLength':1}
+    missing = [key for key in _material_ids(source) if not retained or key not in retained['materials']]
+    fields = {'materials': {'type':'object','properties':dict.fromkeys(missing,text),
+                            'required':missing,'additionalProperties':False}}
+    if not retained:
+        fields.update(scene=text, assignment=text)
+    return {'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
+
+
+class MissingContent(ValueError):
+    def __init__(self, retained, missing):
+        super().__init__('AS_COMPILED_CONTENT_MISSING')
+        self.retained = retained
+        self.details = {'missing_material_ids': missing}
+
+
+def complete_content(source, value, retained):
+    schema = content_schema(source,retained)
+    require(isinstance(value,dict) and set(value)==set(schema['required'])
+            and isinstance(value['materials'],dict), 'AS_COMPILED_CONTENT_FIELDS_INVALID')
+    expected = schema['properties']['materials']['required']
+    require(set(value['materials'])<=set(expected), 'AS_MATERIAL_ID_OR_TEXT_INVALID')
+    if retained:
+        merged={**retained,'materials':{**retained['materials'],**value['materials']}}
+    else:
+        require(nonempty(value['scene']) and nonempty(value['assignment']), 'AS_SCENE_ASSIGNMENT_REQUIRED')
+        merged=value
+    valid = {key: value for key,value in merged['materials'].items() if nonempty(value)}
+    missing = [key for key in _material_ids(source) if key not in valid]
+    if missing:
+        raise MissingContent({**merged,'materials':valid},missing)
+    return merged
+
+
 def assemble(source, value):
     require(isinstance(value, dict) and set(value) == {'scene', 'assignment', 'materials'},
             'AS_COMPILED_CONTENT_FIELDS_INVALID')
@@ -100,7 +143,7 @@ def assemble(source, value):
                        'recipients': targets, 'items': rule['materials'], 'repeatable': rule['mode'] != 'delivery'})
     alternative = spec['completion'].get('Иное условие окончания основного сценария')
     material = value['materials']
-    if source['prompts']['ref']['version']=='2.3.0':
+    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0'}:
         for mid, text in material.items():
             raw = spec.get('material_requirements', {}).get(mid, {})
             slots = sorted({slot for slot in _TEMPLATE_SLOT.findall(json.dumps(raw, ensure_ascii=False))

@@ -102,15 +102,27 @@ class WireResult(Record):
 
 
 ACTION_PROOF_VERSION = '3.4.0'
+MANIFESTATION_VERSION = '3.5.0'
 
 
-class ActionProof(Record):
+class Manifestation(Record):
     manifestation: Literal['none', 'intention', 'description', 'partial', 'performed']
+
+
+class ActionProof(Manifestation):
     object_quote: str | None
 
 
 class ActionWireResult(WireResult):
     action_proof: ActionProof
+
+
+class ConcreteManifestation(Manifestation):
+    object_identified: bool
+
+
+class ManifestationWireResult(WireResult):
+    action_proof: ConcreteManifestation
 
 
 class ResponseIssue(ValueError):
@@ -135,16 +147,20 @@ def _participant_turns(source):
 
 def canonicalize(value, source, previous=None):
     """Convert wire v2 into the existing canonical storage/calculation contract."""
-    has_action_proof = source['mechanism']['ref']['version'] == ACTION_PROOF_VERSION
-    wire = ActionWireResult if has_action_proof else WireResult
+    version = source['mechanism']['ref']['version']
+    wire = {ACTION_PROOF_VERSION: ActionWireResult,
+            MANIFESTATION_VERSION: ManifestationWireResult}.get(version, WireResult)
     result = wire.model_validate(value)
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
-    if has_action_proof and result.outcome=='level' and result.level!='L0':
+    if wire is not WireResult and result.outcome=='level' and result.level!='L0':
         proof = result.action_proof
         if proof.manifestation not in {'partial','performed'}:
             raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
                                 'L1–L3 require at least a partial performance as defined by this indicator')
-        if not (proof.object_quote and proof.object_quote.strip()
+        if version==MANIFESTATION_VERSION and not proof.object_identified:
+            raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
+                                'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
+        if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
                 and any(proof.object_quote in fragment.quote for fragment in result.fragments)):
             raise ResponseIssue('M6_ACTION_OBJECT_UNSUPPORTED', ['action_proof','object_quote'],
                                 'cite the concrete object from an exact participant fragment or reassess the outcome')

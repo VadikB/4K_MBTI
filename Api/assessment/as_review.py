@@ -42,14 +42,14 @@ class Review(Strict):
 
 
 def uses_catalog(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.0.0', '2.1.0', '2.2.0', '2.3.0'}
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.0.0', '2.1.0', '2.2.0', '2.3.0', '2.4.0'}
 
 
 def catalog(source, candidate):
     """IDs depend on the complete immutable input and candidate, not on model paths."""
     origins = {'passport': source['passport'], 'profile': source['allowed_context'], 'candidate': candidate}
     source_checksums = {name: checksum(value) for name, value in origins.items()}
-    if source.get('prompts', {}).get('ref', {}).get('version')=='2.3.0':
+    if source.get('prompts', {}).get('ref', {}).get('version') in {'2.3.0','2.4.0'}:
         origins['candidate'] = {
             'body': {key: candidate['body'][key] for key in ('scene','assignment')},
             'items': candidate['items'],

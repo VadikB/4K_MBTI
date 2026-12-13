@@ -32,7 +32,9 @@ def context(c,job):
         return None
     source=situation['input_json'];kind=job['kind'];payload=job['payload']
     require(checksum(source)==situation['input_checksum'],'AS_INPUT_CHECKSUM_MISMATCH')
-    if kind=='prepare':return messages(source,'generation',previous_error=payload.get('repair'))
+    if kind=='prepare':
+        return messages(source,'generation',previous_error=payload.get('repair'),
+                        content_patch=payload.get('content_patch'))
     if kind=='review':
         repair = payload.get('review_repair') if as_review.uses_catalog(source) else None
         previous = None
@@ -161,6 +163,8 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
     kind=job['kind'];payload=job['payload'];source=situation['input_json']
     if kind=='prepare':
         if compiled_as.enabled(source):
+            if compiled_as.addressable_content(source):
+                value = compiled_as.complete_content(source,value,payload.get('content_patch'))
             value = compiled_as.assemble(source,value)
         else:
             validate_generated(source,value)
@@ -309,6 +313,13 @@ def process(connect,job,provider,*,at=None):
                     if isinstance(exc, compiled_as.UnfilledMaterial):
                         repair['template'] = exc.details
                     next_payload = {**next_payload, 'repair': repair}
+                    if isinstance(exc, compiled_as.MissingContent):
+                        repair.update(exc.details)
+                        next_payload['content_patch'] = exc.retained
+                    elif isinstance(exc, compiled_as.UnfilledMaterial):
+                        next_payload.pop('content_patch',None)
+                if isinstance(exc, compiled_as.MissingContent):
+                    response = {**response,'generation_feedback':exc.details}
                 if isinstance(exc, addressing.AddressingError):
                     error = addressing.CODE
                     response = {**response, 'addressing_feedback': exc.details}

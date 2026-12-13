@@ -224,3 +224,15 @@ def test_profiles_require_finite_positive_limits(tmp_path, invalid):
             deadline_seconds=invalid, no_progress_seconds=1, progress_file=tmp_path/'progress.json')
     with pytest.raises(ValueError, match='OPERATION_LIMITS_INVALID'):
         OperationBudget(invalid, 1)
+
+def test_platform_executor_restores_handlers_on_early_failure(tmp_path):
+    from scripts import platform_check_executor
+    from unittest.mock import MagicMock, patch
+
+    journal = MagicMock()
+    journal.list.return_value = []
+    original = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    with patch.object(platform_check_executor, 'preflight', return_value={'status': 'BLOCKED'}):
+        with pytest.raises(RuntimeError, match='CHECK_EXECUTOR_PREFLIGHT_BLOCKED'):
+            platform_check_executor.serve(journal, tmp_path, 18999, None)
+    assert {sig: signal.getsignal(sig) for sig in original} == original

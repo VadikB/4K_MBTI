@@ -14,12 +14,13 @@ LEGACY_VERSION = '1.1.0'
 CATALOG_LEGACY_VERSION = '2.0.0'
 CATALOG_VERSION = '2.1.0'
 COMPILED_INITIAL_VERSION = '2.2.0'
-COMPILED_VERSION = '2.3.0'
-COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_VERSION}
+COMPILED_PREVIOUS_VERSION = '2.3.0'
+COMPILED_VERSION = '2.4.0'
+COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPILED_VERSION}
 
 
 def prompts(version=LEGACY_VERSION):
-    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_VERSION: 'v6'}
+    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_VERSION: 'v7'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
@@ -87,17 +88,21 @@ def prepare_input(plan,position,operation_id):
                                  if package['ref']['version'] in COMPILED_VERSIONS else {})}
 
 
-def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None,review_repair=None,previous_output=None):
+def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None,review_repair=None,previous_output=None,content_patch=None):
     payload={'instruction':source['prompts']['texts'][kind]}
     if kind=='generation':
         spec = compiled_as.generation_spec(source) if compiled_as.enabled(source) else source['spec']
         payload.update(allowed_context=source['allowed_context'],spec=spec)
+        if compiled_as.addressable_content(source):
+            payload['response_schema'] = compiled_as.content_schema(source,content_patch)
+            if content_patch:
+                payload['retained_content_for_consistency'] = content_patch
         if previous_error:payload['repair']=previous_error
     elif kind=='review':
         if as_review.uses_catalog(source):
             payload.update(catalog=as_review.catalog(source,candidate),
                            response_schema=source['prompts']['texts']['review.schema.json'])
-            if source['prompts']['ref']['version']==COMPILED_VERSION:
+            if source['prompts']['ref']['version'] in {COMPILED_PREVIOUS_VERSION, COMPILED_VERSION}:
                 payload['compiled_opening_order'] = source['spec']['body']['opening']['order']
         else:
             payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
@@ -109,8 +114,9 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
     else:
         payload.update(actor=actor,history=history,items=visible_items,action=action)
     if previous_error:payload['previous_attempt_error']=previous_error
+    request_kind = 'generation_patch' if kind=='generation' and content_patch else kind
     request = [{'role':'system','content':json.dumps(payload,ensure_ascii=False)},
-               {'role':'user','content':source['prompts']['texts']['requests.json'][kind]}]
+               {'role':'user','content':source['prompts']['texts']['requests.json'][request_kind]}]
     if review_repair:
         data = {'feedback':review_repair,'previous_output':previous_output or ''}
         request.append({'role':'user','content':source['prompts']['texts']['review-repair']+'\n'+json.dumps(data,ensure_ascii=False)})
