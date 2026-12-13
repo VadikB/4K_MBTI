@@ -104,3 +104,11 @@ def test_m6_action_proof_distinguishes_pending_action_and_a_performed_plan():
     response['action_proof']['object_quote']='скрытая справка'
     with pytest.raises(ValueError,match='M6_ACTION_OBJECT_UNSUPPORTED'):
         canonicalize(response,frozen)
+
+
+def test_generation_recovers_only_a_single_unmatched_closing_brace():
+    assert compiled_as.decode_content('{"scene":"Обсуждение"}') == ({'scene':'Обсуждение'}, False)
+    assert compiled_as.decode_content('{"scene":"Обсуждение"}}') == ({'scene':'Обсуждение'}, True)
+    for malformed in ('{"scene":"a"}{}','{"scene":"a"}}}','{"scene":"a","scene":"b"}}'):
+        with pytest.raises(ValueError):
+            compiled_as.decode_content(malformed)

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from Api.assessment.validation import nonempty, require, validate_generated
+from Api.assessment.validation import decode_json, nonempty, require, validate_generated
 from Api.m5_case_runtime import checksum
 
 _PACKAGE = (Path(__file__).resolve().parents[2] /
@@ -65,6 +65,16 @@ def freeze(source, scenario):
 
 def enabled(source):
     return 'as_structure' in source
+
+
+def decode_content(text):
+    try:
+        return decode_json(text), False
+    except json.JSONDecodeError as error:
+        # Keep the entire object and reject trailing values, text and malformed fields.
+        if error.msg != 'Extra data' or text[error.pos:].strip() != '}':
+            raise
+        return decode_json(text[:error.pos]), True
 
 
 def assemble(source, value):

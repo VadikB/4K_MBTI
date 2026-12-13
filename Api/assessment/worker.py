@@ -252,7 +252,12 @@ def process(connect,job,provider,*,at=None):
                     content = response['content']
                     if catalog_review and not isinstance(content, str):
                         raise json.JSONDecodeError('Expected JSON content', '', 0)
-                    value=decode_json(content)
+                    if job['kind']=='prepare' and compiled_as.enabled(situation['input_json']):
+                        value, normalized = compiled_as.decode_content(content)
+                        if normalized:
+                            response={**response,'generation_wire_normalization':'single_unmatched_closing_brace'}
+                    else:
+                        value=decode_json(content)
                     if job['kind']=='dialogue' and not compiled_as.enabled(situation['input_json']):
                         from Api.assessment.reveal_wire import canonicalize
                         value,audit=canonicalize(value,situation['generated_json'],db.history(c,situation['situation_id']))
