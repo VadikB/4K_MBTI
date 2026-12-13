@@ -235,8 +235,9 @@ def process(connect,job,provider,*,at=None):
     provider_error = None
     payload = job['payload']
     reply = payload.get('replies', {}).get(payload.get('actor'), {})
-    if request is not None and job['kind']=='character' and reply.get('mode')=='forward':
-        response={'content':'{}','execution':'server_forward_acknowledgement'}
+    if request is not None and job['kind']=='character' and (reply.get('mode')=='forward' or reply.get('delivery_status_rule')):
+        response={'content':'{}','execution':'server_delivery_status' if reply.get('delivery_status_rule')
+                  else 'server_forward_acknowledgement'}
         request=[]
     elif request is not None:
         try:response=provider(request,job)
@@ -310,6 +311,8 @@ def process(connect,job,provider,*,at=None):
                     repair = {'technical_error': error}
                     if isinstance(exc, addressing.AddressingError):
                         repair['addressing'] = exc.details
+                    if isinstance(exc, compiled_dialogue.TransferIssue):
+                        repair['transfer'] = exc.details
                     if isinstance(exc, compiled_as.UnfilledMaterial):
                         repair['template'] = exc.details
                     next_payload = {**next_payload, 'repair': repair}

@@ -9,7 +9,7 @@ from Api.assessment.validation import decode_json, nonempty, require, validate_g
 from Api.m5_case_runtime import checksum
 
 _PACKAGE = (Path(__file__).resolve().parents[2] /
-            'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.1.0')
+            'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.2.0')
 _FACILITATOR = 'FACILITATOR'
 _TEMPLATE_SLOT = re.compile(r'\[[^\[\]\n]+\]')
 
@@ -78,7 +78,7 @@ def decode_content(text):
 
 
 def addressable_content(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') == '2.4.0'
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.4.0','2.5.0'}
 
 
 def _material_ids(source):
@@ -143,7 +143,7 @@ def assemble(source, value):
                        'recipients': targets, 'items': rule['materials'], 'repeatable': rule['mode'] != 'delivery'})
     alternative = spec['completion'].get('Иное условие окончания основного сценария')
     material = value['materials']
-    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0'}:
+    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0','2.5.0'}:
         for mid, text in material.items():
             raw = spec.get('material_requirements', {}).get(mid, {})
             slots = sorted({slot for slot in _TEMPLATE_SLOT.findall(json.dumps(raw, ensure_ascii=False))

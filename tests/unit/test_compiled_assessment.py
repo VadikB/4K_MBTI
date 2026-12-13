@@ -82,7 +82,7 @@ def test_compiled_character_context_uses_only_material_available_to_the_audience
 
 
 def test_frozen_m6_packages_remain_resolvable():
-    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0','3.5.0'):
+    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0','3.5.0','3.6.0'):
         assert m6_input.prompt_package(version)['ref']['version']==version
 
 
@@ -193,3 +193,87 @@ def test_current_m6_contract_does_not_duplicate_a_proven_citation():
     response['fragments'][0]['turn_id']='character'
     with pytest.raises(ValueError,match='M6_FRAGMENT_NOT_PARTICIPANT_TURN'):
         canonicalize(response,source)
+
+
+def test_m6_complete_absence_and_ambiguous_evidence_are_distinct():
+    from Api.assessment.m6_result import canonicalize
+
+    quote = 'Закончил. Дополнений нет.'
+    history = [{'id':'start','kind':'material','sequence_no':1,'author':'system','text':'Представьте рекомендацию.'},
+               {'id':'end','kind':'turn','sequence_no':2,'author':'participant','text':quote}]
+    opening = {'unconfirmed_material_ids':[]}
+    frozen = {'schema_version':2,'mechanism':m6_input.prompt_package('3.6.0'),
+              'target':{'indicator_id':'synthetic','m2_version':'v1'},
+              'as':{'recording':{'opening_delivery':opening,'history':history}}}
+    wire = {'outcome':'insufficient_data','level':None,
+            'opportunity':{'status':'present','basis':'Предъявлено задание','history_ids':['start']},
+            'fragments':[],'rationale':'Рекомендация отсутствует.',
+            'action_proof':{'manifestation':'absent_in_complete_episode','object_identified':False}}
+    assert canonicalize(wire, frozen)['level']=='L0'
+    empty_untyped = {**wire,'action_proof':{'manifestation':'none','object_identified':False}}
+    with pytest.raises(ValueError,match='M6_EPISODE_DECISION_CONFLICT'):
+        canonicalize(empty_untyped,frozen)
+    with pytest.raises(ValueError,match='M6_EPISODE_DECISION_CONFLICT'):
+        canonicalize({**wire,'fragments':[{'turn_id':'end','quote':quote}]},frozen)
+    opening['unconfirmed_material_ids']=['P00']
+    with pytest.raises(ValueError,match='M6_OPENING_DELIVERY_UNCONFIRMED'):
+        canonicalize(wire,frozen)
+    with pytest.raises(ValueError,match='M6_RECORDING_OR_PROCESSING_INCOMPLETE'):
+        canonicalize({**wire,'outcome':'technical_failure'},frozen)
+    opening['unconfirmed_material_ids']=[]
+    no_opportunity = {**empty_untyped,'outcome':'no_opportunity',
+                      'opportunity':{**wire['opportunity'],'status':'absent'}}
+    assert canonicalize(no_opportunity,frozen)['level'] is None
+    ambiguous = {**wire,'fragments':[{'turn_id':'end','quote':quote}],
+                 'action_proof':{'manifestation':'description','object_identified':False}}
+    assert canonicalize(ambiguous,frozen)['outcome']=='insufficient_data'
+
+
+@pytest.mark.parametrize('kind,phrase,source_quote,complete',[
+    ('fragment','справка','справка',False),
+    ('paraphrase','Подтверждена проверка.','Закрытая справка',False),
+    ('document','Закрытая справка','Закрытая справка',True),
+])
+def test_structured_transfer_records_only_actual_addressed_content(kind,phrase,source_quote,complete):
+    frozen=source()
+    rule={'mode':'transfer','actors':['participant','peer'],'materials':['M01'],
+          'addressed':True,'allows_paraphrase':True}
+    frozen['as_structure']['events']['share']=rule
+    frozen['spec']['body']['events'].append({'ID':'share'})
+    generated=compiled_as.assemble(frozen,content())
+    h=[{'id':'material','kind':'material','sequence_no':1,'author':'system','recipients':['participant'],
+        'payload':{'material_id':'M01','text':'Закрытая справка'}},
+       {'id':'turn','kind':'turn','sequence_no':2,'author':'participant','recipients':['peer'],'text':phrase}]
+    situation={'situation_id':'case','state':'active','input_json':frozen,'generated_json':generated}
+    job={'action_id':'a','payload':{'phase':'after_submission','recipients':['peer']}}
+    proposal={'intent':'continue','actions':[{'rule_id':'share','basis':[{'history_id':'turn','quote':phrase}],
+                'transfers':[{'material_id':'M01','kind':kind,'source_quote':source_quote,'turn_quote':phrase}]}]}
+    with patch.object(storage,'history',return_value=h), patch.object(storage,'event') as event,          patch.object(runtime,'deliver_fragment') as fragment, patch.object(runtime,'deliver') as document,          patch.object(runtime,'visible_history',return_value=[]), patch.object(runtime,'close_case') as close,          patch.object(runtime,'advance'):
+        compiled_dialogue.apply(Mock(),{},situation,job,proposal,None,Mock())
+        assert event.call_args.kwargs['recipients']==['peer']
+        close.assert_called_once()
+        if complete:
+            document.assert_called_once()
+            assert not fragment.called
+        else:
+            assert fragment.call_args.args[3:5]==(phrase,['peer'])
+            assert not document.called
+
+    forged=proposal['actions'][0]['transfers'][0]
+    forged['turn_quote'] = 'Другой текст'
+    with patch.object(storage,'history',return_value=h), pytest.raises(ValueError,match='AS_COMPILED_TRANSFER_UNGROUNDED'):
+        compiled_dialogue.apply(Mock(),{},situation,job,proposal,None,Mock())
+
+
+@pytest.mark.parametrize('delivered,template',[(False,'transfer_unconfirmed'),(True,'transfer_confirmed')])
+def test_character_delivery_status_is_rendered_from_an_audience_scoped_receipt(delivered,template):
+    frozen=source()
+    situation={'situation_id':'case','state':'active','input_json':frozen}
+    job={'id':'work','action_id':'a','payload':{'actor':'peer','recipients':['participant','peer'],
+         'responded':[],'remaining':[],'trigger_sequence':1,'original_recipients':['peer'],
+         'replies':{'peer':{'rule':'clarify','mode':'reply','delivery_status_rule':'share'}}}}
+    receipts=[{'kind':'event','author':'participant','recipients':['peer' if delivered else 'other'],
+              'payload':{'id':'share','mode':'transfer'}}]
+    with patch.object(storage,'history',return_value=receipts), patch.object(runtime,'visible_history',return_value=[]),          patch.object(runtime,'visible_items',return_value={}), patch.object(storage,'event') as event,          patch.object(storage,'enqueue'):
+        compiled_dialogue.save_character(Mock(),{},situation,job,{'text':'Уже отправил.', 'refs':[]},None)
+        assert event.call_args_list[0].kwargs['text']==frozen['prompts']['texts']['requests.json'][template]

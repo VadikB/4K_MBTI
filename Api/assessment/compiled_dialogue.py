@@ -3,6 +3,30 @@ from Api.assessment import runtime, storage as db
 from Api.assessment.validation import evidence, require
 
 
+class TransferIssue(ValueError):
+    def __init__(self, rule, index, paraphrase):
+        super().__init__('AS_COMPILED_TRANSFER_UNGROUNDED')
+        self.details = {'rule_id':rule,'index':index,
+                        'expected':'Copy an exact excerpt common to the source and current turn.'}
+        if paraphrase:
+            self.details['expected'] += (' For a paraphrase use kind=paraphrase, with separate exact'
+                                         ' source_quote and turn_quote for the same meaning.')
+
+
+def structured_transfers(source):
+    return source.get('prompts', {}).get('ref', {}).get('version') == '2.5.0'
+
+
+def submission_needs_dialogue(c, situation, recipients):
+    source = situation['input_json']
+    if not structured_transfers(source) or not set(recipients) - {'participant'}:
+        return False
+    known = runtime.visible_items(c, situation, 'participant')
+    return any(rule['mode'] == 'transfer' and 'participant' in rule['actors']
+               and set(rule['materials']).intersection(known)
+               for rule in source['as_structure']['events'].values())
+
+
 def _audience(rule, payload):
     return list(dict.fromkeys(['participant', *payload['recipients']])) if rule.get('addressed') else ['participant']
 
@@ -11,6 +35,15 @@ def _history_ids(history, actor, mode, action):
     return {event['payload']['id'] for event in history if event['kind'] == 'event'
             and event['payload'].get('operation_id') == str(action)
             and event['author'] == actor and event['payload'].get('mode') == mode}
+
+
+def _material_sources(history, actor, before):
+    sources = {}
+    for entry in history:
+        if entry['kind']=='material' and actor in entry['recipients'] and entry['sequence_no'] < before:
+            payload = entry['payload']
+            sources.setdefault(payload['material_id'], []).append(payload)
+    return sources
 
 
 def context(source, situation, history, payload):
@@ -23,13 +56,26 @@ def context(source, situation, history, payload):
                    ('participant' in event['recipients'] or event['author']=='participant'))]
     sent = {event['payload']['material_id'] for event in visible if event['kind']=='material'}
     available = {}
+    modern = structured_transfers(source)
+    submission = payload['phase'] == 'after_submission'
+    sources = _material_sources(history, 'participant', latest['sequence_no']) if modern and latest else {}
     for key, rule in source['as_structure']['events'].items():
+        if submission and rule['mode'] != 'transfer':
+            continue
         if rule['mode']=='close' or (rule['mode']=='delivery' and set(rule['materials']) <= sent):
             continue
         if not set(rule['actors']).intersection({*payload['recipients'], 'participant', 'FACILITATOR'}):
             continue
         available[key] = {'rule': rule_texts[key], 'mode': rule['mode'], 'condition': rule.get('condition'),
                           'after_any': rule.get('after_any', [])}
+        if modern and rule['mode']=='transfer':
+            allowed = {item: list(dict.fromkeys(entry['text'] for entry in sources[item]))
+                       for item in rule['materials'] if item in sources}
+            if not allowed:
+                available.pop(key)
+                continue
+            available[key]['transfer_sources'] = allowed
+            available[key]['allows_paraphrase'] = rule.get('allows_paraphrase', False)
     return {'allowed_actions': available, 'phase': payload['phase'], 'current_turn': latest,
             'history': visible, 'actual_addressees': payload['recipients'],
             'applied_rule_ids': [event['payload']['id'] for event in history if event['kind']=='event'],
@@ -57,6 +103,53 @@ def _transfer(c, situation, facts, actor, recipients, rule, key, at):
     return bool(fragments)
 
 
+def _record_participant_transfer(c, situation, history, own, action, recipients, rule, job, at):
+    transfers = action.get('transfers', [])
+    require(isinstance(transfers, list), 'AS_COMPILED_TRANSFER_INVALID')
+    if not recipients or not transfers:
+        return False
+    known = _material_sources(history, 'participant', own['sequence_no'])
+    received = set()
+    for index, entry in enumerate(transfers):
+        require(isinstance(entry, dict) and {'material_id','kind','turn_quote'}<=set(entry)
+                and set(entry)<={'material_id','kind','source_quote','turn_quote'}
+                and all(isinstance(value,str) and value.strip() for value in entry.values()),
+                'AS_COMPILED_TRANSFER_INVALID')
+        material, kind = entry['material_id'], entry['kind']
+        turn_quote = entry['turn_quote']
+        source_quote = entry.get('source_quote','') if kind=='paraphrase' else turn_quote
+        if not (source_quote and material in rule['materials']
+                and any(source_quote in entry['text'] for entry in known.get(material,[]))
+                and turn_quote in own['text']):
+            raise TransferIssue(action['rule_id'],index,rule.get('allows_paraphrase',False))
+        full = situation['generated_json']['items'][material]
+        knows_full = any(entry.get('complete',True) and entry['text']==full for entry in known[material])
+        require((kind=='document' and knows_full and turn_quote==source_quote==full)
+                or (kind=='fragment' and source_quote==turn_quote)
+                or (kind=='paraphrase' and rule.get('allows_paraphrase')),
+                'AS_COMPILED_TRANSFER_INVALID')
+        targets = [actor for actor in recipients if not any(
+                   turn_quote in fact['payload']['text'] or (fact['payload'].get('complete', True) and kind=='document')
+                   for fact in runtime.visible_history(c,situation,actor)
+                   if fact['kind']=='material' and actor in fact['recipients']
+                   and fact['payload']['material_id']==material)]
+        if not targets:
+            continue
+        if kind=='document':
+            runtime.deliver(c,situation,[material],targets,at,actor='participant',event_id=action['rule_id'])
+        else:
+            runtime.deliver_fragment(c,situation,material,turn_quote,targets,at,actor='participant',
+                                     event_id=action['rule_id'],
+                                     basis=[{'history_id':own['id'],'quote':turn_quote}])
+        received.update(targets)
+    if not received:
+        return False
+    db.event(c,situation['situation_id'],'event',at,author='participant',recipients=sorted(received),
+             payload={'id':action['rule_id'],'mode':'transfer','operation_id':str(job['action_id']),
+                      'trigger_turn_id':own['id']})
+    return True
+
+
 def apply(c, row, situation, job, value, at, finish):
     payload = job['payload']
     rules = situation['input_json']['as_structure']['events']
@@ -64,10 +157,14 @@ def apply(c, row, situation, job, value, at, finish):
     require(isinstance(value, dict) and set(value)=={'intent','actions'} and
             value['intent'] in {'continue','clarify','submit','alternative'} and isinstance(value['actions'], list),
             'AS_COMPILED_PROPOSAL_INVALID')
+    transfers_enabled = structured_transfers(situation['input_json'])
+    submission = payload['phase']=='after_submission'
     for action in value['actions']:
-        require(isinstance(action, dict) and set(action)=={'rule_id','basis'} and
-                isinstance(action['rule_id'], str) and action['rule_id'] in rules,
-                'AS_COMPILED_ACTION_UNKNOWN')
+        require(isinstance(action,dict) and isinstance(action.get('rule_id'),str)
+                and action['rule_id'] in rules, 'AS_COMPILED_ACTION_UNKNOWN')
+        transfer = transfers_enabled and rules[action['rule_id']]['mode']=='transfer'
+        require(set(action) in ({'rule_id','transfers'}, {'rule_id','basis','transfers'})
+                if transfer else set(action)=={'rule_id','basis'}, 'AS_COMPILED_ACTION_UNKNOWN')
     own = next(event for event in reversed(history) if event['kind']=='turn' and event['author']=='participant')
     responded = set(payload.get('responded', []))
     applied = [event['payload']['id'] for event in history if event['kind']=='event']
@@ -75,7 +172,7 @@ def apply(c, row, situation, job, value, at, finish):
     proposal_context = context(situation['input_json'], situation, history, payload)
     available = proposal_context['allowed_actions']
     visible_history = proposal_context['history']
-    modern = situation['input_json']['prompts']['ref']['version']=='2.4.0'
+    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0'}
     executed = set()
     for action in value['actions']:
         key = action['rule_id']
@@ -84,11 +181,12 @@ def apply(c, row, situation, job, value, at, finish):
         executed.add(key)
         rule = rules[key]
         mode = rule['mode']
-        refs = action['basis']
-        evidence_history = visible_history if modern else history
-        facts = evidence(evidence_history, refs)
-        if not any(fact['id']==own['id'] for fact in facts):
-            continue
+        refs = action.get('basis', [])
+        facts = []
+        if not (transfers_enabled and mode=='transfer'):
+            facts = evidence(visible_history if modern else history, refs)
+            if not any(fact['id']==own['id'] for fact in facts):
+                continue
         recipients = _audience(rule, payload)
         required = rule.get('requires_material')
         if required and required not in runtime.visible_items(c, situation, 'participant'):
@@ -106,6 +204,12 @@ def apply(c, row, situation, job, value, at, finish):
             applied.append(key)
             db.event(c,situation['situation_id'],'event',at,author=actor,recipients=recipients,
                      payload={'id':key,'mode':mode,'operation_id':str(job['action_id']),'basis':refs})
+        elif mode=='transfer' and transfers_enabled:
+            addressed = [actor for actor in dict.fromkeys(own['recipients']) if actor!='participant']
+            if 'participant' in actors and _record_participant_transfer(
+                c,situation,history,own,action,addressed,rule,job,at
+            ):
+                applied.append(key)
         elif mode=='transfer':
             for actor in actors:
                 if key not in _history_ids(history, actor, mode, job['action_id']) and _transfer(
@@ -119,7 +223,16 @@ def apply(c, row, situation, job, value, at, finish):
         elif payload['phase']=='after_participant':
             for actor in actors:
                 if actor!='participant' and actor not in responded:
-                    replies.setdefault(actor, {'rule': key, 'audience': recipients, 'mode': mode})
+                    reply = {'rule': key, 'audience': recipients, 'mode': mode}
+                    if transfers_enabled and rule.get('delivery_status_rule'):
+                        reply['delivery_status_rule'] = rule['delivery_status_rule']
+                    replies.setdefault(actor, reply)
+    if submission:
+        situation['runtime_json'] = {'events': applied}
+        runtime.close_case(c,row,situation,at,'explicit_submission')
+        runtime.advance(c,row,situation,at)
+        finish(c,row,situation,job,at)
+        return
     if replies and value['intent']=='continue':
         first, *remaining = replies
         db.enqueue(c,row,kind='character',key=f"character:{job['action_id']}:{first}",
@@ -200,8 +313,18 @@ def save_character(c,row,situation,job,value,at):
     payload = job['payload']
     actor = payload['actor']
     reply = payload['replies'][actor]
-    if reply['mode']=='forward':
-        value = {'text': situation['input_json']['prompts']['texts']['requests.json']['forward'], 'refs': []}
+    requests = situation['input_json']['prompts']['texts']['requests.json']
+    receipt_rule = reply.get('delivery_status_rule')
+    if receipt_rule:
+        # A receipt scoped to this audience cannot claim delivery to other people.
+        audience = {*payload['recipients'], actor}
+        confirmed = any(e['kind']=='event' and e['payload'].get('id')==receipt_rule
+                        and e['payload'].get('mode')=='transfer'
+                        and audience<={*e['recipients'],e['author']}
+                        for e in db.history(c, situation['situation_id']))
+        value = {'text':requests['transfer_confirmed' if confirmed else 'transfer_unconfirmed'], 'refs':[]}
+    elif reply['mode']=='forward':
+        value = {'text': requests['forward'], 'refs': []}
     require(isinstance(value,dict) and set(value)=={'text','refs'} and isinstance(value['text'],str)
             and bool(value['text'].strip()) and isinstance(value['refs'],list), 'AS_CHARACTER_RESPONSE_INVALID')
     history, items = character_context(c,situation,payload)

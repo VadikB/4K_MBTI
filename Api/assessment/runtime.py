@@ -276,14 +276,16 @@ def command(c,identity,owner,request_id,request,*,at=None):
                   (bool(text),situation['situation_id']))
         situation['revision']+=1
         if text:situation['draft_json']={}
-        if kind=='submit':
+        from Api.assessment.compiled_dialogue import submission_needs_dialogue
+        if kind=='submit' and not (text.strip() and submission_needs_dialogue(c,situation,recipients)):
             close_case(c,row,situation,at,'explicit_submission')
             advance(c,row,situation,at)
         else:
             c.execute("INSERT INTO assessment_clock_intervals(id,assessment_id,situation_id,kind,operation_id,started_at) VALUES(%s,%s,%s,'blocking',%s,%s)",
                 (uuid4(),row['assessment_id'],situation['situation_id'],action_id,at))
             db.enqueue(c,row,kind='dialogue',key=f'dialogue:{action_id}',situation_id=situation['situation_id'],action_id=action_id,
-                       payload={'phase':'after_participant','recipients':recipients,'text':text})
+                       payload={'phase':'after_submission' if kind=='submit' else 'after_participant',
+                                'recipients':recipients,'text':text})
             return {'action_id':str(action_id),'state':'pending','accepted':True}
     elif kind=='finish':
         close_collection(c,row,at,'participant_finished')

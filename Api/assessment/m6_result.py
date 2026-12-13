@@ -103,6 +103,7 @@ class WireResult(Record):
 
 ACTION_PROOF_VERSION = '3.4.0'
 MANIFESTATION_VERSION = '3.5.0'
+EPISODE_DECISION_VERSION = '3.6.0'
 
 
 class Manifestation(Record):
@@ -125,6 +126,15 @@ class ManifestationWireResult(WireResult):
     action_proof: ConcreteManifestation
 
 
+class EpisodeManifestation(ConcreteManifestation):
+    manifestation: Literal['none', 'intention', 'description', 'partial', 'performed',
+                           'absent_in_complete_episode']
+
+
+class EpisodeWireResult(WireResult):
+    action_proof: EpisodeManifestation
+
+
 class ResponseIssue(ValueError):
     def __init__(self, code, path, expected, *, allowed_refs=None):
         super().__init__(code)
@@ -145,19 +155,40 @@ def _participant_turns(source):
             if entry['kind'] == 'turn' and entry['author'] == 'participant'}
 
 
+def apply_episode_decision(result, source):
+    manifestation = result.action_proof.manifestation
+    if manifestation == 'absent_in_complete_episode':
+        if (result.opportunity.status != 'present' or result.fragments or result.action_proof.object_identified
+                or result.outcome not in {'level', 'insufficient_data'}
+                or result.level not in (None, 'L0')):
+            raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['action_proof', 'manifestation'],
+                                'certify absence only with present opportunity, zero relevant fragments and L0')
+        opening = source['as']['recording']['opening_delivery']
+        require(not opening['unconfirmed_material_ids'], 'M6_OPENING_DELIVERY_UNCONFIRMED')
+        return result.model_copy(update={'outcome': 'level', 'level': 'L0'})
+    if ((result.outcome == 'level' and result.level == 'L0' and not result.fragments)
+            or (result.outcome == 'insufficient_data' and manifestation == 'none')):
+        raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['action_proof', 'manifestation'],
+                            'distinguish a complete observed absence from an ambiguous relevant action')
+    return result
+
+
 def canonicalize(value, source, previous=None):
     """Convert wire v2 into the existing canonical storage/calculation contract."""
     version = source['mechanism']['ref']['version']
     wire = {ACTION_PROOF_VERSION: ActionWireResult,
-            MANIFESTATION_VERSION: ManifestationWireResult}.get(version, WireResult)
+            MANIFESTATION_VERSION: ManifestationWireResult,
+            EPISODE_DECISION_VERSION: EpisodeWireResult}.get(version, WireResult)
     result = wire.model_validate(value)
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
+    if version == EPISODE_DECISION_VERSION:
+        result = apply_episode_decision(result, source)
     if wire is not WireResult and result.outcome=='level' and result.level!='L0':
         proof = result.action_proof
         if proof.manifestation not in {'partial','performed'}:
             raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
                                 'L1–L3 require at least a partial performance as defined by this indicator')
-        if version==MANIFESTATION_VERSION and not proof.object_identified:
+        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION} and not proof.object_identified:
             raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
                                 'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
         if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
