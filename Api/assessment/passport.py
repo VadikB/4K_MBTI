@@ -85,6 +85,15 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
     payload={'instruction':source['prompts']['texts'][kind]}
     if kind=='generation':
         payload.update(allowed_context=source['allowed_context'],spec=source['spec'])
+        if source['spec']['body'].get('material_addressing'):
+            payload['formal_addressing'] = (
+                'Use the formal role IDs for restricted materials. In reveal events only a holder may '
+                'reveal a protected material unless the rule declares its delivery_id. Do not list a '
+                'protected material as an event delivery if the described event is only a conversation '
+                'or the material is used by a character to reason. Keep the delivery audience within '
+                'the permitted actors and scope. The participant can receive a disclosure where its '
+                'rule authorizes it. Preserve initial holders and declared delivery events.'
+            )
         if previous_error:payload['repair']=previous_error
     elif kind=='review':
         if as_review.uses_catalog(source):

@@ -26,6 +26,7 @@ def compile_policy(scenario):
                  for item, known in holders.items()
                  if item in private | event_materials or 0 < len(known) < len(roles)}
     return {'source': scenario['ref'], 'protected_material_recipients': protected,
+            'protected_material_sources': {item: holders[item] for item in protected},
             'events': events}
 
 
@@ -41,6 +42,12 @@ def check(source, event, materials, recipients, *, actual=None):
     event_rule = rules['events'].get(event_id, {})
     for item in materials:
         allowed = rules['protected_material_recipients'].get(item)
+        if event and event['kind'] == 'reveal' and allowed is not None and not event_rule.get('delivery_id') == item:
+            expected = rules['protected_material_sources'][item]
+            actors = event['actor'] if isinstance(event['actor'], list) else [event['actor']]
+            for actor in actors:
+                if actor.casefold() not in expected:
+                    raise AddressingError(event_id, item, actor, expected)
         if event and allowed is not None:
             allowed = set(allowed) | {'participant'}
         if event_rule.get('delivery_id') == item and event_rule.get('audience') == 'addressed':
