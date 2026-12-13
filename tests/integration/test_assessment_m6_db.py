@@ -3,8 +3,8 @@ from datetime import timedelta
 import json
 from uuid import uuid4
 import pytest
-from Api import specialist_publication
-from Api.assessment import assignment, runtime, storage as db, worker, m6
+from Api import specialist_publication, support_preparation
+from Api.assessment import assignment, runtime, storage as db, worker, m6, problems
 from Api.m5_case_runtime import checksum
 from Api.m5_catalog_integrity import catalog_readback
 from Api.m5_specialist_passport_catalog import CATALOG_PATH,load_catalog
@@ -338,3 +338,117 @@ def test_m6_http_requires_superadmin_and_retired_writers_stay_absent(assessed,mo
                      '/users/admin/assessment-shadow-batches']:
             response=client.post(path,json={})
             assert response.status_code in {404,405},(path,response.text)
+
+
+def test_terminal_m6_pairs_share_one_registry_issue_through_retry_and_resolution(assessed):
+    connect,identity,owner,_,_=assessed
+    close_current(assessed)
+    with connect() as c:
+        command(c,identity,owner,'next',{'kind':'next'},at=T)
+    drain(connect)
+    close_current(assessed,key='submit-second')
+    fanout(connect)
+    with connect() as c:
+        row=db.assessment(c,identity)
+        organization=row['organization_id']
+        bad_ids=[p['work_id'] for p in c.execute(
+            """SELECT p.work_id FROM assessment_m6_pairs p JOIN assessment_situations s USING(situation_id)
+            WHERE p.ordinal=0 ORDER BY s.position""").fetchall()]
+        assert len(bad_ids)==2
+        first=worker.claim(c,bad_ids[0],at=T)
+        saved=c.execute("SELECT final_checksum FROM assessment_situations WHERE state='closed' ORDER BY position").fetchall()
+
+    def malformed(request,job):
+        if job['id'] not in bad_ids:
+            return evaluate(request,job)
+        value=evaluate(request,job)
+        decoded=json.loads(value['content'])
+        decoded['fragments'][0].update(end=0,quote='')
+        value['content']=json.dumps(decoded)
+        return value
+
+    worker.process(connect,first,malformed)
+    with connect() as c:
+        assert support_preparation.list_failures(c,organization_id=organization)['items']==[]
+    pairs(connect,malformed)
+    with connect() as c:
+        problems.reconcile(c)
+        active=support_preparation.list_failures(c,organization_id=organization)['items']
+        issue,=active
+        ref=issue['reference']
+        assert issue['outcome']=='failed' and issue['active'] and issue['stage_label']=='М6'
+        assert support_preparation.list_failures(c,organization_id=organization+1)['items']==[]
+        detail=support_preparation.read(c,ref)
+        assert detail['receipt']['source_checksum']==saved[0]['final_checksum']
+        evidence=detail['finding']['evidence']['work']
+        assert [x['work_id'] for x in evidence]==[str(x) for x in bad_ids]
+        assert {x['error_code'] for x in evidence}=={'M6_OUTPUT_SCHEMA_INVALID'}
+        assert all(x['indicator_id'] for x in evidence)
+        assert len({x['situation_id'] for x in evidence})==2
+        approved=c.execute("SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id").fetchall()
+        m6.retry(c,identity,bad_ids[0])
+        problems.reconcile(c)
+        assert support_preparation.list_failures(c,organization_id=organization)['items'][0]['outcome']=='failed'
+        m6.retry(c,identity,bad_ids[1])
+        problems.reconcile(c)
+        assert support_preparation.list_failures(c,organization_id=organization)['items'][0]['outcome']=='recovering'
+    assert pairs(connect)==2
+    with connect() as c:
+        problems.reconcile(c)
+        assert support_preparation.list_failures(c,organization_id=organization)['items']==[]
+        restored,=support_preparation.list_failures(c,organization_id=organization,history=True)['items']
+        assert restored['reference']==ref and restored['outcome']=='resolved' and not restored['active']
+        assert restored['status']=='alarm'  # Existing history renderer uses the alarm detail contract.
+        detail=support_preparation.read(c,ref)
+        assert detail['history'][0]['outcome']=='failed'
+        assert detail['history'][-1]['outcome']=='resolved'
+        assert c.execute("SELECT final_checksum FROM assessment_situations WHERE state='closed' ORDER BY position").fetchall()==saved
+        for record in approved:
+            assert c.execute("SELECT result_checksum FROM assessment_m6_results WHERE pair_id=%s",
+                             (record['pair_id'],)).fetchone()['result_checksum']==record['result_checksum']
+
+
+def test_terminal_m6_root_is_durable_and_its_private_error_is_not_projected(assessed,monkeypatch):
+    connect,identity,_,_,_=assessed
+    close_current(assessed)
+    resolve=m6.m6_input.resolve_criteria
+
+    def broken(*args):
+        raise ValueError('synthetic private diagnostic')
+
+    monkeypatch.setattr(m6.m6_input,'resolve_criteria',broken)
+    fanout(connect)
+    with connect() as c:
+        row=db.assessment(c,identity)
+        organization=row['organization_id']
+        failed=c.execute("SELECT id,state FROM assessment_work WHERE kind='m6'").fetchone()
+        assert failed['state']=='failed'
+        assert c.execute("SELECT revision,delivered_revision FROM assessment_problem_outbox").fetchone()=={
+            'revision':1,'delivered_revision':0}
+    with connect() as c:
+        c.execute("CREATE FUNCTION fail_m6_alarm() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'synthetic delivery failure'; END $$ LANGUAGE plpgsql")
+        c.execute("CREATE TRIGGER fail_m6_alarm BEFORE INSERT OR UPDATE ON preparation_observations FOR EACH ROW WHEN(NEW.kind='assessment_case') EXECUTE FUNCTION fail_m6_alarm()")
+        problems.reconcile(c)
+        assert c.execute("SELECT delivered_revision,last_error FROM assessment_problem_outbox").fetchone()=={
+            'delivered_revision':0,'last_error':'RaiseException'}
+    with connect() as c:
+        assert support_preparation.list_failures(c,organization_id=organization)['items']==[]
+        c.execute("DROP TRIGGER fail_m6_alarm ON preparation_observations")
+        problems.reconcile(c)
+        problems.reconcile(c)
+        issue,=support_preparation.list_failures(c,organization_id=organization)['items']
+        detail=support_preparation.read(c,issue['reference'])
+        screen=detail['finding']['evidence']['work']
+        assert len(screen)==1 and screen[0]['work_id']==str(failed['id'])
+        assert screen[0]['error_code']=='M6_PROCESSING_FAILED'
+        assert screen[0]['indicator_id'] is None
+        assert 'synthetic private diagnostic' not in json.dumps(detail,ensure_ascii=False)
+        m6.retry(c,identity,failed['id'])
+    monkeypatch.setattr(m6.m6_input,'resolve_criteria',resolve)
+    fanout(connect)
+    with connect() as c:
+        problems.reconcile(c)
+        resolved,=support_preparation.list_failures(c,organization_id=organization,history=True)['items']
+        assert resolved['reference']==issue['reference']
+        payload,=c.execute("SELECT input_json FROM assessment_m6_pairs ORDER BY ordinal LIMIT 1").fetchone().values()
+        assert all(item['phase']!='m6' for item in payload['as']['recording']['problems'])

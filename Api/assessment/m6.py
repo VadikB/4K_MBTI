@@ -2,7 +2,7 @@
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import m6_input, m6_result
+from Api.assessment import m6_input, m6_result, problems
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -26,7 +26,8 @@ def ensure_schema(c):
 
 
 def related_problems(c,situation_id):
-    rows = c.execute('SELECT problem_id,revision,payload FROM assessment_problem_outbox WHERE situation_id=%s ORDER BY problem_id', (situation_id,)).fetchall()
+    rows = c.execute('''SELECT problem_id,revision,payload FROM assessment_problem_outbox
+        WHERE situation_id=%s AND payload->>'phase' IS DISTINCT FROM 'm6' ORDER BY problem_id''', (situation_id,)).fetchall()
     return db.encoded([{'problem_id':x['problem_id'],'revision':x['revision'],
         'phase':x['payload']['phase'],'occurred_at':x['payload']['occurred_at'],'turn_id':x['payload']['turn_id'],
         'finding':x['payload']['finding'],'outcome':x['payload']['outcome']} for x in rows])
@@ -78,6 +79,9 @@ def fanout_pending(c):
         except Exception as exc:
             code = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
             c.execute("UPDATE assessment_work SET state='failed',error_code=%s WHERE id=%s",(code,root['id']))
+            problems.update_m6(c, row, terminal=True)
+        else:
+            problems.update_m6(c, row)
 
 
 def pair(c,job):
@@ -115,6 +119,7 @@ def process(connect,job,provider):
         row = db.assessment(c,job['assessment_id'])
         work = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
         disposition = 'discarded'
+        terminal = False
         if work['state'] == 'running' and work['attempt_token'] == job['attempt_token']:
             try:
                 with c.transaction():
@@ -141,6 +146,8 @@ def process(connect,job,provider):
                 c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=NULL WHERE id=%s",
                           ('failed' if terminal else 'queued',error,job['id']))
                 disposition = 'rejected'
+            if disposition == 'applied' or terminal:
+                problems.update_m6(c, row, terminal=terminal)
         c.execute('''INSERT INTO assessment_llm_attempts(id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
             VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s) ON CONFLICT(work_id,attempt_token) DO NOTHING''',
             (uuid4(),job['id'],job['attempt_token'],db.dump(request or []),db.dump(response),error,disposition))
@@ -164,6 +171,7 @@ def retry(c,identity,work_id,*,revalidate=False):
         payload.update(revalidate_attempt_id=str(prior['id']),max_attempts=work['attempt']+1)
     c.execute("UPDATE assessment_work SET state='queued',error_code=NULL,payload=(payload-'revalidate_attempt_id')||%s::jsonb WHERE id=%s",
               (db.dump(payload),work['id']))
+    problems.update_m6(c, row)
     return {'queued':True,'work_id':str(work['id'])}
 
 
