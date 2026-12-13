@@ -287,3 +287,24 @@ def test_character_delivery_status_is_rendered_from_an_audience_scoped_receipt(d
     with patch.object(storage,'history',return_value=receipts), patch.object(runtime,'visible_history',return_value=[]),          patch.object(runtime,'visible_items',return_value={}), patch.object(storage,'event') as event,          patch.object(storage,'enqueue'):
         compiled_dialogue.save_character(Mock(),{},situation,job,{'text':'Уже отправил.', 'refs':[]},None)
         assert event.call_args_list[0].kwargs['text']==frozen['prompts']['texts']['requests.json'][template]
+
+
+def test_after_responses_ignores_reply_proposal_but_checks_actual_delivery_evidence():
+    frozen=source()
+    turn={'id':'turn','kind':'turn','sequence_no':1,'author':'participant',
+          'recipients':['peer'],'text':'Можно получить справку?'}
+    situation={'situation_id':'case','state':'active','input_json':frozen,
+               'generated_json':compiled_as.assemble(frozen,content())}
+    job={'action_id':'a','payload':{'phase':'after_responses','recipients':['peer'],'responded':['peer']}}
+    bad={'history_id':'turn','quote':'Придуманное пояснение'}
+    reply={'rule_id':'clarify','basis':[bad]}
+    deliver={'rule_id':'give','basis':[bad]}
+    finish=Mock()
+    with patch.object(storage,'history',return_value=[turn]), patch.object(storage,'enqueue') as queued, \
+         patch.object(runtime,'deliver') as delivery:
+        compiled_dialogue.apply(Mock(),{},situation,job,{'intent':'continue','actions':[reply]},None,finish)
+        assert not queued.called and not delivery.called
+        finish.assert_called_once()
+        with pytest.raises(ValueError,match='AS_DECISION_QUOTE_NOT_FOUND'):
+            compiled_dialogue.apply(Mock(),{},situation,job,{'intent':'continue','actions':[reply,deliver]},None,finish)
+        assert not delivery.called

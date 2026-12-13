@@ -181,6 +181,9 @@ def apply(c, row, situation, job, value, at, finish):
         executed.add(key)
         rule = rules[key]
         mode = rule['mode']
+        if (transfers_enabled and payload['phase']=='after_responses' and value['intent']=='continue'
+                and mode not in {'delivery','transfer'}):
+            continue
         refs = action.get('basis', [])
         facts = []
         if not (transfers_enabled and mode=='transfer'):
