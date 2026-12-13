@@ -13,11 +13,13 @@ PACKAGE=ROOT/'assessment_definitions/prompts/assessment_case/v2'
 LEGACY_VERSION = '1.1.0'
 CATALOG_LEGACY_VERSION = '2.0.0'
 CATALOG_VERSION = '2.1.0'
-COMPILED_VERSION = '2.2.0'
+COMPILED_INITIAL_VERSION = '2.2.0'
+COMPILED_VERSION = '2.3.0'
+COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_VERSION}
 
 
 def prompts(version=LEGACY_VERSION):
-    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_VERSION: 'v5'}
+    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_VERSION: 'v6'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
@@ -82,7 +84,7 @@ def prepare_input(plan,position,operation_id):
             'allowed_context':allowed_profile(plan['profile']['content'],include_confirmed_work=True),
             'spec':{'body':body,'demand':{'items':[{'id':x['ID'],'name':x['Название']} for x in materials]}},
             'prompts':package, **({'as_structure': deepcopy(entry['as_structure'])}
-                                 if package['ref']['version']==COMPILED_VERSION else {})}
+                                 if package['ref']['version'] in COMPILED_VERSIONS else {})}
 
 
 def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None,review_repair=None,previous_output=None):
@@ -95,6 +97,8 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
         if as_review.uses_catalog(source):
             payload.update(catalog=as_review.catalog(source,candidate),
                            response_schema=source['prompts']['texts']['review.schema.json'])
+            if source['prompts']['ref']['version']==COMPILED_VERSION:
+                payload['compiled_opening_order'] = source['spec']['body']['opening']['order']
         else:
             payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
     elif kind=='dialogue':

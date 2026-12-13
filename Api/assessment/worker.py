@@ -299,6 +299,8 @@ def process(connect,job,provider,*,at=None):
                     repair = {'technical_error': error}
                     if isinstance(exc, addressing.AddressingError):
                         repair['addressing'] = exc.details
+                    if isinstance(exc, compiled_as.UnfilledMaterial):
+                        repair['template'] = exc.details
                     next_payload = {**next_payload, 'repair': repair}
                 if isinstance(exc, addressing.AddressingError):
                     error = addressing.CODE

@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from Api.assessment.validation import nonempty, require, validate_generated
 from Api.m5_case_runtime import checksum
@@ -10,6 +11,13 @@ from Api.m5_case_runtime import checksum
 _PACKAGE = (Path(__file__).resolve().parents[2] /
             'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.0.0')
 _FACILITATOR = 'FACILITATOR'
+_TEMPLATE_SLOT = re.compile(r'\[[^\[\]\n]+\]')
+
+
+class UnfilledMaterial(ValueError):
+    def __init__(self, material_id, slots):
+        super().__init__('AS_COMPILED_MATERIAL_PLACEHOLDER')
+        self.details = {'material_id':material_id,'unfilled_slots':slots}
 
 
 def _specialist(passport):
@@ -82,6 +90,13 @@ def assemble(source, value):
                        'recipients': targets, 'items': rule['materials'], 'repeatable': rule['mode'] != 'delivery'})
     alternative = spec['completion'].get('Иное условие окончания основного сценария')
     material = value['materials']
+    if source['prompts']['ref']['version']=='2.3.0':
+        for mid, text in material.items():
+            raw = spec.get('material_requirements', {}).get(mid, {})
+            slots = sorted({slot for slot in _TEMPLATE_SLOT.findall(json.dumps(raw, ensure_ascii=False))
+                            if slot in text})
+            if slots:
+                raise UnfilledMaterial(mid, slots)
     turns = [{'author': slot['actor'], 'recipients': ['participant'],
               'text': material[slot['material']], 'refs': [slot['material']]}
              for slot in structure['openings']]
