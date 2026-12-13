@@ -227,9 +227,9 @@ def process(connect,job,provider,*,at=None):
     with connect() as c:request=context(c,job)
     response=None;error=None
     provider_error = None
-    server_response = request is not None and job['kind']=='character' and (
-        (job['payload'].get('replies',{}).get(job['payload'].get('actor')) or {}).get('mode')=='forward'
-    if server_response:
+    payload = job['payload']
+    reply = payload.get('replies', {}).get(payload.get('actor'), {})
+    if request is not None and job['kind']=='character' and reply.get('mode')=='forward':
         response={'content':'{}','execution':'server_forward_acknowledgement'}
         request=[]
     elif request is not None:
