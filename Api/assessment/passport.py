@@ -11,13 +11,15 @@ from Api.m5_passport import allowed_profile
 ROOT=Path(__file__).resolve().parents[2]
 PACKAGE=ROOT/'assessment_definitions/prompts/assessment_case/v2'
 LEGACY_VERSION = '1.1.0'
-CATALOG_VERSION = '2.0.0'
+CATALOG_LEGACY_VERSION = '2.0.0'
+CATALOG_VERSION = '2.1.0'
 
 
 def prompts(version=LEGACY_VERSION):
-    if version not in {LEGACY_VERSION, CATALOG_VERSION}:
+    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4'}
+    if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
-    directory = PACKAGE if version == LEGACY_VERSION else PACKAGE.with_name('v3')
+    directory = PACKAGE.with_name(directories[version])
     raw=(directory/'manifest.json').read_bytes()
     manifest=json.loads(raw)
     if (manifest['id'],manifest['version']) != ('assessment-case',version):
@@ -29,7 +31,7 @@ def prompts(version=LEGACY_VERSION):
             raise ValueError('ASSESSMENT_PROMPT_CHECKSUM_MISMATCH')
         texts[artifact['name'].removesuffix('.md')]=data.decode() if artifact['name'].endswith('.md') else json.loads(data)
     expected = {'generation','review','dialogue','character','requests.json'}
-    if version == CATALOG_VERSION:
+    if version != LEGACY_VERSION:
         expected.update({'review.schema.json', 'review-repair'})
     if set(texts)!=expected:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INCOMPLETE')
@@ -85,15 +87,6 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
     payload={'instruction':source['prompts']['texts'][kind]}
     if kind=='generation':
         payload.update(allowed_context=source['allowed_context'],spec=source['spec'])
-        if source['spec']['body'].get('material_addressing'):
-            payload['formal_addressing'] = (
-                'Use the formal role IDs for restricted materials. In reveal events only a holder may '
-                'reveal a protected material unless the rule declares its delivery_id. Do not list a '
-                'protected material as an event delivery if the described event is only a conversation '
-                'or the material is used by a character to reason. Keep the delivery audience within '
-                'the permitted actors and scope. The participant can receive a disclosure where its '
-                'rule authorizes it. Preserve initial holders and declared delivery events.'
-            )
         if previous_error:payload['repair']=previous_error
     elif kind=='review':
         if as_review.uses_catalog(source):

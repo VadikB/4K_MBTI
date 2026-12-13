@@ -42,7 +42,7 @@ class Review(Strict):
 
 
 def uses_catalog(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') == '2.0.0'
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.0.0', '2.1.0'}
 
 
 def catalog(source, candidate):

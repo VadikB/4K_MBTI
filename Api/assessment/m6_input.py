@@ -11,12 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
 ADDRESSABLE_VERSION = '2.0.0'
 LEGACY_VERSION = '1.0.0'
-FACTUAL_VERSION = '3.0.0'
+FACTUAL_INITIAL_VERSION = '3.0.0'
+FACTUAL_VERSION = '3.1.0'
+FACTUAL_VERSIONS = {FACTUAL_INITIAL_VERSION, FACTUAL_VERSION}
 SOURCE_REGISTRY = ROOT/'docs/methodology/source-sets/2026-10-01/manifest.json'
 
 
 def prompt_package(version=LEGACY_VERSION):
-    directories = {LEGACY_VERSION: 'v1', ADDRESSABLE_VERSION: 'v2', FACTUAL_VERSION: 'v3'}
+    directories = {LEGACY_VERSION: 'v1', ADDRESSABLE_VERSION: 'v2',
+                   FACTUAL_INITIAL_VERSION: 'v3', FACTUAL_VERSION: 'v4'}
     require(version in directories, 'M6_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
     raw = (directory/'manifest.json').read_bytes()
@@ -30,7 +33,7 @@ def prompt_package(version=LEGACY_VERSION):
     expected = {'prompt.md', 'request.txt', 'source-m6-v1.9.txt'}
     if version != LEGACY_VERSION:
         expected.update({'response.schema.json', 'repair.txt'})
-    if version == FACTUAL_VERSION:
+    if version in FACTUAL_VERSIONS:
         expected.add('reassess.txt')
     require(set(files) == expected, 'M6_PROMPT_PACKAGE_INCOMPLETE')
     return {'ref':{'id':manifest['id'],'version':manifest['version'],'checksum':hashlib.sha256(raw).hexdigest()},
@@ -154,7 +157,7 @@ def factual_recording(final):
 def build(row,final,source_checksum,target,criterion,problems,package):
     require(checksum(final) == source_checksum and final['assessment_id'] == str(row['assessment_id'])
             and final['plan_checksum'] == row['plan_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
-    factual = package['ref']['version'] == FACTUAL_VERSION
+    factual = package['ref']['version'] in FACTUAL_VERSIONS
     return {'schema_version':2 if factual else 1,'assessment_id':str(row['assessment_id']),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
             'snapshot_checksum':source_checksum,
@@ -166,11 +169,11 @@ def build(row,final,source_checksum,target,criterion,problems,package):
 
 
 def is_addressable(source):
-    return source['mechanism']['ref']['version'] in {ADDRESSABLE_VERSION, FACTUAL_VERSION}
+    return source['mechanism']['ref']['version'] in {ADDRESSABLE_VERSION, *FACTUAL_VERSIONS}
 
 
 def uses_factual_episode(source):
-    return source['mechanism']['ref']['version'] == FACTUAL_VERSION
+    return source['mechanism']['ref']['version'] in FACTUAL_VERSIONS
 
 
 def messages(source, *, repair=None, previous=None):

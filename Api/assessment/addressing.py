@@ -4,10 +4,10 @@ CODE = 'AS_MATERIAL_RECIPIENT_FORBIDDEN'
 
 
 class AddressingError(ValueError):
-    def __init__(self, event_id, material_id, recipient, expected):
+    def __init__(self, event_id, material_id, recipient, expected, *, field):
         super().__init__(CODE)
         self.details = {'event_id': event_id, 'material_id': material_id, 'recipient': recipient,
-                        'allowed_recipients': sorted(expected)}
+                        'allowed_recipients': sorted(expected), 'field': field}
 
 
 def compile_policy(scenario):
@@ -34,7 +34,7 @@ def policy(source):
     return source.get('spec', {}).get('body', {}).get('material_addressing')
 
 
-def check(source, event, materials, recipients, *, actual=None):
+def check(source, event, materials, recipients, *, actual=None, opening_field='opening.recipients'):
     rules = policy(source)
     if rules is None:
         return
@@ -47,7 +47,7 @@ def check(source, event, materials, recipients, *, actual=None):
             actors = event['actor'] if isinstance(event['actor'], list) else [event['actor']]
             for actor in actors:
                 if actor.casefold() not in expected:
-                    raise AddressingError(event_id, item, actor, expected)
+                    raise AddressingError(event_id, item, actor, expected, field='events.actor')
         if event and allowed is not None:
             allowed = set(allowed) | {'participant'}
         if event_rule.get('delivery_id') == item and event_rule.get('audience') == 'addressed':
@@ -63,12 +63,13 @@ def check(source, event, materials, recipients, *, actual=None):
         if allowed is not None:
             for recipient in recipients:
                 if recipient.casefold() not in allowed:
-                    raise AddressingError(event_id, item, recipient, allowed)
+                    raise AddressingError(event_id, item, recipient, allowed,
+                                          field='events.recipients' if event else opening_field)
 
 
 def validate_candidate(source, body):
     check(source, None, body['opening']['items'], body['opening']['recipients'])
     for actor in body['actors']:
-        check(source, None, actor['initial_items'], [actor['id']])
+        check(source, None, actor['initial_items'], [actor['id']], opening_field='actors.initial_items')
     for event in body['events']:
         check(source, event, event['items'], event['recipients'])
