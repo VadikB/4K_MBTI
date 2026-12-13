@@ -4,7 +4,7 @@ from json import JSONDecodeError
 
 from pydantic import ValidationError
 from Api.assessment.m6_result import ResponseIssue
-from Api.llm.contracts import LlmCapacityError, LlmGatewayError
+from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
 _FIELDS = {'outcome', 'level', 'opportunity', 'status', 'basis', 'history_ids',
@@ -41,27 +41,7 @@ def response_feedback(exc, content):
 
 
 def provider_feedback(exc):
-    if isinstance(exc, LlmCapacityError):
-        return {'class': 'transport', 'code': 'M6_PROVIDER_TEMPORARY'}
-    if isinstance(exc, LlmGatewayError):
-        attempts = exc.provider.get('transport_attempts') or []
-        last = attempts[-1] if attempts else {}
-        status = last.get('status', 0)
-        if last.get('outcome') in {'timeout', 'network_error'} or (
-            last.get('outcome') == 'http_error' and isinstance(status, int) and (status == 429 or 500 <= status < 600)
-        ):
-            return {'class': 'transport', 'code': 'M6_PROVIDER_TEMPORARY'}
-        if last.get('outcome') in {'truncated', 'empty_response'}:
-            return response_feedback(JSONDecodeError('incomplete', '', 0), exc.response_content)
-    return {'class': 'permanent', 'code': 'M6_PROVIDER_FAILED'}
-
-
-def next_attempt(payload, feedback, attempt_token):
-    """Отдельные бюджеты: одна коррекция ответа и один временный повтор."""
-    if not feedback:
-        return None, False
-    if feedback['class'] == 'transport' and not payload.get('m6_transport_retried'):
-        return {**payload, 'm6_transport_retried': True}, True
-    if feedback['class'] == 'response' and not payload.get('m6_repair'):
-        return {**payload, 'm6_repair': feedback, 'm6_repair_attempt_token': str(attempt_token)}, False
-    return None, False
+    kind = provider_failure_kind(exc)
+    if kind == 'response':
+        return response_feedback(JSONDecodeError('incomplete', '', 0), exc.response_content)
+    return {'class': kind, 'code': 'M6_PROVIDER_TEMPORARY' if kind == 'transport' else 'M6_PROVIDER_FAILED'}

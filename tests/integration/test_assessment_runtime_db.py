@@ -31,7 +31,13 @@ def assigned(release_db,monkeypatch,request):
         frozen=plan();frozen['timing']={'time_budget_seconds':7200,'calendar_window_seconds':259200}
         frozen['route']=[]
         for case_id,version,*_ in CASES:frozen['route'].extend(plan(case_id,version)['route'])
-        if getattr(request,'param',None):frozen['route']=[x for x in frozen['route'] if x['case']['id']==request.param]
+        selected = getattr(request,'param',None)
+        if selected == 'catalog-spec04':
+            from Api.assessment.passport import CATALOG_VERSION, prompts
+            frozen['as_prompt_package'] = prompts(CATALOG_VERSION)['ref']
+            selected = 'CASE.SPEC.04'
+        if selected:
+            frozen['route']=[x for x in frozen['route'] if x['case']['id']==selected]
         identity=uuid4()
         c.execute('''INSERT INTO assessments(assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
             catalog_version_id,profile_id,plan_json,plan_checksum,status) VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'planned')''',
@@ -861,3 +867,93 @@ def test_unknown_passport_recipient_is_rejected_then_retry_uses_exact_frozen_bin
         assert len(rejected)==3 and all(a['error_code']=='AS_EVENT_BINDING_CHANGED' for a in rejected)
         assert all(json.loads(a['response_json']['content'])['events'][0]['recipients']==['R_SPECIALIST'] for a in rejected)
         assert [h['recipients'] for h in db.history(c,sid) if h['kind']=='event']==[['participant']]
+
+
+def _catalog_proof(request, origin, path):
+    return next(key for key, node in request['catalog']['entries'].items()
+                if node['source']==origin and node['pointer']==path)
+
+
+@pytest.mark.parametrize('assigned',['catalog-spec04'],indirect=True)
+def test_catalog_review_transport_and_addressed_fix_regenerate_same_as(assigned):
+    from Api.llm.contracts import LlmGatewayError
+
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
+    requests=[]
+
+    def provider(request,job):
+        value=fake(request,job)
+        if job['kind']=='prepare':
+            return value
+        memo=job['payload']['generation']
+        payload=json.loads(request[0]['content'])
+        assert 'catalog' in payload and 'candidate' not in payload
+        if memo==2:
+            return value
+        requests.append(request)
+        if len(requests)==1:
+            raise LlmGatewayError('synthetic timeout',sent={},provider={'transport_attempts':[{'outcome':'timeout'}]})
+        reply=json.loads(value['content'])
+        proof=_catalog_proof(payload,'passport','/Сценарий/Материалы/6/Условия подготовки')
+        reply['issues']=[{'kind':'technical_defect','criterion':'mechanics','description':'Синтетический дефект M06',
+                         'impact':'Нужна новая редакция','evidence':[
+                             {'ref_id':_catalog_proof(payload,'candidate','/items/M06')},
+                             {'ref_id':proof if len(requests)==3 else 'unknown-ref'},
+                         ]}]
+        if len(requests)==3:
+            assert request[:2]==requests[1]
+            data=json.loads(request[2]['content'].splitlines()[-1])
+            assert data['feedback']['issues'][0]['path']==['issues',0,'evidence',1,'ref_id']
+            assert 'unknown-ref' in data['previous_output']
+        return {**value,'content':json.dumps(reply)}
+
+    assert drain(connect,provider=provider)==2
+    with connect() as c:
+        review_job=c.execute("SELECT id,state FROM assessment_work WHERE kind='review'").fetchone()
+        assert review_job['state']=='queued'
+        assert worker.claim(c,review_job['id'],at=T) is None
+    assert drain(connect,provider=provider,at=T+timedelta(seconds=2))==4
+    assert requests[0]==requests[1]
+    with connect() as c:
+        row=db.assessment(c,identity)
+        situation=db.current(c,row)
+        assert str(situation['situation_id'])==sid
+        assert situation['state']=='ready' and situation['admission_json']['admitted']
+        jobs=c.execute("SELECT kind,payload FROM assessment_work ORDER BY created_at,id").fetchall()
+        assert [x['payload']['generation'] for x in jobs if x['kind']=='prepare']==[1,2]
+        assert c.execute("SELECT count(*) AS n FROM assessment_situations").fetchone()['n']==1
+
+
+@pytest.mark.parametrize('assigned',['catalog-spec04'],indirect=True)
+@pytest.mark.parametrize('repeat_invalid',[True,False])
+def test_catalog_review_uses_separate_terminal_budgets(assigned,repeat_invalid):
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        runtime.prepare(c,identity,owner,at=T)
+
+    def provider(request,job):
+        value=fake(request,job)
+        if job['kind']=='prepare':
+            return value
+        if repeat_invalid:
+            return {**value,'content':'{}'}
+        payload=json.loads(request[0]['content'])
+        reply=json.loads(value['content'])
+        reply['issues']=[{'kind':'technical_defect','criterion':'mechanics','description':'Синтетический дефект',
+                         'impact':'Нужна новая редакция','evidence':[
+                             {'ref_id':_catalog_proof(payload,'candidate','/items/M06')},
+                             {'ref_id':_catalog_proof(payload,'passport','/Сценарий/Материалы/6/Условия подготовки')},
+                         ]}]
+        return {**value,'content':json.dumps(reply)}
+
+    assert drain(connect,provider=provider)==(3 if repeat_invalid else 6)
+    with connect() as c:
+        assert db.current(c,db.assessment(c,identity))['state']=='failed'
+        terminal,=c.execute("SELECT * FROM assessment_work WHERE kind='review' AND state='failed'").fetchall()
+        assert terminal['error_code']==('AS_REVIEW_SCHEMA_INVALID' if repeat_invalid else 'AS_REPAIR_EXHAUSTED')
+        result,=c.execute("SELECT disposition FROM assessment_llm_attempts WHERE work_id=%s ORDER BY created_at DESC LIMIT 1",
+                          (terminal['id'],)).fetchall()
+        assert result['disposition']==('rejected' if repeat_invalid else 'applied')
+        assert c.execute("SELECT count(*) AS n FROM assessment_problem_outbox").fetchone()['n']>=1

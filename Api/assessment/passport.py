@@ -4,25 +4,34 @@ import hashlib
 import json
 from pathlib import Path
 
+from Api.assessment import as_review
 from Api.m5_case_runtime import checksum
 from Api.m5_passport import allowed_profile
 
 ROOT=Path(__file__).resolve().parents[2]
 PACKAGE=ROOT/'assessment_definitions/prompts/assessment_case/v2'
+LEGACY_VERSION = '1.1.0'
+CATALOG_VERSION = '2.0.0'
 
 
-def prompts():
-    raw=(PACKAGE/'manifest.json').read_bytes()
+def prompts(version=LEGACY_VERSION):
+    if version not in {LEGACY_VERSION, CATALOG_VERSION}:
+        raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
+    directory = PACKAGE if version == LEGACY_VERSION else PACKAGE.with_name('v3')
+    raw=(directory/'manifest.json').read_bytes()
     manifest=json.loads(raw)
-    if (manifest['id'],manifest['version']) != ('assessment-case','1.1.0'):
+    if (manifest['id'],manifest['version']) != ('assessment-case',version):
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     texts={}
     for artifact in manifest['artifacts']:
-        data=(PACKAGE/artifact['name']).read_bytes()
+        data=(directory/artifact['name']).read_bytes()
         if hashlib.sha256(data).hexdigest()!=artifact['sha256']:
             raise ValueError('ASSESSMENT_PROMPT_CHECKSUM_MISMATCH')
         texts[artifact['name'].removesuffix('.md')]=data.decode() if artifact['name'].endswith('.md') else json.loads(data)
-    if set(texts)!={'generation','review','dialogue','character','requests.json'}:
+    expected = {'generation','review','dialogue','character','requests.json'}
+    if version == CATALOG_VERSION:
+        expected.update({'review.schema.json', 'review-repair'})
+    if set(texts)!=expected:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INCOMPLETE')
     return {'ref':{'id':manifest['id'],'version':manifest['version'],
                    'checksum':hashlib.sha256(raw).hexdigest()},'texts':texts}
@@ -57,26 +66,38 @@ def prepare_input(plan,position,operation_id):
                          'recipients':start.get('Порядок'),'first_line':start.get('Первая реплика')},
               'material_requirements':{x['ID']:x for x in materials},'events':events,
               'completion':completion,'goals':original['22 IndicatorIDs']}
+    frozen = plan.get('as_prompt_package')
+    package = prompts(frozen['version']) if frozen else prompts()
+    if frozen and package['ref'] != frozen:
+        raise ValueError('ASSESSMENT_PROMPT_CHECKSUM_MISMATCH')
     return {'schema_version':1,'operation_id':str(operation_id),'position':position,
             'case':deepcopy(entry['case']),'profile_ref':{'id':plan['profile']['id'],'checksum':plan['profile']['checksum']},
             'program':deepcopy(plan['program']),'catalog':deepcopy(plan['catalog']),
             'passport':deepcopy(original),'targets':deepcopy(entry['targets']),
             'allowed_context':allowed_profile(plan['profile']['content'],include_confirmed_work=True),
             'spec':{'body':body,'demand':{'items':[{'id':x['ID'],'name':x['Название']} for x in materials]}},
-            'prompts':prompts()}
+            'prompts':package}
 
 
-def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None):
+def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None,review_repair=None,previous_output=None):
     payload={'instruction':source['prompts']['texts'][kind]}
     if kind=='generation':
         payload.update(allowed_context=source['allowed_context'],spec=source['spec'])
         if previous_error:payload['repair']=previous_error
     elif kind=='review':
-        payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
+        if as_review.uses_catalog(source):
+            payload.update(catalog=as_review.catalog(source,candidate),
+                           response_schema=source['prompts']['texts']['review.schema.json'])
+        else:
+            payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
     elif kind=='dialogue':
         payload.update(passport=source['passport'],situation=candidate,history=history,action=action)
     else:
         payload.update(actor=actor,history=history,items=visible_items,action=action)
     if previous_error:payload['previous_attempt_error']=previous_error
-    return [{'role':'system','content':json.dumps(payload,ensure_ascii=False)},
-            {'role':'user','content':source['prompts']['texts']['requests.json'][kind]}]
+    request = [{'role':'system','content':json.dumps(payload,ensure_ascii=False)},
+               {'role':'user','content':source['prompts']['texts']['requests.json'][kind]}]
+    if review_repair:
+        data = {'feedback':review_repair,'previous_output':previous_output or ''}
+        request.append({'role':'user','content':source['prompts']['texts']['review-repair']+'\n'+json.dumps(data,ensure_ascii=False)})
+    return request

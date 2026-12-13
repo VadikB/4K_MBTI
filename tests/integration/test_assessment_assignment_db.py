@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize("addressable_m6", [False, True])
 def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monkeypatch, addressable_m6):
     monkeypatch.setattr(settings, "assessment_m6_addressable_enabled", addressable_m6)
+    monkeypatch.setattr(settings, "assessment_as_review_catalog_enabled", addressable_m6)
     monkeypatch.setattr(settings, "superadmin_emails_raw", LOCAL_SUPERADMIN_EMAIL)
     with release_db() as connection:
         publisher, participant, organization, _, _ = seed_baseline(connection)
@@ -90,9 +91,12 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
         if addressable_m6:
             from Api.assessment.m6_input import ADDRESSABLE_VERSION, prompt_package
             assert saved_plan["m6_mechanism"] == prompt_package(ADDRESSABLE_VERSION)["ref"]
+            from Api.assessment.passport import CATALOG_VERSION, prompts
+            assert saved_plan["as_prompt_package"] == prompts(CATALOG_VERSION)["ref"]
         else:
-            assert "m6_mechanism" not in saved_plan
+            assert "m6_mechanism" not in saved_plan and "as_prompt_package" not in saved_plan
         monkeypatch.setattr(settings, "assessment_m6_addressable_enabled", not addressable_m6)
+        monkeypatch.setattr(settings, "assessment_as_review_catalog_enabled", not addressable_m6)
         assert client.post(path.removesuffix('/assessment') + '/prepare').json() == planned
         assert admin.post(path.removesuffix('/assessment') + '/prepare').status_code == 404
         assert client.get(path).json() == planned

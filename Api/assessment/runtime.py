@@ -277,7 +277,8 @@ def command(c,identity,owner,request_id,request,*,at=None):
         failed=c.execute("SELECT * FROM assessment_work WHERE assessment_id=%s AND state='failed' AND kind NOT IN ('m6','m6_indicator') ORDER BY created_at LIMIT 1",
                          (row['assessment_id'],)).fetchone()
         require(failed is not None,'ASSESSMENT_NOT_RETRYABLE')
-        c.execute("UPDATE assessment_work SET state='queued',error_code=NULL,payload=payload||%s::jsonb WHERE id=%s",
+        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+            payload=(payload-ARRAY['review_repair','review_repair_attempt_token','review_transport_retried'])||%s::jsonb WHERE id=%s""",
                   (db.dump({'max_attempts':failed['attempt']+3}),failed['id']))
         if situation['state']=='failed':
             c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s",(situation['situation_id'],))

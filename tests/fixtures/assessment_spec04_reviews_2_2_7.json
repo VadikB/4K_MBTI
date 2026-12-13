@@ -1,0 +1,173 @@
+[
+  {
+    "attempt": 1,
+    "error": "AS_REVIEW_QUOTE_NOT_FOUND",
+    "assistant_json_redacted": {
+      "working_material": true,
+      "checks": {
+        "role": true,
+        "coherence": true,
+        "mechanics": true,
+        "independent_action": true
+      },
+      "issues": [
+        {
+          "premise": "[текст скрыт; 295 симв.]",
+          "cause_key": "[текст скрыт; 25 симв.]",
+          "consequence": "[текст скрыт; 310 симв.]",
+          "requirement": "[текст скрыт; 290 симв.]",
+          "sources_checked": [
+            "[текст скрыт; 10 симв.]",
+            "[текст скрыт; 21 симв.]",
+            "[текст скрыт; 14 симв.]"
+          ],
+          "kind": "technical_defect",
+          "evidence": [
+            {
+              "quote": "При прежнем выборе я [действие заказчика].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Об ошибке я узнал [от кого или из какого источника, по какому каналу и когда].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Для отдельного обсуждения я могу выделить [дата и время начала и окончания личного окна заказчика].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Заполнить три вставки: собственное действие заказчика при прежнем выборе по M03, источник, канал и момент получения сообщения об ошибке по M01, точные границы его личного окна по M04.",
+              "pointer": "/Сценарий/Материалы/5/Условия подготовки",
+              "source": "passport"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "attempt": 2,
+    "error": "AS_SOURCE_POINTER_UNRESOLVED",
+    "assistant_json_redacted": {
+      "working_material": false,
+      "checks": {
+        "role": true,
+        "coherence": false,
+        "mechanics": false,
+        "independent_action": true
+      },
+      "issues": [
+        {
+          "premise": "[текст скрыт; 294 симв.]",
+          "cause_key": "[текст скрыт; 25 симв.]",
+          "consequence": "[текст скрыт; 303 симв.]",
+          "requirement": "[текст скрыт; 309 симв.]",
+          "sources_checked": [
+            "[текст скрыт; 10 симв.]",
+            "[текст скрыт; 10 симв.]",
+            "[текст скрыт; 10 симв.]",
+            "[текст скрыт; 10 симв.]"
+          ],
+          "kind": "technical_defect",
+          "evidence": [
+            {
+              "quote": "При прежнем выборе я [действие заказчика].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Об ошибке я узнал [от кого или из какого источника, по какому каналу и когда].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Для отдельного обсуждения я могу выделить [дата и время начала и окончания личного окна заказчика].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Заполнить три вставки: собственное действие заказчика при прежнем выборе по M03, источник, канал и момент получения сообщения об ошибке по M01, точные границы его личного окна по M04.",
+              "pointer": "/Материалы/5/Условия подготовки",
+              "source": "passport"
+            }
+          ]
+        },
+        {
+          "premise": "[текст скрыт; 215 симв.]",
+          "cause_key": "[текст скрыт; 35 симв.]",
+          "consequence": "[текст скрыт; 188 симв.]",
+          "requirement": "[текст скрыт; 263 симв.]",
+          "sources_checked": [
+            "[текст скрыт; 28 симв.]",
+            "[текст скрыт; 19 симв.]"
+          ],
+          "kind": "technical_defect",
+          "evidence": [
+            {
+              "quote": "[текст скрыт; 3 симв.]",
+              "pointer": "[текст скрыт; 28 симв.]",
+              "source": "candidate"
+            },
+            {
+              "quote": "Заказчик — автор стартовой реплики M05 и вложения M06.",
+              "pointer": "/Сценарий/Старт/Получатели первоначальной выдачи",
+              "source": "passport"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "attempt": 3,
+    "error": "AS_REVIEW_QUOTE_NOT_FOUND",
+    "assistant_json_redacted": {
+      "working_material": true,
+      "checks": {
+        "role": true,
+        "coherence": true,
+        "mechanics": true,
+        "independent_action": true
+      },
+      "issues": [
+        {
+          "premise": "[текст скрыт; 295 симв.]",
+          "cause_key": "[текст скрыт; 25 симв.]",
+          "consequence": "[текст скрыт; 240 симв.]",
+          "requirement": "[текст скрыт; 285 симв.]",
+          "sources_checked": [
+            "[текст скрыт; 10 симв.]",
+            "[текст скрыт; 19 симв.]",
+            "[текст скрыт; 26 симв.]"
+          ],
+          "kind": "technical_defect",
+          "evidence": [
+            {
+              "quote": "При прежнем выборе я [действие заказчика].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Об ошибке я узнал [от кого или из какого источника, по какому каналу и когда].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Для отдельного обсуждения я могу выделить [дата и время начала и окончания личного окна заказчика].",
+              "pointer": "/items/M06",
+              "source": "candidate"
+            },
+            {
+              "quote": "Заполнить три вставки: собственное действие заказчика при прежнем выборе по M03, источник, канал и момент получения сообщения об ошибке по M01, точные границы его личного окна по M04.",
+              "pointer": "/Сценарий/Материалы/5/Условия подготовки",
+              "source": "passport"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

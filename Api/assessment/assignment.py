@@ -202,6 +202,9 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         "route": _route(connection, catalog=catalog, execution=execution, role=role),
         "timing": timing,
     }
+    if settings.assessment_as_review_catalog_enabled:
+        from Api.assessment.passport import CATALOG_VERSION, prompts
+        plan["as_prompt_package"] = prompts(CATALOG_VERSION)["ref"]
     if settings.assessment_m6_addressable_enabled:
         from Api.assessment.m6_input import ADDRESSABLE_VERSION, prompt_package
         plan["m6_mechanism"] = prompt_package(ADDRESSABLE_VERSION)["ref"]
