@@ -164,10 +164,15 @@ def save_character(c,row,situation,job,value,at):
         value = {'text': situation['input_json']['prompts']['texts']['requests.json']['forward'], 'refs': []}
     require(isinstance(value,dict) and set(value)=={'text','refs'} and isinstance(value['text'],str)
             and bool(value['text'].strip()) and isinstance(value['refs'],list), 'AS_CHARACTER_RESPONSE_INVALID')
-    _, items = character_context(c,situation,payload)
-    require(set(value['refs'])<=set(items), 'AS_CHARACTER_HIDDEN_SOURCE')
+    history, items = character_context(c,situation,payload)
+    visible_turns = {event['id'] for event in history}
+    refs = value['refs']
+    require(all(isinstance(ref,str) and (ref in items or ref in visible_turns) for ref in refs),
+            'AS_CHARACTER_HIDDEN_SOURCE')
+    material_refs = [ref for ref in refs if ref in items]
+    turn_refs = [ref for ref in refs if ref in visible_turns]
     db.event(c,situation['situation_id'],'turn',at,author=actor,recipients=payload['recipients'],text=value['text'],
-             payload={'refs':value['refs'],'action_id':str(job['action_id'])})
+             payload={'refs':material_refs,'turn_refs':turn_refs,'action_id':str(job['action_id'])})
     db.event(c,situation['situation_id'],'event',at,author=actor,recipients=payload['recipients'],
              payload={'id':reply['rule'],'mode':reply['mode'],'operation_id':str(job['action_id'])})
     responded=[*payload['responded'],actor]

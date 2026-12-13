@@ -65,7 +65,9 @@ def context(c,job):
         reply = payload['replies'][actor['id']]
         return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
                         history=history,visible_items=items,
-                        action={'recipients':payload['recipients'],'reply_rule':reply['rule']},
+                        action={'recipients':payload['recipients'],'reply_rule':reply['rule'],
+                                'allowed_material_refs':list(items),
+                                'allowed_visible_turn_refs':[entry['id'] for entry in history]},
                         previous_error=payload.get('repair'))
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
         history=runtime.visible_history(c,situation,actor['id']),visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))

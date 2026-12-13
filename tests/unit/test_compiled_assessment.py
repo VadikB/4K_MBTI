@@ -112,3 +112,20 @@ def test_generation_recovers_only_a_single_unmatched_closing_brace():
     for malformed in ('{"scene":"a"}{}','{"scene":"a"}}}','{"scene":"a","scene":"b"}}'):
         with pytest.raises(ValueError):
             compiled_as.decode_content(malformed)
+
+
+def test_reply_accepts_only_shared_turn_refs_and_records_them_separately():
+    from Api.assessment.compiled_dialogue import save_character
+    frozen=source()
+    turn={'id':'visible-turn','kind':'turn','author':'participant','recipients':['peer'],'text':'Вопрос'}
+    job={'id':'work','action_id':'a','payload':{'actor':'peer','recipients':['participant'],
+         'responded':[],'remaining':[],'trigger_sequence':1,'original_recipients':['peer'],
+         'replies':{'peer':{'rule':'clarify','mode':'reply'}}}}
+    situation={'situation_id':'case','input_json':frozen}
+    with patch.object(runtime,'visible_history',return_value=[turn]),         patch.object(runtime,'visible_items',return_value={'P00':'Поручение'}),         patch.object(storage,'event') as event, patch.object(storage,'enqueue'):
+        save_character(Mock(),{},situation,job,{'text':'По вашему вопросу…','refs':['visible-turn','P00']},None)
+        payload=event.call_args_list[0].kwargs['payload']
+        assert payload['refs']==['P00'] and payload['turn_refs']==['visible-turn']
+        with pytest.raises(ValueError,match='AS_CHARACTER_HIDDEN_SOURCE'):
+            save_character(Mock(),{},situation,job,{'text':'Ответ','refs':['private-turn']},None)
+        assert event.call_count==2
