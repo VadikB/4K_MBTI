@@ -5,6 +5,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from Api.assessment import clock, storage as db
+from Api.assessment import addressing
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
@@ -74,6 +75,9 @@ def project(c,row,at):
 
 
 def deliver(c,situation,material_ids,recipients,at,*,actor='system',event_id=None):
+    if addressing.policy(situation['input_json']):
+        event = next((rule for rule in situation['generated_json']['body']['events'] if rule['id'] == event_id), None)
+        addressing.check(situation['input_json'], event, material_ids, recipients)
     known=set(situation['generated_json']['items'])
     require(set(material_ids)<=known,'ASSESSMENT_UNKNOWN_MATERIAL')
     for material_id in material_ids:
@@ -89,6 +93,9 @@ def deliver(c,situation,material_ids,recipients,at,*,actor='system',event_id=Non
 
 
 def deliver_fragment(c,situation,material_id,text,recipients,at,*,actor,event_id,basis):
+    if addressing.policy(situation['input_json']):
+        event = next((rule for rule in situation['generated_json']['body']['events'] if rule['id'] == event_id), None)
+        addressing.check(situation['input_json'], event, [material_id], recipients)
     for recipient in recipients:
         eid=db.event(c,situation['situation_id'],'material',at,author=actor,recipients=[recipient],
             payload={'material_id':material_id,'text':text,'event_id':event_id,'complete':False,'basis':basis})

@@ -133,6 +133,11 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
     references = [(item["id"], item["version"]) for item in entries]
     if not references or len(set(references)) != len(references) or set(references) - bank.keys():
         raise ValueError("ASSESSMENT_ROUTE_INVALID")
+    scenario_path = None
+    if settings.assessment_as_review_catalog_enabled and (scenario_ref := catalog['manifest'].get('scenario_ref')):
+        from Api.cycle_execution_manifest import ROOT, battery_scenario_path
+        package_version = catalog['manifest']['package_ref']['version']
+        scenario_path = ROOT / battery_scenario_path(package_version, scenario_ref)
     route = []
     for item in entries:
         case = bank[item["id"], item["version"]]
@@ -145,7 +150,12 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
             FROM m5_case_targets WHERE case_version_id=%s ORDER BY display_order""", (case["id"],)).fetchall()
         if not targets:
             raise ValueError("ASSESSMENT_CASE_TARGETS_REQUIRED")
-        route.append({"case": {**item, "db_id": case["id"]}, "source": source, "targets": targets})
+        entry = {"case": {**item, "db_id": case["id"]}, "source": source, "targets": targets}
+        if scenario_path:
+            from Api.assessment.addressing import compile_policy
+            from Api.m5_battery_contract import load_scenario
+            entry['material_addressing'] = compile_policy(load_scenario(source, scenario_path, pilot=True))
+        route.append(entry)
     return route
 
 
@@ -206,8 +216,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         from Api.assessment.passport import CATALOG_VERSION, prompts
         plan["as_prompt_package"] = prompts(CATALOG_VERSION)["ref"]
     if settings.assessment_m6_addressable_enabled:
-        from Api.assessment.m6_input import ADDRESSABLE_VERSION, prompt_package
-        plan["m6_mechanism"] = prompt_package(ADDRESSABLE_VERSION)["ref"]
+        from Api.assessment.m6_input import FACTUAL_VERSION, prompt_package
+        plan["m6_mechanism"] = prompt_package(FACTUAL_VERSION)["ref"]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
         WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
                                     row["assessment_id"]))

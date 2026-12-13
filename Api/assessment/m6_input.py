@@ -11,12 +11,14 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
 ADDRESSABLE_VERSION = '2.0.0'
 LEGACY_VERSION = '1.0.0'
+FACTUAL_VERSION = '3.0.0'
 SOURCE_REGISTRY = ROOT/'docs/methodology/source-sets/2026-10-01/manifest.json'
 
 
 def prompt_package(version=LEGACY_VERSION):
-    require(version in {LEGACY_VERSION, ADDRESSABLE_VERSION}, 'M6_PROMPT_PACKAGE_INVALID')
-    directory = PACKAGE if version == LEGACY_VERSION else PACKAGE.with_name('v2')
+    directories = {LEGACY_VERSION: 'v1', ADDRESSABLE_VERSION: 'v2', FACTUAL_VERSION: 'v3'}
+    require(version in directories, 'M6_PROMPT_PACKAGE_INVALID')
+    directory = PACKAGE.with_name(directories[version])
     raw = (directory/'manifest.json').read_bytes()
     manifest = json.loads(raw)
     require((manifest['id'],manifest['version']) == ('assessment-m6',version), 'M6_PROMPT_PACKAGE_INVALID')
@@ -26,8 +28,10 @@ def prompt_package(version=LEGACY_VERSION):
         require(hashlib.sha256(data).hexdigest() == artifact['sha256'], 'M6_PROMPT_CHECKSUM_MISMATCH')
         files[artifact['name']] = data.decode('utf-8')
     expected = {'prompt.md', 'request.txt', 'source-m6-v1.9.txt'}
-    if version == ADDRESSABLE_VERSION:
+    if version != LEGACY_VERSION:
         expected.update({'response.schema.json', 'repair.txt'})
+    if version == FACTUAL_VERSION:
+        expected.add('reassess.txt')
     require(set(files) == expected, 'M6_PROMPT_PACKAGE_INCOMPLETE')
     return {'ref':{'id':manifest['id'],'version':manifest['version'],'checksum':hashlib.sha256(raw).hexdigest()},
             'manifest':manifest,'files':files}
@@ -114,12 +118,47 @@ def recording(final,problems):
         'close_reason':final['close_reason'],'problems':deepcopy(problems)}
 
 
+def factual_recording(final):
+    """Project the same perspective as the participant runtime from the frozen history."""
+    original = recording(final, [])
+    history = []
+    opened = next(h for h in original['history'] if h['kind'] == 'opened')
+    for event in original['history']:
+        kind = event['kind']
+        visible = 'participant' in event['recipients']
+        own = event['author'] == 'participant'
+        if event['sequence_no'] < opened['sequence_no'] or not (
+            kind in {'opened', 'closed'} or (kind == 'material' and visible)
+            or (kind == 'turn' and (visible or own))
+        ):
+            continue
+        item = {key: event[key] for key in ('id', 'sequence_no', 'kind', 'author', 'recipients', 'text')}
+        if kind == 'material':
+            payload = event['payload']
+            item['payload'] = {key: payload[key] for key in ('material_id', 'text')}
+            item['payload']['complete'] = payload.get('complete', True)
+        history.append(item)
+    expected_opening = set(final['source']['spec']['body']['opening']['order'])
+    first_turn = next((h['sequence_no'] for h in history if h['kind'] == 'turn' and h['author'] == 'participant'), float('inf'))
+    confirmed_opening = {h['payload']['material_id'] for h in history if
+                         h['kind'] == 'material' and h['payload']['complete'] and h['sequence_no'] < first_turn}
+    body = final['generated']['body']
+    return {'scene': original['scene'], 'assignment': original['assignment'], 'history': history,
+            'visible_dialogue': {
+                'active_addressee_ids': [actor['id'] for actor in body['actors'] if actor['active']],
+                'default_recipient_ids': body['default_recipients'],
+            },
+            'opening_delivery': {'unconfirmed_material_ids': sorted(expected_opening - confirmed_opening)}}
+
+
 def build(row,final,source_checksum,target,criterion,problems,package):
     require(checksum(final) == source_checksum and final['assessment_id'] == str(row['assessment_id'])
             and final['plan_checksum'] == row['plan_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
-    return {'schema_version':1,'assessment_id':str(row['assessment_id']),
+    factual = package['ref']['version'] == FACTUAL_VERSION
+    return {'schema_version':2 if factual else 1,'assessment_id':str(row['assessment_id']),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
-            'snapshot_checksum':source_checksum,'recording':recording(final,problems)},
+            'snapshot_checksum':source_checksum,
+            'recording':factual_recording(final) if factual else recording(final,problems)},
         'context':{'role':{k:row['plan_json']['role'][k] for k in ('code','name')}},
         'target':target_contract(target,criterion),'criterion':deepcopy(criterion),
         'mechanism':deepcopy(package), 'provider':deepcopy(final['source']['provider']),
@@ -127,11 +166,20 @@ def build(row,final,source_checksum,target,criterion,problems,package):
 
 
 def is_addressable(source):
-    return source['mechanism']['ref']['version'] == ADDRESSABLE_VERSION
+    return source['mechanism']['ref']['version'] in {ADDRESSABLE_VERSION, FACTUAL_VERSION}
+
+
+def uses_factual_episode(source):
+    return source['mechanism']['ref']['version'] == FACTUAL_VERSION
 
 
 def messages(source, *, repair=None, previous=None):
     payload = {k:source[k] for k in ('schema_version','assessment_id','as','context','target','criterion')}
+    if uses_factual_episode(source):
+        payload['target'] = {key: source['target'][key] for key in ('indicator_id', 'm2_version')}
+        payload['as'] = deepcopy(payload['as'])
+        opening = payload['as']['recording']['opening_delivery']
+        opening['unconfirmed_count'] = len(opening.pop('unconfirmed_material_ids'))
     files = source['mechanism']['files']
     request = files['request.txt']
     if is_addressable(source):
@@ -144,6 +192,14 @@ def messages(source, *, repair=None, previous=None):
     messages = [{'role':'system','content':files['prompt.md']},
                 {'role':'user','content':request+'\n'+json.dumps(payload,ensure_ascii=False)}]
     if repair:
-        feedback = {'feedback': repair, 'previous_output': (previous or '')[:96000]}
-        messages.append({'role':'user','content':files['repair.txt']+'\n'+json.dumps(feedback,ensure_ascii=False)})
+        feedback = {'feedback': repair}
+        template = 'repair.txt'
+        if uses_factual_episode(source):
+            if repair['class'] == 'reassessment':
+                template = 'reassess.txt'
+            else:
+                feedback['previous_decision'] = repair.get('previous_decision')
+        else:
+            feedback['previous_output'] = (previous or '')[:96000]
+        messages.append({'role':'user','content':files[template]+'\n'+json.dumps(feedback,ensure_ascii=False)})
     return messages

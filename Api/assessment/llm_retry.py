@@ -26,6 +26,6 @@ def next_attempt(payload, feedback, attempt_token, *, prefix='m6'):
     repair = f'{prefix}_repair'
     if feedback['class'] == 'transport' and not payload.get(transport):
         return {**payload, transport: True}, True
-    if feedback['class'] == 'response' and not payload.get(repair):
+    if feedback['class'] in {'response', 'reassessment'} and not payload.get(repair):
         return {**payload, repair: feedback, f'{repair}_attempt_token': str(attempt_token)}, False
     return None, False

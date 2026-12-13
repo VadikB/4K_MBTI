@@ -130,8 +130,8 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
                 "SELECT plan_json FROM assessments WHERE assignment_id=%s", (assignment_id,)
             ).fetchone()["plan_json"]
         if addressable_m6:
-            from Api.assessment.m6_input import ADDRESSABLE_VERSION, prompt_package
-            assert saved_plan["m6_mechanism"] == prompt_package(ADDRESSABLE_VERSION)["ref"]
+            from Api.assessment.m6_input import FACTUAL_VERSION, prompt_package
+            assert saved_plan["m6_mechanism"] == prompt_package(FACTUAL_VERSION)["ref"]
             from Api.assessment.passport import CATALOG_VERSION, prompts
             assert saved_plan["as_prompt_package"] == prompts(CATALOG_VERSION)["ref"]
         else:

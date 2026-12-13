@@ -34,6 +34,10 @@ def validate(value, source):
     history = {h['id']: h for h in source['as']['recording']['history']}
     refs = result.opportunity.history_ids
     require(len(refs) == len(set(refs)) and all(ref in history for ref in refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
+    if source.get('schema_version') == 2 and result.outcome in {'level', 'no_opportunity'}:
+        require(not source['as']['recording']['opening_delivery']['unconfirmed_material_ids'],
+                'M6_OPENING_DELIVERY_UNCONFIRMED')
+        require(bool(refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
     seen = set()
     for fragment in result.fragments:
         h = history.get(fragment.turn_id)

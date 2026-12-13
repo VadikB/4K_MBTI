@@ -1,9 +1,9 @@
 """Адресная диагностика М6. В очередь попадают коды и ссылки на попытки."""
 from hashlib import sha256
-from json import JSONDecodeError
+from json import JSONDecodeError, loads
 
 from pydantic import ValidationError
-from Api.assessment.m6_result import ResponseIssue
+from Api.assessment.m6_result import ResponseIssue, canonicalize
 from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
@@ -38,6 +38,34 @@ def response_feedback(exc, content):
         return None
     return {'class': 'response', 'code': code, 'issues': issues,
             'previous_response_sha256': sha256((content or '').encode()).hexdigest()}
+
+
+def factual_feedback(feedback, content, source):
+    """Only keep the previous decision when the defect does not challenge its evidence."""
+    if not feedback or feedback['class'] != 'response':
+        return feedback
+    try:
+        value = loads(content or '')
+    except (ValueError, TypeError):
+        value = None
+    outcome = value.get('outcome') if isinstance(value, dict) else None
+    level = value.get('level') if isinstance(value, dict) else None
+    # Invalid evidence, opportunity or assessment fields need an independent decision.
+    technical = outcome == 'level' and level in ('L0', 'L1', 'L2', 'L3') and (
+        feedback['code'] == 'M6_OUTPUT_SCHEMA_INVALID'
+        and all(issue['code'] == 'extra_forbidden' for issue in feedback['issues'])
+    )
+    if technical:
+        allowed = {'outcome', 'level', 'opportunity', 'fragments', 'rationale'}
+        projected = {key: item for key, item in value.items() if key in allowed}
+        try:
+            canonicalize(projected, source)
+        except ValueError:
+            pass
+        else:
+            previous = {'outcome': outcome, 'level': level, 'fragments': projected['fragments']}
+            return {**feedback, 'previous_decision': previous}
+    return {**feedback, 'class': 'reassessment'}
 
 
 def provider_feedback(exc):

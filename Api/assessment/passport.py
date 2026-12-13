@@ -66,6 +66,8 @@ def prepare_input(plan,position,operation_id):
                          'recipients':start.get('Порядок'),'first_line':start.get('Первая реплика')},
               'material_requirements':{x['ID']:x for x in materials},'events':events,
               'completion':completion,'goals':original['22 IndicatorIDs']}
+    if 'material_addressing' in entry:
+        body['material_addressing'] = deepcopy(entry['material_addressing'])
     frozen = plan.get('as_prompt_package')
     package = prompts(frozen['version']) if frozen else prompts()
     if frozen and package['ref'] != frozen:

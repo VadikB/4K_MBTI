@@ -127,6 +127,8 @@ def replay_context(c, work_id, prior, source):
     content, value = repair_context(c, work_id, repair)
     request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None, previous=content)
     require(prior['messages_json'] == request, 'M6_REVALIDATION_SOURCE_CHANGED')
+    if repair and repair['m6_repair']['class'] == 'reassessment':
+        value = None
     return request, value
 
 
@@ -135,7 +137,7 @@ def process(connect,job,provider):
     response = None
     error = None
     feedback = None
-    addressable = False
+    addressable = factual = False
     repair = None
     previous_value = None
     try:
@@ -146,10 +148,13 @@ def process(connect,job,provider):
                 return
             source = item['input_json']
             addressable = m6_input.is_addressable(source)
+            factual = m6_input.uses_factual_episode(source)
             repair = None
             if addressable and job['payload'].get('m6_repair'):
                 repair = {key: job['payload'][key] for key in ('m6_repair', 'm6_repair_attempt_token')}
             previous_output, previous_value = repair_context(c, job['id'], repair)
+            if repair and repair['m6_repair']['class'] == 'reassessment':
+                previous_value = None
             request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None,
                                         previous=previous_output)
         if job['payload'].get('revalidate_attempt_id'):
@@ -207,6 +212,8 @@ def process(connect,job,provider):
                 terminal = job['attempt'] >= job['payload'].get('max_attempts',3)
                 next_payload, delayed = job['payload'], False
                 if addressable:
+                    if factual:
+                        feedback = m6_retry.factual_feedback(feedback, response.get('content'), source)
                     if feedback:
                         error = feedback['code']
                         response = {**response, 'm6_feedback': feedback}

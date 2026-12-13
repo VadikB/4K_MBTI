@@ -2,6 +2,8 @@
 import json
 import re
 
+from Api.assessment import addressing
+
 
 def require(condition,code):
     if not condition:raise ValueError(code)
@@ -65,6 +67,7 @@ def validate_generated(source,value):
         author=next(a for a in body['actors'] if a['id']==turn['author'])
         known=set(author['initial_items']) | (set(opening['items']) if turn['author'] in opening['recipients'] else set())
         require(set(turn['refs'])<=known,'AS_INITIAL_TURN_HIDDEN_SOURCE')
+    addressing.validate_candidate(source, body)
     return value
 
 

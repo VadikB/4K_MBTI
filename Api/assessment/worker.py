@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -85,6 +85,8 @@ def director(c,row,situation,job,value,at):
         require(isinstance(event,dict) and set(event)=={'id','author','recipients','items','basis','fragments'},'AS_EVENT_FIELDS_INVALID')
         rule=next((x for x in body['events'] if x['id']==event['id']),None)
         require(rule is not None,'AS_UNKNOWN_EVENT')
+        addressing.check(situation['input_json'], rule, event['items'], event['recipients'],
+                         actual=payload.get('recipients', ()))
         evidence(history,event['basis'])
         actor=event['author']
         require(actor in (rule['actor'] if isinstance(rule['actor'],list) else [rule['actor']]),'AS_EVENT_AUTHOR_CHANGED')
@@ -113,7 +115,7 @@ def director(c,row,situation,job,value,at):
         else:
             require(event['items']==rule['items'] and not event['fragments'],'AS_REVEAL_BINDING_CHANGED')
             runtime.deliver(c,situation,rule['items'],event['recipients'],at,actor=actor,event_id=rule['id'])
-            if actor not in {'system','participant'}:
+            if actor not in {'system','participant'} and addressing.policy(situation['input_json']) is None:
                 runtime.deliver(c,situation,rule['items'],[actor],at,actor='system',event_id=rule['id'])
         db.event(c,situation['situation_id'],'event',at,author=actor,recipients=event['recipients'],payload=event)
         applied.append(rule['id'])
@@ -153,6 +155,7 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
                    payload={'candidate':value,'generation':payload['generation']})
     elif kind=='review':
         candidate=payload['candidate']
+        validate_generated(source, candidate)
         catalog_review = as_review.uses_catalog(source)
         result = as_review.evaluate(source,candidate,value,previous_review) if catalog_review else review(source,candidate,value)
         for finding in result['issues']:
@@ -271,7 +274,13 @@ def process(connect,job,provider,*,at=None):
                     if not terminal:
                         next_payload = candidate
                 elif not terminal:
-                    next_payload = {**next_payload, 'repair':{'technical_error':error}}
+                    repair = {'technical_error': error}
+                    if isinstance(exc, addressing.AddressingError):
+                        repair['addressing'] = exc.details
+                    next_payload = {**next_payload, 'repair': repair}
+                if isinstance(exc, addressing.AddressingError):
+                    error = addressing.CODE
+                    response = {**response, 'addressing_feedback': exc.details}
                 after = when + timedelta(seconds=2) if delayed and not terminal else None
                 c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=%s,priority=%s,payload=%s::jsonb WHERE id=%s",
                           ('failed' if terminal else 'queued',error,after,retry_priority,db.dump(next_payload),job['id']))
