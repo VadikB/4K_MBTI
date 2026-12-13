@@ -63,7 +63,9 @@ def project(c,row,at):
                  'draft':situation['draft_json'] if presented else {}}
     pending=c.execute("""SELECT id,state FROM assessment_actions WHERE assessment_id=%s AND state IN ('pending','failed')
         ORDER BY created_at DESC LIMIT 1""",(row['assessment_id'],)).fetchone()
+    from Api.assessment import incidents
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
+        'problems':incidents.list_active(c,assessment_id=row['assessment_id']),
         'state':row['status'],'position':row['position'],'planned_total':len(row['plan_json']['route']),
         'elapsed_seconds':timing['elapsed_seconds'],'remaining_seconds':timing['remaining_seconds'],
         'calendar_deadline':timing['deadline'],'close_reason':row['close_reason'],
@@ -192,6 +194,12 @@ def close_collection(c,row,at,reason):
         WHERE assessment_id=%s AND state IN ('pending','failed')""",
         (db.dump({'assessment_id':str(row['assessment_id']),'state':'collection_closed','accepted':True,'close_reason':reason}),row['assessment_id']))
     row.update(status='collection_closed',closed_at=at,close_reason=reason,elapsed_seconds=stats['elapsed_seconds'])
+    from Api.assessment import incidents, problems
+    incidents.supersede_collection(c,row['assessment_id'],at)
+    cancelled=c.execute("SELECT * FROM assessment_situations WHERE assessment_id=%s AND state='cancelled'",
+                        (row['assessment_id'],)).fetchall()
+    for situation in cancelled:
+        problems.finish_admission(c,row,situation,at,outcome='superseded')
 
 
 def expire(c,row,at):
@@ -280,6 +288,8 @@ def command(c,identity,owner,request_id,request,*,at=None):
         c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
             payload=(payload-ARRAY['review_repair','review_repair_attempt_token','review_transport_retried'])||%s::jsonb WHERE id=%s""",
                   (db.dump({'max_attempts':failed['attempt']+3}),failed['id']))
+        from Api.assessment import incidents
+        incidents.work_state(c,failed,'recovering',situation=situation,at=at)
         if situation['state']=='failed':
             c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s",(situation['situation_id'],))
             c.execute("UPDATE assessments SET status='preparing' WHERE assessment_id=%s",(row['assessment_id'],))

@@ -56,6 +56,14 @@ export async function openAssessmentRun(identity) {
     panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' + (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
     if (waiting) feedback('Ответ сохранён. Ожидаем ответ собеседников.');
     if (model.pending_action?.state === 'failed') feedback('Ответ сохранён. Обработка не завершилась; повторите сохранённый шаг.');
+    const problem = model.problems?.[0];
+    if (problem) {
+      const action = problem.allowed_actions.includes('retry_saved_step') &&
+        (model.pending_action?.state === 'failed' || as?.state === 'failed')
+        ? ' Повторите обработку сохранённого шага.'
+        : problem.allowed_actions.length ? ' Обратитесь к администратору оценки.' : '';
+      feedback(problem.message + action);
+    }
     panel.querySelector('[data-home]').onclick = async () => {
       const { loadDashboard } = await import('../screen-loaders.js');
       const { openDashboard } = await loadDashboard();
@@ -71,7 +79,7 @@ export async function openAssessmentRun(identity) {
     panel.querySelector('textarea')?.addEventListener('input', save);
     panel.querySelectorAll('input[type=checkbox]').forEach((x) => x.addEventListener('change', save));
   };
-  const contentKey = (value) => JSON.stringify([value.state, value.position, value.pending_action, value.current_situation?.situation_id, value.current_situation?.revision, value.current_situation?.history.map((x) => x.id), value.current_situation?.materials]);
+  const contentKey = (value) => JSON.stringify([value.state, value.position, value.pending_action, value.problems, value.current_situation?.situation_id, value.current_situation?.revision, value.current_situation?.history.map((x) => x.id), value.current_situation?.materials]);
   const refresh = async () => {
     if (busy || !current()) return;
     try { await saving; const next = await api(); const changed = !model || contentKey(next) !== contentKey(model); model = next;

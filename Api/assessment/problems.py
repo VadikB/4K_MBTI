@@ -1,6 +1,6 @@
 """Надёжная доставка фактов AS в существующий реестр «Проблемы»."""
 from uuid import UUID, uuid4
-from Api.assessment import storage as db
+from Api.assessment import incidents, storage as db
 from Api import preparation_observation as observations
 
 _M6_CAUSE_KEY = 'assessment:m6-terminal'
@@ -99,13 +99,24 @@ def update_m6(c, row, *, terminal=False):
            outcome=outcome, source_checksum=anchor['final_checksum'])
 
 
+def finish_admission(c,row,situation,at,*,outcome='resolved'):
+    active=c.execute("""SELECT payload FROM assessment_problem_outbox WHERE situation_id=%s
+        AND payload->>'phase'='admission' AND payload->>'outcome'='repair_required'""",
+        (situation['situation_id'],)).fetchall()
+    for entry in active:
+        record(c,row,situation,entry['payload']['finding'],phase='admission',at=at,outcome=outcome)
+
+
 def _is_resolved(scope):
-    return scope['phase'] == 'm6' and scope['outcome'] == 'resolved'
+    phase, outcome = scope['phase'], scope['outcome']
+    return ((phase == 'm6' and outcome == 'resolved') or
+            (phase == 'admission' and outcome in {'resolved','superseded','admitted_with_context_issue'}))
 
 
 def reconcile(c):
     available=c.execute("SELECT to_regclass('assessment_problem_outbox') IS NOT NULL AS ok").fetchone()
     if not available or not available['ok']:return
+    incidents.deliver(c)
     # Claim the outbox row before changing its projection. Another writer
     # can hold that row while it saves a new revision of the same problem.
     rows = c.execute('''SELECT * FROM assessment_problem_outbox WHERE delivered_revision < revision
@@ -149,5 +160,19 @@ def project(row,*,detail=False):
         'last_confirmed_at':row['updated_at'].isoformat(),'stage_label':scope['phase'],'active':True}
     if scope['phase'] == 'm6':
         value.update(stage_label='М6', outcome_label=_M6_LABELS[scope['outcome']], active=not _is_resolved(scope))
-    if detail:value.update(finding=finding,history=scope['history'] if scope['phase']=='m6' else [scope],receipt={'source_checksum':scope['source_checksum'],'plan_checksum':scope['plan_checksum']})
+    if scope.get('incident_version'):
+        state=incidents.summary(scope,row['operation_id'])
+        value.update(stage_label=state['stage_label'],outcome_label=incidents._OUTCOMES[scope['outcome']],
+                     active=scope['outcome'] not in incidents._INACTIVE,allowed_actions=state['allowed_actions'])
+        if scope['outcome']=='failed':
+            base=f"/users/assessment/{scope['assessment_id']}"
+            action={'report':f'{base}/report/retry','calculation':f'{base}/total/retry'}.get(scope['phase'])
+            if action:
+                value['operator_actions']=[{'method':'POST','path':action}]
+    if scope['phase']=='m6' and detail and scope['outcome']=='failed':
+        value['operator_actions']=[{'method':'POST','path':f"/users/assessment/{scope['assessment_id']}/m6/{work['work_id']}/retry"}
+                                   for work in finding['evidence']['work'] if work['state']=='failed']
+    if scope['phase']=='admission':
+        value['active']=not _is_resolved(scope)
+    if detail:value.update(finding=finding,history=scope['history'] if scope['phase'] in {'m6','admission'} or scope.get('incident_version') else [scope],receipt={'source_checksum':scope['source_checksum'],'plan_checksum':scope['plan_checksum']})
     return value

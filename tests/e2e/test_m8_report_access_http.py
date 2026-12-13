@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -19,7 +19,7 @@ def test_customer_direct_report_and_pdf_recheck_access(monkeypatch):
               "reliability": {}, "descriptive": {"status": "ready", "summary": []}}}
     @contextmanager
     def connection():
-        yield SimpleNamespace(commit=lambda: None)
+        yield SimpleNamespace(commit=lambda: None, transaction=nullcontext)
     monkeypatch.setattr(routes, "get_connection", connection)
     monkeypatch.setattr(routes.web_session_service, "get_user_by_token",
                         lambda token: SimpleNamespace(id={"selected": 20, "other": 21}[token]) if token in {"selected", "other"} else None)
@@ -101,7 +101,7 @@ def test_public_api_and_pdf_share_compatible_copy_without_rewriting_c67(monkeypa
     original = deepcopy(report)
     @contextmanager
     def connection():
-        yield SimpleNamespace(commit=lambda: None)
+        yield SimpleNamespace(commit=lambda: None, transaction=nullcontext)
     monkeypatch.setattr(routes, "get_connection", connection)
     monkeypatch.setattr(routes, "_owned_saved_report", lambda *_args, **_kwargs: report)
     monkeypatch.setattr(routes.web_session_service, "get_user_by_token", lambda _token: SimpleNamespace(id=20))

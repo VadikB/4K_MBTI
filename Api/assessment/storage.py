@@ -161,6 +161,9 @@ def enqueue(c, row, *, kind, key, payload, situation_id=None, action_id=None):
     result = c.execute('''INSERT INTO assessment_work(id,assessment_id,situation_id,action_id,kind,priority,work_key,payload)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(work_key) DO NOTHING RETURNING *''',
         (uuid4(),row['assessment_id'],situation_id,action_id,kind,priority,key,dump(payload))).fetchone()
+    if result:
+        from Api.assessment import incidents
+        incidents.enqueued(c,row,result)
     return dict(result) if result else None
 
 

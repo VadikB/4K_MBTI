@@ -4,8 +4,9 @@ import json
 import logging
 import threading
 from datetime import timedelta
+from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -155,7 +156,13 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
         catalog_review = as_review.uses_catalog(source)
         result = as_review.evaluate(source,candidate,value,previous_review) if catalog_review else review(source,candidate,value)
         for finding in result['issues']:
-            public = as_review.registry_finding(finding,job['id'],result['catalog_checksum']) if catalog_review else finding
+            if catalog_review:
+                public=as_review.registry_finding(finding,job['id'],result['catalog_checksum'])
+            else:
+                public={'cause_key':'legacy-admission:'+checksum(finding['cause_key'])[:24],'kind':finding['kind'],
+                        'requirement':'Допуск AS','premise':'Рецензент зарегистрировал замечание к AS',
+                        'consequence':result['status'],'sources_checked':['review'],
+                        'evidence':{'work_id':str(job['id'])}}
             problems.record(c,row,situation,public,phase='admission',at=at,outcome=result['status'])
         if not result['admitted']:
             if catalog_review and payload['generation']>=MAX_ATTEMPTS:
@@ -169,6 +176,7 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
         c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
             admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
         situation.update(state='ready',generated_json=candidate,admission_json=result)
+        problems.finish_admission(c,row,situation,at)
         if situation['position']==row['position']:
             if row['continue_requested']:runtime.open_case(c,row,situation,at)
             elif row['status']=='preparing':c.execute("UPDATE assessments SET status='ready' WHERE assessment_id=%s",(row['assessment_id'],))
@@ -237,6 +245,8 @@ def process(connect,job,provider,*,at=None):
                     if applied_error:
                         error = applied_error
                 disposition='applied'
+                incidents.work_state(c,job,'failed' if applied_error else 'resolved',code=applied_error,
+                                     situation=situation,at=when)
             except Exception as exc:
                 retry_priority=3 if error is not None or job['kind'] in {'dialogue','character'} or isinstance(exc,json.JSONDecodeError) else 2
                 error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
@@ -268,10 +278,8 @@ def process(connect,job,provider,*,at=None):
                 if terminal:
                     if situation['presented_at'] is None:c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",(situation['situation_id'],))
                     if job['action_id']:c.execute("UPDATE assessment_actions SET state='failed' WHERE id=%s",(job['action_id'],))
-                problems.record(c,row,situation,{'cause_key':f"technical:{job['kind']}",'kind':'technical_defect','requirement':'Целостность и исполнение закреплённой AS',
-                    'premise':error,'consequence':('Технический бюджет исчерпан; материал и ответ сохранены' if terminal else
-                                   'Повтор того же шага; материал и ответ сохранены'),'sources_checked':['request','assistant_response'],
-                    'evidence':{'work_id':str(job['id']),'attempt_token':str(job['attempt_token'])}},phase=job['kind'],at=when,outcome='failed' if terminal else 'retry')
+                if terminal:
+                    incidents.work_state(c,job,'failed',code=error,situation=situation,at=when)
                 disposition='rejected'
         c.execute('''INSERT INTO assessment_llm_attempts(id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
             VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s) ON CONFLICT(work_id,attempt_token) DO NOTHING''',
@@ -291,6 +299,9 @@ def claim(c,identity,*,at=None):
             JOIN assessment_work previous ON previous.id=prior.work_id
             WHERE p.work_id=assessment_work.id AND previous.state IN ('queued','running')))
         RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity,at)).fetchone()
+    if value:
+        incidents.transition(c,incidents.assessment_scope(c,value['assessment_id']),
+                             'queue',value['id'],'resolved',at=at)
     return dict(value) if value else None
 
 
@@ -298,6 +309,7 @@ class Dispatcher:
     def __init__(self):
         self.stop_event=threading.Event();self.wake=threading.Event();self.thread=None;self.tickets=set();self.lock=threading.Lock()
         self.slots=shared_slots(max(1,settings.deepseek_max_concurrency))
+        self.last_watchdog = None
     def sync(self,*,maintenance=True):
         with self.lock:
             with database.get_connection() as c:
@@ -307,9 +319,21 @@ class Dispatcher:
                 total.pending(c)
                 active=c.execute("SELECT assessment_id FROM assessments WHERE started_at IS NOT NULL AND status<>'collection_closed' ORDER BY assessment_id").fetchall() if maintenance else []
                 for item in active:
-                    row=db.assessment(c,item['assessment_id']);runtime.expire(c,row,db.now(c))
+                    identity=item['assessment_id']
+                    try:
+                        with c.transaction():
+                            row=db.assessment(c,identity)
+                            runtime.expire(c,row,db.now(c))
+                            incidents.transition(c,row,'clock','heartbeat','resolved')
+                    except (ValueError, KeyError, OSError) as exc:
+                        incidents.transition(c,incidents.assessment_scope(c,identity),
+                                             'clock','heartbeat','failed',code=str(exc))
                 if maintenance:problems.reconcile(c)
             with database.get_connection() as c:
+                clock = monotonic()
+                if maintenance and (self.last_watchdog is None or clock-self.last_watchdog>=30):
+                    incidents.watchdog(c)
+                    self.last_watchdog = clock
                 c.execute("UPDATE assessment_work SET state='queued' WHERE state='running' AND lease_until<clock_timestamp() AND kind=ANY(%s)",(list(KINDS),))
                 rows=c.execute("""SELECT w.id,w.priority FROM assessment_work w
                     WHERE w.state='queued' AND w.kind=ANY(%s)

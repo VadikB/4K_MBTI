@@ -1,3 +1,9 @@
+# P4K-2.2-08 · Реестр проблем Assessment
+
+Этап 4 ведётся локально в ветке `codex/p4k-m6-problem-registry` от `0fe13515`.
+[Жизненный цикл, проверки Specialist и Student и откат](docs/evc/tasks/p4k-assessment-problem-lifecycle.md).
+Выпуск в TEST и восстановление текущей оценки ожидают отдельного решения владельца.
+
 # Задание №12, часть А · Подготовка AS и источники
 
 Локальная ветка `codex/p4k-12-fixes-a` от `1572b7d93bce149c0ddb7b9ed8cb3b3e21a80444` (2.1.120, PR №343).

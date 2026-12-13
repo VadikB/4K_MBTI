@@ -600,7 +600,7 @@ def test_invalid_generation_repairs_same_as_and_context_issue_is_admitted(assign
         assert situation['state']=='ready' and situation['admission_json']['status']=='admitted_with_context_issue'
         assert c.execute('SELECT count(*) AS n FROM assessment_situations').fetchone()['n']==1
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==3
-        assert c.execute("SELECT count(*) AS n FROM preparation_observations WHERE kind='assessment_case'").fetchone()['n']==2
+        assert c.execute("SELECT count(*) AS n FROM preparation_observations WHERE kind='assessment_case'").fetchone()['n']==1
         assert c.execute("SELECT response_json->>'content' AS raw FROM assessment_llm_attempts WHERE disposition='rejected'").fetchone()['raw']=='{"body":{},"items":{"invented":"bad"}}'
         assert situation['case_id']==row['plan_json']['route'][0]['case']['id']
 
@@ -956,4 +956,101 @@ def test_catalog_review_uses_separate_terminal_budgets(assigned,repeat_invalid):
         result,=c.execute("SELECT disposition FROM assessment_llm_attempts WHERE work_id=%s ORDER BY created_at DESC LIMIT 1",
                           (terminal['id'],)).fetchall()
         assert result['disposition']==('rejected' if repeat_invalid else 'applied')
-        assert c.execute("SELECT count(*) AS n FROM assessment_problem_outbox").fetchone()['n']>=1
+        from Api.assessment import incidents, problems
+        problems.reconcile(c)
+        entry, = [item for item in incidents.list_active(c, assessment_id=identity) if item['stage']=='review']
+        detail = problems.project(problems.read(c, entry['reference']), detail=True)
+        assert detail['finding']['evidence']['error_code']==terminal['error_code']
+        assert detail['outcome']=='failed'
+
+
+def test_assessment_watchdog_and_failed_work_lifecycle(assigned):
+    from Api import support_preparation
+    from Api.assessment import incidents
+
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        state=runtime.prepare(c,identity,owner,at=T)
+        # Work is new: preparing alone is not an incident.
+        incidents.watchdog(c)
+        problems.reconcile(c)
+        assert incidents.list_active(c,assessment_id=identity)==[]
+        work=c.execute("SELECT id FROM assessment_work WHERE kind='prepare'").fetchone()['id']
+        job=worker.claim(c,work,at=T)
+        incidents.watchdog(c)
+        problems.reconcile(c)
+        issue,=incidents.list_active(c,assessment_id=identity)
+        assert issue['stage']=='queue'
+        c.execute("UPDATE assessment_work SET state='queued' WHERE id=%s",(work,))
+        reclaimed=worker.claim(c,work,at=T)
+        assert job['attempt_token']!=reclaimed['attempt_token']
+        problems.reconcile(c)
+        assert support_preparation.read(c,issue['reference'])['outcome']=='resolved'
+
+    def fail(*_):
+        raise ValueError('fixture exception payload')
+
+    worker.process(connect,reclaimed,fail,at=T)
+    with connect() as c:
+        reclaimed=worker.claim(c,work,at=T)
+    worker.process(connect,reclaimed,fail,at=T)
+    with connect() as c:
+        issue,=incidents.list_active(c,assessment_id=identity)
+        assert issue['stage']=='prepare'
+        assert 'fixture exception payload' not in str(support_preparation.read(c,issue['reference']))
+        command(c,identity,owner,'resume-prepare',{'kind':'retry'},at=T)
+        problems.reconcile(c)
+        current,=incidents.list_active(c,assessment_id=identity)
+        assert current['reference']==issue['reference'] and current['state']=='recovering'
+    assert drain(connect,at=T)==2
+    with connect() as c:
+        assert incidents.list_active(c,assessment_id=identity)==[]
+        assert [x['outcome'] for x in support_preparation.read(c,issue['reference'])['history']]==[
+            'failed','recovering','resolved']
+        assert runtime.read(c,identity,owner,at=T)['current_situation']['situation_id']==state['current_situation']['situation_id']
+
+
+def test_unified_incident_transaction_delivery_and_reopen(assigned):
+    from Api import support_preparation
+    from Api.assessment import incidents
+
+    connect,identity,_,_=assigned
+
+    def detect():
+        with connect() as c:
+            scope=incidents.assessment_scope(c,identity)
+            incidents.transition(c,scope,'transition','synthetic-next','failed',at=T)
+
+    with connect() as c:
+        scope=incidents.assessment_scope(c,identity)
+        with pytest.raises(RuntimeError,match='rollback'):
+            with c.transaction():
+                incidents.transition(c,scope,'transition','rolled-back','failed',at=T)
+                raise RuntimeError('rollback')
+        assert not c.execute("SELECT 1 FROM preparation_observations WHERE source='assessment_incident'").fetchone()
+        c.execute("""CREATE FUNCTION fail_incident_delivery() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'fixture failure'; END $$ LANGUAGE plpgsql""")
+        c.execute("""CREATE TRIGGER fail_incident_delivery BEFORE INSERT OR UPDATE ON preparation_observations
+            FOR EACH ROW WHEN(NEW.source='alarm') EXECUTE FUNCTION fail_incident_delivery()""")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: detect(), range(2)))
+    with connect() as c:
+        problems.reconcile(c)
+        assert not incidents.list_active(c,assessment_id=identity)
+        record,=c.execute("SELECT status,error_category FROM preparation_observations WHERE source='assessment_incident'").fetchall()
+        assert record=={'status':'pending','error_category':'ASSESSMENT_INCIDENT_DELIVERY_FAILED'}
+        c.execute("DROP TRIGGER fail_incident_delivery ON preparation_observations")
+        problems.reconcile(c)
+        issue,=incidents.list_active(c,assessment_id=identity)
+        assert issue['stage']=='transition'
+        scope=incidents.assessment_scope(c,identity)
+        incidents.transition(c,scope,'transition','synthetic-next','resolved',at=T)
+        problems.reconcile(c)
+        assert not incidents.list_active(c,assessment_id=identity)
+    detect()
+    with connect() as c:
+        problems.reconcile(c)
+        reopened,=incidents.list_active(c,assessment_id=identity)
+        assert reopened['reference']==issue['reference']
+        assert [x['outcome'] for x in support_preparation.read(c,issue['reference'])['history']]==[
+            'failed','resolved','failed']

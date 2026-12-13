@@ -71,7 +71,9 @@ const reasonLabels = {
 
 function problemTitle(model) {
   if (model.kind === 'route') return 'Расхождение маршрута оценки';
-  if (model.kind === 'assessment_case') return caseCode(model.case_id) + ' · проблема AS';
+  if (model.kind === 'assessment_case') {
+    return model.allowed_actions || model.stage_label === 'М6' ? model.stage_label : caseCode(model.case_id) + ' · проблема AS';
+  }
   if (model.kind === 'context_case') return caseCode(model.case_id) + ' · расхождение контекста';
   if (model.kind === 'deficit') return caseCode(model.case_id) + ' · дефицит данных';
   if (model.preparation_kind === 'assessment') {
@@ -244,6 +246,8 @@ function alarmHtml(model, queueUrl, handoffUrl) {
         ['Требование', model.finding.requirement], ['Предпосылка', model.finding.premise],
         ['Последствие', model.finding.consequence], ['Проверенные источники', JSON.stringify(model.finding.sources_checked)],
         ['Факты и история', JSON.stringify(model.history)],
+        ...(model.operator_actions?.length ? [['Команды восстановления',
+          model.operator_actions.map((item) => item.method + ' ' + item.path).join(', ')]] : []),
       ]) + '</section>' : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
       ? contextCaseSections(model) : alarmDeficitSections(model)) +
     '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([

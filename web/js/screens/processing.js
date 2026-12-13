@@ -300,6 +300,12 @@ const renderCycleOutcome = (view, kind, { readError = false } = {}) => {
     : failedWithReport ? 'Доступен отчёт с ограничениями из-за сбоя обработки.'
       : ready && snapshot?.failure_stage
         ? participantFailureMessage(snapshot.failure_stage) + ' Доступна сохранённая версия отчёта.' : '';
+  const currentProblem = showSnapshot && snapshot?.problems?.[0];
+  if (!readError && currentProblem) {
+    processingOutcomeNotice.textContent = currentProblem.message +
+      (currentProblem.allowed_actions.includes('retry_download') ? ' Повторите скачивание.' :
+        currentProblem.allowed_actions.includes('contact_support') ? ' Обратитесь к администратору оценки.' : '');
+  }
   processingOutcomeNotice.classList.toggle('hidden', !processingOutcomeNotice.textContent);
 
   const error = ['confirmationError', 'failed', 'offline'].includes(kind) || readError;

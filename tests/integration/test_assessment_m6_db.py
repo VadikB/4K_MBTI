@@ -114,7 +114,8 @@ def test_first_closed_as_is_analyzed_during_second_as_and_is_idempotent(assessed
             with c.transaction():c.execute("UPDATE assessment_m6_results SET result_json='{}'")
 
 
-def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed):
+@pytest.mark.parametrize('registry_recovery',[False,True])
+def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed,monkeypatch,registry_recovery):
     connect,identity,owner,_,_=assessed
     for pos in range(9):
         drain(connect)
@@ -128,6 +129,13 @@ def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed):
         assert dict(counts)=={'pairs':55,'unique':39}
         assert c.execute("SELECT count(*) AS n FROM assessment_m6_pairs p JOIN assessment_situations s USING(situation_id) WHERE s.case_id='CASE.SPEC.06'").fetchone()['n']==5
         assert not m6.collection(c,identity)['ready_for_total']
+    if registry_recovery:
+        from tests.assessment_incident_fixtures import verify_terminal_m6,verify_result_chain
+        verify_terminal_m6(connect,identity,pairs)
+        with connect() as c:
+            assert m6.collection(c,identity)['accepted_pairs']==55
+        verify_result_chain(connect,identity,monkeypatch)
+        return
     assert pairs(connect)==55
     with connect() as c:
         packet=m6.collection(c,identity)

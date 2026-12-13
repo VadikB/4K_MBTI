@@ -613,11 +613,17 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     ).fetchone()
     if profile_id is not None:
         from Api import cycle_review_provenance, cycle_review_store
-        from Api.assessment import assignment as assessment
+        from Api.assessment import assignment as assessment, incidents
 
-        if readiness.get("assignment_id") is not None:
-            assessment.freeze_confirmed(connection, assignment_id=readiness["assignment_id"],
-                                        owner_user_id=user_id, profile_id=profile_id)
+        assignment_id = readiness.get("assignment_id")
+        if assignment_id is not None:
+            try:
+                assessment.freeze_confirmed(connection, assignment_id=assignment_id,
+                                            owner_user_id=user_id, profile_id=profile_id)
+            except (ValueError, KeyError, OSError) as exc:
+                raise assessment.PlanningFailure(str(exc), assignment_id) from exc
+            scope = incidents.profile_scope(connection, assignment_id, user_id)
+            incidents.transition(connection, scope, 'profile', 'prepare', 'resolved')
 
         run = cycle_review_store.for_assignment(connection, binding["assignment_id"], user_id=user_id)
         if run:
