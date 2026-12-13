@@ -104,6 +104,7 @@ class WireResult(Record):
 ACTION_PROOF_VERSION = '3.4.0'
 MANIFESTATION_VERSION = '3.5.0'
 EPISODE_DECISION_VERSION = '3.6.0'
+EPISODE_ANCHOR_VERSION = '3.6.1'
 
 
 class Manifestation(Record):
@@ -155,10 +156,13 @@ def _participant_turns(source):
             if entry['kind'] == 'turn' and entry['author'] == 'participant'}
 
 
-def apply_episode_decision(result, source):
+def apply_episode_decision(result, source, *, allow_opportunity_anchors):
     manifestation = result.action_proof.manifestation
     if manifestation == 'absent_in_complete_episode':
-        if (result.opportunity.status != 'present' or result.fragments or result.action_proof.object_identified
+        extra_ids = {fragment.turn_id for fragment in result.fragments}
+        anchors_only = allow_opportunity_anchors and extra_ids <= set(result.opportunity.history_ids)
+        if (result.opportunity.status != 'present' or (extra_ids and not anchors_only)
+                or result.action_proof.object_identified
                 or result.outcome not in {'level', 'insufficient_data'}
                 or result.level not in (None, 'L0')):
             raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['action_proof', 'manifestation'],
@@ -178,17 +182,16 @@ def canonicalize(value, source, previous=None):
     version = source['mechanism']['ref']['version']
     wire = {ACTION_PROOF_VERSION: ActionWireResult,
             MANIFESTATION_VERSION: ManifestationWireResult,
-            EPISODE_DECISION_VERSION: EpisodeWireResult}.get(version, WireResult)
+            EPISODE_DECISION_VERSION: EpisodeWireResult,
+            EPISODE_ANCHOR_VERSION: EpisodeWireResult}.get(version, WireResult)
     result = wire.model_validate(value)
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
-    if version == EPISODE_DECISION_VERSION:
-        result = apply_episode_decision(result, source)
     if wire is not WireResult and result.outcome=='level' and result.level!='L0':
         proof = result.action_proof
         if proof.manifestation not in {'partial','performed'}:
             raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
                                 'L1–L3 require at least a partial performance as defined by this indicator')
-        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION} and not proof.object_identified:
+        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION} and not proof.object_identified:
             raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
                                 'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
         if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
@@ -238,6 +241,10 @@ def canonicalize(value, source, previous=None):
             if not retained:
                 raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'],
                                     'preserve exact prior evidence and extend ambiguous quotes to resolve them')
+    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION}:
+        result = apply_episode_decision(result, source, allow_opportunity_anchors=version == EPISODE_ANCHOR_VERSION)
+        if result.action_proof.manifestation == 'absent_in_complete_episode':
+            fragments = []
     history = source['as']['recording']['history']
     if result.outcome == 'no_opportunity' and (not result.opportunity.history_ids or fragments):
         raise ResponseIssue('M6_NO_OPPORTUNITY_INCONSISTENT', ['opportunity', 'history_ids'],

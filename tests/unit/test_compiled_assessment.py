@@ -82,7 +82,7 @@ def test_compiled_character_context_uses_only_material_available_to_the_audience
 
 
 def test_frozen_m6_packages_remain_resolvable():
-    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0','3.5.0','3.6.0'):
+    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0','3.5.0','3.6.0','3.6.1'):
         assert m6_input.prompt_package(version)['ref']['version']==version
 
 
@@ -227,6 +227,16 @@ def test_m6_complete_absence_and_ambiguous_evidence_are_distinct():
     ambiguous = {**wire,'fragments':[{'turn_id':'end','quote':quote}],
                  'action_proof':{'manifestation':'description','object_identified':False}}
     assert canonicalize(ambiguous,frozen)['outcome']=='insufficient_data'
+    frozen['mechanism'] = m6_input.prompt_package('3.6.1')
+    extra = {**wire,'fragments':[{'turn_id':'end','quote':quote}]}
+    with pytest.raises(ValueError,match='M6_EPISODE_DECISION_CONFLICT'):
+        canonicalize(extra,frozen)
+    extra['opportunity']={**wire['opportunity'],'history_ids':['start','end']}
+    canonical = canonicalize(extra,frozen)
+    assert canonical['level']=='L0' and canonical['fragments']==[]
+    extra['fragments'][0]['quote']='Служебное знание'
+    with pytest.raises(ValueError,match='M6_FRAGMENT_QUOTE_MISMATCH'):
+        canonicalize(extra,frozen)
 
 
 @pytest.mark.parametrize('kind,phrase,source_quote,complete',[
