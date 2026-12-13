@@ -113,9 +113,26 @@ def _is_resolved(scope):
             (phase == 'admission' and outcome in {'resolved','superseded','admitted_with_context_issue'}))
 
 
+def discover_legacy_m6(c):
+    historical = c.execute("""SELECT DISTINCT w.assessment_id
+        FROM assessment_work w JOIN assessment_situations s ON s.situation_id=w.situation_id
+        WHERE w.state='failed' AND w.kind IN ('m6','m6_indicator') AND s.state='closed'
+          AND NOT EXISTS (SELECT 1 FROM assessment_situations prior
+              JOIN assessment_problem_outbox o ON o.situation_id=prior.situation_id
+              WHERE prior.assessment_id=w.assessment_id AND o.cause_key=%s)
+        ORDER BY w.assessment_id LIMIT 50""", (_M6_CAUSE_KEY,)).fetchall()
+    for item in historical:
+        identity = item['assessment_id']
+        locked = c.execute("SELECT assessment_id FROM assessments WHERE assessment_id=%s FOR UPDATE SKIP LOCKED",
+                           (identity,)).fetchone()
+        if locked:
+            update_m6(c, incidents.assessment_scope(c, identity), terminal=True)
+
+
 def reconcile(c):
     available=c.execute("SELECT to_regclass('assessment_problem_outbox') IS NOT NULL AS ok").fetchone()
     if not available or not available['ok']:return
+    discover_legacy_m6(c)
     incidents.deliver(c)
     # Claim the outbox row before changing its projection. Another writer
     # can hold that row while it saves a new revision of the same problem.
@@ -168,9 +185,13 @@ def project(row,*,detail=False):
             base=f"/users/assessment/{scope['assessment_id']}"
             action={'report':f'{base}/report/retry','calculation':f'{base}/total/retry'}.get(scope['phase'])
             if action:
-                value['operator_actions']=[{'method':'POST','path':action}]
+                value['operator_actions']=[{'method':'POST','path':action,
+                                            'label':'Повторить формирование отчёта' if scope['phase']=='report'
+                                            else 'Повторить расчёт'}]
     if scope['phase']=='m6' and detail and scope['outcome']=='failed':
-        value['operator_actions']=[{'method':'POST','path':f"/users/assessment/{scope['assessment_id']}/m6/{work['work_id']}/retry"}
+        value['operator_actions']=[{'method':'POST',
+                                    'path':f"/users/assessment/{scope['assessment_id']}/m6/{work['work_id']}/retry",
+                                    'label':f"Повторить М6 · {work['case_id']} {work['indicator_id'] or ''}".strip()}
                                    for work in finding['evidence']['work'] if work['state']=='failed']
     if scope['phase']=='admission':
         value['active']=not _is_resolved(scope)

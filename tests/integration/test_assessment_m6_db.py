@@ -542,3 +542,85 @@ def test_m6_v2_repeated_schema_failure_goes_to_registry_without_third_call(asses
         problem,=support_preparation.list_failures(c)['items']
         assert problem['stage_label']=='М6'
         assert c.execute("SELECT state FROM assessment_work WHERE id=%s",(first,)).fetchone()['state']=='failed'
+
+
+def test_discovers_legacy_terminal_m6_and_restores_three_case_report(assessed, monkeypatch):
+    from datetime import datetime, timezone
+
+    from Api.assessment import report, results, total
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    connect, identity, owner, _, _ = assessed
+    for position in range(3):
+        if position:
+            with connect() as c:
+                command(c, identity, owner, f'legacy-next-{position}', {'kind': 'next'}, at=T)
+            drain(connect)
+        close_current(assessed, key=f'legacy-submit-{position}')
+    with connect() as c:
+        command(c, identity, owner, 'legacy-finish', {'kind': 'finish'}, at=T)
+    fanout(connect)
+    with connect() as c:
+        terminal = c.execute("""SELECT p.work_id FROM assessment_m6_pairs p
+            JOIN assessment_situations s USING (situation_id)
+            ORDER BY p.ordinal,s.position LIMIT 7""").fetchall()
+        terminal_ids = {row['work_id'] for row in terminal}
+        assert len(terminal_ids) == 7
+
+    def incomplete_quote(request, job):
+        value = evaluate(request, job)
+        if job['id'] in terminal_ids:
+            decoded = json.loads(value['content'])
+            decoded['fragments'][0].update(end=0, quote='')
+            value['content'] = json.dumps(decoded)
+        return value
+
+    # Execute ordinary work and retries with the old absence of a terminal producer.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(problems, 'update_m6', lambda *_args, **_kwargs: None)
+        pairs(connect, incomplete_quote)
+    with connect() as c:
+        baseline = m6.collection(c, identity)
+        row = db.assessment(c, identity)
+        assert not row['plan_json'].get('m6_mechanism')
+        assert baseline['expected_pairs'] == 22 and baseline['accepted_pairs'] == 15
+        accepted = c.execute("SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id").fetchall()
+        assert c.execute("SELECT count(*) AS n FROM assessment_problem_outbox").fetchone()['n'] == 0
+        problems.reconcile(c)
+        issues = support_preparation.list_failures(c, organization_id=row['organization_id'])['items']
+        issue, = [item for item in issues if item['stage_label'] == 'М6']
+        evidence = support_preparation.read(c, issue['reference'])['finding']['evidence']['work']
+        assert {item['work_id'] for item in evidence} == {str(work) for work in terminal_ids}
+        for work in terminal_ids:
+            m6.retry(c, identity, work)
+        problems.reconcile(c)
+        recovering = support_preparation.read(c, issue['reference'])
+        assert recovering['outcome'] == 'recovering'
+
+    assert pairs(connect) == 7
+    with connect() as c:
+        restored = m6.collection(c, identity)
+        for key in ('plan_checksum', 'collection_checksum'):
+            assert restored[key] == baseline[key]
+        assert [item['source_checksum'] for item in restored['closed_as']] == [
+            item['source_checksum'] for item in baseline['closed_as']]
+        assert restored['accepted_pairs'] == 22 and len(restored['closed_as']) == 3
+        assert all(c.execute("SELECT result_checksum FROM assessment_m6_results WHERE pair_id=%s",
+                             (item['pair_id'],)).fetchone()['result_checksum'] == item['result_checksum']
+                   for item in accepted)
+        problems.reconcile(c)
+        detail = support_preparation.read(c, issue['reference'])
+        assert detail['outcome'] == 'resolved'
+        assert [item['outcome'] for item in detail['history']][0] == 'failed'
+        assert c.execute("SELECT count(*) AS n FROM assessment_problem_outbox").fetchone()['n'] == 1
+        calculation = total.register(c, identity)
+        assert not calculation['results']['partial_result']['plan_completed']
+        queued = c.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()['id']
+        job = worker.claim(c, queued, at=datetime.now(timezone.utc))
+    report.process(connect, job, gateway=ControlledReportGateway())
+    with connect() as c:
+        published = results.latest_report(c, identity)
+        assert published['results_revision_id'] == calculation['revision_id']
+        assert published['c67']['descriptive']['status'] == 'ready'
+        from Api.m8_results import render_pdf
+        assert render_pdf(published).startswith(b'%PDF')

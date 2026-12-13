@@ -229,26 +229,49 @@ function contextCaseSections(model) {
   ]) + '</section><section class="support-card"><h2>История находки</h2>' + definitions(timeline) + '</section>';
 }
 
-function alarmHtml(model, queueUrl, handoffUrl) {
+function assessmentAlarmSections(model) {
+  const finding = model.finding;
+  const evidence = finding.evidence || {};
+  const history = model.history || [];
+  const labels = { failed: 'Сбой зарегистрирован', recovering: 'Обработка возобновлена',
+    resolved: 'Проблема закрыта', superseded: 'Шаг больше не нужен', repair_required: 'Требуется исправление',
+    admitted_with_context_issue: 'Ситуация допущена с замечанием' };
+  const events = history.map((entry) => [
+    labels[entry.outcome] || entry.outcome,
+    [date(entry.occurred_at), entry.error_code].filter(Boolean).join(' · '),
+  ]);
+  const jobs = (evidence.work || []).map((work) => [
+    [work.case_id, work.indicator_id].filter(Boolean).join(' · '),
+    [work.error_code, work.work_id].filter(Boolean).join(' · '),
+  ]);
+  return '<section class="support-card"><h2>Диагностика Assessment</h2>' + definitions([
+    ['Assessment', model.assessment_id], ['AS', model.situation_id],
+    ['Требование', finding.requirement], ['Причина', finding.premise], ['Последствие', finding.consequence],
+    ['Проверенные источники', (finding.sources_checked || []).join(' · ')],
+    ...(evidence.operation ? [['Операция', evidence.operation]] : []),
+    ...(evidence.error_code ? [['Код ошибки', evidence.error_code]] : []),
+    ...jobs,
+  ]) + (events.length ? '<h2>История проблемы</h2>' + definitions(events) : '') + '</section>';
+}
+
+function alarmHtml(model, queueUrl, handoffUrl, stale) {
   const byReference = (reference) => workspaceUrl({ org: model.organization_id, issue: reference });
   const versionNames = { program: 'Программа', battery: 'Батарея', rules: 'Правила', model: 'Модель', catalog: 'Каталог' };
   const route = model.kind === 'route';
   return '<a class="support-link" href="' + escapeHtml(queueUrl) + '">← К проблемам</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
     '</div><h1 id="platform-problems-title" tabindex="-1">' + escapeHtml(problemTitle(model)) + '</h1>' +
-    '<p>' + escapeHtml(model.outcome_label) + '</p></div>' + (model.active === false ? '' : statusBadge('alarm')) + '</header>' +
+    '<p>' + escapeHtml(model.outcome_label) + '</p></div>' +
+    (model.active === false ? '' : model.kind === 'assessment_case'
+      ? '<span class="support-badge ' + (model.outcome === 'recovering' ? 'is-pending">Обработка возобновлена' : 'is-error">Требуется внимание') + '</span>'
+      : statusBadge('alarm')) + '</header>' +
     '<div class="support-actions"><a class="support-button support-primary" href="' + escapeHtml(handoffUrl) +
-    '">Подготовить передачу</a>' + button('Проверить состояние', 'check') + '</div>' +
+    '">Подготовить передачу</a>' + button('Проверить состояние', 'check') +
+    (stale ? '' : (model.operator_actions || []).map((action, index) =>
+      button(escapeHtml(action.label), 'assessment-retry-' + index)).join('')) + '</div>' +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
-    '<div class="support-grid">' + (model.kind === 'assessment_case' ? '<section class="support-card"><h2>Основания и история AS</h2>' +
-      definitions([
-        ['Assessment', model.assessment_id], ['AS', model.situation_id],
-        ['Требование', model.finding.requirement], ['Предпосылка', model.finding.premise],
-        ['Последствие', model.finding.consequence], ['Проверенные источники', JSON.stringify(model.finding.sources_checked)],
-        ['Факты и история', JSON.stringify(model.history)],
-        ...(model.operator_actions?.length ? [['Команды восстановления',
-          model.operator_actions.map((item) => item.method + ' ' + item.path).join(', ')]] : []),
-      ]) + '</section>' : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
+    '<div class="support-grid">' + (model.kind === 'assessment_case' ? assessmentAlarmSections(model)
+      : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
       ? contextCaseSections(model) : alarmDeficitSections(model)) +
     '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([
       ['Номер проблемы', model.reference],
@@ -529,7 +552,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent, sign
     content.innerHTML = view === 'handoff' ? handoffHtml(model, problemUrl, packet())
       : reportCase ? reportHtml(model, queueUrl, handoffUrl, stale, operation)
         : invitationCase ? invitationHtml(model, queueUrl, handoffUrl, stale, readFailure)
-          : isAlarm(model) ? alarmHtml(model, queueUrl, handoffUrl) : problemHtml(model, queueUrl, handoffUrl, stale);
+          : isAlarm(model) ? alarmHtml(model, queueUrl, handoffUrl, stale) : problemHtml(model, queueUrl, handoffUrl, stale);
     const pdf = content.querySelector('[data-support-action="pdf"]');
     if (pdf) bindReportPdf(pdf, {
       status: content.querySelector('[data-support-pdf-status]'), isCurrent: active,
@@ -638,12 +661,36 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent, sign
     if (active()) await readProblem(control, message);
   };
 
+  const retryAssessment = async (control, index) => {
+    if (pending || recovering || stale) return;
+    const action = model?.operator_actions?.[index];
+    const retryPath = new RegExp('^/users/assessment/' + uuidPattern +
+      '/(?:report|total|m6/' + uuidPattern + ')/retry$', 'i');
+    if (action?.method !== 'POST' || !retryPath.test(action.path)) return;
+    recovering = true;
+    control.disabled = true;
+    feedback('Отправляем запрос на повтор…');
+    let message = 'Повтор поставлен в очередь.';
+    try {
+      await readApiResponse(await fetchWithDeadline(action.path,
+        { method: 'POST', credentials: 'same-origin', signal }, 10000), 'Не удалось подтвердить повтор.');
+    } catch (error) {
+      message = error.status === 409 ? 'Состояние работы изменилось. Карточка обновлена.'
+        : 'Не удалось подтвердить повтор. Карточка проверена заново.';
+    } finally {
+      recovering = false;
+    }
+    if (active()) await readProblem(control, message);
+  };
+
   content.addEventListener('click', async (event) => {
     if (!active()) return;
     const control = event.target.closest('[data-support-action]');
     if (control?.dataset.supportAction === 'check') void readProblem(control);
     if (control?.dataset.supportAction === 'recover') void recover(control);
     if (control?.dataset.supportAction === 'queue') void readQueue();
+    const assessmentRetry = /^assessment-retry-(\d+)$/.exec(control?.dataset.supportAction || '');
+    if (assessmentRetry) void retryAssessment(control, Number(assessmentRetry[1]));
     if (control?.dataset.supportAction === 'copy' && model) {
       const status = content.querySelector('[data-support-copy-status]');
       try {
