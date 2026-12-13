@@ -8,7 +8,7 @@ from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
 _FIELDS = {'outcome', 'level', 'opportunity', 'status', 'basis', 'history_ids',
-           'fragments', 'turn_id', 'quote', 'rationale'}
+           'fragments', 'turn_id', 'quote', 'rationale', 'action_proof', 'manifestation', 'object_quote'}
 _EXPECTED = {
     'extra_forbidden': 'return only fields declared in the schema',
     'missing': 'include the required field from the schema',
@@ -56,7 +56,7 @@ def factual_feedback(feedback, content, source):
         and all(issue['code'] == 'extra_forbidden' for issue in feedback['issues'])
     )
     if technical:
-        allowed = {'outcome', 'level', 'opportunity', 'fragments', 'rationale'}
+        allowed = {'outcome', 'level', 'opportunity', 'fragments', 'rationale', 'action_proof'}
         projected = {key: item for key, item in value.items() if key in allowed}
         try:
             canonicalize(projected, source)

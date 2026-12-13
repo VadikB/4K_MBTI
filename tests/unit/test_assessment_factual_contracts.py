@@ -36,7 +36,7 @@ def factual_source(*, missing=False):
         'schema_version': 2, 'assessment_id': 'synthetic', 'context': {}, 'criterion': {'L1': 'Проверка'},
         'as': {'recording': m6_input.factual_recording(final)},
         'target': {'indicator_id': 'K1.I01', 'm2_version': 'v1.1', 'Место': ['hidden-target']},
-        'mechanism': m6_input.prompt_package(m6_input.FACTUAL_VERSION),
+        'mechanism': m6_input.prompt_package(m6_input.FACTUAL_PREVIOUS_VERSION),
     }
 
 

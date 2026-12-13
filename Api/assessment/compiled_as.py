@@ -1,0 +1,101 @@
+"""Compiled structure for new Assessment snapshots and the content-only generation contract."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from Api.assessment.validation import nonempty, require, validate_generated
+from Api.m5_case_runtime import checksum
+
+_PACKAGE = (Path(__file__).resolve().parents[2] /
+            'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.0.0')
+_FACILITATOR = 'FACILITATOR'
+
+
+def _specialist(passport):
+    data = (_PACKAGE / 'projection.json').read_bytes()
+    manifest = json.loads((_PACKAGE / 'manifest.json').read_bytes())
+    require(manifest['artifacts'] == [{'name': 'projection.json', 'sha256': sha256(data).hexdigest()}],
+            'AS_COMPILED_PROJECTION_CHECKSUM_MISMATCH')
+    package = json.loads(data)
+    require((package['id'], package['version']) == (manifest['id'], manifest['version']),
+            'AS_COMPILED_PROJECTION_VERSION_MISMATCH')
+    projection = package['passports'].get(checksum(passport))
+    require(projection is not None, 'AS_COMPILED_PASSPORT_UNRESOLVED')
+    return {**projection, 'source': {**projection['source'], 'checksum': sha256(data).hexdigest()}}
+
+
+def _student(passport, scenario):
+    roles = {
+        key: {'name': role['public_label'], 'quote': role['source'], 'known': role['known_material_ids']}
+        for key, role in scenario['roles'].items()
+    }
+    raw_roles = passport['11 Участники и позиции']
+    if any(_FACILITATOR in event['speaker_ids'] for event in scenario['events']):
+        roles[_FACILITATOR] = {'name': 'Ведущий', 'quote': raw_roles, 'known': [] if roles else scenario['start_ids']}
+    events = {}
+    for event in scenario['events']:
+        events[event['id']] = {
+            'mode': event['kind'], 'actors': event['speaker_ids'],
+            'materials': [event['delivery_id']] if event['delivery_id'] else [],
+            'addressed': event['audience'] == 'addressed',
+            'condition': event.get('delivery_condition'),
+            'requires_material': event.get('requires_material_id'),
+            'after_any': event.get('requires_prior_response', []),
+        }
+    opening = scenario.get('opening')
+    return {'roles': roles, 'events': events, 'default': list(scenario['roles']) or list(roles),
+            'openings': [{'actor': opening['speaker_id'], 'material': opening['material_id']}] if opening else [],
+            'source': scenario['ref']}
+
+
+def freeze(source, scenario):
+    passport = source['passport']
+    structure = _student(passport, scenario) if scenario else _specialist(passport)
+    return {**structure, 'passport_checksum': checksum(passport)}
+
+
+def enabled(source):
+    return 'as_structure' in source
+
+
+def assemble(source, value):
+    require(isinstance(value, dict) and set(value) == {'scene', 'assignment', 'materials'},
+            'AS_COMPILED_CONTENT_FIELDS_INVALID')
+    structure = source['as_structure']
+    spec = source['spec']['body']
+    require(checksum(source['passport']) == structure['passport_checksum'], 'AS_COMPILED_PASSPORT_CHANGED')
+    roles = structure['roles']
+    opening = spec['opening']['order']
+    require(isinstance(value['materials'], dict) and set(value['materials']) ==
+            {row['id'] for row in source['spec']['demand']['items']} and
+            all(nonempty(text) for text in value['materials'].values()), 'AS_MATERIAL_ID_OR_TEXT_INVALID')
+    require(set(structure['events']) == {rule['ID'] for rule in spec['events']}, 'AS_EVENTS_INCOMPLETE')
+    actors = [{'id': key, 'name': role['name'], 'role': role['name'], 'source_quote': role['quote'],
+               'initial_items': role['known'], 'active': True} for key, role in roles.items()]
+    events = []
+    for key, rule in structure['events'].items():
+        require(set(rule['actors']) <= {'system', 'participant', *roles}, 'AS_COMPILED_ROLE_UNRESOLVED')
+        targets = ['participant', *roles] if rule.get('addressed') else ['participant']
+        events.append({'id': key, 'kind': 'transfer' if rule['mode'] == 'transfer' else 'reveal',
+                       'actor': rule['actors'], 'audience': 'actual' if rule.get('addressed') else 'fixed',
+                       'recipients': targets, 'items': rule['materials'], 'repeatable': rule['mode'] != 'delivery'})
+    alternative = spec['completion'].get('Иное условие окончания основного сценария')
+    material = value['materials']
+    turns = [{'author': slot['actor'], 'recipients': ['participant'],
+              'text': material[slot['material']], 'refs': [slot['material']]}
+             for slot in structure['openings']]
+    result = {'body': {'scene': value['scene'], 'assignment': value['assignment'], 'actors': actors,
+                       'opening': {'items': opening, 'recipients': ['participant']},
+                       'default_recipients': structure['default'], 'events': events,
+                       'completion': {'intent_clarification': source['prompts']['texts']['requests.json']['clarify'],
+                                      'alternative': {'condition': alternative, 'required_respondents': list(roles)}
+                                      if alternative else None},
+                       'initial_turns': turns}, 'items': material}
+    return validate_generated(source, result)
+
+
+def generation_spec(source):
+    body = deepcopy(source['spec']['body'])
+    body.pop('material_addressing', None)
+    return {'demand': source['spec']['demand'], 'body': body}

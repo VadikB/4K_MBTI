@@ -101,6 +101,18 @@ class WireResult(Record):
     rationale: str = Field(min_length=1)
 
 
+ACTION_PROOF_VERSION = '3.4.0'
+
+
+class ActionProof(Record):
+    manifestation: Literal['none', 'intention', 'description', 'partial', 'performed']
+    object_quote: str | None
+
+
+class ActionWireResult(WireResult):
+    action_proof: ActionProof
+
+
 class ResponseIssue(ValueError):
     def __init__(self, code, path, expected, *, allowed_refs=None):
         super().__init__(code)
@@ -123,8 +135,19 @@ def _participant_turns(source):
 
 def canonicalize(value, source, previous=None):
     """Convert wire v2 into the existing canonical storage/calculation contract."""
-    result = WireResult.model_validate(value)
+    has_action_proof = source['mechanism']['ref']['version'] == ACTION_PROOF_VERSION
+    wire = ActionWireResult if has_action_proof else WireResult
+    result = wire.model_validate(value)
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
+    if has_action_proof and result.outcome=='level' and result.level!='L0':
+        proof = result.action_proof
+        if proof.manifestation not in {'partial','performed'}:
+            raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
+                                'L1–L3 require at least a partial performance as defined by this indicator')
+        if not (proof.object_quote and proof.object_quote.strip()
+                and any(proof.object_quote in fragment.quote for fragment in result.fragments)):
+            raise ResponseIssue('M6_ACTION_OBJECT_UNSUPPORTED', ['action_proof','object_quote'],
+                                'cite the concrete object from an exact participant fragment or reassess the outcome')
     turns = _participant_turns(source)
     fragments = []
     used = set()
@@ -173,7 +196,7 @@ def canonicalize(value, source, previous=None):
         raise ResponseIssue('M6_NO_OPPORTUNITY_INCONSISTENT', ['opportunity', 'history_ids'],
                             'cite checked events and use an empty fragments array', allowed_refs=[h['id'] for h in history])
     try:
-        return validate({**result.model_dump(), 'fragments': fragments,
+        return validate({**result.model_dump(exclude={'action_proof'}), 'fragments': fragments,
                          **{k: source['target'][k] for k in ('indicator_id', 'm2_version')}}, source)
     except ValueError as exc:
         fields = {

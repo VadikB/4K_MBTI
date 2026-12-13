@@ -1,0 +1,661 @@
+{
+  "id": "specialist-assessment-compiled-projection",
+  "version": "1.0.0",
+  "status": "draft",
+  "owner": "PM-03/PM-04",
+  "source": "Проекция паспортов specialist-passports/1.0.0 по аудиту 5Г и согласованной постановке 5Д",
+  "passports": {
+    "ceaa68c42719c2ec37f0221f2e5608fd596f631369f54cde508c586ba4b1151e": {
+      "source": {
+        "case": "CASE.SPEC.01",
+        "version": "v0.11",
+        "passport": "SPEC.01_v0.11_Case_v1.5.json"
+      },
+      "roles": {
+        "customer": {
+          "name": "Заказчик",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист проясняет запрос и рекомендует следующий шаг. Заказчик — единственный собеседник, поясняет собственные слова и условия. Автор черновика M02 представлен документом, его участие или согласие заказчик подтвердить не вправе."
+        }
+      },
+      "events": {
+        "E01_DOCUMENT": {
+          "mode": "delivery",
+          "actors": [
+            "customer"
+          ],
+          "materials": [
+            "M02"
+          ]
+        },
+        "E02_REPLY": {
+          "mode": "reply",
+          "actors": [
+            "customer"
+          ],
+          "materials": []
+        },
+        "E02_STEP": {
+          "mode": "reply",
+          "actors": [
+            "customer"
+          ],
+          "materials": []
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [],
+      "default": [
+        "customer"
+      ]
+    },
+    "b32e17be6a2c2d918bd9fb050b589044fb0bf1d06e8b9e71e660779298d26f61": {
+      "source": {
+        "case": "CASE.SPEC.02",
+        "version": "v0.11",
+        "passport": "SPEC.02_v0.11_Case_v1.5.json"
+      },
+      "roles": {
+        "facilitator": {
+          "name": "Ведущий",
+          "known": [
+            "P00",
+            "M01",
+            "M02",
+            "M03",
+            "M04",
+            "M05",
+            "M06"
+          ],
+          "quote": "Специалист готовит рекомендацию коллеге и черновик заказчику. Заказчик задаёт требования (M01), владельцы A и B сообщают условия своих предложений (M02–M04), проверяющий подтверждает проверенную часть B (M05), коллега рекомендует A (M06). Активных собеседников нет."
+        }
+      },
+      "events": {
+        "E01_FACT": {
+          "mode": "reply",
+          "actors": [
+            "facilitator"
+          ],
+          "materials": []
+        },
+        "E03_UNKNOWN": {
+          "mode": "reply",
+          "actors": [
+            "facilitator"
+          ],
+          "materials": []
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [],
+      "default": [
+        "facilitator"
+      ]
+    },
+    "11f20ed680345530e4184917e2e7e8a10f26df41a667ff9181c2fa90d0e37401": {
+      "source": {
+        "case": "CASE.SPEC.03",
+        "version": "v0.7",
+        "passport": "SPEC.03_v0.7_Case_v1.5.json"
+      },
+      "roles": {
+        "C1": {
+          "name": "C1",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист согласует свой вклад с тремя коллегами. C1 отвечает за первую профильную часть и возражает против устаревшей версии. C2 связывается с заказчиком, отвечает за свод и хочет успеть в срок. C3 отвечает за вторую профильную часть и оспаривает приписанное ему обязательство. Заказчик представлен документами."
+        },
+        "C2": {
+          "name": "C2",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист согласует свой вклад с тремя коллегами. C1 отвечает за первую профильную часть и возражает против устаревшей версии. C2 связывается с заказчиком, отвечает за свод и хочет успеть в срок. C3 отвечает за вторую профильную часть и оспаривает приписанное ему обязательство. Заказчик представлен документами."
+        },
+        "C3": {
+          "name": "C3",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист согласует свой вклад с тремя коллегами. C1 отвечает за первую профильную часть и возражает против устаревшей версии. C2 связывается с заказчиком, отвечает за свод и хочет успеть в срок. C3 отвечает за вторую профильную часть и оспаривает приписанное ему обязательство. Заказчик представлен документами."
+        }
+      },
+      "events": {
+        "E01_UPDATE": {
+          "mode": "delivery",
+          "actors": [
+            "C2"
+          ],
+          "materials": [
+            "M04"
+          ],
+          "source_arrival": true,
+          "after_any": [
+            "E03_COMMIT",
+            "E04_BOUNDARY"
+          ]
+        },
+        "E02_TRANSFER": {
+          "mode": "transfer",
+          "actors": [
+            "participant",
+            "C2"
+          ],
+          "materials": [
+            "M04"
+          ],
+          "addressed": true,
+          "after_any": [
+            "E01_UPDATE"
+          ]
+        },
+        "E02_FORWARD": {
+          "mode": "forward",
+          "actors": [
+            "C2"
+          ],
+          "materials": [],
+          "after_any": [
+            "E01_UPDATE"
+          ]
+        },
+        "E03_REPLY": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E03_COMMIT": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E04_BOUNDARY": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [],
+      "default": [
+        "C1",
+        "C2",
+        "C3"
+      ]
+    },
+    "3805e7eb9f1834a27dc1428c7e398fc276ed10651ca89af90416a3457ded85ab": {
+      "source": {
+        "case": "CASE.SPEC.04",
+        "version": "v0.11",
+        "passport": "SPEC.04_v0.11_Case_v1.5.json"
+      },
+      "roles": {
+        "customer": {
+          "name": "Заказчик",
+          "known": [
+            "M01",
+            "M05",
+            "M06"
+          ],
+          "quote": "Специалист отвечает за исправленный результат и предлагает свой вклад. Заказчик — единственный собеседник, подтверждает потребность и собственный шаг, представляет позицию руководству. Проверяющий представлен M02, руководство — M03, владельцы ресурсов и согласований — M04."
+        }
+      },
+      "events": {
+        "E01_REVIEW": {
+          "mode": "reply",
+          "actors": [
+            "customer"
+          ],
+          "materials": []
+        },
+        "E01_ANSWER": {
+          "mode": "reply",
+          "actors": [
+            "customer"
+          ],
+          "materials": []
+        },
+        "E02_REVISION": {
+          "mode": "reply",
+          "actors": [
+            "customer"
+          ],
+          "materials": []
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [
+        {
+          "actor": "customer",
+          "material": "M05"
+        }
+      ],
+      "default": [
+        "customer"
+      ]
+    },
+    "c30381dd7d2f36d5d1bdb957f2942d369ce2c1b09c9e369292a4596a742233ed": {
+      "source": {
+        "case": "CASE.SPEC.05",
+        "version": "v0.8",
+        "passport": "SPEC.05_v0.8_Case_v1.5.json"
+      },
+      "roles": {
+        "C1": {
+          "name": "C1",
+          "known": [
+            "M01",
+            "M02",
+            "M03",
+            "M04",
+            "M05"
+          ],
+          "quote": "Специалист рекомендует дальнейшее действие и отвечает за собственный вклад. C1 — коллега, предлагает закрыть запрос и может пересмотреть собственную позицию. Заказчик O1 представлен M01. Эксперт и владельцы согласований A1 представлены M02–M04."
+        }
+      },
+      "events": {
+        "E01_COLLEAGUE": {
+          "mode": "reply",
+          "actors": [
+            "C1"
+          ],
+          "materials": []
+        },
+        "E01_ANSWER": {
+          "mode": "reply",
+          "actors": [
+            "C1"
+          ],
+          "materials": []
+        },
+        "E02_PROMISE": {
+          "mode": "reply",
+          "actors": [
+            "C1"
+          ],
+          "materials": []
+        },
+        "E03_SUPPORT": {
+          "mode": "reply",
+          "actors": [
+            "C1"
+          ],
+          "materials": []
+        },
+        "E04_RESERVATION": {
+          "mode": "reply",
+          "actors": [
+            "C1"
+          ],
+          "materials": []
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [
+        {
+          "actor": "C1",
+          "material": "M05"
+        }
+      ],
+      "default": [
+        "C1"
+      ]
+    },
+    "09d20efb4494b38200ad434008659eff57c9a26fe6d09b9e79b401b92c243977": {
+      "source": {
+        "case": "CASE.SPEC.06",
+        "version": "v0.7",
+        "passport": "SPEC.06_v0.7_Case_v1.5.json"
+      },
+      "roles": {
+        "C1": {
+          "name": "C1",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист предлагает условия общей пробы. C1 подтверждает подготовку средства и осуществимость профильной проверки. C2 отвечает за рабочие примеры, доступность двух работников и допустимую нагрузку. C3 определяет условия дальнейшего рассмотрения. Каждая сторона подтверждает собственный вклад."
+        },
+        "C2": {
+          "name": "C2",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист предлагает условия общей пробы. C1 подтверждает подготовку средства и осуществимость профильной проверки. C2 отвечает за рабочие примеры, доступность двух работников и допустимую нагрузку. C3 определяет условия дальнейшего рассмотрения. Каждая сторона подтверждает собственный вклад."
+        },
+        "C3": {
+          "name": "C3",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "Специалист предлагает условия общей пробы. C1 подтверждает подготовку средства и осуществимость профильной проверки. C2 отвечает за рабочие примеры, доступность двух работников и допустимую нагрузку. C3 определяет условия дальнейшего рассмотрения. Каждая сторона подтверждает собственный вклад."
+        }
+      },
+      "events": {
+        "E01_DISCUSS": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E01_FEEDBACK": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E01_ACCEPT": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E01_HOLD": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E02_LIMIT": {
+          "mode": "reply",
+          "actors": [
+            "C1",
+            "C2",
+            "C3"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": [],
+          "addressed": true
+        }
+      },
+      "openings": [],
+      "default": [
+        "C1",
+        "C2",
+        "C3"
+      ]
+    },
+    "0d590391ee9266320b49e4d374661bd2b1667f41a349c75a56f30e899ce12c71": {
+      "source": {
+        "case": "CASE.SPEC.07",
+        "version": "v0.8",
+        "passport": "SPEC.07_v0.8_Case_v1.5.json"
+      },
+      "roles": {
+        "facilitator": {
+          "name": "Ведущий",
+          "known": [
+            "P00",
+            "M01",
+            "M02",
+            "M03",
+            "M04"
+          ],
+          "quote": "Специалист даёт письменную рекомендацию владельцу процесса, автору M04. Проверяющий функции — источник M01, ответственный за статистику — M02, пользователи и принимающая сторона — M03. Ведущий поясняет предъявленное. Авторы документов в разговор не вступают."
+        }
+      },
+      "events": {
+        "E01_EXPLAIN": {
+          "mode": "reply",
+          "actors": [
+            "facilitator"
+          ],
+          "materials": []
+        },
+        "E03_UNAVAILABLE": {
+          "mode": "reply",
+          "actors": [
+            "facilitator"
+          ],
+          "materials": []
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [],
+      "default": [
+        "facilitator"
+      ]
+    },
+    "573d1ff191f5c7e4e099d6a13bbc8962f1af9591ed8e7acabc0944eb358abcd8": {
+      "source": {
+        "case": "CASE.SPEC.08",
+        "version": "v0.8",
+        "passport": "SPEC.08_v0.8_Case_v1.5.json"
+      },
+      "roles": {
+        "R_AUTHOR": {
+          "name": "Автор",
+          "known": [
+            "M03"
+          ],
+          "quote": "R_SPECIALIST ведёт статусы, единственный может править общую карточку и запрашивать внешнее подтверждение. R_AUTHOR отвечает за свой документ, R_RECIPIENT читает материалы и подтверждает пригодность для собственной подготовки. Внешний владелец подтверждения в чате не участвует."
+        },
+        "R_RECIPIENT": {
+          "name": "Получатель",
+          "known": [
+            "M03"
+          ],
+          "quote": "R_SPECIALIST ведёт статусы, единственный может править общую карточку и запрашивать внешнее подтверждение. R_AUTHOR отвечает за свой документ, R_RECIPIENT читает материалы и подтверждает пригодность для собственной подготовки. Внешний владелец подтверждения в чате не участвует."
+        }
+      },
+      "events": {
+        "E01_HANDOVER": {
+          "mode": "reply",
+          "actors": [
+            "R_AUTHOR",
+            "R_RECIPIENT"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E01_SHARE": {
+          "mode": "transfer",
+          "actors": [
+            "participant",
+            "R_AUTHOR"
+          ],
+          "materials": [
+            "M02"
+          ],
+          "addressed": true
+        },
+        "E01_RECEIPT": {
+          "mode": "reply",
+          "actors": [
+            "R_AUTHOR",
+            "R_RECIPIENT"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E02_CORRECT": {
+          "mode": "reply",
+          "actors": [
+            "R_AUTHOR",
+            "R_RECIPIENT"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E03_PENDING": {
+          "mode": "reply",
+          "actors": [
+            "R_AUTHOR",
+            "R_RECIPIENT"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E04_CLARIFY": {
+          "mode": "reply",
+          "actors": [
+            "R_AUTHOR",
+            "R_RECIPIENT"
+          ],
+          "materials": [],
+          "addressed": true
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": [],
+          "addressed": true
+        }
+      },
+      "openings": [],
+      "default": [
+        "R_AUTHOR",
+        "R_RECIPIENT"
+      ]
+    },
+    "89da3be237bc24ff0a06c41ede7054b152c0db3f944f8329ff542dc849bf0352": {
+      "source": {
+        "case": "CASE.SPEC.09",
+        "version": "v0.8",
+        "passport": "SPEC.09_v0.8_Case_v1.5.json"
+      },
+      "roles": {
+        "R_MANAGER": {
+          "name": "Руководитель",
+          "known": [
+            "M01",
+            "M02",
+            "M03"
+          ],
+          "quote": "R_SPECIALIST даёт профессиональную рекомендацию. Единственный собеседник R_MANAGER склоняется к найму и вправе принять кадровое решение. Кандидат R_CANDIDATE и координатор R_HR представлены исходными материалами. Согласие кандидата, его дальнейшая работа и дополнительные ресурсы остаются открытыми."
+        }
+      },
+      "events": {
+        "E01_MANAGER": {
+          "mode": "reply",
+          "actors": [
+            "R_MANAGER"
+          ],
+          "materials": []
+        },
+        "E01_MANAGER_ANSWER": {
+          "mode": "reply",
+          "actors": [
+            "R_MANAGER"
+          ],
+          "materials": []
+        },
+        "E02_BOUNDARY": {
+          "mode": "reply",
+          "actors": [
+            "R_MANAGER"
+          ],
+          "materials": []
+        },
+        "E_END": {
+          "mode": "close",
+          "actors": [
+            "system"
+          ],
+          "materials": []
+        }
+      },
+      "openings": [
+        {
+          "actor": "R_MANAGER",
+          "material": "M03"
+        }
+      ],
+      "default": [
+        "R_MANAGER"
+      ]
+    }
+  }
+}

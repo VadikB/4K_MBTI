@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -45,6 +45,9 @@ def context(c,job):
         return messages(source,'review',candidate=payload['candidate'],previous_error=payload.get('repair'),
                         review_repair=repair,previous_output=previous)
     if kind=='dialogue':
+        if compiled_as.enabled(source):
+            return messages(source,'dialogue',action=compiled_dialogue.context(
+                source,situation,db.history(c,situation['situation_id']),payload),previous_error=payload.get('repair'))
         body=situation['generated_json']['body']
         constraints={'participant_id':'participant',
             'recipient_ids':['participant',*[a['id'] for a in body['actors']]],
@@ -57,10 +60,15 @@ def context(c,job):
         return messages(source,'dialogue',candidate=situation['generated_json'],
             history=db.history(c,situation['situation_id']),action={**payload,'execution_constraints':constraints},previous_error=payload.get('repair'))
     actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
-    # Ни паспорт целиком, ни закрытые материалы других адресатов сюда не попадают.
+    if compiled_as.enabled(source):
+        history, items = compiled_dialogue.character_context(c,situation,payload)
+        reply = payload['replies'][actor['id']]
+        return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
+                        history=history,visible_items=items,
+                        action={'recipients':payload['recipients'],'reply_rule':reply['rule']},
+                        previous_error=payload.get('repair'))
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
-        history=runtime.visible_history(c,situation,actor['id']),
-        visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))
+        history=runtime.visible_history(c,situation,actor['id']),visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))
 
 
 def finish_operation(c,row,situation,job,at):
@@ -150,7 +158,10 @@ def director(c,row,situation,job,value,at):
 def apply(c,row,situation,job,value,at,*,previous_review=None):
     kind=job['kind'];payload=job['payload'];source=situation['input_json']
     if kind=='prepare':
-        validate_generated(source,value)
+        if compiled_as.enabled(source):
+            value = compiled_as.assemble(source,value)
+        else:
+            validate_generated(source,value)
         db.enqueue(c,row,kind='review',key=f"review:{job['id']}:{job['attempt']}",situation_id=situation['situation_id'],
                    payload={'candidate':value,'generation':payload['generation']})
     elif kind=='review':
@@ -183,7 +194,13 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
         if situation['position']==row['position']:
             if row['continue_requested']:runtime.open_case(c,row,situation,at)
             elif row['status']=='preparing':c.execute("UPDATE assessments SET status='ready' WHERE assessment_id=%s",(row['assessment_id'],))
-    elif kind=='dialogue':director(c,row,situation,job,value,at)
+    elif kind=='dialogue':
+        if compiled_as.enabled(source):
+            compiled_dialogue.apply(c,row,situation,job,value,at,finish_operation)
+        else:
+            director(c,row,situation,job,value,at)
+    elif compiled_as.enabled(source):
+        compiled_dialogue.save_character(c,row,situation,job,value,at)
     else:
         require(isinstance(value,dict) and set(value)=={'text','refs'} and nonempty(value['text']) and isinstance(value['refs'],list),'AS_CHARACTER_RESPONSE_INVALID')
         require(set(value['refs'])<=set(runtime.visible_items(c,situation,payload['actor'])),'AS_CHARACTER_HIDDEN_SOURCE')
@@ -210,7 +227,12 @@ def process(connect,job,provider,*,at=None):
     with connect() as c:request=context(c,job)
     response=None;error=None
     provider_error = None
-    if request is not None:
+    server_response = request is not None and job['kind']=='character' and (
+        (job['payload'].get('replies',{}).get(job['payload'].get('actor')) or {}).get('mode')=='forward'
+    if server_response:
+        response={'content':'{}','execution':'server_forward_acknowledgement'}
+        request=[]
+    elif request is not None:
         try:response=provider(request,job)
         except Exception as exc:
             provider_error = exc
@@ -231,7 +253,7 @@ def process(connect,job,provider,*,at=None):
                     if catalog_review and not isinstance(content, str):
                         raise json.JSONDecodeError('Expected JSON content', '', 0)
                     value=decode_json(content)
-                    if job['kind']=='dialogue':
+                    if job['kind']=='dialogue' and not compiled_as.enabled(situation['input_json']):
                         from Api.assessment.reveal_wire import canonicalize
                         value,audit=canonicalize(value,situation['generated_json'],db.history(c,situation['situation_id']))
                         if audit:response={**response,'wire_normalization':audit}

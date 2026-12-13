@@ -134,7 +134,7 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
     if not references or len(set(references)) != len(references) or set(references) - bank.keys():
         raise ValueError("ASSESSMENT_ROUTE_INVALID")
     scenario_path = None
-    if settings.assessment_as_review_catalog_enabled and (scenario_ref := catalog['manifest'].get('scenario_ref')):
+    if (settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled) and (scenario_ref := catalog['manifest'].get('scenario_ref')):
         from Api.cycle_execution_manifest import ROOT, battery_scenario_path
         package_version = catalog['manifest']['package_ref']['version']
         scenario_path = ROOT / battery_scenario_path(package_version, scenario_ref)
@@ -154,7 +154,11 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
         if scenario_path:
             from Api.assessment.addressing import compile_policy
             from Api.m5_battery_contract import load_scenario
-            entry['material_addressing'] = compile_policy(load_scenario(source, scenario_path, pilot=True))
+            scenario = load_scenario(source, scenario_path, pilot=True)
+            entry['material_addressing'] = compile_policy(scenario)
+        if settings.assessment_compiled_as_enabled:
+            from Api.assessment.compiled_as import freeze
+            entry['as_structure'] = freeze(source, scenario if scenario_path else None)
         route.append(entry)
     return route
 
@@ -212,9 +216,10 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         "route": _route(connection, catalog=catalog, execution=execution, role=role),
         "timing": timing,
     }
-    if settings.assessment_as_review_catalog_enabled:
-        from Api.assessment.passport import CATALOG_VERSION, prompts
-        plan["as_prompt_package"] = prompts(CATALOG_VERSION)["ref"]
+    if settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled:
+        from Api.assessment.passport import CATALOG_VERSION, COMPILED_VERSION, prompts
+        version = COMPILED_VERSION if settings.assessment_compiled_as_enabled else CATALOG_VERSION
+        plan["as_prompt_package"] = prompts(version)["ref"]
     if settings.assessment_m6_addressable_enabled:
         from Api.assessment.m6_input import FACTUAL_VERSION, prompt_package
         plan["m6_mechanism"] = prompt_package(FACTUAL_VERSION)["ref"]

@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from Api.assessment.validation import require
+from Api.assessment.m6_result import ACTION_PROOF_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
 
@@ -12,14 +13,19 @@ PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
 ADDRESSABLE_VERSION = '2.0.0'
 LEGACY_VERSION = '1.0.0'
 FACTUAL_INITIAL_VERSION = '3.0.0'
-FACTUAL_VERSION = '3.1.0'
-FACTUAL_VERSIONS = {FACTUAL_INITIAL_VERSION, FACTUAL_VERSION}
+FACTUAL_PREVIOUS_VERSION = '3.1.0'
+FACTUAL_PROOF_VERSION = '3.2.0'
+FACTUAL_RUBRIC_VERSION = '3.3.0'
+FACTUAL_VERSION = ACTION_PROOF_VERSION
+FACTUAL_VERSIONS = {FACTUAL_INITIAL_VERSION, FACTUAL_PREVIOUS_VERSION, FACTUAL_PROOF_VERSION,
+                    FACTUAL_RUBRIC_VERSION, FACTUAL_VERSION}
 SOURCE_REGISTRY = ROOT/'docs/methodology/source-sets/2026-10-01/manifest.json'
 
 
 def prompt_package(version=LEGACY_VERSION):
     directories = {LEGACY_VERSION: 'v1', ADDRESSABLE_VERSION: 'v2',
-                   FACTUAL_INITIAL_VERSION: 'v3', FACTUAL_VERSION: 'v4'}
+                   FACTUAL_INITIAL_VERSION: 'v3', FACTUAL_PREVIOUS_VERSION: 'v4',
+                   FACTUAL_PROOF_VERSION: 'v5', FACTUAL_RUBRIC_VERSION: 'v6', FACTUAL_VERSION: 'v7'}
     require(version in directories, 'M6_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
     raw = (directory/'manifest.json').read_bytes()

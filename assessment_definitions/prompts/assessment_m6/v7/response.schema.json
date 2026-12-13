@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "ActionProof": {
+      "additionalProperties": false,
+      "properties": {
+        "manifestation": {
+          "enum": [
+            "none",
+            "intention",
+            "description",
+            "partial",
+            "performed"
+          ],
+          "title": "Manifestation",
+          "type": "string"
+        },
+        "object_quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Object Quote"
+        }
+      },
+      "required": [
+        "manifestation",
+        "object_quote"
+      ],
+      "title": "ActionProof",
+      "type": "object"
+    },
+    "Opportunity": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "present",
+            "absent",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "basis": {
+          "minLength": 1,
+          "title": "Basis",
+          "type": "string"
+        },
+        "history_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "History Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "basis",
+        "history_ids"
+      ],
+      "title": "Opportunity",
+      "type": "object"
+    },
+    "Quote": {
+      "additionalProperties": false,
+      "properties": {
+        "turn_id": {
+          "minLength": 1,
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "quote"
+      ],
+      "title": "Quote",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "outcome": {
+      "enum": [
+        "level",
+        "no_opportunity",
+        "insufficient_data",
+        "technical_failure"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    },
+    "level": {
+      "anyOf": [
+        {
+          "enum": [
+            "L0",
+            "L1",
+            "L2",
+            "L3"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Level"
+    },
+    "opportunity": {
+      "$ref": "#/$defs/Opportunity"
+    },
+    "fragments": {
+      "items": {
+        "$ref": "#/$defs/Quote"
+      },
+      "title": "Fragments",
+      "type": "array"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "action_proof": {
+      "$ref": "#/$defs/ActionProof"
+    }
+  },
+  "required": [
+    "outcome",
+    "level",
+    "opportunity",
+    "fragments",
+    "rationale",
+    "action_proof"
+  ],
+  "title": "ActionWireResult",
+  "type": "object"
+}

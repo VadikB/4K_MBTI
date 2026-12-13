@@ -1,0 +1,106 @@
+from unittest.mock import Mock, patch
+
+import pytest
+
+from Api.assessment import compiled_as, compiled_dialogue, m6_input, passport, runtime, storage
+from Api.m5_case_runtime import checksum
+
+
+def source():
+    original = {'roles': 'Ведущий и коллега'}
+    roles = {'peer': {'name':'Коллега','quote':original['roles'],'known':['P00']}}
+    events = {
+        'clarify': {'mode':'reply','actors':['peer'],'materials':[]},
+        'forward': {'mode':'forward','actors':['peer'],'materials':[]},
+        'give': {'mode':'delivery','actors':['peer'],'materials':['M01']},
+    }
+    prompts = passport.prompts(passport.COMPILED_VERSION)
+    return {
+        'passport':original,'prompts':prompts,
+        'spec':{'body':{'actors':original['roles'],'opening':{'order':['P00']},
+                       'events':[{'ID':key} for key in events],'completion':{}},
+                'demand':{'items':[{'id':'P00'},{'id':'M01'}]}},
+        'as_structure':{'passport_checksum':checksum(original),'roles':roles,'events':events,
+                        'default':['peer'],'openings':[]},
+    }
+
+
+def content():
+    return {'scene':'Обсуждение задачи', 'assignment':'Проверить документ.',
+            'materials':{'P00':'Исходное поручение','M01':'Закрытая справка'}}
+
+
+def test_compiled_generation_has_only_content_and_restores_frozen_claims():
+    frozen=source()
+    prepared=compiled_as.assemble(frozen,content())
+    assert prepared['body']['opening']=={'items':['P00'],'recipients':['participant']}
+    assert prepared['body']['actors'][0]['initial_items']==['P00']
+    assert [event['items'] for event in prepared['body']['events']]==[[],[],['M01']]
+    with pytest.raises(ValueError,match='AS_COMPILED_CONTENT_FIELDS_INVALID'):
+        compiled_as.assemble(frozen,{**content(),'opening':{'items':['M01']}})
+
+
+@pytest.mark.parametrize('action,creates_delivery',[('clarify',False),('forward',False),('give',True)])
+def test_dialogue_distinguishes_reply_request_and_delivery(action,creates_delivery):
+    frozen=source()
+    generated=compiled_as.assemble(frozen,content())
+    history=[{'id':'turn-1','kind':'turn','sequence_no':1,'author':'participant',
+              'recipients':['peer'],'text':'Можно пояснить?', 'payload':{}}]
+    situation={'situation_id':'case','state':'active','input_json':frozen,
+               'generated_json':generated,'runtime_json':{}}
+    job={'id':'work','action_id':'a','payload':{'phase':'after_participant','recipients':['peer']}}
+    proposal={'intent':'continue','actions':[{'rule_id':action,
+                         'basis':[{'history_id':'turn-1','quote':'Можно пояснить?'}]}]}
+    def remember(c,sid,kind,at,**kwargs):
+        history.append({'id':str(len(history)+1),'sequence_no':len(history)+1,'kind':kind,**kwargs})
+    with patch.object(storage,'history',return_value=history),patch.object(storage,'event',side_effect=remember),         patch.object(storage,'enqueue') as queued, patch.object(runtime,'deliver') as delivery,         patch.object(runtime,'visible_items',return_value={}):
+        compiled_dialogue.apply(Mock(),{},situation,job,proposal,None,Mock())
+        if creates_delivery:
+            assert delivery.call_count==1 and delivery.call_args.args[2:4]==(['M01'],['participant'])
+            compiled_dialogue.apply(Mock(),{},situation,job,proposal,None,Mock())
+            assert delivery.call_count==1
+        else:
+            assert not delivery.called
+            payload=queued.call_args.kwargs['payload']
+            compiled_dialogue.save_character(Mock(),{},situation,{**job,'payload':payload},
+                                              {'text':'Могу пояснить поручение.','refs':[]},None)
+            assert history[1]['kind']=='turn'
+            assert history[1]['author']=='peer'
+            if action=='forward':
+                assert history[1]['text']==frozen['prompts']['texts']['requests.json']['forward']
+            assert not delivery.called
+
+
+def test_compiled_character_context_uses_only_material_available_to_the_audience():
+    def read(c,situation,recipient):
+        return {'P00':'Поручение','M01':'Закрытая справка'} if recipient=='peer' else {'P00':'Поручение'}
+    private={'id':'hidden','kind':'turn','author':'peer','recipients':['peer'],'text':'Служебное'}
+    with patch.object(runtime,'visible_items',side_effect=read),         patch.object(runtime,'visible_history',return_value=[private]):
+        history,items=compiled_dialogue.character_context(None,{}, {'actor':'peer','recipients':['participant']})
+    assert history==[]
+    assert items=={'P00':'Поручение'}
+
+
+def test_frozen_m6_packages_remain_resolvable():
+    for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0'):
+        assert m6_input.prompt_package(version)['ref']['version']==version
+
+
+def test_m6_action_proof_distinguishes_pending_action_and_a_performed_plan():
+    from Api.assessment.m6_result import canonicalize
+    quote = 'Предлагаю передать проект координатору во вторник.'
+    sequence = [{'id':'turn-1','kind':'turn','sequence_no':1,'author':'participant','text':quote}]
+    frozen = {'schema_version':2,'mechanism':m6_input.prompt_package(m6_input.FACTUAL_VERSION),
+              'target':{'indicator_id':'synthetic','m2_version':'v1.1'},
+              'as':{'recording':{'opening_delivery':{'unconfirmed_material_ids':[]},'history':sequence}}}
+    response = {'outcome':'level','level':'L1','opportunity':{
+                  'status':'present','basis':'Доступная задача','history_ids':['turn-1']},
+                'fragments':[{'turn_id':'turn-1','quote':quote}],'rationale':'Конкретное предложение',
+                'action_proof':{'manifestation':'intention','object_quote':'проект координатору'}}
+    with pytest.raises(ValueError,match='M6_ACTION_UNSUPPORTED'):
+        canonicalize(response,frozen)
+    response['action_proof']['manifestation']='performed'
+    assert canonicalize(response,frozen)['level']=='L1'
+    response['action_proof']['object_quote']='скрытая справка'
+    with pytest.raises(ValueError,match='M6_ACTION_OBJECT_UNSUPPORTED'):
+        canonicalize(response,frozen)

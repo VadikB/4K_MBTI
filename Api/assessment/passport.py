@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from Api.assessment import as_review
+from Api.assessment import as_review, compiled_as
 from Api.m5_case_runtime import checksum
 from Api.m5_passport import allowed_profile
 
@@ -13,10 +13,11 @@ PACKAGE=ROOT/'assessment_definitions/prompts/assessment_case/v2'
 LEGACY_VERSION = '1.1.0'
 CATALOG_LEGACY_VERSION = '2.0.0'
 CATALOG_VERSION = '2.1.0'
+COMPILED_VERSION = '2.2.0'
 
 
 def prompts(version=LEGACY_VERSION):
-    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4'}
+    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_VERSION: 'v5'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
@@ -80,13 +81,15 @@ def prepare_input(plan,position,operation_id):
             'passport':deepcopy(original),'targets':deepcopy(entry['targets']),
             'allowed_context':allowed_profile(plan['profile']['content'],include_confirmed_work=True),
             'spec':{'body':body,'demand':{'items':[{'id':x['ID'],'name':x['Название']} for x in materials]}},
-            'prompts':package}
+            'prompts':package, **({'as_structure': deepcopy(entry['as_structure'])}
+                                 if package['ref']['version']==COMPILED_VERSION else {})}
 
 
 def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None,review_repair=None,previous_output=None):
     payload={'instruction':source['prompts']['texts'][kind]}
     if kind=='generation':
-        payload.update(allowed_context=source['allowed_context'],spec=source['spec'])
+        spec = compiled_as.generation_spec(source) if compiled_as.enabled(source) else source['spec']
+        payload.update(allowed_context=source['allowed_context'],spec=spec)
         if previous_error:payload['repair']=previous_error
     elif kind=='review':
         if as_review.uses_catalog(source):
@@ -95,7 +98,10 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
         else:
             payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
     elif kind=='dialogue':
-        payload.update(passport=source['passport'],situation=candidate,history=history,action=action)
+        if compiled_as.enabled(source):
+            payload.update(action=action)
+        else:
+            payload.update(passport=source['passport'],situation=candidate,history=history,action=action)
     else:
         payload.update(actor=actor,history=history,items=visible_items,action=action)
     if previous_error:payload['previous_attempt_error']=previous_error

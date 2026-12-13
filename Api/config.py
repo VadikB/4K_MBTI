@@ -137,6 +137,9 @@ class Settings:
     )
     assessment_queue_max_attempts: int = int(os.getenv("ASSESSMENT_QUEUE_MAX_ATTEMPTS", "3"))
     assessment_queue_retention_hours: int = int(os.getenv("ASSESSMENT_QUEUE_RETENTION_HOURS", "168"))
+    assessment_compiled_as_enabled: bool = (
+        os.getenv("ASSESSMENT_COMPILED_AS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
     assessment_as_review_catalog_enabled: bool = (
         os.getenv("ASSESSMENT_AS_REVIEW_CATALOG_ENABLED", "false").strip().lower()
         in {"1", "true", "yes", "on"}
