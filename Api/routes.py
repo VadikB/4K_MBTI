@@ -19,7 +19,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response as FastAPIResponse
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from Api import invitation_outcomes
@@ -760,6 +760,16 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                 organization_name=early.get('organization_name'), status=status, journey_state=status,
                 status_label=label, description=description, action=action, button_label=button))
 
+    from Api.assessment import research
+    research_entry = research.owner_entry(connection, int(user.id))
+    if research_entry:
+        identity = research_entry['assessment_id']
+        closed = research_entry['status'] == 'collection_closed'
+        current_assessments.insert(0, ParticipantAssessmentCard(
+            cycle_id=identity, title='Specialist 2.3 · исследовательская оценка',
+            status='closed' if closed else 'ready', status_label='Ответы сохранены' if closed else 'Доступно',
+            description='После завершения здесь доступен разбор ответов и решений М6.',
+            action='open_research', button_label='Открыть разбор' if closed else 'Открыть назначение'))
     report_rows = m8_results.list_owned_reports(connection, user.id)
     latest_cycle = dict(cycle_rows[0]) if cycle_rows else None
     completed_cases = int(latest_cycle['completed_cases'] or 0) if latest_cycle else 0
@@ -3294,6 +3304,8 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
     user = _require_matching_session_user(request, user_id)
     with get_connection() as connection:
         onboarding = get_or_create_onboarding_state(connection, user_id)
+        from Api.assessment import research
+        research_entry = research.owner_entry(connection, int(user.id))
         acquaintance_state = acquaintance.read_state(connection, user_id=user.id)
         early = acquaintance_state['readiness']
         assignment_scope = early.get('assignment_ref') if early.get('questionnaire_revision_id') is not None else None
@@ -3349,7 +3361,9 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
         elif report and report['status'] == 'ready':
             assessment_status = 'report_ready'
             report_status = 'ready'
-    if cycle and cycle['status'] == 'prepared' and canonical_assignment:
+    if research_entry:
+        next_action = 'show_dashboard'
+    elif cycle and cycle['status'] == 'prepared' and canonical_assignment:
         next_action = 'show_onboarding'
     elif cycle:
         next_action = determine_cycle_next_action(
@@ -3455,10 +3469,19 @@ def accept_participant_acquaintance_consent(
 
 @router.post("/{user_id}/acquaintance/resolve-profile")
 def resolve_participant_acquaintance_profile(user_id: int, request: Request) -> dict:
+    from Api.assessment import incidents
+    from Api.assessment.assignment import PlanningFailure
+
     _require_matching_session_user(request, user_id)
     try:
         with get_connection() as connection:
-            acquaintance.resolve_confirmed_profile(connection, user_id=user_id)
+            try:
+                with connection.transaction():
+                    acquaintance.resolve_confirmed_profile(connection, user_id=user_id)
+            except PlanningFailure as exc:
+                scope = incidents.profile_scope(connection, exc.assignment_id, user_id)
+                incidents.transition(connection, scope, 'profile', 'prepare', 'failed', code=str(exc))
+                return JSONResponse(status_code=409, content={'detail': {'code': 'ASSESSMENT_PROFILE_PREPARE_FAILED'}})
             connection.commit()
             return acquaintance.read_state(connection, user_id=user_id)
     except ValueError as exc:
@@ -3612,6 +3635,16 @@ def _require_platform_support_access(connection, user: UserResponse | None) -> N
         raise HTTPException(status_code=401, detail="Сессия не найдена. Войдите заново.")
     if not has_superadmin_access(connection, user):
         raise HTTPException(status_code=403, detail="Доступно только суперадминистратору.")
+
+
+@router.get('/admin/organizations/{organization_id}/assessment-problems')
+def list_organization_assessment_problems(organization_id: int, request: Request):
+    from Api.assessment import incidents
+
+    user=web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    with get_connection() as connection:
+        _require_organization_admin(connection,user,organization_id)
+        return {'items':incidents.list_active(connection,organization_id=organization_id)}
 
 
 @router.get("/admin/support/preparation")
@@ -6536,6 +6569,7 @@ def get_owned_m5_trace(assessment_situation_id: UUID, request: Request) -> dict:
 
 @router.get('/assessment/assignments/{assignment_id}/assessment')
 def read_assignment_assessment(assignment_id: int, request: Request):
+    from Api.assessment import incidents
     from Api.assessment.assignment import read_assignment
 
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -6545,6 +6579,10 @@ def read_assignment_assessment(assignment_id: int, request: Request):
     try:
         with get_connection() as connection:
             result = read_assignment(connection, assignment_id=assignment_id, owner_user_id=int(user.id))
+            intake = incidents.assignment_intake_scope(connection, assignment_id, int(user.id))
+            if intake:
+                incidents.transition(connection, intake, 'assignment', 'binding',
+                                     'failed' if result is None else 'resolved')
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     if result is None:
@@ -6554,7 +6592,8 @@ def read_assignment_assessment(assignment_id: int, request: Request):
 
 @router.post('/assessment/assignments/{assignment_id}/prepare')
 def prepare_assignment_assessment(assignment_id: int, request: Request):
-    from Api.assessment.assignment import prepare_assignment
+    from Api.assessment.assignment import PlanningFailure, prepare_assignment
+    from Api.assessment import incidents
 
     token = request.cookies.get(SESSION_COOKIE_NAME)
     user = web_session_service.get_user_by_token(token) if token else None
@@ -6562,8 +6601,22 @@ def prepare_assignment_assessment(assignment_id: int, request: Request):
         raise HTTPException(401, detail='Сессия не найдена. Войдите заново.')
     try:
         with get_connection() as connection:
-            result = prepare_assignment(connection, assignment_id=assignment_id, owner_user_id=int(user.id))
-            connection.commit()
+            scope = incidents.profile_scope(connection, assignment_id, int(user.id))
+            try:
+                with connection.transaction():
+                    result=prepare_assignment(connection,assignment_id=assignment_id,owner_user_id=int(user.id))
+            except PlanningFailure as exc:
+                incidents.transition(connection,scope,'profile','prepare','failed',code=str(exc))
+                return JSONResponse(status_code=409, content={'detail': {'code': 'ASSESSMENT_PROFILE_PREPARE_FAILED'}})
+            except PermissionError:
+                intake=incidents.assignment_intake_scope(connection,assignment_id,int(user.id))
+                if not scope and intake:
+                    incidents.transition(connection,intake,'assignment','binding','failed')
+                    return JSONResponse(status_code=404,content={'detail':'ASSESSMENT_NOT_AVAILABLE'})
+                raise
+            incidents.transition(connection,scope,'profile','prepare','resolved')
+            intake=incidents.assignment_intake_scope(connection,assignment_id,int(user.id))
+            incidents.transition(connection,intake,'assignment','binding','resolved')
             return result
     except PermissionError as exc:
         raise HTTPException(404, detail=str(exc)) from exc
@@ -8048,13 +8101,20 @@ def _owned_saved_report(request: Request, report_id: UUID, *, include_correction
         if (scope['audience'] != 'assessee' or scope['owner_user_id'] != user.id
                 or (not scope.get('assessment_id') and not m8_results.owner_can_read_cycle(connection,str(scope['cycle_id']),user.id))):
             raise HTTPException(403, detail='Нет доступа к этому Report.')
+        from Api.assessment import incidents
         try:
-            report = m8_results.read_report(connection, str(report_id))
-            if include_correction:
-                report['correction'] = m8_report_corrections.public_notice(connection, report)
-            return report
-        except ValueError as exc:
-            raise HTTPException(409, detail='Сохранённый Report временно недоступен.') from exc
+            with connection.transaction():
+                report=m8_results.read_report(connection,str(report_id))
+                if include_correction:
+                    report['correction']=m8_report_corrections.public_notice(connection,report)
+        except (ValueError,KeyError,OSError) as exc:
+            if scope.get('assessment_id'):
+                incidents.report_delivery(connection,report_id,'report_access',True)
+                connection.commit()
+            raise HTTPException(409,detail='Сохранённый Report временно недоступен.') from exc
+        if scope.get('assessment_id'):
+            incidents.report_delivery(connection,report_id,'report_access',False)
+        return report
 
 
 @router.get('/assessment/m8/reports/{report_id}')
@@ -8135,10 +8195,19 @@ def download_owned_m8_report_comparison(report_id: UUID, request: Request, previ
 
 
 def _render_saved_report_pdf(report: dict) -> bytes:
+    from Api.assessment import incidents
+    report_id=report.get('id')
     try:
-        return m8_results.render_pdf(report)
+        pdf=m8_results.render_pdf(report)
     except TypstRenderError as exc:
-        raise HTTPException(503, detail='PDF временно недоступен. Повторите скачивание.') from exc
+        if report_id and report.get('assessment_id'):
+            with get_connection() as connection:
+                incidents.report_delivery(connection,report_id,'pdf',True)
+        raise HTTPException(503,detail='PDF временно недоступен. Повторите скачивание.') from exc
+    if report_id and report.get('assessment_id'):
+        with get_connection() as connection:
+            incidents.report_delivery(connection,report_id,'pdf',False)
+    return pdf
 
 
 @router.get('/assessment/m8/reports/{report_id}/pdf')
@@ -8155,16 +8224,22 @@ def _customer_saved_report(request: Request, report_id: UUID, *, channel: str = 
     with get_connection() as connection:
         if not m8_report_access.customer_can_read_report(connection, report_id=str(report_id), user_id=int(user.id)):
             raise HTTPException(403, detail='Готовый Report недоступен текущему пользователю.')
+        from Api.assessment import incidents
         try:
-            saved = m8_results.read_report(connection, str(report_id))
-            notice = m8_report_corrections.public_notice(connection, saved)
-            report = ({**m8_report_access.customer_projection(saved),
-                       "correction": notice} if project else {**saved, "correction": notice})
-            m8_report_access.record_access(connection, report_id=str(report_id), user_id=int(user.id), channel=channel)
+            with connection.transaction():
+                saved = m8_results.read_report(connection, str(report_id))
+                notice = m8_report_corrections.public_notice(connection, saved)
+                report = ({**m8_report_access.customer_projection(saved),
+                           "correction": notice} if project else {**saved, "correction": notice})
+                m8_report_access.record_access(connection, report_id=str(report_id), user_id=int(user.id), channel=channel)
+        except (ValueError, KeyError, OSError) as exc:
+            incidents.report_delivery(connection, report_id, 'report_access', True)
             connection.commit()
-            return report
-        except ValueError as exc:
             raise HTTPException(409, detail='Сохранённый Report временно недоступен.') from exc
+        if saved.get('assessment_id'):
+            incidents.report_delivery(connection, report_id, 'report_access', False)
+        connection.commit()
+        return report
 
 
 @router.get('/admin/m8-access/cycles/{cycle_id}/reports/latest')

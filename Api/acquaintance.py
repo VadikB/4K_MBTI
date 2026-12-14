@@ -81,6 +81,7 @@ def early_readiness(connection, *, user_id: int) -> dict:
              FROM organization_assessment_assignments oa
              WHERE oa.recipient_user_id=%s AND oa.organization_id=%s
                AND oa.status='active' AND oa.revoked_at IS NULL
+               AND oa.assignment_ref<>'specialist-23-research-06'
              UNION
              SELECT oi.assignment_ref
              FROM organization_invitations oi
@@ -613,11 +614,17 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     ).fetchone()
     if profile_id is not None:
         from Api import cycle_review_provenance, cycle_review_store
-        from Api.assessment import assignment as assessment
+        from Api.assessment import assignment as assessment, incidents
 
-        if readiness.get("assignment_id") is not None:
-            assessment.freeze_confirmed(connection, assignment_id=readiness["assignment_id"],
-                                        owner_user_id=user_id, profile_id=profile_id)
+        assignment_id = readiness.get("assignment_id")
+        if assignment_id is not None:
+            try:
+                assessment.freeze_confirmed(connection, assignment_id=assignment_id,
+                                            owner_user_id=user_id, profile_id=profile_id)
+            except (ValueError, KeyError, OSError) as exc:
+                raise assessment.PlanningFailure(str(exc), assignment_id) from exc
+            scope = incidents.profile_scope(connection, assignment_id, user_id)
+            incidents.transition(connection, scope, 'profile', 'prepare', 'resolved')
 
         run = cycle_review_store.for_assignment(connection, binding["assignment_id"], user_id=user_id)
         if run:

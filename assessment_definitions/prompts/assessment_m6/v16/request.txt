@@ -1,0 +1,4 @@
+Оцени пару по полному эпизоду и схеме. Решение запиши один раз в decision, без null и без отдельных outcome или level. Выбери только ID доказательств из participant_fragments. При absent_in_complete_episode верни decision=L0, fragments=[] и основание возможности.
+
+Верни один JSON-объект с пятью полями в указанном порядке. Пример формы для отсутствующего действия; значения и ID бери из эпизода:
+{"decision":"L0","opportunity":{"status":"present","history_ids":["ID_ИЗ_ВХОДА"],"basis":"Фактическое основание возможности"},"fragments":[],"rationale":"Какое действие требовалось и отсутствует в полном эпизоде","action_proof":{"manifestation":"absent_in_complete_episode","object_identified":false}}

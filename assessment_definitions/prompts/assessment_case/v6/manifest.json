@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "assessment-case",
+  "version": "2.3.0",
+  "status": "draft",
+  "owner": "PM-03/PM-04",
+  "source": "P4K_2.2_Execution_03-07_v3_2026-12-11 / 04_AS_Dialogue_Priority_Time.md",
+  "artifacts": [
+    {
+      "name": "character.md",
+      "sha256": "22928c796283ae63c5ba707aa78a7fc72bab6bbd5b24e3a85393c455e1918b74"
+    },
+    {
+      "name": "dialogue.md",
+      "sha256": "2d4f63f6e4b7165a4c44d03ce77211825d0f579e32b14c18403754c42322c92b"
+    },
+    {
+      "name": "generation.md",
+      "sha256": "90165ecd96ada9a055b4fddbeb156c0267d9f4a6f48930db3532ea80437d46c9"
+    },
+    {
+      "name": "requests.json",
+      "sha256": "1ee001295cbef6ef8bb134f1e72f0764a7f2d2e9e8293fa6a97d10be428bbd20"
+    },
+    {
+      "name": "review-repair.md",
+      "sha256": "de67e0361e008f4ee86e897ac5f6290d915f7fa6c08775f524283dad45cb981a"
+    },
+    {
+      "name": "review.md",
+      "sha256": "9bedac1b806f726fbf3de588e9afbde3aea52f9147ce0daed0508fd88ea85ca5"
+    },
+    {
+      "name": "review.schema.json",
+      "sha256": "53d31d80abdfeb8be9dd839de35d94c57a56cd86504f29b5288c86f3ceb53fad"
+    }
+  ]
+}

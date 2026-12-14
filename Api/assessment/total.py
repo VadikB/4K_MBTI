@@ -2,7 +2,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from uuid import UUID,uuid4
-from Api.assessment import storage as db,m6,results,aggregation,m6_input
+from Api.assessment import storage as db,m6,results,aggregation,m6_input,incidents
 from Api.assessment.validation import require
 from Api.m5_case_runtime import checksum
 
@@ -95,6 +95,7 @@ def register(c,identity):
         payload_checksum,reason,created_by) VALUES(%s,%s,1,%s,%s::jsonb,%s,'assessment_total',%s)''',
         (revision_id,result_id,row['collection_checksum'],db.dump(payload),checksum(payload),row['owner_user_id']))
     db.enqueue(c,row,kind='report',key=f'report:{revision_id}',payload={'results_revision_id':str(revision_id)})
+    incidents.transition(c,row,'calculation','total','resolved')
     return results.read(c,revision_id)
 
 
@@ -148,12 +149,17 @@ def pending(c):
         try:
             with c.transaction():register(c,row['assessment_id'])
         except (ValueError,KeyError,OSError) as exc:
+            c.execute('SELECT 1 FROM assessments WHERE assessment_id=%s FOR UPDATE',(row['assessment_id'],))
+            if results.logical(c,row['assessment_id']):
+                continue
             code=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
             c.execute('''INSERT INTO assessment_result_failures(assessment_id,error_code,errors_json)
                 VALUES(%s,%s,jsonb_build_array(jsonb_build_object('error_code',%s::text,'at',clock_timestamp())))
                 ON CONFLICT(assessment_id) DO UPDATE SET error_code=EXCLUDED.error_code,retry_requested=FALSE,
                 errors_json=assessment_result_failures.errors_json||EXCLUDED.errors_json,occurred_at=clock_timestamp()''',
                 (row['assessment_id'],code,code))
+            incidents.transition(c,incidents.assessment_scope(c,row['assessment_id']),
+                                 'calculation','total','failed',code=code)
 
 
 def retry(c,identity):
@@ -162,4 +168,5 @@ def retry(c,identity):
     changed=c.execute("UPDATE assessment_result_failures SET retry_requested=TRUE WHERE assessment_id=%s RETURNING assessment_id",
                       (row['assessment_id'],)).fetchone()
     require(changed is not None,'TOTAL_NOT_RETRYABLE')
+    incidents.transition(c,row,'calculation','total','recovering')
     return {'queued':True,'assessment_id':str(identity)}

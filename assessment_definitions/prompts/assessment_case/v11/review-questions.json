@@ -1,0 +1,112 @@
+[
+  {
+    "id": "professional_context",
+    "question": "Совместим ли смысл задачи с разрешённым профессиональным и организационным контекстом?",
+    "pass_condition": "Обобщение допускает выполнение задачи и не противоречит конкретным данным контекста.",
+    "repair_condition": "Текст требует деятельности или обстоятельства, прямо несовместимого с применимым профилем и паспортом.",
+    "groups": [
+      "candidate",
+      "situation",
+      "organization",
+      "participant"
+    ],
+    "conflict_sources": [
+      "candidate",
+      "passport",
+      "profile"
+    ],
+    "alternative_without_profile": {
+      "material": "materials",
+      "task": "feasibility"
+    }
+  },
+  {
+    "id": "authority",
+    "question": "Выданы ли участнику выполнимые действия в пределах его роли и полномочий?",
+    "pass_condition": "Можно выполнить поручение без чужого согласия, недоступного доступа или неразрешённого обязательства.",
+    "repair_condition": "Поручение или утверждение о полномочиях противоречит роли либо необходимому согласованию.",
+    "groups": [
+      "candidate",
+      "situation",
+      "material_rules",
+      "authority",
+      "participant"
+    ],
+    "conflict_sources": [
+      "candidate",
+      "passport",
+      "profile"
+    ],
+    "alternative_without_profile": {
+      "material": "materials",
+      "task": "feasibility"
+    }
+  },
+  {
+    "id": "materials",
+    "question": "Выполняют ли тексты материалов условия подготовки, согласованы ли факты, версии и статус выводов?",
+    "pass_condition": "Материалы дают требуемые факты и связный сценарий, включая заданные паспортом расхождения и неполноту.",
+    "repair_condition": "Конкретный текст нарушает требование к материалу, содержит пропуск, несопоставимый или некорректный довод.",
+    "groups": [
+      "candidate",
+      "situation",
+      "material_rules",
+      "development"
+    ],
+    "conflict_sources": [
+      "candidate",
+      "passport"
+    ]
+  },
+  {
+    "id": "development",
+    "question": "Сохраняют ли тексты логику развития ситуации и необходимую неизвестность для участников?",
+    "pass_condition": "Исходные тексты не сообщают заранее результат будущей реакции, скрытое сведение или согласие.",
+    "repair_condition": "Конкретный текст подменяет условное будущее событие свершившимся фактом или раскрывает скрытое содержание.",
+    "groups": [
+      "candidate",
+      "situation",
+      "material_rules",
+      "development"
+    ],
+    "conflict_sources": [
+      "candidate",
+      "passport"
+    ]
+  },
+  {
+    "id": "feasibility",
+    "question": "Можно ли выполнить закреплённое задание с указанными исходными данными и условиями?",
+    "pass_condition": "Текст задаёт обязательную форму результата и даёт достаточно фактов для предусмотренного действия без искусственных препятствий.",
+    "repair_condition": "Смысл текста делает обязательное действие невыполнимым, подменяет его или не даёт обязательной предпосылки.",
+    "groups": [
+      "candidate",
+      "situation",
+      "material_rules",
+      "development",
+      "authority",
+      "participant"
+    ],
+    "conflict_sources": [
+      "candidate",
+      "passport"
+    ]
+  },
+  {
+    "id": "opportunity",
+    "question": "Сохранились ли предусмотренные возможности самостоятельно проявить оцениваемое поведение?",
+    "pass_condition": "Остаются предусмотренные цели и возможность самостоятельно проверить, обосновать, выбрать или действовать без готового ответа.",
+    "repair_condition": "Текст убирает предусмотренную возможность раскрыть оцениваемое поведение или сообщает готовый вывод вместо участника.",
+    "groups": [
+      "candidate",
+      "situation",
+      "material_rules",
+      "development",
+      "observability"
+    ],
+    "conflict_sources": [
+      "candidate",
+      "passport"
+    ]
+  }
+]

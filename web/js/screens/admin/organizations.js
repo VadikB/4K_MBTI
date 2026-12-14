@@ -3746,7 +3746,10 @@ export const renderAdminOrganizations = () => {
         '<section class="admin-people-list" aria-labelledby="admin-people-title-' + orgId + '"><div class="admin-people-list-heading">' +
             '<h4 id="admin-people-title-' + orgId + '">' + peopleTitle + '</h4>' + appealsFilter + '</div>' +
             participantTools + '<div data-people-batch-status="' + escapeHtml(assessmentKey(orgId, selectedRef)) + '"></div>' +
-            invitationFeedback + members.markup + '</section>' +
+            invitationFeedback + members.markup +
+            '<details data-assessment-problems><summary>Проблемы обработки оценок</summary>' +
+            '<p role="status"></p><ul></ul><button class="ghost-button compact-ghost" type="button">Проверить состояние</button>' +
+            '</details></section>' +
             '<aside class="admin-people-add">' + addMemberForm + '<details class="admin-people-import" data-member-import="' +
             escapeHtml(organizationKey(orgId)) + '"><summary>Импорт списка</summary>' + importMembersForm + '</details></aside>' +
         '</section>' +
@@ -3787,6 +3790,9 @@ export const renderAdminOrganizations = () => {
   if (memberImport && newImport?.dataset.memberImport === memberImport.dataset.memberImport) {
     // Keep the actual input and its File across reads for this organization.
     newImport.replaceWith(memberImport);
+  }
+  for (const root of adminOrganizationsList.querySelectorAll('[data-assessment-problems]')) {
+    mountOrganizationAssessmentProblems(root);
   }
   const newBatchStatus = adminOrganizationsList.querySelector('[data-people-batch-status]');
   if (batchStatus?.dataset.peopleBatchStatus === newBatchStatus?.dataset.peopleBatchStatus && newBatchStatus) {
@@ -3830,6 +3836,47 @@ export const renderAdminOrganizations = () => {
     void checkAdminOrganizationConfirmation(confirmationToRestore.organizationId, confirmationToRestore.revisionId);
   }
 };
+
+function mountOrganizationAssessmentProblems(root) {
+  const orgId = root.closest('[data-organization-id]').dataset.organizationId;
+  const status = root.querySelector('[role="status"]');
+  const list = root.querySelector('ul');
+  const control = root.querySelector('button');
+  const generation = getSessionGeneration();
+  const isCurrent = () => root.isConnected && generation === getSessionGeneration();
+  const load = async () => {
+    if (control.disabled) return;
+    control.disabled = true;
+    status.textContent = 'Проверяем состояние…';
+    try {
+      const response = await fetch('/users/admin/organizations/' + encodeURIComponent(orgId) + '/assessment-problems',
+        { credentials: 'same-origin', cache: 'no-store' }, 10000);
+      const data = await readApiResponse(response, 'Не удалось прочитать проблемы.');
+      if (!isCurrent()) return;
+      if (!Array.isArray(data?.items)) throw new Error('Invalid problem list');
+      const items = data.items.map((item) => {
+        const row = document.createElement('li');
+        const outcome = item.state === 'recovering' ? 'Обработка возобновлена' : 'Требуется внимание';
+        row.textContent = [item.stage_label, outcome, item.message, item.error_code,
+          'Назначение №' + item.assignment_id, item.reference].filter(Boolean).join(' · ');
+        if (item.allowed_actions?.includes('escalate_to_platform_support')) {
+          const action = document.createElement('p');
+          action.textContent = 'Передайте номер проблемы в поддержку.';
+          row.append(action);
+        }
+        return row;
+      });
+      list.replaceChildren(...items);
+      status.textContent = items.length ? '' : 'Активных проблем нет.';
+    } catch {
+      if (isCurrent()) status.textContent = 'Не удалось проверить состояние проблем. Повторите запрос.';
+    } finally {
+      control.disabled = false;
+    }
+  };
+  root.addEventListener('toggle', () => { if (root.open) void load(); });
+  control.addEventListener('click', () => { void load(); });
+}
 
 export const toggleAppealsFilter = (organizationId) => {
   if (Number(selectedOrganizationId) !== organizationId) return;

@@ -150,6 +150,9 @@ const readinessStep = () => {
   if (assigned && assigned.status!=='awaiting_profile') return {title:'Оценка назначена',
     description:'Ситуаций в плане: '+assigned.route.length+'. '+Math.ceil(assigned.timing.time_budget_seconds/60)+' мин на ответы. План и профиль закреплены.',
     button:'Перейти к оценке',action:'assessment_run'};
+  if (preparationError?.kind === 'assigned_profile') return {title:'Готовность к оценке',
+    description:'Ответы для профиля сохранены. Не удалось закрепить профиль и план оценки.',
+    button:'Повторить подготовку профиля',action:'refresh'};
   if (!preparationError && model?.late_readiness?.status !== 'ready_to_prepare') {
     const step = waitingPresentation(model?.late_readiness);
     return {...step, body:paragraph(step.detail), status:'organization', action:'refresh'};
@@ -551,7 +554,8 @@ const beginPreparation = ({ retry = false } = {}) => {
         } catch { /* The original conflict remains distinct from a job failure. */ }
         if (!current()) return;
       }
-      preparationError = error.name === 'PreparationWaitLimit' ? null : error.name === 'PreparationFailed' ? { kind: 'failed' }
+      preparationError = error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
+        : error.name === 'PreparationWaitLimit' ? null : error.name === 'PreparationFailed' ? { kind: 'failed' }
         : error.status === 403 ? { kind: 'access' } : error.status === 409 ? { kind: 'conflict' }
           : error.status >= 500 ? { kind: 'service' } : { kind: 'network' };
       if (error.lastOperation?.preparation && ![403, 409].includes(error.status)) preparationError = { kind: 'read' };
@@ -650,9 +654,12 @@ const advance = async (override = null) => {
       if (!isCurrent(owner, epoch, run)) return;
       if (model.readiness.status !== 'ready') { openAcquaintanceWaiting(model.readiness); return; }
       if (model.mandatory_complete) await beginPreparation();
-      if (!model.mandatory_complete) state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
-      else if (step.action === 'retry' && model.preparation_operation?.retry_allowed === true) void beginPreparation({ retry: true });
-      preparationError = null;
+      if (!model.mandatory_complete) {
+        state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
+        preparationError = null;
+      } else if (step.action === 'retry' && model.preparation_operation?.retry_allowed === true) {
+        void beginPreparation({ retry: true });
+      }
     } else if (step.action === 'assessment_run') {
       const { openAssessmentRun } = await import('./assessment-run.js');
       await openAssessmentRun(model.assigned_assessment.assessment_id);

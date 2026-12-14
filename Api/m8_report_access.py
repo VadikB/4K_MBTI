@@ -55,7 +55,7 @@ def customer_can_read_report(connection, *, report_id: str, user_id: int) -> boo
                 JOIN m8_result_revisions rr ON rr.results_id=r.id
                 JOIN m8_reports p ON p.result_revision_id=rr.id
                 WHERE p.id=%s AND p.audience='assessee' AND p.status IN ('ready','limited','no_result')
-                    AND a.closed_at IS NOT NULL
+                    AND a.closed_at IS NOT NULL AND a.plan_json->>'test_research' IS NULL
                     AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed'""",
                 (user_id,UUID(str(report_id)))).fetchone())
     row = connection.execute("""SELECT 1 FROM m8_reports p
@@ -188,7 +188,8 @@ def _assessment_customer_source() -> str:
         LEFT JOIN LATERAL(SELECT rp.* FROM m8_results r JOIN m8_result_revisions rr ON rr.results_id=r.id
             JOIN m8_reports rp ON rp.result_revision_id=rr.id AND rp.audience='assessee'
             WHERE r.assessment_id=a.assessment_id ORDER BY rr.revision_no DESC,rp.revision_no DESC LIMIT 1) report ON TRUE
-        WHERE assignment.organization_id=%s AND a.closed_at IS NOT NULL"""
+        WHERE assignment.organization_id=%s AND a.closed_at IS NOT NULL
+          AND a.plan_json->>'test_research' IS NULL"""
 
 
 def _select(value, fields: tuple[str, ...]) -> dict:

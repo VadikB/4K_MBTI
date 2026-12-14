@@ -182,8 +182,17 @@ def execute(journal, work, port, first_release, run, heartbeat, shutting_down):
 
 def serve(journal, work, port, first_release):
     shutdown = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: shutdown.set())
+    previous = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, lambda *_: shutdown.set())
+        _serve(journal, work, port, first_release, shutdown)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _serve(journal, work, port, first_release, shutdown):
     with journal.lock("executor", nonblocking=True):
         for run in journal.list():
             if run.status in {"running", "stopping"}:

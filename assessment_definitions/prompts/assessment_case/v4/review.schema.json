@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "Checks": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "title": "Role",
+          "type": "boolean"
+        },
+        "coherence": {
+          "title": "Coherence",
+          "type": "boolean"
+        },
+        "independent_action": {
+          "title": "Independent Action",
+          "type": "boolean"
+        },
+        "mechanics": {
+          "title": "Mechanics",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role",
+        "coherence",
+        "independent_action",
+        "mechanics"
+      ],
+      "title": "Checks",
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "ref_id": {
+          "minLength": 1,
+          "title": "Ref Id",
+          "type": "string"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "ref_id"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "enum": [
+            "role",
+            "coherence",
+            "independent_action",
+            "mechanics"
+          ],
+          "title": "Criterion",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "context_incompatibility",
+            "technical_defect"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "impact": {
+          "minLength": 1,
+          "title": "Impact",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "criterion",
+        "kind",
+        "description",
+        "impact",
+        "evidence"
+      ],
+      "title": "Finding",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "working_material": {
+      "title": "Working Material",
+      "type": "boolean"
+    },
+    "checks": {
+      "$ref": "#/$defs/Checks"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Issues",
+      "type": "array"
+    }
+  },
+  "required": [
+    "working_material",
+    "checks",
+    "issues"
+  ],
+  "title": "Review",
+  "type": "object"
+}

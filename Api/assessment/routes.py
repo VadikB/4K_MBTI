@@ -2,17 +2,17 @@
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from Api import database
-from Api.assessment import runtime, storage as db, problems
+from Api.assessment import runtime, storage as db, incidents, problems
 from Api.assessment.validation import require
 
 router=APIRouter(prefix='/users/assessment')
 
 class Command(BaseModel):
     request_id: str=Field(min_length=1,max_length=160)
-    kind: Literal['start','next','turn','submit','finish','retry']
+    kind: Literal['start','next','turn','submit','finish','retry','skip']
     expected_position: int=Field(ge=0)
     situation_id: UUID | None=None
     expected_revision: int | None=None
@@ -47,8 +47,40 @@ def invoke(request,identity,operation,*args,**kwargs):
     try:
         with database.get_connection() as c:
             closed=False
-            try:result=operation(c,identity,int(user.id),*args,**kwargs)
-            except runtime.CollectionClosed as exc:result=exc.result;closed=True
+            scope = incidents.assessment_scope(c,identity,owner=int(user.id))
+            if not scope:
+                raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
+            command = args[1].get('kind') if operation is runtime.command else None
+            stage = ('transition' if command in {'start','next'} else 'closure' if command in {'submit','finish'}
+                     else 'prepare' if operation is runtime.prepare else 'clock' if operation is runtime.read else None)
+            operation_id = f"http:{scope['position']}" if scope else 'http'
+            try:
+                with c.transaction():
+                    try:result=operation(c,identity,int(user.id),*args,**kwargs)
+                    except runtime.CollectionClosed as exc:result=exc.result;closed=True
+            except PermissionError:
+                raise
+            except (ValueError, KeyError, OSError) as exc:
+                code = str(exc)
+                if stage and scope and scope['status']!='awaiting_profile' and (not isinstance(exc,ValueError) or code in {
+                    'ASSESSMENT_PLAN_NOT_READY_OR_CHANGED','ASSESSMENT_CASE_CHECKSUM_MISMATCH',
+                    'ASSESSMENT_PROFILE_CHECKSUM_MISMATCH','ASSESSMENT_PROMPT_PACKAGE_INVALID',
+                    'ASSESSMENT_PROMPT_CHECKSUM_MISMATCH','ASSESSMENT_PROMPT_PACKAGE_INCOMPLETE',
+                    'ASSESSMENT_UNKNOWN_MATERIAL','ASSESSMENT_UNPRESENTED_CASE_CANNOT_CLOSE',
+                }):
+                    incidents.transition(c,scope,stage,operation_id,'failed',code=code)
+                    closed = False
+                    failure = JSONResponse(status_code=409,content={'detail':'ASSESSMENT_STAGE_BLOCKED'})
+                else:
+                    if isinstance(exc,ValueError):
+                        raise
+                    raise ValueError('ASSESSMENT_STAGE_BLOCKED') from exc
+            else:
+                failure = None
+                if stage and not closed:
+                    incidents.transition(c,scope,stage,operation_id,'resolved')
+        if failure is not None:
+            return failure
         if closed:return JSONResponse(status_code=409,content={'detail':'ASSESSMENT_COLLECTION_CLOSED','runtime':result})
         from Api.assessment.worker import dispatcher
         dispatcher.notify()
@@ -56,8 +88,34 @@ def invoke(request,identity,operation,*args,**kwargs):
     except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
     except (ValueError,TypeError) as exc:raise HTTPException(409,detail=str(exc)) from exc
 
+@router.get('/{assessment_id}/research-export')
+def download_research_export(assessment_id: UUID, request: Request):
+    from Api.assessment import research_export
+
+    user = owner(request)
+    try:
+        with database.get_connection() as c:
+            data = research_export.build(c, assessment_id, int(user.id))
+    except PermissionError as exc:
+        raise HTTPException(404, detail='ASSESSMENT_NOT_AVAILABLE') from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    return Response(research_export.archive(data), media_type='application/zip',
+        headers={'Content-Disposition': 'attachment; filename=assessment-research.zip',
+                 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
 @router.get('/{assessment_id}/runtime')
 def read(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.read)
+
+@router.get('/{assessment_id}/problems')
+def list_owned_problems(assessment_id:UUID,request:Request):
+    user=owner(request)
+    with database.get_connection() as c:
+        if not incidents.assessment_scope(c,assessment_id,owner=int(user.id)):
+            raise HTTPException(404,detail='ASSESSMENT_NOT_AVAILABLE')
+        return {'items':incidents.list_active(c,assessment_id=assessment_id)}
+
 
 @router.post('/{assessment_id}/runtime/prepare')
 def prepare(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.prepare)

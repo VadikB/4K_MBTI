@@ -4,8 +4,9 @@ import json
 import logging
 import threading
 from datetime import timedelta
+from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, research, substantive_review
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -31,9 +32,24 @@ def context(c,job):
         return None
     source=situation['input_json'];kind=job['kind'];payload=job['payload']
     require(checksum(source)==situation['input_checksum'],'AS_INPUT_CHECKSUM_MISMATCH')
-    if kind=='prepare':return messages(source,'generation',previous_error=payload.get('repair'))
-    if kind=='review':return messages(source,'review',candidate=payload['candidate'],previous_error=payload.get('repair'))
+    if kind=='prepare':
+        return messages(source,'generation',previous_error=payload.get('repair'),
+                        content_patch=payload.get('content_patch'))
+    if kind=='review':
+        repair = payload.get('review_repair')
+        previous = None
+        if repair and as_review.uses_catalog(source):
+            prior = c.execute(
+                "SELECT response_json FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s",
+                (job['id'], payload['review_repair_attempt_token'])).fetchone()
+            require(prior is not None, 'AS_REVIEW_REPAIR_SOURCE_MISSING')
+            previous = prior['response_json'].get('content')
+        return messages(source,'review',candidate=payload['candidate'],previous_error=payload.get('repair'),
+                        review_repair=repair,previous_output=previous)
     if kind=='dialogue':
+        if compiled_as.enabled(source):
+            return messages(source,'dialogue',action=compiled_dialogue.context(
+                source,situation,db.history(c,situation['situation_id']),payload),previous_error=payload.get('repair'))
         body=situation['generated_json']['body']
         constraints={'participant_id':'participant',
             'recipient_ids':['participant',*[a['id'] for a in body['actors']]],
@@ -46,10 +62,17 @@ def context(c,job):
         return messages(source,'dialogue',candidate=situation['generated_json'],
             history=db.history(c,situation['situation_id']),action={**payload,'execution_constraints':constraints},previous_error=payload.get('repair'))
     actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
-    # Ни паспорт целиком, ни закрытые материалы других адресатов сюда не попадают.
+    if compiled_as.enabled(source):
+        history, items = compiled_dialogue.character_context(c,situation,payload)
+        reply = payload['replies'][actor['id']]
+        return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
+                        history=history,visible_items=items,
+                        action={'recipients':payload['recipients'],'reply_rule':reply['rule'],
+                                'allowed_material_refs':list(items),
+                                'allowed_visible_turn_refs':[entry['id'] for entry in history]},
+                        previous_error=payload.get('repair'))
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
-        history=runtime.visible_history(c,situation,actor['id']),
-        visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))
+        history=runtime.visible_history(c,situation,actor['id']),visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))
 
 
 def finish_operation(c,row,situation,job,at):
@@ -74,6 +97,8 @@ def director(c,row,situation,job,value,at):
         require(isinstance(event,dict) and set(event)=={'id','author','recipients','items','basis','fragments'},'AS_EVENT_FIELDS_INVALID')
         rule=next((x for x in body['events'] if x['id']==event['id']),None)
         require(rule is not None,'AS_UNKNOWN_EVENT')
+        addressing.check(situation['input_json'], rule, event['items'], event['recipients'],
+                         actual=payload.get('recipients', ()))
         evidence(history,event['basis'])
         actor=event['author']
         require(actor in (rule['actor'] if isinstance(rule['actor'],list) else [rule['actor']]),'AS_EVENT_AUTHOR_CHANGED')
@@ -102,7 +127,7 @@ def director(c,row,situation,job,value,at):
         else:
             require(event['items']==rule['items'] and not event['fragments'],'AS_REVEAL_BINDING_CHANGED')
             runtime.deliver(c,situation,rule['items'],event['recipients'],at,actor=actor,event_id=rule['id'])
-            if actor not in {'system','participant'}:
+            if actor not in {'system','participant'} and addressing.policy(situation['input_json']) is None:
                 runtime.deliver(c,situation,rule['items'],[actor],at,actor='system',event_id=rule['id'])
         db.event(c,situation['situation_id'],'event',at,author=actor,recipients=event['recipients'],payload=event)
         applied.append(rule['id'])
@@ -134,27 +159,77 @@ def director(c,row,situation,job,value,at):
     else:finish_operation(c,row,situation,job,at)
 
 
-def apply(c,row,situation,job,value,at):
+def apply(c,row,situation,job,value,at,*,previous_review=None):
     kind=job['kind'];payload=job['payload'];source=situation['input_json']
     if kind=='prepare':
-        validate_generated(source,value)
+        if compiled_as.enabled(source):
+            if compiled_as.addressable_content(source):
+                value = compiled_as.complete_content(source,value,payload.get('content_patch'))
+            value = compiled_as.assemble(source,value)
+        else:
+            validate_generated(source,value)
         db.enqueue(c,row,kind='review',key=f"review:{job['id']}:{job['attempt']}",situation_id=situation['situation_id'],
                    payload={'candidate':value,'generation':payload['generation']})
     elif kind=='review':
-        candidate=payload['candidate'];result=review(source,candidate,value)
-        for finding in result['issues']:problems.record(c,row,situation,finding,phase='admission',at=at,outcome=result['status'])
+        candidate=payload['candidate']
+        validate_generated(source, candidate)
+        addressed_review = substantive_review.enabled(source)
+        catalog_review = as_review.uses_catalog(source)
+        if addressed_review:
+            try:
+                result = substantive_review.evaluate(source,candidate,value,payload.get('review_repair'))
+            except substantive_review.IncompleteReview as exc:
+                feedback = exc.details
+                issues = feedback['issues']
+                if (not research.enabled(row) or payload['generation'] != 1 or len(issues) != 1
+                        or issues[0]['id'] != 'materials' or issues[0]['code'] != 'verify_conflict'
+                        or any(a['result'] != 'clear' for a in feedback['accepted'].values())):
+                    raise
+                issue = issues[0]
+                result = substantive_review.evaluate(source,candidate,
+                    {'answers':[{'id':'materials','result':'conflict','refs':issue['refs'],'reason':issue['reason']}]},
+                    feedback)
+            if research.enabled(row):
+                result = research.advisory(result)
+        elif catalog_review:
+            result = as_review.evaluate(source,candidate,value,previous_review)
+        else:
+            result = review(source,candidate,value)
+        for finding in result['issues']:
+            if catalog_review or addressed_review:
+                public=as_review.registry_finding(finding,job['id'],result['catalog_checksum'])
+            else:
+                public={'cause_key':'legacy-admission:'+checksum(finding['cause_key'])[:24],'kind':finding['kind'],
+                        'requirement':'Допуск AS','premise':'Рецензент зарегистрировал замечание к AS',
+                        'consequence':result['status'],'sources_checked':['review'],
+                        'evidence':{'work_id':str(job['id'])}}
+            problems.record(c,row,situation,public,phase='admission',at=at,outcome=result['status'])
         if not result['admitted']:
+            if (catalog_review or addressed_review) and payload['generation']>=MAX_ATTEMPTS:
+                c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",
+                          (situation['situation_id'],))
+                return 'AS_REPAIR_EXHAUSTED'
             require(payload['generation']<MAX_ATTEMPTS,'AS_REPAIR_EXHAUSTED')
+            repair = {'generation':payload['generation']+1,'repair':result}
+            if addressed_review:
+                repair['content_patch'] = substantive_review.repair_content(candidate,result)
             db.enqueue(c,row,kind='prepare',key=f"repair:{job['id']}",situation_id=situation['situation_id'],
-                       payload={'generation':payload['generation']+1,'repair':result})
+                       payload=repair)
             return
         c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
             admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
         situation.update(state='ready',generated_json=candidate,admission_json=result)
+        problems.finish_admission(c,row,situation,at)
         if situation['position']==row['position']:
             if row['continue_requested']:runtime.open_case(c,row,situation,at)
             elif row['status']=='preparing':c.execute("UPDATE assessments SET status='ready' WHERE assessment_id=%s",(row['assessment_id'],))
-    elif kind=='dialogue':director(c,row,situation,job,value,at)
+    elif kind=='dialogue':
+        if compiled_as.enabled(source):
+            compiled_dialogue.apply(c,row,situation,job,value,at,finish_operation)
+        else:
+            director(c,row,situation,job,value,at)
+    elif compiled_as.enabled(source):
+        compiled_dialogue.save_character(c,row,situation,job,value,at)
     else:
         require(isinstance(value,dict) and set(value)=={'text','refs'} and nonempty(value['text']) and isinstance(value['refs'],list),'AS_CHARACTER_RESPONSE_INVALID')
         require(set(value['refs'])<=set(runtime.visible_items(c,situation,payload['actor'])),'AS_CHARACTER_HIDDEN_SOURCE')
@@ -180,9 +255,17 @@ def process(connect,job,provider,*,at=None):
         return
     with connect() as c:request=context(c,job)
     response=None;error=None
-    if request is not None:
+    provider_error = None
+    payload = job['payload']
+    reply = payload.get('replies', {}).get(payload.get('actor'), {})
+    if request is not None and job['kind']=='character' and (reply.get('mode')=='forward' or reply.get('delivery_status_rule')):
+        response={'content':'{}','execution':'server_delivery_status' if reply.get('delivery_status_rule')
+                  else 'server_forward_acknowledgement'}
+        request=[]
+    elif request is not None:
         try:response=provider(request,job)
         except Exception as exc:
+            provider_error = exc
             error=type(exc).__name__
             response={'content':getattr(exc,'response_content',None),'provider':getattr(exc,'provider',{}),'sent':getattr(exc,'sent',{})}
     with connect() as c:
@@ -192,30 +275,96 @@ def process(connect,job,provider,*,at=None):
         live=(work['attempt_token']==job['attempt_token'] and work['state']=='running' and row['status']!='collection_closed' and situation['state'] not in {'closed','cancelled'})
         disposition='discarded'
         if live:
+            addressed_review = job['kind']=='review' and substantive_review.enabled(situation['input_json'])
+            catalog_review = job['kind']=='review' and as_review.uses_catalog(situation['input_json'])
             try:
                 with c.transaction():
                     if error:raise ValueError(error)
-                    value=decode_json(response['content'])
-                    if job['kind']=='dialogue':
+                    content = response['content']
+                    if (catalog_review or addressed_review) and not isinstance(content, str):
+                        raise json.JSONDecodeError('Expected JSON content', '', 0)
+                    if job['kind']=='prepare' and compiled_as.enabled(situation['input_json']):
+                        value, normalized = compiled_as.decode_content(content)
+                        if normalized:
+                            response={**response,'generation_wire_normalization':'single_unmatched_closing_brace'}
+                    else:
+                        value=decode_json(content)
+                    if job['kind']=='dialogue' and not compiled_as.enabled(situation['input_json']):
                         from Api.assessment.reveal_wire import canonicalize
                         value,audit=canonicalize(value,situation['generated_json'],db.history(c,situation['situation_id']))
                         if audit:response={**response,'wire_normalization':audit}
-                    apply(c,row,situation,job,value,when)
-                    c.execute("UPDATE assessment_work SET state='completed',finished_at=%s,error_code=NULL WHERE id=%s",(when,job['id']))
+                    previous_review = None
+                    if catalog_review and job['payload'].get('review_repair'):
+                        prior_output = json.loads(request[-1]['content'].rsplit('\n', 1)[1])['previous_output']
+                        try:
+                            previous_review = decode_json(prior_output)
+                        except ValueError:
+                            pass
+                    applied_error = apply(c,row,situation,job,value,when,previous_review=previous_review)
+                    c.execute("UPDATE assessment_work SET state=%s,finished_at=%s,error_code=%s WHERE id=%s",
+                              ('failed' if applied_error else 'completed',when,applied_error,job['id']))
+                    if applied_error:
+                        error = applied_error
                 disposition='applied'
+                incidents.work_state(c,job,'failed' if applied_error else 'resolved',code=applied_error,
+                                     situation=situation,at=when)
             except Exception as exc:
                 retry_priority=3 if error is not None or job['kind'] in {'dialogue','character'} or isinstance(exc,json.JSONDecodeError) else 2
                 error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
                 terminal=job['attempt']>=job['payload'].get('max_attempts',MAX_ATTEMPTS)
-                c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=NULL,priority=%s WHERE id=%s",('failed' if terminal else 'queued',error,retry_priority,job['id']))
-                if not terminal:
-                    c.execute('UPDATE assessment_work SET payload=payload||%s::jsonb WHERE id=%s',(db.dump({'repair':{'technical_error':error}}),job['id']))
+                next_payload, delayed = job['payload'], False
+                feedback = None
+                if catalog_review or addressed_review:
+                    failure_kind = llm_retry.provider_failure_kind(provider_error) if provider_error else None
+                    if failure_kind in {'transport', 'permanent'}:
+                        feedback = {'class': failure_kind, 'code': (
+                            'AS_REVIEW_PROVIDER_TEMPORARY' if failure_kind == 'transport' else 'AS_REVIEW_PROVIDER_FAILED')}
+                    else:
+                        failure = json.JSONDecodeError('Incomplete provider response', '', 0) if failure_kind else exc
+                        review_feedback = substantive_review.feedback if addressed_review else as_review.feedback
+                        feedback = review_feedback(failure, response.get('content'))
+                    if feedback:
+                        error = feedback['code']
+                        response = {**response, 'review_feedback': feedback}
+                    else:
+                        error = 'AS_REVIEW_PROCESSING_FAILED'
+                    candidate, delayed = llm_retry.next_attempt(job['payload'],feedback,job['attempt_token'],prefix='review')
+                    terminal = terminal or candidate is None
+                    if not terminal:
+                        next_payload = candidate
+                elif not terminal:
+                    repair = {'technical_error': error}
+                    if job['kind']=='prepare' and substantive_review.enabled(situation['input_json']):
+                        repair.update(job['payload'].get('repair') or {})
+                    if isinstance(exc, addressing.AddressingError):
+                        repair['addressing'] = exc.details
+                    if isinstance(exc, compiled_dialogue.TransferIssue):
+                        repair['transfer'] = exc.details
+                        if exc.repair:
+                            next_payload = {**next_payload,'transfer_repair':exc.repair}
+                    if isinstance(exc, compiled_as.UnfilledMaterial):
+                        repair['template'] = exc.details
+                    next_payload = {**next_payload, 'repair': repair}
+                    if isinstance(exc, (compiled_as.MissingContent, compiled_as.PrematureDisclosure)):
+                        repair.update(exc.details)
+                        next_payload['content_patch'] = exc.retained
+                    elif isinstance(exc, compiled_as.UnfilledMaterial) and not substantive_review.enabled(situation['input_json']):
+                        next_payload.pop('content_patch',None)
+                if isinstance(exc, compiled_dialogue.TransferIssue):
+                    response = {**response,'transfer_feedback':exc.details}
+                if isinstance(exc, (compiled_as.MissingContent, compiled_as.PrematureDisclosure)):
+                    response = {**response,'generation_feedback':exc.details}
+                if isinstance(exc, addressing.AddressingError):
+                    error = addressing.CODE
+                    response = {**response, 'addressing_feedback': exc.details}
+                after = when + timedelta(seconds=2) if delayed and not terminal else None
+                c.execute("UPDATE assessment_work SET state=%s,error_code=%s,lease_until=%s,priority=%s,payload=%s::jsonb WHERE id=%s",
+                          ('failed' if terminal else 'queued',error,after,retry_priority,db.dump(next_payload),job['id']))
                 if terminal:
                     if situation['presented_at'] is None:c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",(situation['situation_id'],))
                     if job['action_id']:c.execute("UPDATE assessment_actions SET state='failed' WHERE id=%s",(job['action_id'],))
-                problems.record(c,row,situation,{'cause_key':f"technical:{job['kind']}",'kind':'technical_defect','requirement':'Целостность и исполнение закреплённой AS',
-                    'premise':error,'consequence':'Повтор того же шага; материал и ответ сохранены','sources_checked':['request','assistant_response'],
-                    'evidence':{'work_id':str(job['id']),'attempt_token':str(job['attempt_token'])}},phase=job['kind'],at=when,outcome='failed' if terminal else 'retry')
+                if terminal:
+                    incidents.work_state(c,job,'failed',code=error,situation=situation,at=when)
                 disposition='rejected'
         c.execute('''INSERT INTO assessment_llm_attempts(id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
             VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s) ON CONFLICT(work_id,attempt_token) DO NOTHING''',
@@ -226,12 +375,18 @@ def process(connect,job,provider,*,at=None):
 def claim(c,identity,*,at=None):
     at=at or db.now(c)
     value=c.execute("""UPDATE assessment_work SET state='running',attempt=attempt+1,attempt_token=%s,lease_until=%s
-        WHERE id=%s AND state='queued' AND (kind<>'m6_indicator' OR NOT EXISTS (
+        WHERE id=%s AND state='queued' AND (NOT ((kind='m6_indicator' AND payload ? 'm6_transport_retried')
+                  OR (kind='review' AND payload ? 'review_transport_retried'))
+             OR lease_until IS NULL OR lease_until<=%s)
+        AND (kind<>'m6_indicator' OR NOT EXISTS (
             SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior
             ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
             JOIN assessment_work previous ON previous.id=prior.work_id
             WHERE p.work_id=assessment_work.id AND previous.state IN ('queued','running')))
-        RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity)).fetchone()
+        RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity,at)).fetchone()
+    if value:
+        incidents.transition(c,incidents.assessment_scope(c,value['assessment_id']),
+                             'queue',value['id'],'resolved',at=at)
     return dict(value) if value else None
 
 
@@ -239,6 +394,7 @@ class Dispatcher:
     def __init__(self):
         self.stop_event=threading.Event();self.wake=threading.Event();self.thread=None;self.tickets=set();self.lock=threading.Lock()
         self.slots=shared_slots(max(1,settings.deepseek_max_concurrency))
+        self.last_watchdog = None
     def sync(self,*,maintenance=True):
         with self.lock:
             with database.get_connection() as c:
@@ -248,12 +404,28 @@ class Dispatcher:
                 total.pending(c)
                 active=c.execute("SELECT assessment_id FROM assessments WHERE started_at IS NOT NULL AND status<>'collection_closed' ORDER BY assessment_id").fetchall() if maintenance else []
                 for item in active:
-                    row=db.assessment(c,item['assessment_id']);runtime.expire(c,row,db.now(c))
+                    identity=item['assessment_id']
+                    try:
+                        with c.transaction():
+                            row=db.assessment(c,identity)
+                            runtime.expire(c,row,db.now(c))
+                            incidents.transition(c,row,'clock','heartbeat','resolved')
+                    except (ValueError, KeyError, OSError) as exc:
+                        incidents.transition(c,incidents.assessment_scope(c,identity),
+                                             'clock','heartbeat','failed',code=str(exc))
                 if maintenance:problems.reconcile(c)
             with database.get_connection() as c:
+                clock = monotonic()
+                if maintenance and (self.last_watchdog is None or clock-self.last_watchdog>=30):
+                    incidents.watchdog(c)
+                    self.last_watchdog = clock
                 c.execute("UPDATE assessment_work SET state='queued' WHERE state='running' AND lease_until<clock_timestamp() AND kind=ANY(%s)",(list(KINDS),))
                 rows=c.execute("""SELECT w.id,w.priority FROM assessment_work w
-                    WHERE w.state='queued' AND w.kind=ANY(%s) AND (w.kind<>'m6_indicator' OR NOT EXISTS (
+                    WHERE w.state='queued' AND w.kind=ANY(%s)
+                    AND (NOT ((w.kind='m6_indicator' AND w.payload ? 'm6_transport_retried')
+                              OR (w.kind='review' AND w.payload ? 'review_transport_retried'))
+                         OR w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
+                    AND (w.kind<>'m6_indicator' OR NOT EXISTS (
                         SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
                         JOIN assessment_work previous ON previous.id=prior.work_id
                         WHERE p.work_id=w.id AND previous.state IN ('queued','running')))
@@ -275,12 +447,24 @@ class Dispatcher:
         with database.get_connection() as c:
             if job['kind']=='m6_indicator':
                 from Api.assessment.m6 import pair
-                source=pair(c,job)['input_json']
+                pair_row=pair(c,job)
+                source=pair_row['input_json']
             else:
                 source=c.execute('SELECT input_json FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()['input_json']
         contract=source['provider']
         gateway=DeepSeekGateway(base_url=contract['endpoint'].removesuffix('/chat/completions'),model=contract['model'])
-        result=gateway.chat_with_trace(request,**source['request_parameters'],transport_attempts_limit=1,routing_key=str(job['id']))
+        options = {}
+        if job['kind']=='m6_indicator' and source.get('test_research'):
+            from functools import partial
+            from Api.assessment import m6_input, m6_research_audit
+            with database.get_connection() as c:
+                assessment = db.assessment(c, job['assessment_id'], lock=False)
+                final = c.execute("SELECT final_json FROM assessment_situations WHERE situation_id=%s AND assessment_id=%s",
+                                  (job['situation_id'], job['assessment_id'])).fetchone()['final_json']
+                criterion = m6_input.resolve_criteria(c, assessment)[pair_row['indicator_id']]
+            options['inspect_request'] = partial(m6_research_audit.inspect_serialized, final=final, criterion=criterion)
+        result=gateway.chat_with_trace(request,**source['request_parameters'],transport_attempts_limit=1,
+                                       routing_key=str(job['id']),**options)
         sent=result.sent
         if not (sent.get('provider')==contract['provider'] and sent.get('endpoint')==contract['endpoint'] and sent.get('model')==contract['model'] and sent.get('parameters')==source['request_parameters']):
             from Api.llm.contracts import LlmGatewayError

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
+from Api.config import settings
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -121,7 +122,7 @@ def _execution(program: dict) -> dict:
     }
 
 
-def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[dict]:
+def _route(connection, *, catalog: dict, execution: dict, role: dict, research_mode=False) -> list[dict]:
     members = connection.execute("""SELECT member.id,member.case_id,member.case_version,member.base_role,
             member.content_json,member.content_checksum
         FROM m5_catalog_case_versions catalog_member
@@ -132,6 +133,11 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
     references = [(item["id"], item["version"]) for item in entries]
     if not references or len(set(references)) != len(references) or set(references) - bank.keys():
         raise ValueError("ASSESSMENT_ROUTE_INVALID")
+    scenario_path = None
+    if (settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled) and (scenario_ref := catalog['manifest'].get('scenario_ref')):
+        from Api.cycle_execution_manifest import ROOT, battery_scenario_path
+        package_version = catalog['manifest']['package_ref']['version']
+        scenario_path = ROOT / battery_scenario_path(package_version, scenario_ref)
     route = []
     for item in entries:
         case = bank[item["id"], item["version"]]
@@ -144,7 +150,16 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
             FROM m5_case_targets WHERE case_version_id=%s ORDER BY display_order""", (case["id"],)).fetchall()
         if not targets:
             raise ValueError("ASSESSMENT_CASE_TARGETS_REQUIRED")
-        route.append({"case": {**item, "db_id": case["id"]}, "source": source, "targets": targets})
+        entry = {"case": {**item, "db_id": case["id"]}, "source": source, "targets": targets}
+        if scenario_path:
+            from Api.assessment.addressing import compile_policy
+            from Api.m5_battery_contract import load_scenario
+            scenario = load_scenario(source, scenario_path, pilot=True)
+            entry['material_addressing'] = compile_policy(scenario)
+        if settings.assessment_compiled_as_enabled or research_mode:
+            from Api.assessment.compiled_as import freeze
+            entry['as_structure'] = freeze(source, scenario if scenario_path else None)
+        route.append(entry)
     return route
 
 
@@ -186,8 +201,15 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         JOIN assessment_role_profiles profile ON profile.id=version.role_profile_id
         WHERE version.id=%s""", (binding["role_profile_version_id"],)).fetchone()
     content = profile["content_json"]
+    from Api.assessment import research
+    assignment = connection.execute('SELECT assignment_ref FROM organization_assessment_assignments WHERE id=%s',
+                                    (assignment_id,)).fetchone()
+    research_mode = assignment['assignment_ref'] == research.ASSIGNMENT_REF
+    if research_mode and (not research.test_contour() or (program['code'],program['version']) != ('specialist_pilot','2.3')):
+        raise ValueError('ASSESSMENT_RESEARCH_TEST_SCOPE_REQUIRED')
     plan = {
         "schema_version": 1,
+        **({"test_research": research.ASSIGNMENT_REF} if research_mode else {}),
         "program": {"id": program["id"], "code": program["code"], "version": program["version"],
                     "checksum": row["program_checksum"]},
         "catalog": {"db_id": catalog["id"], "id": catalog["catalog_id"], "version": catalog["catalog_version"],
@@ -198,9 +220,16 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                     "sources": {key: profile[key + "_version_id"]
                                 for key in ("organization_context", "role_profile", "user_context")}},
         "role": dict(role),
-        "route": _route(connection, catalog=catalog, execution=execution, role=role),
+        "route": _route(connection, catalog=catalog, execution=execution, role=role, research_mode=research_mode),
         "timing": timing,
     }
+    if research_mode or settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled:
+        from Api.assessment.passport import CATALOG_VERSION, COMPILED_VERSION, prompts
+        version = COMPILED_VERSION if research_mode or settings.assessment_compiled_as_enabled else CATALOG_VERSION
+        plan["as_prompt_package"] = prompts(version)["ref"]
+    if research_mode or settings.assessment_m6_addressable_enabled:
+        from Api.assessment.m6_input import FACTUAL_VERSION, prompt_package
+        plan["m6_mechanism"] = prompt_package(FACTUAL_VERSION)["ref"]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
         WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
                                     row["assessment_id"]))
@@ -231,16 +260,28 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> di
     return public
 
 
+class PlanningFailure(ValueError):
+    def __init__(self, code: str, assignment_id: int):
+        super().__init__(code)
+        self.assignment_id = assignment_id
+
+
 def prepare_assignment(connection, *, assignment_id: int, owner_user_id: int) -> dict:
     """Resolve confirmed M4 and return this assignment's immutable assessment."""
     from Api.acquaintance import preparation_scope
 
-    assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)
+    try:
+        assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)
+    except ValueError as exc:
+        raise PlanningFailure(str(exc), assignment_id) from exc
     if assigned is None:
         raise PermissionError("ASSESSMENT_NOT_AVAILABLE")
     scope = preparation_scope(connection, user_id=owner_user_id)
     if not scope or scope.get("assignment_id") != assignment_id:
         raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
-    freeze_confirmed(connection, assignment_id=assignment_id, owner_user_id=owner_user_id,
-                     profile_id=scope["personalized_profile_id"])
-    return read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)
+    try:
+        freeze_confirmed(connection, assignment_id=assignment_id, owner_user_id=owner_user_id,
+                         profile_id=scope["personalized_profile_id"])
+        return read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)
+    except (ValueError, KeyError, OSError) as exc:
+        raise PlanningFailure(str(exc), assignment_id) from exc

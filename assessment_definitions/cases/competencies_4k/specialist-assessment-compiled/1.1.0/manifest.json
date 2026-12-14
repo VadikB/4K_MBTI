@@ -1,0 +1,11 @@
+{
+  "id": "specialist-assessment-compiled-projection",
+  "version": "1.1.0",
+  "status": "draft",
+  "artifacts": [
+    {
+      "name": "projection.json",
+      "sha256": "5613b3270f75f0384a871624c9490a33f4d748fb66d3c4a6fb922011e5465694"
+    }
+  ]
+}

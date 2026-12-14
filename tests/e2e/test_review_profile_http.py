@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,6 +16,9 @@ USER = dict(id=91, full_name='Synthetic participant', email='participant@example
 @pytest.fixture
 def profile_client(monkeypatch):
     class Connection:
+        def transaction(self):
+            return nullcontext()
+
         def __init__(self): self.queries = []; self.updates = 0; self.row = None
         def execute(self, sql, params=None):
             self.queries.append(sql)

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "assessment-case",
+  "version": "2.7.0",
+  "status": "draft",
+  "owner": "PM-03/PM-04",
+  "source": "P4K_2.2_Execution_03-07_v3_2026-12-11 / 04_AS_Dialogue_Priority_Time.md / аудит допуска AS 5И",
+  "artifacts": [
+    {
+      "name": "character.md",
+      "sha256": "11dda748af20e5c4fb70bc889a9e5d9c32bd6ce3ca92fc80f223c398b2505849"
+    },
+    {
+      "name": "dialogue.md",
+      "sha256": "a23397b548bd899b7cd48cf89711fa8e5c9c6bc603b140057a175866ff0d333d"
+    },
+    {
+      "name": "generation.md",
+      "sha256": "fef29a03f89842d007f7c1768f8be35445b0bd97e652f56479cb7af6b2cac365"
+    },
+    {
+      "name": "requests.json",
+      "sha256": "79e07532d7a7d90467b2ae10658fa22234246fe89f940ca182b92e6104b97246"
+    },
+    {
+      "name": "review-questions.json",
+      "sha256": "7b79002e8a6dcae1d152162aac5fd0d075e66409c805980c28742608a08874d2"
+    },
+    {
+      "name": "review-repair.md",
+      "sha256": "38cfb1cf8234bd2d3281f9cb89a8dd02e12506a37af802241441d112ddd1baf2"
+    },
+    {
+      "name": "review.md",
+      "sha256": "f5d99f04f8520b2fbfba9da942d0f6e78c921a4b59ecf374fe1638dace11faed"
+    },
+    {
+      "name": "review.schema.json",
+      "sha256": "ab08226b21dd54a121b087a970b1442ebc870d10ddf6043f3de5b8e806233ae5"
+    }
+  ]
+}

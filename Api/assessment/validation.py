@@ -2,6 +2,8 @@
 import json
 import re
 
+from Api.assessment import addressing
+
 
 def require(condition,code):
     if not condition:raise ValueError(code)
@@ -65,6 +67,7 @@ def validate_generated(source,value):
         author=next(a for a in body['actors'] if a['id']==turn['author'])
         known=set(author['initial_items']) | (set(opening['items']) if turn['author'] in opening['recipients'] else set())
         require(set(turn['refs'])<=known,'AS_INITIAL_TURN_HIDDEN_SOURCE')
+    addressing.validate_candidate(source, body)
     return value
 
 
@@ -98,6 +101,10 @@ def review(source,candidate,value):
             require(isinstance(evidence,dict) and set(evidence)=={'source','pointer','quote'} and evidence['source'] in origins and nonempty(evidence['quote']),'AS_REVIEW_SOURCE_INVALID')
             resolved=pointer(origins[evidence['source']],evidence['pointer'])
             require(evidence['quote'] in (resolved if isinstance(resolved,str) else json.dumps(resolved,ensure_ascii=False)),'AS_REVIEW_QUOTE_NOT_FOUND')
+    return review_decision(value)
+
+
+def review_decision(value):
     content_ok=value['working_material'] and all(value['checks'][k] for k in ('coherence','independent_action','mechanics'))
     context_issue=any(x['kind']=='context_incompatibility' for x in value['issues'])
     technical_issue=any(x['kind']=='technical_defect' for x in value['issues'])

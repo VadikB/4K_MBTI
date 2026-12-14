@@ -191,9 +191,12 @@ def status(c, identity):
     failure='report' if failed and failed['kind']=='report' else 'm6' if failed else 'calculation' if calculation_failed else None
     ready=bool(report)
     message='Отчёт готов.' if ready else 'Обработка не завершена. Ответы сохранены. Обратитесь к администратору организации.' if failure else 'Готовим результат. Он будет доступен в ваших оценках.'
+    from Api.assessment import incidents
+    active_problems=incidents.list_active(c,assessment_id=identity)
     partial=report['c67'].get('partial_result') if report else None
     return {'assessment_id':str(identity),'cycle_id':str(identity),'collection_status':row['status'],
         'collection_closed_at':row['closed_at'],'close_reason':row['close_reason'],
+        'problems':active_problems,
         'results_status':'ready' if registered else 'failed' if failure else 'processing',
         'report_status':report['status'] if report else 'not_created','report_id':report['id'] if report else None,
         'pipeline_stage':'report_ready' if ready else 'report' if registered else 'm6',

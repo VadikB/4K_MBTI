@@ -116,13 +116,14 @@ def create_assignment(administrator, organization, participant, *, activity_desc
     return result["items"][0]["assignment_id"]
 
 
-def confirm_profile(client, participant, answers):
+def confirm_profile(client, participant, answers, *, resolve=True):
     acquaintance = f"/users/{participant}/acquaintance"
     initial = payload(client.get(acquaintance))
     payload(client.post(acquaintance + "/consent", json={
         "version": initial["readiness"]["briefing"]["consent_version"],
     }))
     payload(client.put(acquaintance + "/answers", json={"confirm": True, "answers": answers}))
-    resolved = payload(client.post(acquaintance + "/resolve-profile"))
-    assert resolved["late_readiness"]["status"] == "ready_to_prepare"
+    if resolve:
+        resolved = payload(client.post(acquaintance + "/resolve-profile"))
+        assert resolved["late_readiness"]["status"] == "ready_to_prepare"
     return acquaintance

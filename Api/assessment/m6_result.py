@@ -1,7 +1,9 @@
 """Единственный результат AS×Indicator. Только техническая проверка фактов."""
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from Api.assessment.validation import require
+from Api.assessment import m6_fragments
+from Api.assessment.text_span import extract
 
 class Record(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -34,11 +36,15 @@ def validate(value, source):
     history = {h['id']: h for h in source['as']['recording']['history']}
     refs = result.opportunity.history_ids
     require(len(refs) == len(set(refs)) and all(ref in history for ref in refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
+    if source.get('schema_version') == 2 and result.outcome in {'level', 'no_opportunity'}:
+        require(not source['as']['recording']['opening_delivery']['unconfirmed_material_ids'],
+                'M6_OPENING_DELIVERY_UNCONFIRMED')
+        require(bool(refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
     seen = set()
     for fragment in result.fragments:
         h = history.get(fragment.turn_id)
         require(h is not None and h['kind'] == 'turn' and h['author'] == 'participant', 'M6_FRAGMENT_NOT_PARTICIPANT_TURN')
-        require(fragment.start < fragment.end <= len(h['text']) and h['text'][fragment.start:fragment.end] == fragment.quote, 'M6_FRAGMENT_QUOTE_MISMATCH')
+        require(extract(h['text'], fragment.start, fragment.end) == fragment.quote, 'M6_FRAGMENT_QUOTE_MISMATCH')
         key = (fragment.turn_id,fragment.start,fragment.end)
         require(key not in seen, 'M6_FRAGMENT_DUPLICATE')
         seen.add(key)
@@ -82,3 +88,253 @@ def align_fragments(value,source):
                           'provider_start':start,'provider_end':end,'start':first,'end':first+len(quote)})
         f.update(start=first,end=first+len(quote))
     return output,alignment
+
+
+class Quote(Record):
+    turn_id: str = Field(min_length=1)
+    quote: str = Field(min_length=1)
+
+
+class WireResult(Record):
+    outcome: Literal['level', 'no_opportunity', 'insufficient_data', 'technical_failure']
+    level: Literal['L0', 'L1', 'L2', 'L3'] | None
+    opportunity: Opportunity
+    fragments: list[Quote]
+    rationale: str = Field(min_length=1)
+
+
+ACTION_PROOF_VERSION = '3.4.0'
+MANIFESTATION_VERSION = '3.5.0'
+EPISODE_DECISION_VERSION = '3.6.0'
+EPISODE_ANCHOR_VERSION = '3.6.1'
+PROJECTED_WIRE_VERSION = '3.7.0'
+IDENTICAL_KEYS_VERSION = '3.7.1'
+FRAGMENT_REFERENCE_VERSION = '3.8.0'
+FRAGMENT_DECISION_VERSION = '3.8.1'
+FRAGMENT_RANGE_VERSION = '3.8.2'
+WIRE_RECOVERY_VERSION = '3.8.3'
+RANGE_VERSIONS = {FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION}
+DECISION_VERSIONS = {FRAGMENT_DECISION_VERSION, *RANGE_VERSIONS}
+
+
+class Manifestation(Record):
+    manifestation: Literal['none', 'intention', 'description', 'partial', 'performed']
+
+
+class ActionProof(Manifestation):
+    object_quote: str | None
+
+
+class ActionWireResult(WireResult):
+    action_proof: ActionProof
+
+
+class ConcreteManifestation(Manifestation):
+    object_identified: bool
+
+
+class ManifestationWireResult(WireResult):
+    action_proof: ConcreteManifestation
+
+
+class EpisodeManifestation(ConcreteManifestation):
+    manifestation: Literal['none', 'intention', 'description', 'partial', 'performed',
+                           'absent_in_complete_episode']
+
+
+class EpisodeWireResult(WireResult):
+    action_proof: EpisodeManifestation
+
+
+class EvidenceReference(Record):
+    fragment_id: str = Field(min_length=1)
+    last_fragment_id: str | None = None
+
+
+class ReferencedEpisodeWireResult(EpisodeWireResult):
+    fragments: list[EvidenceReference]
+
+
+class ReferencedDecisionWireResult(Record):
+    decision: Literal['L0', 'L1', 'L2', 'L3', 'no_opportunity', 'insufficient_data', 'technical_failure']
+    opportunity: Opportunity
+    fragments: list[EvidenceReference]
+    rationale: str = Field(min_length=1)
+    action_proof: EpisodeManifestation
+
+
+def decision_fields(decision):
+    if decision in {'L0','L1','L2','L3'}:
+        return {'outcome':'level','level':decision}
+    return {'outcome':decision,'level':None}
+
+
+def episode_fragments(result, source, index):
+    turns = _participant_turns(source)
+    fragments = []
+    mixed = source['mechanism']['ref']['version'] in RANGE_VERSIONS
+    for n, item in enumerate(result):
+        located = m6_fragments.resolve(index, item.fragment_id, item.last_fragment_id,mixed=mixed)
+        if not located:
+            raise ResponseIssue('M6_FRAGMENT_REFERENCE_INVALID', ['fragments', n],
+                                ('select two ordered IDs of the same participant turn' if mixed else
+                                 'a range uses two word IDs in the same participant turn'))
+        turn = located['turn_id']
+        start, end = located['start'], located['end']
+        fragments.append({'turn_id': turn, 'start': start, 'end': end, 'quote': extract(turns[turn],start,end)})
+    return fragments
+
+
+class ResponseIssue(ValueError):
+    def __init__(self, code, path, expected, *, allowed_refs=None):
+        super().__init__(code)
+        self.issue = {'code': code, 'path': path, 'expected': expected}
+        if allowed_refs is not None:
+            self.issue['allowed_refs'] = allowed_refs
+
+
+def _coordinates(text, quote):
+    start = text.find(quote)
+    if start < 0:
+        return None
+    return (start, start + len(quote)) if text.find(quote, start + 1) < 0 else ()
+
+
+def _participant_turns(source):
+    return {entry['id']: entry['text'] for entry in source['as']['recording']['history']
+            if entry['kind'] == 'turn' and entry['author'] == 'participant'}
+
+
+def apply_episode_decision(result, source, *, allow_opportunity_anchors):
+    manifestation = result.action_proof.manifestation
+    if manifestation == 'absent_in_complete_episode':
+        extra_ids = {fragment.turn_id for fragment in result.fragments}
+        anchors_only = allow_opportunity_anchors and extra_ids <= set(result.opportunity.history_ids)
+        if (result.opportunity.status != 'present' or (extra_ids and not anchors_only)
+                or result.action_proof.object_identified
+                or result.outcome not in {'level', 'insufficient_data'}
+                or result.level not in (None, 'L0')):
+            raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['action_proof', 'manifestation'],
+                                'certify absence only with present opportunity, zero relevant fragments and L0')
+        opening = source['as']['recording']['opening_delivery']
+        require(not opening['unconfirmed_material_ids'], 'M6_OPENING_DELIVERY_UNCONFIRMED')
+        return result.model_copy(update={'outcome': 'level', 'level': 'L0'})
+    if ((result.outcome == 'level' and result.level == 'L0' and not result.fragments)
+            or (result.outcome == 'insufficient_data' and manifestation == 'none')):
+        raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['action_proof', 'manifestation'],
+                            'distinguish a complete observed absence from an ambiguous relevant action')
+    return result
+
+
+def canonicalize(value, source, previous=None):
+    """Convert wire v2 into the existing canonical storage/calculation contract."""
+    version = source['mechanism']['ref']['version']
+    wire = {ACTION_PROOF_VERSION: ActionWireResult,
+            MANIFESTATION_VERSION: ManifestationWireResult,
+            EPISODE_DECISION_VERSION: EpisodeWireResult,
+            EPISODE_ANCHOR_VERSION: EpisodeWireResult,
+            PROJECTED_WIRE_VERSION: EpisodeWireResult,
+            IDENTICAL_KEYS_VERSION: EpisodeWireResult,
+            FRAGMENT_REFERENCE_VERSION: ReferencedEpisodeWireResult,
+            FRAGMENT_DECISION_VERSION: ReferencedDecisionWireResult,
+            **dict.fromkeys(RANGE_VERSIONS, ReferencedDecisionWireResult)}.get(version, WireResult)
+    result = wire.model_validate(value)
+    if version in DECISION_VERSIONS:
+        result = ReferencedEpisodeWireResult.model_validate({
+            **result.model_dump(exclude={'decision'}), **decision_fields(result.decision)})
+    require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
+    if wire is not WireResult and result.outcome=='level' and result.level!='L0':
+        proof = result.action_proof
+        if proof.manifestation not in {'partial','performed'}:
+            raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
+                                'L1–L3 require at least a partial performance as defined by this indicator')
+        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, *DECISION_VERSIONS} and not proof.object_identified:
+            raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
+                                'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
+        if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
+                and any(proof.object_quote in fragment.quote for fragment in result.fragments)):
+            raise ResponseIssue('M6_ACTION_OBJECT_UNSUPPORTED', ['action_proof','object_quote'],
+                                'cite the concrete object from an exact participant fragment or reassess the outcome')
+    turns = _participant_turns(source)
+    linked = version in {FRAGMENT_REFERENCE_VERSION, *DECISION_VERSIONS}
+    references = m6_fragments.catalog(source)[0] if linked else {}
+    fragments = episode_fragments(result.fragments,source,references) if linked else []
+    used = set()
+    for index, item in enumerate(() if linked else result.fragments):
+        path = ['fragments', index]
+        if item.turn_id not in turns:
+            raise ResponseIssue('M6_FRAGMENT_NOT_PARTICIPANT_TURN', path + ['turn_id'],
+                                'refer to an actual participant turn in this AS', allowed_refs=list(turns))
+        text = turns[item.turn_id]
+        location = _coordinates(text, item.quote) if item.quote.strip() else None
+        if location is None:
+            raise ResponseIssue('M6_FRAGMENT_QUOTE_MISMATCH', path + ['quote'],
+                                'copy a non-empty exact substring from the specified turn')
+        if not location:
+            raise ResponseIssue('M6_FRAGMENT_QUOTE_AMBIGUOUS', path + ['quote'],
+                                'extend the exact quote until it occurs once in this turn')
+        key = (item.turn_id, item.quote)
+        if key in used:
+            raise ResponseIssue('M6_FRAGMENT_DUPLICATE', path, 'include each confirmed fragment once')
+        used.add(key)
+        start, end = location
+        fragments.append({**item.model_dump(), 'start': start, 'end': end})
+    if isinstance(previous, dict):
+        prior = (previous.get('outcome'), previous.get('level'))
+        if prior[0] == 'level' and prior[1] in ('L0', 'L1', 'L2', 'L3') and prior != (result.outcome, result.level):
+            raise ResponseIssue('M6_REPAIR_CHANGED_LEVEL', ['level'], 'preserve the original level claim during technical repair')
+        prior_fragments = previous.get('fragments')
+        if linked and isinstance(prior_fragments,list):
+            old_refs = [EvidenceReference.model_validate(item) for item in prior_fragments]
+            old = episode_fragments(old_refs,source,references)
+            if any(fragment not in fragments for fragment in old):
+                raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'], 'preserve previously resolved evidence')
+        for fragment in prior_fragments if not linked and isinstance(prior_fragments, list) else ():
+            try:
+                # The old response may contain unsupported coordinates/extra fields.
+                old = Quote.model_validate({k: fragment[k] for k in ('turn_id', 'quote')})
+            except (TypeError, KeyError, ValidationError):
+                continue
+            if old.turn_id not in turns or not old.quote.strip():
+                continue
+            location = _coordinates(turns[old.turn_id], old.quote)
+            if location is None:
+                continue
+            retained = ((old.turn_id, old.quote) in used if location else
+                        any(old.turn_id == turn_id and old.quote in quote for turn_id, quote in used))
+            if not retained:
+                raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'],
+                                    'preserve exact prior evidence and extend ambiguous quotes to resolve them')
+    if linked:
+        # The existing M6.3 rule reads the source turn of each opportunity anchor.
+        result = EpisodeWireResult.model_validate({**result.model_dump(exclude={'fragments'}),
+            'fragments': [{'turn_id': f['turn_id'], 'quote': f['quote']} for f in fragments]})
+    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, *DECISION_VERSIONS}:
+        result = apply_episode_decision(result, source, allow_opportunity_anchors=version != EPISODE_DECISION_VERSION)
+        if result.action_proof.manifestation == 'absent_in_complete_episode':
+            fragments = []
+    history = source['as']['recording']['history']
+    if result.outcome == 'no_opportunity' and (not result.opportunity.history_ids or fragments):
+        raise ResponseIssue('M6_NO_OPPORTUNITY_INCONSISTENT', ['opportunity', 'history_ids'],
+                            'cite checked events and use an empty fragments array', allowed_refs=[h['id'] for h in history])
+    try:
+        return validate({**result.model_dump(exclude={'action_proof'}), 'fragments': fragments,
+                         **{k: source['target'][k] for k in ('indicator_id', 'm2_version')}}, source)
+    except ValueError as exc:
+        fields = {
+            'M6_OPPORTUNITY_REFERENCE_INVALID': (['opportunity', 'history_ids'], 'use unique event IDs from this AS'),
+            'M6_FRAGMENT_DUPLICATE': (['fragments'], 'include each resolved fragment once'),
+            'M6_RATIONALE_REQUIRED': (['rationale'], 'provide non-blank rationale and opportunity basis'),
+            'M6_LEVEL_REQUIRES_OPPORTUNITY': (['opportunity'], 'provide present opportunity and its level'),
+            'M6_LEVEL_REQUIRES_FRAGMENTS': (['fragments'], 'provide at least one confirmed quote for L1–L3'),
+            'M6_EMPTY_L0_REQUIRES_EPISODE': (['opportunity', 'history_ids'], 'reference the observed opportunity for empty L0'),
+            'M6_ABSENCE_HAS_LEVEL': (['level'], 'use null for an outcome without a level'),
+            'M6_NO_OPPORTUNITY_INCONSISTENT': (['opportunity', 'status'], 'record absent opportunity and its basis'),
+            'M6_INSUFFICIENT_DATA_REQUIRES_FRAGMENTS': (['fragments'], 'provide disputed quotes and explain uncertainty'),
+        }
+        code = str(exc)
+        if code not in fields:
+            raise
+        path, expected = fields[code]
+        refs = [h['id'] for h in history] if path == ['opportunity', 'history_ids'] else None
+        raise ResponseIssue(code, path, expected, allowed_refs=refs) from exc

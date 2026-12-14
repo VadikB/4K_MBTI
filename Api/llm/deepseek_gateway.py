@@ -7,7 +7,7 @@ import os
 import threading
 import time
 import zlib
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 from urllib import error, request
 
 from Api import cycle_review_capture
@@ -43,7 +43,7 @@ def _read_completion(response, *, sent, transport_attempts, started_at):
     })
     raise LlmGatewayError(
         "DeepSeek returned an unreadable completion",
-        sent=sent, provider={"transport_attempts": transport_attempts},
+        sent=sent, provider={"http_status": getattr(response, "status", None), "transport_attempts": transport_attempts},
         response_content=raw.decode("utf-8", errors="replace") if raw else None,
     )
 
@@ -151,6 +151,7 @@ class DeepSeekGateway:
         response_format: dict[str, str] | None = None,
         operation_budget: OperationBudget | None = None,
         transport_attempts_limit: int | None = None,
+        inspect_request=None,
     ) -> LlmResponse:
         if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1":
             raise RuntimeError("SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN")
@@ -209,6 +210,11 @@ class DeepSeekGateway:
         transport_attempts: list[dict[str, object]] = []
         request_started_at = time.perf_counter()
         try:
+            if inspect_request is not None:
+                audit = inspect_request(payload)
+                sent['input_audit'] = audit
+                if audit['status'] != 'verified':
+                    raise LlmGatewayError('M6_RESEARCH_INPUT_MISMATCH', sent=sent, provider={})
             key_chain=self.get_key_chain(routing_key,messages)
             if transport_attempts_limit is not None:
                 if transport_attempts_limit<1:raise ValueError('TRANSPORT_ATTEMPTS_LIMIT_INVALID')
@@ -231,6 +237,7 @@ class DeepSeekGateway:
                     attempt_no = len(transport_attempts) + 1
                     cycle_review_capture.transport_started(attempt_no, sent, effective_timeout)
                     with request.urlopen(req, timeout=effective_timeout) as response:
+                        http_status = getattr(response, "status", None)
                         body, choice = _read_completion(
                             response, sent=sent, transport_attempts=transport_attempts, started_at=attempt_started_at,
                         )
@@ -242,22 +249,25 @@ class DeepSeekGateway:
                         routing_key or "auto",
                     )
                     content = choice["message"].get("content")
+                    metadata = {
+                        "request_id": body.get("id"), "model": body.get("model"),
+                        "revision": body.get("system_fingerprint"), "http_status": http_status,
+                        "finish_reason": choice.get("finish_reason"), "usage": body.get("usage"),
+                        "transport_attempts": transport_attempts,
+                    }
                     if choice.get("finish_reason") == "length":
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "truncated",
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek response was truncated", sent=sent,
-                                              provider={"transport_attempts": transport_attempts,
-                                                        "request_id": body.get("id"), "model": body.get("model"),
-                                                        "revision": body.get("system_fingerprint"),
-                                                        "finish_reason": "length", "usage": body.get("usage")},
+                                              provider=metadata,
                                               response_content=str(content) if content is not None else None)
                     if content is None or not str(content).strip():
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "empty_response",
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek returned an empty response", sent=sent,
-                                              provider={"transport_attempts": transport_attempts},
+                                              provider=metadata,
                                               response_content=str(content) if content is not None else None)
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                         "outcome": "completed",
@@ -267,13 +277,7 @@ class DeepSeekGateway:
                     return LlmResponse(
                         content=str(content),
                         sent=sent,
-                        provider={
-                            "request_id": body.get("id"), "model": body.get("model"),
-                            "revision": body.get("system_fingerprint"),
-                            "finish_reason": choice.get("finish_reason"), "usage": body.get("usage"),
-                            "queue_wait_ms": queue_wait_ms,
-                            "transport_attempts": transport_attempts,
-                        },
+                        provider={**metadata, "queue_wait_ms": queue_wait_ms},
                     )
                 except LlmGatewayError as exc:
                     cycle_review_capture.transport_finished(
@@ -291,7 +295,7 @@ class DeepSeekGateway:
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                                                "outcome": "http_error", "status": exc.code,
                                                "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
-                except error.URLError as exc:
+                except (error.URLError, RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
                     cycle_review_capture.transport_finished(attempt_no, "network_error")
                     last_error = RuntimeError(f"DeepSeek request failed: {exc}")
                     transport_attempts.append({"attempt": len(transport_attempts) + 1, "outcome": "network_error",

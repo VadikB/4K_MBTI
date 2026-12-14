@@ -31,7 +31,25 @@ def assigned(release_db,monkeypatch,request):
         frozen=plan();frozen['timing']={'time_budget_seconds':7200,'calendar_window_seconds':259200}
         frozen['route']=[]
         for case_id,version,*_ in CASES:frozen['route'].extend(plan(case_id,version)['route'])
-        if getattr(request,'param',None):frozen['route']=[x for x in frozen['route'] if x['case']['id']==request.param]
+        selected = getattr(request,'param',None)
+        if selected == 'catalog-spec04':
+            from Api.assessment.passport import CATALOG_VERSION, prompts
+            frozen['as_prompt_package'] = prompts(CATALOG_VERSION)['ref']
+            selected = 'CASE.SPEC.04'
+        if selected in {'addressed-spec04','research-spec04'}:
+            from Api.assessment import compiled_as, passport
+
+            frozen['as_prompt_package'] = passport.prompts(passport.COMPILED_VERSION)['ref']
+            if selected == 'research-spec04':
+                from Api.assessment import research
+                frozen['test_research'] = research.ASSIGNMENT_REF
+                monkeypatch.setattr(research, 'test_contour', lambda: True)
+            selected = 'CASE.SPEC.04'
+            for entry in frozen['route']:
+                if entry['case']['id']==selected:
+                    entry['as_structure']=compiled_as.freeze(entry['source'],None)
+        if selected:
+            frozen['route']=[x for x in frozen['route'] if x['case']['id']==selected]
         identity=uuid4()
         c.execute('''INSERT INTO assessments(assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
             catalog_version_id,profile_id,plan_json,plan_checksum,status) VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'planned')''',
@@ -594,7 +612,7 @@ def test_invalid_generation_repairs_same_as_and_context_issue_is_admitted(assign
         assert situation['state']=='ready' and situation['admission_json']['status']=='admitted_with_context_issue'
         assert c.execute('SELECT count(*) AS n FROM assessment_situations').fetchone()['n']==1
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==3
-        assert c.execute("SELECT count(*) AS n FROM preparation_observations WHERE kind='assessment_case'").fetchone()['n']==2
+        assert c.execute("SELECT count(*) AS n FROM preparation_observations WHERE kind='assessment_case'").fetchone()['n']==1
         assert c.execute("SELECT response_json->>'content' AS raw FROM assessment_llm_attempts WHERE disposition='rejected'").fetchone()['raw']=='{"body":{},"items":{"invented":"bad"}}'
         assert situation['case_id']==row['plan_json']['route'][0]['case']['id']
 
@@ -861,3 +879,267 @@ def test_unknown_passport_recipient_is_rejected_then_retry_uses_exact_frozen_bin
         assert len(rejected)==3 and all(a['error_code']=='AS_EVENT_BINDING_CHANGED' for a in rejected)
         assert all(json.loads(a['response_json']['content'])['events'][0]['recipients']==['R_SPECIALIST'] for a in rejected)
         assert [h['recipients'] for h in db.history(c,sid) if h['kind']=='event']==[['participant']]
+
+
+def _catalog_proof(request, origin, path):
+    return next(key for key, node in request['catalog']['entries'].items()
+                if node['source']==origin and node['pointer']==path)
+
+
+@pytest.mark.parametrize('assigned',['catalog-spec04'],indirect=True)
+def test_catalog_review_transport_and_addressed_fix_regenerate_same_as(assigned):
+    from Api.llm.contracts import LlmGatewayError
+
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
+    requests=[]
+
+    def provider(request,job):
+        value=fake(request,job)
+        if job['kind']=='prepare':
+            return value
+        memo=job['payload']['generation']
+        payload=json.loads(request[0]['content'])
+        assert 'catalog' in payload and 'candidate' not in payload
+        if memo==2:
+            return value
+        requests.append(request)
+        if len(requests)==1:
+            raise LlmGatewayError('synthetic timeout',sent={},provider={'transport_attempts':[{'outcome':'timeout'}]})
+        reply=json.loads(value['content'])
+        proof=_catalog_proof(payload,'passport','/Сценарий/Материалы/6/Условия подготовки')
+        reply['issues']=[{'kind':'technical_defect','criterion':'mechanics','description':'Синтетический дефект M06',
+                         'impact':'Нужна новая редакция','evidence':[
+                             {'ref_id':_catalog_proof(payload,'candidate','/items/M06')},
+                             {'ref_id':proof if len(requests)==3 else 'unknown-ref'},
+                         ]}]
+        if len(requests)==3:
+            assert request[:2]==requests[1]
+            data=json.loads(request[2]['content'].splitlines()[-1])
+            assert data['feedback']['issues'][0]['path']==['issues',0,'evidence',1,'ref_id']
+            assert 'unknown-ref' in data['previous_output']
+        return {**value,'content':json.dumps(reply)}
+
+    assert drain(connect,provider=provider)==2
+    with connect() as c:
+        review_job=c.execute("SELECT id,state FROM assessment_work WHERE kind='review'").fetchone()
+        assert review_job['state']=='queued'
+        assert worker.claim(c,review_job['id'],at=T) is None
+    assert drain(connect,provider=provider,at=T+timedelta(seconds=2))==4
+    assert requests[0]==requests[1]
+    with connect() as c:
+        row=db.assessment(c,identity)
+        situation=db.current(c,row)
+        assert str(situation['situation_id'])==sid
+        assert situation['state']=='ready' and situation['admission_json']['admitted']
+        jobs=c.execute("SELECT kind,payload FROM assessment_work ORDER BY created_at,id").fetchall()
+        assert [x['payload']['generation'] for x in jobs if x['kind']=='prepare']==[1,2]
+        assert c.execute("SELECT count(*) AS n FROM assessment_situations").fetchone()['n']==1
+
+
+@pytest.mark.parametrize('assigned',['catalog-spec04'],indirect=True)
+@pytest.mark.parametrize('repeat_invalid',[True,False])
+def test_catalog_review_uses_separate_terminal_budgets(assigned,repeat_invalid):
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        runtime.prepare(c,identity,owner,at=T)
+
+    def provider(request,job):
+        value=fake(request,job)
+        if job['kind']=='prepare':
+            return value
+        if repeat_invalid:
+            return {**value,'content':'{}'}
+        payload=json.loads(request[0]['content'])
+        reply=json.loads(value['content'])
+        reply['issues']=[{'kind':'technical_defect','criterion':'mechanics','description':'Синтетический дефект',
+                         'impact':'Нужна новая редакция','evidence':[
+                             {'ref_id':_catalog_proof(payload,'candidate','/items/M06')},
+                             {'ref_id':_catalog_proof(payload,'passport','/Сценарий/Материалы/6/Условия подготовки')},
+                         ]}]
+        return {**value,'content':json.dumps(reply)}
+
+    assert drain(connect,provider=provider)==(3 if repeat_invalid else 6)
+    with connect() as c:
+        assert db.current(c,db.assessment(c,identity))['state']=='failed'
+        terminal,=c.execute("SELECT * FROM assessment_work WHERE kind='review' AND state='failed'").fetchall()
+        assert terminal['error_code']==('AS_REVIEW_SCHEMA_INVALID' if repeat_invalid else 'AS_REPAIR_EXHAUSTED')
+        result,=c.execute("SELECT disposition FROM assessment_llm_attempts WHERE work_id=%s ORDER BY created_at DESC LIMIT 1",
+                          (terminal['id'],)).fetchall()
+        assert result['disposition']==('rejected' if repeat_invalid else 'applied')
+        from Api.assessment import incidents, problems
+        problems.reconcile(c)
+        entry, = [item for item in incidents.list_active(c, assessment_id=identity) if item['stage']=='review']
+        detail = problems.project(problems.read(c, entry['reference']), detail=True)
+        assert detail['finding']['evidence']['error_code']==terminal['error_code']
+        assert detail['outcome']=='failed'
+
+
+def test_assessment_watchdog_and_failed_work_lifecycle(assigned):
+    from Api import support_preparation
+    from Api.assessment import incidents
+
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        state=runtime.prepare(c,identity,owner,at=T)
+        # Work is new: preparing alone is not an incident.
+        incidents.watchdog(c)
+        problems.reconcile(c)
+        assert incidents.list_active(c,assessment_id=identity)==[]
+        work=c.execute("SELECT id FROM assessment_work WHERE kind='prepare'").fetchone()['id']
+        job=worker.claim(c,work,at=T)
+        incidents.watchdog(c)
+        problems.reconcile(c)
+        issue,=incidents.list_active(c,assessment_id=identity)
+        assert issue['stage']=='queue'
+        c.execute("UPDATE assessment_work SET state='queued' WHERE id=%s",(work,))
+        reclaimed=worker.claim(c,work,at=T)
+        assert job['attempt_token']!=reclaimed['attempt_token']
+        problems.reconcile(c)
+        assert support_preparation.read(c,issue['reference'])['outcome']=='resolved'
+
+    def fail(*_):
+        raise ValueError('fixture exception payload')
+
+    worker.process(connect,reclaimed,fail,at=T)
+    with connect() as c:
+        reclaimed=worker.claim(c,work,at=T)
+    worker.process(connect,reclaimed,fail,at=T)
+    with connect() as c:
+        issue,=incidents.list_active(c,assessment_id=identity)
+        assert issue['stage']=='prepare'
+        assert 'fixture exception payload' not in str(support_preparation.read(c,issue['reference']))
+        command(c,identity,owner,'resume-prepare',{'kind':'retry'},at=T)
+        problems.reconcile(c)
+        current,=incidents.list_active(c,assessment_id=identity)
+        assert current['reference']==issue['reference'] and current['state']=='recovering'
+    assert drain(connect,at=T)==2
+    with connect() as c:
+        assert incidents.list_active(c,assessment_id=identity)==[]
+        assert [x['outcome'] for x in support_preparation.read(c,issue['reference'])['history']]==[
+            'failed','recovering','resolved']
+        assert runtime.read(c,identity,owner,at=T)['current_situation']['situation_id']==state['current_situation']['situation_id']
+
+
+def test_unified_incident_transaction_delivery_and_reopen(assigned):
+    from Api import support_preparation
+    from Api.assessment import incidents
+
+    connect,identity,_,_=assigned
+
+    def detect():
+        with connect() as c:
+            scope=incidents.assessment_scope(c,identity)
+            incidents.transition(c,scope,'transition','synthetic-next','failed',at=T)
+
+    with connect() as c:
+        scope=incidents.assessment_scope(c,identity)
+        with pytest.raises(RuntimeError,match='rollback'):
+            with c.transaction():
+                incidents.transition(c,scope,'transition','rolled-back','failed',at=T)
+                raise RuntimeError('rollback')
+        assert not c.execute("SELECT 1 FROM preparation_observations WHERE source='assessment_incident'").fetchone()
+        c.execute("""CREATE FUNCTION fail_incident_delivery() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'fixture failure'; END $$ LANGUAGE plpgsql""")
+        c.execute("""CREATE TRIGGER fail_incident_delivery BEFORE INSERT OR UPDATE ON preparation_observations
+            FOR EACH ROW WHEN(NEW.source='alarm') EXECUTE FUNCTION fail_incident_delivery()""")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: detect(), range(2)))
+    with connect() as c:
+        problems.reconcile(c)
+        assert not incidents.list_active(c,assessment_id=identity)
+        record,=c.execute("SELECT status,error_category FROM preparation_observations WHERE source='assessment_incident'").fetchall()
+        assert record=={'status':'pending','error_category':'ASSESSMENT_INCIDENT_DELIVERY_FAILED'}
+        c.execute("DROP TRIGGER fail_incident_delivery ON preparation_observations")
+        problems.reconcile(c)
+        issue,=incidents.list_active(c,assessment_id=identity)
+        assert issue['stage']=='transition'
+        scope=incidents.assessment_scope(c,identity)
+        incidents.transition(c,scope,'transition','synthetic-next','resolved',at=T)
+        problems.reconcile(c)
+        assert not incidents.list_active(c,assessment_id=identity)
+    detect()
+    with connect() as c:
+        problems.reconcile(c)
+        reopened,=incidents.list_active(c,assessment_id=identity)
+        assert reopened['reference']==issue['reference']
+        assert [x['outcome'] for x in support_preparation.read(c,issue['reference'])['history']]==[
+            'failed','resolved','failed']
+
+
+@pytest.mark.parametrize('assigned',['addressed-spec04'],indirect=True)
+def test_addressed_substantive_review_repairs_only_confirmed_material(assigned):
+    from Api.assessment import substantive_review
+
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
+    requested=[]
+
+    def provider(request,job):
+        payload=json.loads(request[0]['content'])
+        if job['kind']=='prepare':
+            required=payload['response_schema']['properties']['materials']['required']
+            if job['payload']['generation']==1:
+                result={'scene':'Рабочий разговор','assignment':'Уточните причину',
+                        'materials':{key:f'Текст {key}' for key in required}}
+            else:
+                assert required==['M06']
+                assert payload['retained_content_for_consistency']['materials']['M01']=='Текст M01'
+                result={'materials':{'M06':'Исправленный текст M06'}}
+        else:
+            ids=[q['id'] for q in payload['questions']]
+            requested.append(ids)
+            result={'answers':[{'id':key,'result':'clear'} for key in ids]}
+            if job['payload']['generation']==1:
+                if job['attempt']==2:
+                    assert ids==['materials']
+                    assert json.loads(request[-1]['content'].rsplit('\n',1)[1])['issues'][0]['code']=='verify_conflict'
+                next(item for item in result['answers'] if item['id']=='materials').update(
+                    result='conflict',refs=['A-M06','P-M06'],reason='В M06 отсутствует требуемый факт')
+        return {'content':json.dumps(result,ensure_ascii=False),'provider':{'controlled':True},'sent':{'messages':request}}
+
+    assert drain(connect,provider=provider)==5
+    assert len(requested[0])==len(requested[2])==6
+    with connect() as c:
+        final=db.current(c,db.assessment(c,identity))
+        assert str(final['situation_id'])==sid and final['state']=='ready'
+        assert final['admission_json']['admitted'] and final['generated_json']['items']['M06']=='Исправленный текст M06'
+        assert final['input_json']['prompts']['ref']['version']==substantive_review.VERSION
+        assert final['presented_at'] is None
+
+
+@pytest.mark.parametrize('assigned',['research-spec04'],indirect=True)
+def test_research_admits_first_materials_revision_without_showing_review(assigned):
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
+
+    def provider(request,job):
+        payload=json.loads(request[0]['content'])
+        if job['kind']=='prepare':
+            required=payload['response_schema']['properties']['materials']['required']
+            value={'scene':'Рабочий разговор','assignment':'Уточните причину',
+                   'materials':{key:f'Текст {key}' for key in required}}
+        else:
+            value={'answers':[{'id':q['id'],'result':'clear'} for q in payload['questions']]}
+            next(x for x in value['answers'] if x['id']=='materials').update(
+                result='conflict',refs=['A-M06','P-M06'],reason='Замечание к содержанию материала')
+        return {'content':json.dumps(value,ensure_ascii=False),'provider':{'controlled':True},'sent':{'messages':request}}
+
+    assert drain(connect,provider=provider)==2
+    with connect() as c:
+        final=db.current(c,db.assessment(c,identity))
+        assert final['state']=='ready' and final['admission_json']['standard_admitted'] is False
+        assert final['generated_json']['items']['M06']=='Текст M06'
+        assert final['presented_at'] is None
+        started=command(c,identity,owner,'research-start',{'kind':'start'},at=T)
+        assert not started['problems']
+        assert started['current_situation']['admission_status'] is None
+        assert started['current_situation']['materials']['M06']=='Текст M06'
+        runtime.draft(c,identity,owner,sid,value={'expected_version':0,'text':'Личный черновик','recipients':['participant']},at=T)
+        assert runtime.read(c,identity,owner,at=T)['current_situation']['draft']['text']=='Личный черновик'
+        with pytest.raises(ValueError,match='ASSESSMENT_SKIP_UNAVAILABLE'):
+            with c.transaction():
+                command(c,identity,owner,'skip-available',{'kind':'skip','situation_id':sid},at=T)

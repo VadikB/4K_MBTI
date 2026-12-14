@@ -3,8 +3,8 @@ from datetime import timedelta
 import json
 from uuid import uuid4
 import pytest
-from Api import specialist_publication
-from Api.assessment import assignment, runtime, storage as db, worker, m6
+from Api import specialist_publication, support_preparation
+from Api.assessment import assignment, runtime, storage as db, worker, m6, problems
 from Api.m5_case_runtime import checksum
 from Api.m5_catalog_integrity import catalog_readback
 from Api.m5_specialist_passport_catalog import CATALOG_PATH,load_catalog
@@ -14,7 +14,7 @@ from tests.integration.test_assessment_runtime_db import fake,drain,command,T
 pytestmark=pytest.mark.integration
 
 @pytest.fixture
-def assessed(release_db,monkeypatch):
+def assessed(release_db,monkeypatch,request):
     worker.dispatcher.stop()  # предыдущий owned DB может оставить только ожидающие test tickets
     monkeypatch.setattr(db,'now',lambda c:T)
     with release_db() as c:
@@ -32,6 +32,14 @@ def assessed(release_db,monkeypatch):
             'catalog':{'db_id':catalog['id'],'checksum':catalog['manifest_checksum'],'m2_checksum':catalog['manifest']['m2_checksum']},
             'role':role,'profile':{'id':profile['id'],'checksum':profile['checksum'],'content':profile['content_json'],'content_checksum':checksum(profile['content_json']),'sources':{key:profile[key+'_version_id'] for key in ('organization_context','role_profile','user_context')}},
             'route':assignment._route(c,catalog=catalog,execution=execution,role=role),'timing':execution['timing']}
+        if getattr(request, 'param', None) == 'v2':
+            plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.ADDRESSABLE_VERSION)['ref']
+        if getattr(request, 'param', None) in {'wire-recovery', 'research-export'}:
+            plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.FACTUAL_VERSION)['ref']
+        if getattr(request, 'param', None) == 'research-export':
+            from Api.assessment import research
+            plan['test_research'] = research.ASSIGNMENT_REF
+            monkeypatch.setattr(research, 'test_contour', lambda: True)
         aid=c.execute('''INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
             operation_id,request_fingerprint) VALUES(%s,%s,'m6-synthetic','m6-fixture','m6-fixture') RETURNING id''',(org,owner)).fetchone()['id']
         identity=uuid4()
@@ -112,7 +120,8 @@ def test_first_closed_as_is_analyzed_during_second_as_and_is_idempotent(assessed
             with c.transaction():c.execute("UPDATE assessment_m6_results SET result_json='{}'")
 
 
-def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed):
+@pytest.mark.parametrize('registry_recovery',[False,True])
+def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed,monkeypatch,registry_recovery):
     connect,identity,owner,_,_=assessed
     for pos in range(9):
         drain(connect)
@@ -126,6 +135,13 @@ def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed):
         assert dict(counts)=={'pairs':55,'unique':39}
         assert c.execute("SELECT count(*) AS n FROM assessment_m6_pairs p JOIN assessment_situations s USING(situation_id) WHERE s.case_id='CASE.SPEC.06'").fetchone()['n']==5
         assert not m6.collection(c,identity)['ready_for_total']
+    if registry_recovery:
+        from tests.assessment_incident_fixtures import verify_terminal_m6,verify_result_chain
+        verify_terminal_m6(connect,identity,pairs)
+        with connect() as c:
+            assert m6.collection(c,identity)['accepted_pairs']==55
+        verify_result_chain(connect,identity,monkeypatch)
+        return
     assert pairs(connect)==55
     with connect() as c:
         packet=m6.collection(c,identity)
@@ -338,3 +354,501 @@ def test_m6_http_requires_superadmin_and_retired_writers_stay_absent(assessed,mo
                      '/users/admin/assessment-shadow-batches']:
             response=client.post(path,json={})
             assert response.status_code in {404,405},(path,response.text)
+
+
+def test_terminal_m6_pairs_share_one_registry_issue_through_retry_and_resolution(assessed):
+    connect,identity,owner,_,_=assessed
+    close_current(assessed)
+    with connect() as c:
+        command(c,identity,owner,'next',{'kind':'next'},at=T)
+    drain(connect)
+    close_current(assessed,key='submit-second')
+    fanout(connect)
+    with connect() as c:
+        row=db.assessment(c,identity)
+        organization=row['organization_id']
+        bad_ids=[p['work_id'] for p in c.execute(
+            """SELECT p.work_id FROM assessment_m6_pairs p JOIN assessment_situations s USING(situation_id)
+            WHERE p.ordinal=0 ORDER BY s.position""").fetchall()]
+        assert len(bad_ids)==2
+        first=worker.claim(c,bad_ids[0],at=T)
+        saved=c.execute("SELECT final_checksum FROM assessment_situations WHERE state='closed' ORDER BY position").fetchall()
+
+    def malformed(request,job):
+        if job['id'] not in bad_ids:
+            return evaluate(request,job)
+        value=evaluate(request,job)
+        decoded=json.loads(value['content'])
+        decoded['fragments'][0].update(end=0,quote='')
+        value['content']=json.dumps(decoded)
+        return value
+
+    worker.process(connect,first,malformed)
+    with connect() as c:
+        assert support_preparation.list_failures(c,organization_id=organization)['items']==[]
+    pairs(connect,malformed)
+    with connect() as c:
+        problems.reconcile(c)
+        active=support_preparation.list_failures(c,organization_id=organization)['items']
+        issue,=active
+        ref=issue['reference']
+        assert issue['outcome']=='failed' and issue['active'] and issue['stage_label']=='М6'
+        assert support_preparation.list_failures(c,organization_id=organization+1)['items']==[]
+        detail=support_preparation.read(c,ref)
+        assert detail['receipt']['source_checksum']==saved[0]['final_checksum']
+        evidence=detail['finding']['evidence']['work']
+        assert [x['work_id'] for x in evidence]==[str(x) for x in bad_ids]
+        assert {x['error_code'] for x in evidence}=={'M6_OUTPUT_SCHEMA_INVALID'}
+        assert all(x['indicator_id'] for x in evidence)
+        assert len({x['situation_id'] for x in evidence})==2
+        approved=c.execute("SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id").fetchall()
+        m6.retry(c,identity,bad_ids[0])
+        problems.reconcile(c)
+        assert support_preparation.list_failures(c,organization_id=organization)['items'][0]['outcome']=='failed'
+        m6.retry(c,identity,bad_ids[1])
+        problems.reconcile(c)
+        assert support_preparation.list_failures(c,organization_id=organization)['items'][0]['outcome']=='recovering'
+    assert pairs(connect)==2
+    with connect() as c:
+        problems.reconcile(c)
+        assert support_preparation.list_failures(c,organization_id=organization)['items']==[]
+        restored,=support_preparation.list_failures(c,organization_id=organization,history=True)['items']
+        assert restored['reference']==ref and restored['outcome']=='resolved' and not restored['active']
+        assert restored['status']=='alarm'  # Existing history renderer uses the alarm detail contract.
+        detail=support_preparation.read(c,ref)
+        assert detail['history'][0]['outcome']=='failed'
+        assert detail['history'][-1]['outcome']=='resolved'
+        assert c.execute("SELECT final_checksum FROM assessment_situations WHERE state='closed' ORDER BY position").fetchall()==saved
+        for record in approved:
+            assert c.execute("SELECT result_checksum FROM assessment_m6_results WHERE pair_id=%s",
+                             (record['pair_id'],)).fetchone()['result_checksum']==record['result_checksum']
+
+
+def test_terminal_m6_root_is_durable_and_its_private_error_is_not_projected(assessed,monkeypatch):
+    connect,identity,_,_,_=assessed
+    close_current(assessed)
+    resolve=m6.m6_input.resolve_criteria
+
+    def broken(*args):
+        raise ValueError('synthetic private diagnostic')
+
+    monkeypatch.setattr(m6.m6_input,'resolve_criteria',broken)
+    fanout(connect)
+    with connect() as c:
+        row=db.assessment(c,identity)
+        organization=row['organization_id']
+        failed=c.execute("SELECT id,state FROM assessment_work WHERE kind='m6'").fetchone()
+        assert failed['state']=='failed'
+        assert c.execute("SELECT revision,delivered_revision FROM assessment_problem_outbox").fetchone()=={
+            'revision':1,'delivered_revision':0}
+    with connect() as c:
+        c.execute("CREATE FUNCTION fail_m6_alarm() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'synthetic delivery failure'; END $$ LANGUAGE plpgsql")
+        c.execute("CREATE TRIGGER fail_m6_alarm BEFORE INSERT OR UPDATE ON preparation_observations FOR EACH ROW WHEN(NEW.kind='assessment_case') EXECUTE FUNCTION fail_m6_alarm()")
+        problems.reconcile(c)
+        assert c.execute("SELECT delivered_revision,last_error FROM assessment_problem_outbox").fetchone()=={
+            'delivered_revision':0,'last_error':'RaiseException'}
+    with connect() as c:
+        assert support_preparation.list_failures(c,organization_id=organization)['items']==[]
+        c.execute("DROP TRIGGER fail_m6_alarm ON preparation_observations")
+        problems.reconcile(c)
+        problems.reconcile(c)
+        issue,=support_preparation.list_failures(c,organization_id=organization)['items']
+        detail=support_preparation.read(c,issue['reference'])
+        screen=detail['finding']['evidence']['work']
+        assert len(screen)==1 and screen[0]['work_id']==str(failed['id'])
+        assert screen[0]['error_code']=='M6_PROCESSING_FAILED'
+        assert screen[0]['indicator_id'] is None
+        assert 'synthetic private diagnostic' not in json.dumps(detail,ensure_ascii=False)
+        m6.retry(c,identity,failed['id'])
+    monkeypatch.setattr(m6.m6_input,'resolve_criteria',resolve)
+    fanout(connect)
+    with connect() as c:
+        problems.reconcile(c)
+        resolved,=support_preparation.list_failures(c,organization_id=organization,history=True)['items']
+        assert resolved['reference']==issue['reference']
+        payload,=c.execute("SELECT input_json FROM assessment_m6_pairs ORDER BY ordinal LIMIT 1").fetchone().values()
+        assert all(item['phase']!='m6' for item in payload['as']['recording']['problems'])
+
+
+def evaluate_v2(request,job):
+    original_fields=json.loads(request[1]['content'].splitlines()[-1])
+    legacy_request=[request[0],{'role':'user','content':'fixture\n'+json.dumps(original_fields)}]
+    response=evaluate(legacy_request,job)
+    result=json.loads(response['content'])
+    result.pop('indicator_id')
+    result.pop('m2_version')
+    for fragment in result['fragments']:
+        fragment.pop('start')
+        fragment.pop('end')
+    return {'content':json.dumps(result,ensure_ascii=False),'sent':{'messages':request}}
+
+
+@pytest.mark.parametrize('assessed',['v2'],indirect=True)
+def test_m6_v2_provider_backoff_then_one_addressable_repair(assessed):
+    from Api.llm.contracts import LlmGatewayError
+    connect,identity,_,_,_=assessed
+    close_current(assessed)
+    fanout(connect)
+    with connect() as c:
+        first=c.execute("SELECT id,work_id,input_checksum FROM assessment_m6_pairs WHERE ordinal=0").fetchone()
+        job=worker.claim(c,first['work_id'],at=T)
+    calls=[]
+
+    def provider(request,job):
+        calls.append(request)
+        if len(calls)==1:
+            raise LlmGatewayError('synthetic timeout',sent={},provider={'transport_attempts':[{'outcome':'timeout'}]})
+        reply=evaluate_v2(request,job)
+        if len(calls)==2:
+            value=json.loads(reply['content'])
+            value['fragments'][0]['quote']=''
+            reply['content']=json.dumps(value)
+        return reply
+
+    worker.process(connect,job,provider)
+    with connect() as c:
+        assert worker.claim(c,first['work_id'],at=T) is None
+        job=worker.claim(c,first['work_id'],at=T+timedelta(seconds=2))
+    worker.process(connect,job,provider)
+    assert calls[0]==calls[1]
+    with connect() as c:
+        job=worker.claim(c,first['work_id'],at=T+timedelta(seconds=2))
+    worker.process(connect,job,provider)
+    assert calls[2][:2]==calls[1]
+    repair=json.loads(calls[2][2]['content'].splitlines()[-1])
+    assert repair['feedback']['issues'][0]['path']==['fragments',0,'quote']
+    assert json.loads(repair['previous_output'])['fragments'][0]['quote']==''
+    assert pairs(connect,evaluate_v2)>0
+    with connect() as c:
+        result=c.execute("SELECT result_json FROM assessment_m6_results WHERE pair_id=%s",(first['id'],)).fetchone()['result_json']
+        assert result['contract']=='assessment-m6-result/1'
+        assert result['mechanism_ref']['version']=='2.0.0'
+        assert result['result']['level']=='L2'
+        assert result['result']['fragments'][0]['start']==0
+        assert result['input_checksum']==first['input_checksum']
+        assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts WHERE work_id=%s",(first['work_id'],)).fetchone()['n']==3
+
+
+@pytest.mark.parametrize('assessed',['v2'],indirect=True)
+def test_m6_v2_repeated_schema_failure_goes_to_registry_without_third_call(assessed):
+    connect,identity,_,_,_=assessed
+    close_current(assessed)
+    fanout(connect)
+    with connect() as c:
+        first=c.execute("SELECT work_id FROM assessment_m6_pairs WHERE ordinal=0").fetchone()['work_id']
+
+    def provider(request,job):
+        return {'content':'{}'} if job['id']==first else evaluate_v2(request,job)
+
+    pairs(connect,provider)
+    with connect() as c:
+        attempts=c.execute("SELECT disposition FROM assessment_llm_attempts WHERE work_id=%s",(first,)).fetchall()
+        assert attempts==[{'disposition':'rejected'},{'disposition':'rejected'}]
+        problems.reconcile(c)
+        problem,=support_preparation.list_failures(c)['items']
+        assert problem['stage_label']=='М6'
+        assert c.execute("SELECT state FROM assessment_work WHERE id=%s",(first,)).fetchone()['state']=='failed'
+
+
+def test_discovers_legacy_terminal_m6_and_restores_three_case_report(assessed, monkeypatch):
+    from datetime import datetime, timezone
+
+    from Api.assessment import report, results, total
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    connect, identity, owner, _, _ = assessed
+    for position in range(3):
+        if position:
+            with connect() as c:
+                command(c, identity, owner, f'legacy-next-{position}', {'kind': 'next'}, at=T)
+            drain(connect)
+        close_current(assessed, key=f'legacy-submit-{position}')
+    with connect() as c:
+        command(c, identity, owner, 'legacy-finish', {'kind': 'finish'}, at=T)
+    fanout(connect)
+    with connect() as c:
+        terminal = c.execute("""SELECT p.work_id FROM assessment_m6_pairs p
+            JOIN assessment_situations s USING (situation_id)
+            ORDER BY p.ordinal,s.position LIMIT 7""").fetchall()
+        terminal_ids = {row['work_id'] for row in terminal}
+        assert len(terminal_ids) == 7
+
+    def incomplete_quote(request, job):
+        value = evaluate(request, job)
+        if job['id'] in terminal_ids:
+            decoded = json.loads(value['content'])
+            decoded['fragments'][0].update(end=0, quote='')
+            value['content'] = json.dumps(decoded)
+        return value
+
+    # Execute ordinary work and retries with the old absence of a terminal producer.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(problems, 'update_m6', lambda *_args, **_kwargs: None)
+        pairs(connect, incomplete_quote)
+    with connect() as c:
+        baseline = m6.collection(c, identity)
+        row = db.assessment(c, identity)
+        assert not row['plan_json'].get('m6_mechanism')
+        assert baseline['expected_pairs'] == 22 and baseline['accepted_pairs'] == 15
+        accepted = c.execute("SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id").fetchall()
+        assert c.execute("SELECT count(*) AS n FROM assessment_problem_outbox").fetchone()['n'] == 0
+        problems.reconcile(c)
+        issues = support_preparation.list_failures(c, organization_id=row['organization_id'])['items']
+        issue, = [item for item in issues if item['stage_label'] == 'М6']
+        evidence = support_preparation.read(c, issue['reference'])['finding']['evidence']['work']
+        assert {item['work_id'] for item in evidence} == {str(work) for work in terminal_ids}
+        for work in terminal_ids:
+            m6.retry(c, identity, work)
+        problems.reconcile(c)
+        recovering = support_preparation.read(c, issue['reference'])
+        assert recovering['outcome'] == 'recovering'
+
+    assert pairs(connect) == 7
+    with connect() as c:
+        restored = m6.collection(c, identity)
+        for key in ('plan_checksum', 'collection_checksum'):
+            assert restored[key] == baseline[key]
+        assert [item['source_checksum'] for item in restored['closed_as']] == [
+            item['source_checksum'] for item in baseline['closed_as']]
+        assert restored['accepted_pairs'] == 22 and len(restored['closed_as']) == 3
+        assert all(c.execute("SELECT result_checksum FROM assessment_m6_results WHERE pair_id=%s",
+                             (item['pair_id'],)).fetchone()['result_checksum'] == item['result_checksum']
+                   for item in accepted)
+        problems.reconcile(c)
+        detail = support_preparation.read(c, issue['reference'])
+        assert detail['outcome'] == 'resolved'
+        assert [item['outcome'] for item in detail['history']][0] == 'failed'
+        assert c.execute("SELECT count(*) AS n FROM assessment_problem_outbox").fetchone()['n'] == 1
+        calculation = total.register(c, identity)
+        assert not calculation['results']['partial_result']['plan_completed']
+        queued = c.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()['id']
+        job = worker.claim(c, queued, at=datetime.now(timezone.utc))
+    report.process(connect, job, gateway=ControlledReportGateway())
+    with connect() as c:
+        published = results.latest_report(c, identity)
+        assert published['results_revision_id'] == calculation['revision_id']
+        assert published['c67']['descriptive']['status'] == 'ready'
+        from Api.m8_results import render_pdf
+        assert render_pdf(published).startswith(b'%PDF')
+
+
+def evaluate_linked(request, job):
+    source = json.loads(request[1]['content'].splitlines()[-1])
+    history = source['as']['recording']['history']
+    fragment_id, _ = source['participant_fragments'][0]['fragments'][0]
+    value = {
+        'decision': 'L1',
+        'opportunity': {'status': 'present', 'basis': 'Controlled response', 'history_ids': [history[0]['id']]},
+        'fragments': [{'fragment_id': fragment_id}],
+        'rationale': 'Controlled response',
+        'action_proof': {'manifestation': 'performed', 'object_identified': True},
+    }
+    return {'content': json.dumps(value, ensure_ascii=False), 'sent': {'messages': request}}
+
+
+@pytest.mark.parametrize('assessed', ['wire-recovery'], indirect=True)
+@pytest.mark.parametrize('first,second,expected_error', [
+    ('syntax', 'valid', None),
+    ('truncated', 'valid', None),
+    ('empty', 'valid', None),
+    ('syntax', 'semantic', 'M6_ACTION_UNSUPPORTED'),
+    ('structure', 'valid', None),
+    ('structure', 'detached_property', None),
+    ('syntax', 'syntax', 'M6_OUTPUT_JSON_INVALID'),
+])
+def test_m6_wire_recovery_uses_persisted_feedback_and_one_correction(assessed, first, second, expected_error):
+    from Api.llm.contracts import LlmGatewayError
+    from tests.assessment_incident_fixtures import active
+
+    connect, identity, _, _, _ = assessed
+    close_current(assessed)
+    fanout(connect)
+    with connect() as c:
+        work_id = c.execute("SELECT work_id FROM assessment_m6_pairs WHERE ordinal=0").fetchone()['work_id']
+
+    seen = []
+    def provider(request, job):
+        raw = evaluate_linked(request, job)
+        value = json.loads(raw['content'])
+        stage = (first, second)[len(seen)]
+        seen.append(request)
+        if stage == 'syntax':
+            raw['content'] = '{"decision":'
+        elif stage in {'truncated', 'empty'}:
+            truncated = stage == 'truncated'
+            raise LlmGatewayError('Controlled response', sent=raw['sent'], response_content='{"decision":' if truncated else '',
+                provider={'finish_reason': 'length' if truncated else 'stop', 'http_status': 200,
+                          'transport_attempts': [{'outcome': 'truncated' if truncated else 'empty_response'}]})
+        elif stage == 'structure':
+            del value['decision']
+            raw['content'] = json.dumps(value)
+        elif stage == 'semantic':
+            value['action_proof']['manifestation'] = 'intention'
+            raw['content'] = json.dumps(value)
+        elif stage == 'detached_property':
+            proof = value.pop('action_proof')
+            raw['content'] = json.dumps(value) + ',' + json.dumps({'action_proof': proof})[1:]
+        return raw
+
+    for n in range(2):
+        # Между попытками новый claim и новое соединение, как у перезапущенного воркера.
+        with connect() as c:
+            job = worker.claim(c, work_id, at=T)
+        assert job['attempt'] == n + 1
+        worker.process(connect, job, provider)
+    assert seen[0] == seen[1][:2]
+    repair = json.loads(seen[1][2]['content'].splitlines()[-1])
+    assert repair['feedback']['class'] == 'response'
+    assert repair['previous_decision'] is None
+    with connect() as c:
+        row = c.execute("SELECT state,error_code FROM assessment_work WHERE id=%s", (work_id,)).fetchone()
+        traces = c.execute("""SELECT disposition,response_json FROM assessment_llm_attempts
+            WHERE work_id=%s ORDER BY created_at,id""", (work_id,)).fetchall()
+        assert len(traces) == 2
+        assert traces[0]['disposition'] == 'rejected'
+        if first in {'truncated', 'empty'}:
+            assert traces[0]['response_json']['provider']['http_status'] == 200
+        if first == 'structure':
+            assert traces[0]['response_json']['m6_feedback']['issues'][0]['path'] == ['decision']
+        if second == 'detached_property':
+            assert traces[1]['response_json']['wire_normalization'][-1]['kind'] == 'reattached_final_property'
+        assert worker.claim(c, work_id, at=T) is None
+        if expected_error:
+            assert row == {'state': 'failed', 'error_code': expected_error}
+            issue = active(c, identity, 'М6')
+            assert issue['outcome'] == 'failed'
+            if second == 'semantic':
+                assert traces[1]['response_json']['m6_feedback']['class'] == 'reassessment'
+            m6.retry(c, identity, work_id)
+            assert active(c, identity, 'М6')['outcome'] == 'recovering'
+            reopened = worker.claim(c, work_id, at=T)
+            assert reopened
+        else:
+            assert row == {'state': 'completed', 'error_code': None}
+    if expected_error:
+        worker.process(connect, reopened, evaluate_linked)
+    worker.process(connect, reopened if expected_error else job, evaluate_linked)
+    with connect() as c:
+        assert c.execute("""SELECT count(*) AS n FROM assessment_m6_results r JOIN assessment_m6_pairs p
+            ON p.id=r.pair_id WHERE p.work_id=%s""", (work_id,)).fetchone()['n'] == 1
+        if expected_error:
+            problems.reconcile(c)
+            assert support_preparation.read(c, issue['reference'])['outcome'] == 'resolved'
+
+
+@pytest.mark.parametrize('assessed', ['wire-recovery'], indirect=True)
+def test_m6_restores_last_of_55_and_renders_full_report(assessed):
+    from Api import m8_results
+    from Api.assessment import report, results, total
+    from tests.assessment_incident_fixtures import active
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    connect, identity, owner, _, _ = assessed
+    for pos in range(9):
+        drain(connect)
+        close_current(assessed, key=f'submit-wire-{pos}')
+        if pos < 8:
+            with connect() as c:
+                command(c, identity, owner, f'next-wire-{pos}', {'kind': 'next'}, at=T)
+    fanout(connect)
+    with connect() as c:
+        target = c.execute("""SELECT p.work_id FROM assessment_m6_pairs p
+            JOIN assessment_situations s USING(situation_id)
+            WHERE s.case_id='CASE.SPEC.07' AND p.indicator_id='K3.I06'""").fetchone()['work_id']
+
+    def provider(request, job):
+        if job['id'] == target:
+            return {'content': '{"decision":'}
+        return evaluate_linked(request, job)
+
+    assert pairs(connect, provider) == 56
+    with connect() as c:
+        before = m6.collection(c, identity)
+        assert before['accepted_pairs'] == 54 and not before['ready_for_total']
+        old = c.execute('SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id').fetchall()
+        assert len(old) == 54 and total.register(c, identity) is None
+        issue = active(c, identity, 'М6')
+        m6.retry(c, identity, target)
+        assert active(c, identity, 'М6')['outcome'] == 'recovering'
+    assert pairs(connect, evaluate_linked) == 1
+    with connect() as c:
+        after = m6.collection(c, identity)
+        assert after['accepted_pairs'] == 55 and after['ready_for_total']
+        assert [x['source_checksum'] for x in before['closed_as']] == [x['source_checksum'] for x in after['closed_as']]
+        current = {x['pair_id']: x['result_checksum'] for x in
+                   c.execute('SELECT pair_id,result_checksum FROM assessment_m6_results').fetchall()}
+        assert len(current) == 55 and all(current[x['pair_id']] == x['result_checksum'] for x in old)
+        problems.reconcile(c)
+        assert support_preparation.read(c, issue['reference'])['outcome'] == 'resolved'
+        saved = total.register(c, identity)
+        assert saved['results']['partial_result']['plan_completed']
+        assert any(item['score'] for item in saved['results']['indicator_contributions'])
+        at = c.execute('SELECT clock_timestamp() AS now').fetchone()['now']
+        job_id = c.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()['id']
+        job = worker.claim(c, job_id, at=at)
+    report.process(connect, job, gateway=ControlledReportGateway())
+    with connect() as c:
+        full = results.latest_report(c, identity)
+        assert full['results_revision_id'] == saved['revision_id']
+        assert full['c67']['descriptive']['status'] == 'ready'
+        assert m8_results.render_pdf(full).startswith(b'%PDF')
+        assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE state IN ('queued','running')").fetchone()['n'] == 0
+
+
+@pytest.mark.parametrize('assessed',['research-export'],indirect=True)
+def test_owner_export_after_m6_and_m8_failures(assessed,monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from Api import routes as web, database
+    from Api.assessment import routes, research
+
+    connect,identity,owner,other,_=assessed
+    app=FastAPI()
+    app.include_router(routes.router)
+    client=TestClient(app)
+    monkeypatch.setattr(database,'get_connection',connect)
+    monkeypatch.setattr(web.web_session_service,'get_user_by_token',lambda token:SimpleNamespace(id=owner if token=='mine' else other))
+    url=f'/users/assessment/{identity}/research-export'
+    session={web.SESSION_COOKIE_NAME:'mine'}
+    assert client.get(url,cookies=session).status_code==409
+    drain(connect)
+    close_current(assessed,text='Синтетический рабочий ответ')
+    fanout(connect)
+    with connect() as c:
+        assert c.execute('SELECT count(*) AS n FROM assessment_m6_pairs').fetchone()['n']==0
+        command(c,identity,owner,'next',{'kind':'next'},at=T)
+    close_current(assessed,key='submit-next',text='Синтетический ответ с M03')
+    with connect() as c:
+        runtime.close_collection(c,db.assessment(c,identity),T,'explicit_finish')
+    fanout(connect)
+    with connect() as c:
+        failed_id=c.execute("SELECT work_id FROM assessment_m6_pairs ORDER BY ordinal LIMIT 1").fetchone()['work_id']
+
+    def controlled_provider(request, job):
+        if job['id']==failed_id:
+            from Api.llm.contracts import LlmGatewayError
+            raise LlmGatewayError('M6_RESEARCH_INPUT_MISMATCH',sent={'input_audit':{'status':'invalid'}},provider={})
+        return evaluate_linked(request,job)
+
+    assert pairs(connect,controlled_provider)>1
+    with connect() as c:
+        assert not m6.collection(c,identity)['ready_for_total']
+        # Имитация отказов под owned БД. Результаты реальных оценок неизменяемы.
+        report=db.enqueue(c,db.assessment(c,identity),kind='report',key='research-test-report',payload={})
+        c.execute("UPDATE assessment_work SET state='failed',error_code='M8_TEST_FAILURE' WHERE id=%s",(report['id'],))
+    assert client.get(url,cookies={web.SESSION_COOKIE_NAME:'other'}).status_code==404
+    monkeypatch.setattr(research,'enabled',lambda row:False)
+    response=client.get(url,cookies=session)
+    assert response.status_code==200 and response.headers['cache-control']=='private, no-store'
+    with ZipFile(BytesIO(response.content)) as bundle:
+        raw=json.loads(bundle.read('research.json'))
+        page=bundle.read('research.html').decode()
+    assert 'Синтетический рабочий ответ' in page and 'Синтетический ответ с M03' in page
+    second=raw['situations'][1]
+    material=next(event['material'] for event in second['events'] if (event.get('material') or {}).get('material_id')=='M03')
+    assert material['text'] and any(p['accepted'] for p in second['pairs'])
+    assert any(p['error_code']=='M6_RESEARCH_INPUT_MISMATCH' for p in raw['situations'][0]['pairs'])
+    assert all(not case['scene'] for case in raw['situations'][2:])

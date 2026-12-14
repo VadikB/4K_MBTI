@@ -1,0 +1,1 @@
+Оцени указанную пару по закреплённому входу. Ниже схема ответа и данные. Верни JSON без внешнего текста. Если action_proof.manifestation равно absent_in_complete_episode, поле fragments строго равно []. Приведи ID основания возможности в opportunity.history_ids.
