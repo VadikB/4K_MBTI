@@ -41,14 +41,14 @@ def catalog(source):
     return index, offered
 
 
-def resolve(index, first, last=None):
+def resolve(index, first, last=None, *, mixed=False):
     begin = index.get(first)
     if begin is None:
         return None
     if last is None:
         return begin
     end = index.get(last)
-    if (end is None or begin['kind'] != 'w' or end['kind'] != 'w'
+    if (end is None or (not mixed and (begin['kind'] != 'w' or end['kind'] != 'w'))
             or end['turn_id'] != begin['turn_id'] or end['start'] < begin['start']):
         return None
     return {**begin, 'end': end['end']}

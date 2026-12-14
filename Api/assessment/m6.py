@@ -102,16 +102,17 @@ def decode_result(response, source, previous=None, *, wire_audit=None):
         raise JSONDecodeError('Expected JSON content', '', 0)
     version = source['mechanism']['ref']['version']
     key_audit = []
-    if version in {m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION,m6_result.FRAGMENT_DECISION_VERSION}:
+    if version in {m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION,*m6_result.DECISION_VERSIONS}:
         from Api.assessment.wire_projection import collapse_identical_json_keys
         value, key_audit = collapse_identical_json_keys(content)
     else:
         value = decode_json(content)
     if m6_input.is_addressable(source):
-        if version in {m6_result.PROJECTED_WIRE_VERSION,m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION,m6_result.FRAGMENT_DECISION_VERSION}:
+        if version in {m6_result.PROJECTED_WIRE_VERSION,m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION,*m6_result.DECISION_VERSIONS}:
             from Api.assessment.wire_projection import remove_redundant_fields
             schema = {m6_result.FRAGMENT_REFERENCE_VERSION: m6_result.ReferencedEpisodeWireResult,
-                      m6_result.FRAGMENT_DECISION_VERSION: m6_result.ReferencedDecisionWireResult}.get(
+                      m6_result.FRAGMENT_DECISION_VERSION: m6_result.ReferencedDecisionWireResult,
+                      m6_result.FRAGMENT_RANGE_VERSION: m6_result.ReferencedDecisionWireResult}.get(
                           version, m6_result.EpisodeWireResult)
             value, removed = remove_redundant_fields(value, schema)
             if wire_audit is not None:

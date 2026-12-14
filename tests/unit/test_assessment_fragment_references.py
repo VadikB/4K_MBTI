@@ -105,3 +105,17 @@ def test_m6_single_decision_projects_level_and_outcome_separately():
     assert (value['outcome'],value['level'])==('insufficient_data',None)
     with pytest.raises(ValueError):
         m6_result.canonicalize({**data,'level':'L2'},source)
+
+
+def test_m6_mixed_range_uses_only_exact_boundaries_of_same_turn():
+    s=episode()
+    s['mechanism']=m6_input.prompt_package('3.8.2')
+    wire=response([{'fragment_id':'T1.f1','last_fragment_id':'T1.w8'}])
+    wire.pop('outcome')
+    wire.pop('level')
+    wire['decision']='L2'
+    value=m6_result.canonicalize(wire,s)
+    assert value['fragments'][0]['quote']=='Проверил: условие A.\n1. Смешано'
+    wire['fragments'][0]['last_fragment_id']='T3.w1'
+    with pytest.raises(ValueError,match='M6_FRAGMENT_REFERENCE_INVALID'):
+        m6_result.canonicalize(wire,s)

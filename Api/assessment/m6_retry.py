@@ -3,7 +3,7 @@ from hashlib import sha256
 from json import JSONDecodeError, loads
 
 from pydantic import ValidationError
-from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, FRAGMENT_DECISION_VERSION
+from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, DECISION_VERSIONS
 from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
@@ -50,7 +50,7 @@ def factual_feedback(feedback, content, source):
         value = None
     outcome = value.get('outcome') if isinstance(value, dict) else None
     level = value.get('level') if isinstance(value, dict) else None
-    linked_decision = source['mechanism']['ref']['version'] == FRAGMENT_DECISION_VERSION
+    linked_decision = source['mechanism']['ref']['version'] in DECISION_VERSIONS
     if linked_decision and isinstance(value, dict) and isinstance(value.get('decision'),str):
         decision = decision_fields(value['decision'])
         outcome, level = decision['outcome'], decision['level']
