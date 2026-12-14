@@ -226,12 +226,25 @@ jobs:
           TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
           TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
           RESEARCH_SUBJECT: ${{ secrets.TEST_RESEARCH_06_SUBJECT_SHA256 }}
+          RESEARCH_CERTIFICATE: ${{ secrets.TEST_RESEARCH_06_READBACK_CERTIFICATE }}
           DEPLOY_COMMIT: ${{ github.sha }}
         run: |
           set -eu
           if [ -z "$RESEARCH_SUBJECT" ]; then exit 0; fi
+          test -n "$RESEARCH_CERTIFICATE" || { echo "Research readback certificate required" >&2; exit 1; }
+          umask 077
+          receipt="$(mktemp -d)"
+          trap 'rm -rf "$receipt"' EXIT
+          printf '%s\n' "$RESEARCH_CERTIFICATE" > "$receipt/certificate.pem"
+          openssl x509 -in "$receipt/certificate.pem" -checkend 0 -noout > /dev/null
+          status=0
           printf '%s\n' "$RESEARCH_SUBJECT" | ssh \
             -i ~/.ssh/test_deploy_key \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
             "$TEST_SSH_USER@$TEST_SSH_HOST" \
-            "cd /home/vadim_bogachev/projects/Agent4K-Test && test \$(git rev-parse HEAD) = '$DEPLOY_COMMIT' && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m scripts.assign_specialist_research_test --apply"
+            "cd /home/vadim_bogachev/projects/Agent4K-Test && test \$(git rev-parse HEAD) = '$DEPLOY_COMMIT' && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m scripts.assign_specialist_research_test --apply" \
+            > "$receipt/readback" 2>&1 || status=$?
+          openssl cms -encrypt -binary -aes-256-cbc -in "$receipt/readback" -outform DER \
+            -out "$receipt/readback.der" "$receipt/certificate.pem"
+          printf 'P4K06_READBACK=%s\n' "$(base64 -w0 "$receipt/readback.der")"
+          exit "$status"
