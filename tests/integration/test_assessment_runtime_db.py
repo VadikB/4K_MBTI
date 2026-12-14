@@ -36,6 +36,14 @@ def assigned(release_db,monkeypatch,request):
             from Api.assessment.passport import CATALOG_VERSION, prompts
             frozen['as_prompt_package'] = prompts(CATALOG_VERSION)['ref']
             selected = 'CASE.SPEC.04'
+        if selected == 'addressed-spec04':
+            from Api.assessment import compiled_as, passport
+
+            frozen['as_prompt_package'] = passport.prompts(passport.COMPILED_VERSION)['ref']
+            selected = 'CASE.SPEC.04'
+            for entry in frozen['route']:
+                if entry['case']['id']==selected:
+                    entry['as_structure']=compiled_as.freeze(entry['source'],None)
         if selected:
             frozen['route']=[x for x in frozen['route'] if x['case']['id']==selected]
         identity=uuid4()
@@ -1054,3 +1062,45 @@ def test_unified_incident_transaction_delivery_and_reopen(assigned):
         assert reopened['reference']==issue['reference']
         assert [x['outcome'] for x in support_preparation.read(c,issue['reference'])['history']]==[
             'failed','resolved','failed']
+
+
+@pytest.mark.parametrize('assigned',['addressed-spec04'],indirect=True)
+def test_addressed_substantive_review_repairs_only_confirmed_material(assigned):
+    from Api.assessment import substantive_review
+
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
+    requested=[]
+
+    def provider(request,job):
+        payload=json.loads(request[0]['content'])
+        if job['kind']=='prepare':
+            required=payload['response_schema']['properties']['materials']['required']
+            if job['payload']['generation']==1:
+                result={'scene':'Рабочий разговор','assignment':'Уточните причину',
+                        'materials':{key:f'Текст {key}' for key in required}}
+            else:
+                assert required==['M06']
+                assert payload['retained_content_for_consistency']['materials']['M01']=='Текст M01'
+                result={'materials':{'M06':'Исправленный текст M06'}}
+        else:
+            ids=[q['id'] for q in payload['questions']]
+            requested.append(ids)
+            result={'answers':[{'id':key,'result':'clear'} for key in ids]}
+            if job['payload']['generation']==1:
+                if job['attempt']==2:
+                    assert ids==['materials']
+                    assert json.loads(request[-1]['content'].rsplit('\n',1)[1])['issues'][0]['code']=='verify_conflict'
+                next(item for item in result['answers'] if item['id']=='materials').update(
+                    result='conflict',refs=['A-M06','P-M06'],reason='В M06 отсутствует требуемый факт')
+        return {'content':json.dumps(result,ensure_ascii=False),'provider':{'controlled':True},'sent':{'messages':request}}
+
+    assert drain(connect,provider=provider)==5
+    assert len(requested[0])==len(requested[2])==6
+    with connect() as c:
+        final=db.current(c,db.assessment(c,identity))
+        assert str(final['situation_id'])==sid and final['state']=='ready'
+        assert final['admission_json']['admitted'] and final['generated_json']['items']['M06']=='Исправленный текст M06'
+        assert final['input_json']['prompts']['ref']['version']==substantive_review.VERSION
+        assert final['presented_at'] is None

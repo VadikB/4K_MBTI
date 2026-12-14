@@ -18,11 +18,11 @@ class TransferIssue(ValueError):
 
 
 def structured_transfers(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.5.0','2.6.0'}
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.5.0','2.6.0','2.7.0'}
 
 
 def referenced_transfers(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') == '2.6.0'
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.6.0','2.7.0'}
 
 
 def submission_needs_dialogue(c, situation, recipients):
@@ -280,7 +280,7 @@ def apply(c, row, situation, job, value, at, finish):
     proposal_context = context(situation['input_json'], situation, history, original_payload)
     available = proposal_context['allowed_actions']
     visible_history = proposal_context['history']
-    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0','2.6.0'}
+    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0','2.6.0','2.7.0'}
     if use_refs:
         pending, prepared, issues = [], {}, []
         merged = {}

@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from Api.assessment import as_review, compiled_as
+from Api.assessment import as_review, compiled_as, substantive_review
 from Api.m5_case_runtime import checksum
 from Api.m5_passport import allowed_profile
 
@@ -17,12 +17,13 @@ COMPILED_INITIAL_VERSION = '2.2.0'
 COMPILED_PREVIOUS_VERSION = '2.3.0'
 COMPILED_CONTENT_VERSION = '2.4.0'
 COMPILED_TRANSFER_VERSION = '2.5.0'
-COMPILED_VERSION = '2.6.0'
-COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_TRANSFER_VERSION, COMPILED_VERSION}
+COMPILED_SPAN_VERSION = '2.6.0'
+COMPILED_VERSION = substantive_review.VERSION
+COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_TRANSFER_VERSION, COMPILED_SPAN_VERSION, COMPILED_VERSION}
 
 
 def prompts(version=LEGACY_VERSION):
-    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_CONTENT_VERSION: 'v7', COMPILED_TRANSFER_VERSION: 'v8', COMPILED_VERSION: 'v9'}
+    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_CONTENT_VERSION: 'v7', COMPILED_TRANSFER_VERSION: 'v8', COMPILED_SPAN_VERSION: 'v9', COMPILED_VERSION: 'v10'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
@@ -39,6 +40,8 @@ def prompts(version=LEGACY_VERSION):
     expected = {'generation','review','dialogue','character','requests.json'}
     if version != LEGACY_VERSION:
         expected.update({'review.schema.json', 'review-repair'})
+    if version == COMPILED_VERSION:
+        expected.add('review-questions.json')
     if set(texts)!=expected:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INCOMPLETE')
     return {'ref':{'id':manifest['id'],'version':manifest['version'],
@@ -101,10 +104,12 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
                 payload['retained_content_for_consistency'] = content_patch
         if previous_error:payload['repair']=previous_error
     elif kind=='review':
-        if as_review.uses_catalog(source):
+        if substantive_review.enabled(source):
+            payload.update(substantive_review.request(source,candidate,review_repair))
+        elif as_review.uses_catalog(source):
             payload.update(catalog=as_review.catalog(source,candidate),
                            response_schema=source['prompts']['texts']['review.schema.json'])
-            if source['prompts']['ref']['version'] in {COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_TRANSFER_VERSION, COMPILED_VERSION}:
+            if source['prompts']['ref']['version'] in {COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_TRANSFER_VERSION, COMPILED_SPAN_VERSION}:
                 payload['compiled_opening_order'] = source['spec']['body']['opening']['order']
         else:
             payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
@@ -127,6 +132,9 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
     request = [{'role':'system','content':json.dumps(payload,ensure_ascii=False)},
                {'role':'user','content':source['prompts']['texts']['requests.json'][request_kind]}]
     if review_repair:
-        data = {'feedback':review_repair,'previous_output':previous_output or ''}
+        if substantive_review.enabled(source):
+            data = {'code': review_repair['code'], 'issues': review_repair.get('issues', [])}
+        else:
+            data = {'feedback':review_repair,'previous_output':previous_output or ''}
         request.append({'role':'user','content':source['prompts']['texts']['review-repair']+'\n'+json.dumps(data,ensure_ascii=False)})
     return request

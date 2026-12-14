@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, substantive_review
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -36,9 +36,9 @@ def context(c,job):
         return messages(source,'generation',previous_error=payload.get('repair'),
                         content_patch=payload.get('content_patch'))
     if kind=='review':
-        repair = payload.get('review_repair') if as_review.uses_catalog(source) else None
+        repair = payload.get('review_repair')
         previous = None
-        if repair:
+        if repair and as_review.uses_catalog(source):
             prior = c.execute(
                 "SELECT response_json FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s",
                 (job['id'], payload['review_repair_attempt_token'])).fetchone()
@@ -173,10 +173,16 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
     elif kind=='review':
         candidate=payload['candidate']
         validate_generated(source, candidate)
+        addressed_review = substantive_review.enabled(source)
         catalog_review = as_review.uses_catalog(source)
-        result = as_review.evaluate(source,candidate,value,previous_review) if catalog_review else review(source,candidate,value)
+        if addressed_review:
+            result = substantive_review.evaluate(source,candidate,value,payload.get('review_repair'))
+        elif catalog_review:
+            result = as_review.evaluate(source,candidate,value,previous_review)
+        else:
+            result = review(source,candidate,value)
         for finding in result['issues']:
-            if catalog_review:
+            if catalog_review or addressed_review:
                 public=as_review.registry_finding(finding,job['id'],result['catalog_checksum'])
             else:
                 public={'cause_key':'legacy-admission:'+checksum(finding['cause_key'])[:24],'kind':finding['kind'],
@@ -185,13 +191,16 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
                         'evidence':{'work_id':str(job['id'])}}
             problems.record(c,row,situation,public,phase='admission',at=at,outcome=result['status'])
         if not result['admitted']:
-            if catalog_review and payload['generation']>=MAX_ATTEMPTS:
+            if (catalog_review or addressed_review) and payload['generation']>=MAX_ATTEMPTS:
                 c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",
                           (situation['situation_id'],))
                 return 'AS_REPAIR_EXHAUSTED'
             require(payload['generation']<MAX_ATTEMPTS,'AS_REPAIR_EXHAUSTED')
+            repair = {'generation':payload['generation']+1,'repair':result}
+            if addressed_review:
+                repair['content_patch'] = substantive_review.repair_content(candidate,result)
             db.enqueue(c,row,kind='prepare',key=f"repair:{job['id']}",situation_id=situation['situation_id'],
-                       payload={'generation':payload['generation']+1,'repair':result})
+                       payload=repair)
             return
         c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
             admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
@@ -252,12 +261,13 @@ def process(connect,job,provider,*,at=None):
         live=(work['attempt_token']==job['attempt_token'] and work['state']=='running' and row['status']!='collection_closed' and situation['state'] not in {'closed','cancelled'})
         disposition='discarded'
         if live:
+            addressed_review = job['kind']=='review' and substantive_review.enabled(situation['input_json'])
             catalog_review = job['kind']=='review' and as_review.uses_catalog(situation['input_json'])
             try:
                 with c.transaction():
                     if error:raise ValueError(error)
                     content = response['content']
-                    if catalog_review and not isinstance(content, str):
+                    if (catalog_review or addressed_review) and not isinstance(content, str):
                         raise json.JSONDecodeError('Expected JSON content', '', 0)
                     if job['kind']=='prepare' and compiled_as.enabled(situation['input_json']):
                         value, normalized = compiled_as.decode_content(content)
@@ -290,14 +300,15 @@ def process(connect,job,provider,*,at=None):
                 terminal=job['attempt']>=job['payload'].get('max_attempts',MAX_ATTEMPTS)
                 next_payload, delayed = job['payload'], False
                 feedback = None
-                if catalog_review:
+                if catalog_review or addressed_review:
                     failure_kind = llm_retry.provider_failure_kind(provider_error) if provider_error else None
                     if failure_kind in {'transport', 'permanent'}:
                         feedback = {'class': failure_kind, 'code': (
                             'AS_REVIEW_PROVIDER_TEMPORARY' if failure_kind == 'transport' else 'AS_REVIEW_PROVIDER_FAILED')}
                     else:
                         failure = json.JSONDecodeError('Incomplete provider response', '', 0) if failure_kind else exc
-                        feedback = as_review.feedback(failure, response.get('content'))
+                        review_feedback = substantive_review.feedback if addressed_review else as_review.feedback
+                        feedback = review_feedback(failure, response.get('content'))
                     if feedback:
                         error = feedback['code']
                         response = {**response, 'review_feedback': feedback}
@@ -309,6 +320,8 @@ def process(connect,job,provider,*,at=None):
                         next_payload = candidate
                 elif not terminal:
                     repair = {'technical_error': error}
+                    if job['kind']=='prepare' and substantive_review.enabled(situation['input_json']):
+                        repair.update(job['payload'].get('repair') or {})
                     if isinstance(exc, addressing.AddressingError):
                         repair['addressing'] = exc.details
                     if isinstance(exc, compiled_dialogue.TransferIssue):
@@ -321,7 +334,7 @@ def process(connect,job,provider,*,at=None):
                     if isinstance(exc, compiled_as.MissingContent):
                         repair.update(exc.details)
                         next_payload['content_patch'] = exc.retained
-                    elif isinstance(exc, compiled_as.UnfilledMaterial):
+                    elif isinstance(exc, compiled_as.UnfilledMaterial) and not substantive_review.enabled(situation['input_json']):
                         next_payload.pop('content_patch',None)
                 if isinstance(exc, compiled_dialogue.TransferIssue):
                     response = {**response,'transfer_feedback':exc.details}
