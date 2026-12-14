@@ -313,6 +313,8 @@ def process(connect,job,provider,*,at=None):
                         repair['addressing'] = exc.details
                     if isinstance(exc, compiled_dialogue.TransferIssue):
                         repair['transfer'] = exc.details
+                        if exc.repair:
+                            next_payload = {**next_payload,'transfer_repair':exc.repair}
                     if isinstance(exc, compiled_as.UnfilledMaterial):
                         repair['template'] = exc.details
                     next_payload = {**next_payload, 'repair': repair}
@@ -321,6 +323,8 @@ def process(connect,job,provider,*,at=None):
                         next_payload['content_patch'] = exc.retained
                     elif isinstance(exc, compiled_as.UnfilledMaterial):
                         next_payload.pop('content_patch',None)
+                if isinstance(exc, compiled_dialogue.TransferIssue):
+                    response = {**response,'transfer_feedback':exc.details}
                 if isinstance(exc, compiled_as.MissingContent):
                     response = {**response,'generation_feedback':exc.details}
                 if isinstance(exc, addressing.AddressingError):

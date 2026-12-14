@@ -246,6 +246,7 @@ def test_m6_complete_absence_and_ambiguous_evidence_are_distinct():
 ])
 def test_structured_transfer_records_only_actual_addressed_content(kind,phrase,source_quote,complete):
     frozen=source()
+    frozen['prompts']=passport.prompts('2.5.0')
     rule={'mode':'transfer','actors':['participant','peer'],'materials':['M01'],
           'addressed':True,'allows_paraphrase':True}
     frozen['as_structure']['events']['share']=rule
@@ -308,3 +309,89 @@ def test_after_responses_ignores_reply_proposal_but_checks_actual_delivery_evide
         with pytest.raises(ValueError,match='AS_DECISION_QUOTE_NOT_FOUND'):
             compiled_dialogue.apply(Mock(),{},situation,job,{'intent':'continue','actions':[reply,deliver]},None,finish)
         assert not delivery.called
+
+
+def test_wire_projection_requires_an_exact_unique_schema_echo():
+    from pydantic import ValidationError
+    from Api.assessment.m6_result import EpisodeWireResult
+    from Api.assessment.wire_projection import remove_redundant_fields
+
+    raw = {'outcome':'level','level':'L0','opportunity':{'status':'present','basis':'Открытие','history_ids':['a']},
+           'fragments':[],'rationale':'Действие отсутствует',
+           'action_proof':{'manifestation':'absent_in_complete_episode','object_identified':False}}
+    value = {**raw,'object_identified':False}
+    assert remove_redundant_fields(value,EpisodeWireResult)==(
+        raw,[{'path':['object_identified'],'reason':'redundant_schema_echo'}])
+    assert 'object_identified' in value
+    for invalid in ({**value,'object_identified':True},{**value,'object_identified':0},
+                    {**raw,'arbitrary':False},{k:v for k,v in raw.items() if k!='fragments'}):
+        with pytest.raises(ValidationError):
+            remove_redundant_fields(invalid,EpisodeWireResult)
+
+
+def test_span_transfer_preflight_retains_independent_reply_and_uses_actual_audience():
+    frozen=source()
+    frozen['as_structure']['events']['share']={'mode':'transfer','actors':['participant','peer'],
+        'materials':['M01'],'addressed':True}
+    frozen['spec']['body']['events'].append({'ID':'share'})
+    generated=compiled_as.assemble(frozen,content())
+    h=[{'id':'material','kind':'material','sequence_no':1,'author':'system','recipients':['participant'],
+        'payload':{'material_id':'M01','text':'Закрытая справка'}},
+       {'id':'hidden','kind':'material','sequence_no':2,'author':'system','recipients':['other'],
+        'payload':{'material_id':'M01','text':'Неизвестный материал'}},
+       {'id':'turn','kind':'turn','sequence_no':3,'author':'participant','recipients':['peer'],
+        'text':'Справка: Закрытая справка. Можно пояснить?'}]
+    state={'situation_id':'case','state':'active','input_json':frozen,'generated_json':generated}
+    job={'action_id':'a','payload':{'phase':'after_participant','recipients':['peer']}}
+    reply={'rule_id':'clarify','basis':[{'history_id':'turn','quote':'Можно пояснить?'}]}
+    bad={'rule_id':'share','transfers':[{'kind':'fragment','source_id':'M01:1','start':0,'end':6}]}
+    with patch.object(storage,'history',return_value=h), patch.object(storage,'event'), \
+         patch.object(runtime,'deliver_fragment') as fragment, patch.object(runtime,'visible_history',return_value=[]), \
+         patch.object(storage,'enqueue') as queued:
+        with pytest.raises(compiled_dialogue.TransferIssue) as err:
+            compiled_dialogue.apply(Mock(),{},state,job,{'intent':'continue','actions':[bad,reply]},None,Mock())
+        assert not queued.called and not fragment.called
+        retry={**job,'payload':{**job['payload'],'transfer_repair':err.value.repair}}
+        offer=compiled_dialogue.context(frozen,state,h,retry['payload'])
+        assert list(offer['allowed_actions'])==['share']
+        assert list(offer['allowed_actions']['share']['transfer_sources'])==['M01:0']
+        with pytest.raises(ValueError,match='AS_COMPILED_TRANSFER_REPAIR_SCOPE_CHANGED'):
+            compiled_dialogue.apply(Mock(),{},state,retry,{'intent':'continue','actions':[]},None,Mock())
+        fixed={'rule_id':'share','transfers':[{'kind':'fragment','source_id':'M01:0','start':9,'end':16}]}
+        compiled_dialogue.apply(Mock(),{},state,retry,{'intent':'continue','actions':[fixed]},None,Mock())
+        assert fragment.call_args.args[3:5]==('справка',['peer'])
+        assert queued.call_args.kwargs['payload']['replies']['peer']['rule']=='clarify'
+
+
+@pytest.mark.parametrize('transfer,allowed',[
+    ({'kind':'fragment','fragment_id':'M01:0@0:16'},True),
+    ({'kind':'document','source_id':'M01:0'},True),
+    ({'kind':'fragment','fragment_id':'M01:1@0:16'},False),
+    ({'kind':'fragment','source_id':'M01:0','start':True,'end':16},False),
+    ({'kind':'fragment','source_id':'M01:0','start':0,'end':100},False),
+    ({'kind':'fragment','source_id':'M01:0','turn_quote':'Неточная цитата'},False),
+    ({'kind':'fragment','fragment_id':'M01:0@0:16','recipients':['other']},False),
+    ({'kind':'paraphrase','source_id':'M01:0','source_quote':'Закрытая справка','turn_quote':'Изложение'},False),
+])
+def test_span_protocol_rejects_unsupported_forms(transfer,allowed):
+    source_text='Закрытая справка'
+    turn=f'{source_text}. Изложение'
+    catalog=compiled_dialogue._source_catalog({'M01':[{'text':source_text}]},['M01'],turn)
+    action={'rule_id':'share','transfers':[transfer]}
+    if allowed:
+        assert compiled_dialogue._resolve_transfer_refs(action,{},catalog,turn)['transfers'][0]['turn_quote']==source_text
+    else:
+        with pytest.raises(compiled_dialogue.TransferIssue):
+            compiled_dialogue._resolve_transfer_refs(action,{},catalog,turn)
+
+
+def test_paraphrase_accepts_a_material_reference_only_when_the_visible_source_is_unambiguous():
+    rule={'allows_paraphrase':True}
+    turn='Передаю уточнённый срок.'
+    catalog=compiled_dialogue._source_catalog({'M04':[{'text':'Изменён срок ответа.'}]},['M04'],turn)
+    action={'rule_id':'share','transfers':[{'kind':'paraphrase','source_id':'M04',
+            'source_quote':'Изменён срок ответа.','turn_quote':turn}]}
+    assert compiled_dialogue._resolve_transfer_refs(action,rule,catalog,turn)['transfers'][0]['turn_quote']==turn
+    catalog['M04:1']={**catalog['M04:0'],'text':'Другой исходный текст.'}
+    with pytest.raises(compiled_dialogue.TransferIssue):
+        compiled_dialogue._resolve_transfer_refs(action,rule,catalog,turn)

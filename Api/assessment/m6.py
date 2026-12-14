@@ -96,12 +96,17 @@ def pair(c,job):
     return dict(found)
 
 
-def decode_result(response, source, previous=None):
+def decode_result(response, source, previous=None, *, wire_audit=None):
     content = response.get('content')
     if not isinstance(content, str):
         raise JSONDecodeError('Expected JSON content', '', 0)
     value = decode_json(content)
     if m6_input.is_addressable(source):
+        if source['mechanism']['ref']['version']==m6_result.PROJECTED_WIRE_VERSION:
+            from Api.assessment.wire_projection import remove_redundant_fields
+            value, removed = remove_redundant_fields(value, m6_result.EpisodeWireResult)
+            if wire_audit is not None:
+                wire_audit.extend(removed)
         return m6_result.canonicalize(value, source, previous), []
     decoded, alignment = m6_result.align_fragments(value, source)
     return m6_result.validate(decoded, source), alignment
@@ -189,12 +194,15 @@ def process(connect,job,provider):
                     if error:
                         raise ValueError(error)
                     item = pair(c,job)
+                    wire_audit = []
                     try:
-                        result, alignment = decode_result(response, item['input_json'], previous_value)
+                        result, alignment = decode_result(response, item['input_json'], previous_value, wire_audit=wire_audit)
                     except ValueError as exc:
                         if addressable:
                             feedback = m6_retry.response_feedback(exc, response.get('content'))
                         raise
+                    if wire_audit:
+                        response = {**response,'wire_normalization':wire_audit}
                     final = {'contract':'assessment-m6-result/1','assessment_id':str(row['assessment_id']),
                         'as_id':str(item['situation_id']),'case':item['input_json']['as']['case'],
                         'source_checksum':item['source_checksum'],'input_checksum':item['input_checksum'],

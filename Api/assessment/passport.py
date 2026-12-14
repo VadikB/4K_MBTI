@@ -16,12 +16,13 @@ CATALOG_VERSION = '2.1.0'
 COMPILED_INITIAL_VERSION = '2.2.0'
 COMPILED_PREVIOUS_VERSION = '2.3.0'
 COMPILED_CONTENT_VERSION = '2.4.0'
-COMPILED_VERSION = '2.5.0'
-COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_VERSION}
+COMPILED_TRANSFER_VERSION = '2.5.0'
+COMPILED_VERSION = '2.6.0'
+COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_TRANSFER_VERSION, COMPILED_VERSION}
 
 
 def prompts(version=LEGACY_VERSION):
-    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_CONTENT_VERSION: 'v7', COMPILED_VERSION: 'v8'}
+    directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_CONTENT_VERSION: 'v7', COMPILED_TRANSFER_VERSION: 'v8', COMPILED_VERSION: 'v9'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
@@ -103,7 +104,7 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
         if as_review.uses_catalog(source):
             payload.update(catalog=as_review.catalog(source,candidate),
                            response_schema=source['prompts']['texts']['review.schema.json'])
-            if source['prompts']['ref']['version'] in {COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_VERSION}:
+            if source['prompts']['ref']['version'] in {COMPILED_PREVIOUS_VERSION, COMPILED_CONTENT_VERSION, COMPILED_TRANSFER_VERSION, COMPILED_VERSION}:
                 payload['compiled_opening_order'] = source['spec']['body']['opening']['order']
         else:
             payload.update(passport=source['passport'],profile=source['allowed_context'],candidate=candidate)
@@ -116,7 +117,9 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
         payload.update(actor=actor,history=history,items=visible_items,action=action)
     if previous_error:payload['previous_attempt_error']=previous_error
     request_kind = 'generation_patch' if kind=='generation' and content_patch else kind
-    if kind=='dialogue' and action and action['phase']=='after_submission':
+    if kind=='dialogue' and action and action.get('repair_transfer_rules'):
+        request_kind = 'transfer_repair'
+    elif kind=='dialogue' and action and action['phase']=='after_submission':
         request_kind = 'submission_transfers'
     elif (kind=='dialogue' and compiled_as.enabled(source) and action
           and any(rule.get('transfer_sources') for rule in action['allowed_actions'].values())):

@@ -78,7 +78,7 @@ def decode_content(text):
 
 
 def addressable_content(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.4.0','2.5.0'}
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.4.0','2.5.0','2.6.0'}
 
 
 def _material_ids(source):
@@ -143,7 +143,7 @@ def assemble(source, value):
                        'recipients': targets, 'items': rule['materials'], 'repeatable': rule['mode'] != 'delivery'})
     alternative = spec['completion'].get('Иное условие окончания основного сценария')
     material = value['materials']
-    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0','2.5.0'}:
+    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0','2.5.0','2.6.0'}:
         for mid, text in material.items():
             raw = spec.get('material_requirements', {}).get(mid, {})
             slots = sorted({slot for slot in _TEMPLATE_SLOT.findall(json.dumps(raw, ensure_ascii=False))

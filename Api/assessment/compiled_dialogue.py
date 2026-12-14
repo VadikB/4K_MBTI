@@ -1,20 +1,28 @@
 """Interpret proposals using the frozen structure. Only successful server actions create receipts."""
+from difflib import SequenceMatcher
+
 from Api.assessment import runtime, storage as db
 from Api.assessment.validation import evidence, require
 
 
 class TransferIssue(ValueError):
-    def __init__(self, rule, index, paraphrase):
+    def __init__(self, rule, index, paraphrase, *, referenced=False):
         super().__init__('AS_COMPILED_TRANSFER_UNGROUNDED')
+        self.repair = None
         self.details = {'rule_id':rule,'index':index,
-                        'expected':'Copy an exact excerpt common to the source and current turn.'}
+                        'expected':('Select an offered fragment ID or exact source offsets for text present in the current turn.'
+                                    if referenced else 'Copy an exact excerpt common to the source and current turn.')}
         if paraphrase:
             self.details['expected'] += (' For a paraphrase use kind=paraphrase, with separate exact'
                                          ' source_quote and turn_quote for the same meaning.')
 
 
 def structured_transfers(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') == '2.5.0'
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.5.0','2.6.0'}
+
+
+def referenced_transfers(source):
+    return source.get('prompts', {}).get('ref', {}).get('version') == '2.6.0'
 
 
 def submission_needs_dialogue(c, situation, recipients):
@@ -46,6 +54,85 @@ def _material_sources(history, actor, before):
     return sources
 
 
+def _source_catalog(known, materials, turn, *, suggest_fragments=True):
+    catalog = {}
+    for material in materials:
+        entries = known.get(material, [])
+        texts = dict.fromkeys(entry['text'] for entry in entries)
+        for index, text in enumerate(texts):
+            source_id = f'{material}:{index}'
+            fragments = []
+            matches = SequenceMatcher(None,text,turn,autojunk=False).get_matching_blocks() if suggest_fragments else []
+            for match in matches:
+                a,b,n = match
+                trim_left = ((a and text[a-1].isalnum()) or (b and turn[b-1].isalnum()))
+                trim_right = ((a+n<len(text) and text[a+n].isalnum()) or (b+n<len(turn) and turn[b+n].isalnum()))
+                left,right = 0,n
+                if trim_left:
+                    while left<right and text[a+left].isalnum():
+                        left += 1
+                if trim_right:
+                    while left<right and text[a+right-1].isalnum():
+                        right -= 1
+                excerpt = text[a+left:a+right]
+                quote = excerpt.strip()
+                # Suggestions are for readability. Arbitrary offsets remain available.
+                if len(quote) < 12:
+                    continue
+                start = a + left + len(excerpt) - len(excerpt.lstrip())
+                fragments.append({'id':f'{source_id}@{start}:{start+len(quote)}',
+                                  'start':start,'end':start+len(quote),'text':quote})
+            catalog[source_id] = {'material_id':material,'text':text,'fragments':fragments,
+                                  'complete':any(e['text']==text and e.get('complete',True) for e in entries)}
+    return catalog
+
+
+def _resolve_transfer_refs(action, rule, catalog, turn):
+    resolved = []
+    transfers = action.get('transfers')
+    def failure(index):
+        return TransferIssue(action['rule_id'],index,rule.get('allows_paraphrase',False),referenced=True)
+
+    if not isinstance(transfers,list) or not transfers:
+        raise failure(0)
+    for index, entry in enumerate(transfers):
+        if not isinstance(entry, dict):
+            raise failure(index)
+        kind = entry.get('kind')
+        fields = set(entry)
+        source_id = entry.get('source_id')
+        fragment = None
+        if kind=='fragment' and fields=={'kind','fragment_id'} and isinstance(entry['fragment_id'],str):
+            source_id = entry['fragment_id'].partition('@')[0]
+            options = catalog.get(source_id,{}).get('fragments',[])
+            fragment = next((f for f in options if f['id']==entry['fragment_id']),None)
+        source = catalog.get(source_id) if isinstance(source_id,str) else None
+        if source is None and kind=='paraphrase' and isinstance(source_id,str):
+            matching = [entry for entry in catalog.values() if entry['material_id']==source_id]
+            if len(matching)==1:
+                source = matching[0]
+        if source is None:
+            raise failure(index)
+        source_text = source['text']
+        if kind=='fragment' and fields=={'kind','source_id','start','end'}:
+            start,end = entry['start'],entry['end']
+            if type(start) is int and type(end) is int and 0<=start<end<=len(source_text):
+                fragment = {'text':source_text[start:end]}
+        if kind=='fragment' and fragment is not None:
+            quote = anchor = fragment['text']
+        elif kind=='document' and fields=={'kind','source_id'} and source['complete']:
+            quote = anchor = source_text
+        elif kind=='paraphrase' and rule.get('allows_paraphrase') and fields=={'kind','source_id','source_quote','turn_quote'}:
+            quote,anchor = entry['turn_quote'],entry['source_quote']
+        else:
+            raise failure(index)
+        if not (isinstance(quote,str) and quote.strip() and quote in turn
+                and isinstance(anchor,str) and anchor.strip() and anchor in source_text):
+            raise failure(index)
+        resolved.append({'material_id':source['material_id'],'kind':kind,'turn_quote':quote,'source_quote':anchor})
+    return {**action,'transfers':resolved}
+
+
 def context(source, situation, history, payload):
     rule_texts = {event['ID']: event for event in source['spec']['body']['events']}
     latest = next((event for event in reversed(history) if event['kind'] == 'turn'
@@ -69,13 +156,22 @@ def context(source, situation, history, payload):
         available[key] = {'rule': rule_texts[key], 'mode': rule['mode'], 'condition': rule.get('condition'),
                           'after_any': rule.get('after_any', [])}
         if modern and rule['mode']=='transfer':
-            allowed = {item: list(dict.fromkeys(entry['text'] for entry in sources[item]))
-                       for item in rule['materials'] if item in sources}
+            if referenced_transfers(source):
+                allowed = (_source_catalog(sources,rule['materials'],latest['text'],
+                                           suggest_fragments=not rule.get('allows_paraphrase')) if latest else {})
+            else:
+                allowed = {item: list(dict.fromkeys(entry['text'] for entry in sources[item]))
+                           for item in rule['materials'] if item in sources}
             if not allowed:
                 available.pop(key)
                 continue
             available[key]['transfer_sources'] = allowed
             available[key]['allows_paraphrase'] = rule.get('allows_paraphrase', False)
+    repair = payload.get('transfer_repair') if referenced_transfers(source) else None
+    if repair:
+        return {'allowed_actions': {key:available[key] for key in repair['rule_ids'] if key in available},
+                'phase':payload['phase'],'current_turn':latest,'actual_addressees':payload['recipients'],
+                'repair_transfer_rules':repair['rule_ids'],'retained_intent':repair['intent']}
     return {'allowed_actions': available, 'phase': payload['phase'], 'current_turn': latest,
             'history': visible, 'actual_addressees': payload['recipients'],
             'applied_rule_ids': [event['payload']['id'] for event in history if event['kind']=='event'],
@@ -158,6 +254,17 @@ def apply(c, row, situation, job, value, at, finish):
             value['intent'] in {'continue','clarify','submit','alternative'} and isinstance(value['actions'], list),
             'AS_COMPILED_PROPOSAL_INVALID')
     transfers_enabled = structured_transfers(situation['input_json'])
+    use_refs = referenced_transfers(situation['input_json'])
+    repair = payload.get('transfer_repair') if use_refs else None
+    if repair:
+        repair_ids = [a.get('rule_id') for a in value['actions'] if isinstance(a,dict)]
+        require(len(repair_ids)==len(value['actions']) and all(isinstance(k,str) for k in repair_ids)
+                and sorted(repair_ids)==sorted(repair['rule_ids']) and value['intent']==repair['intent'],
+                'AS_COMPILED_TRANSFER_REPAIR_SCOPE_CHANGED')
+        retained = iter(repair['retained'])
+        replacements = {a['rule_id']:a for a in value['actions']}
+        value = {**value,'actions':[replacements[k] if k in replacements else next(retained)
+                                   for k in repair['order']]}
     submission = payload['phase']=='after_submission'
     for action in value['actions']:
         require(isinstance(action,dict) and isinstance(action.get('rule_id'),str)
@@ -169,10 +276,30 @@ def apply(c, row, situation, job, value, at, finish):
     responded = set(payload.get('responded', []))
     applied = [event['payload']['id'] for event in history if event['kind']=='event']
     replies = {}
-    proposal_context = context(situation['input_json'], situation, history, payload)
+    original_payload = {key:v for key,v in payload.items() if key!='transfer_repair'}
+    proposal_context = context(situation['input_json'], situation, history, original_payload)
     available = proposal_context['allowed_actions']
     visible_history = proposal_context['history']
-    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0'}
+    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0','2.6.0'}
+    if use_refs:
+        pending, prepared, issues = [], {}, []
+        order = [action['rule_id'] for action in value['actions']]
+        require(len(set(order))==len(order),'AS_COMPILED_PROPOSAL_INVALID')
+        for action in value['actions']:
+            key = action['rule_id']
+            if key not in available or rules[key]['mode']!='transfer':
+                continue
+            try:
+                prepared[key] = _resolve_transfer_refs(action,rules[key],available[key]['transfer_sources'],own['text'])
+            except TransferIssue as error:
+                pending.append(key)
+                issues.append(error)
+        if issues:
+            issue = issues[0]
+            issue.repair = {'intent':value['intent'],'rule_ids':pending,'order':order,
+                            'retained':[a for a in value['actions'] if a['rule_id'] not in pending]}
+            raise issue
+        value = {**value,'actions':[prepared.get(action['rule_id'],action) for action in value['actions']]}
     executed = set()
     for action in value['actions']:
         key = action['rule_id']
