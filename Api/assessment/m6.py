@@ -102,15 +102,17 @@ def decode_result(response, source, previous=None, *, wire_audit=None):
         raise JSONDecodeError('Expected JSON content', '', 0)
     version = source['mechanism']['ref']['version']
     key_audit = []
-    if version==m6_result.IDENTICAL_KEYS_VERSION:
+    if version in {m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION}:
         from Api.assessment.wire_projection import collapse_identical_json_keys
         value, key_audit = collapse_identical_json_keys(content)
     else:
         value = decode_json(content)
     if m6_input.is_addressable(source):
-        if version in {m6_result.PROJECTED_WIRE_VERSION,m6_result.IDENTICAL_KEYS_VERSION}:
+        if version in {m6_result.PROJECTED_WIRE_VERSION,m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION}:
             from Api.assessment.wire_projection import remove_redundant_fields
-            value, removed = remove_redundant_fields(value, m6_result.EpisodeWireResult)
+            schema = (m6_result.ReferencedEpisodeWireResult if version == m6_result.FRAGMENT_REFERENCE_VERSION
+                      else m6_result.EpisodeWireResult)
+            value, removed = remove_redundant_fields(value, schema)
             if wire_audit is not None:
                 wire_audit.extend([*key_audit,*removed])
         return m6_result.canonicalize(value, source, previous), []

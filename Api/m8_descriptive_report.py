@@ -12,6 +12,7 @@ from Api.m5_case_runtime import checksum
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_report/v2"
+WIRE_PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_wire/v1"
 SEMANTIC_PACKAGE = ROOT / "assessment_definitions/prompts/m8_semantic_grounding/v2"
 GENERATION_EXECUTION = ROOT / "assessment_definitions/prompts/m8_description_generation_execution/v1/manifest.json"
 CONTRACT_VERSION = "m8-descriptive-report/1.2.0"
@@ -160,7 +161,7 @@ def build_input(results: dict, resolved: dict, *, contract_version: str = CONTRA
     return model_input, allowed
 
 
-def _validate(output: dict, allowed: dict) -> dict:
+def _validate(output: dict, allowed: dict, *, source_quotes=False) -> dict:
     if not isinstance(output, dict) or set(output) != {"summary", "claims"}:
         raise ValueError("M8_DESCRIPTION_OUTPUT_INVALID")
     if not isinstance(output["summary"], list) or len(output["summary"]) > 4:
@@ -195,7 +196,7 @@ def _validate(output: dict, allowed: dict) -> dict:
         if claim["kind"] == "context" and not claim["context_refs"]:
             raise ValueError("M8_DESCRIPTION_CONTEXT_MISMATCH")
         text = str(claim["text"]).strip()
-        if not text or FORBIDDEN.search(text):
+        if not text or (FORBIDDEN.search(text) and not (source_quotes and claim["kind"] == "quote")):
             raise ValueError("M8_DESCRIPTION_TEXT_FORBIDDEN")
         if claim["kind"] == "quote":
             owners = allowed["quotes"].get(text) or set()
@@ -348,7 +349,51 @@ def _validated_response(gateway, *, prompt, body, schema, execution, routing_key
 
 
 
-def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE) -> dict:
+def _wire_sources(model_input, allowed):
+    quotes = {}
+    for basis in model_input["bases"]:
+        for fragment in basis["fragments"]:
+            ref, text = fragment["ref"], fragment["quote"]
+            if quotes.setdefault(ref, text) != text:
+                raise ValueError("M8_DESCRIPTION_QUOTE_REF_CONFLICT")
+    limits = {f"L{n}": text for n, text in enumerate(sorted(allowed["limitations"]),1)}
+    return quotes, limits
+
+
+def _expand_wire(output, quotes, limits, allowed):
+    if (not isinstance(output, dict) or set(output) != {"summary_claim_indexes", "claims"}
+            or not isinstance(output["claims"], list) or not isinstance(output["summary_claim_indexes"], list)):
+        raise ValueError("M8_DESCRIPTION_OUTPUT_INVALID")
+    claims = []
+    for wire in output["claims"]:
+        base = {"kind", "skill_ids", "basis_refs", "limitation_refs", "context_refs"}
+        if not isinstance(wire, dict) or not base <= set(wire):
+            raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
+        kind = wire["kind"]
+        source = quotes if kind == "quote" else limits if kind == "limitation" else None
+        field = "source_ref" if source is not None else "text"
+        if set(wire) != base | {field} or not isinstance(wire[field], str):
+            raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
+        if source is not None and wire[field] not in source:
+            raise ValueError("M8_DESCRIPTION_SOURCE_REF_INVALID")
+        refs = wire["limitation_refs"]
+        if not isinstance(refs, list) or any(not isinstance(ref, str) or ref not in limits for ref in refs):
+            raise ValueError("M8_DESCRIPTION_LIMITATIONS_INVALID")
+        if any(not isinstance(wire[key], list) or any(not isinstance(item, str) for item in wire[key])
+               for key in ("skill_ids", "basis_refs", "context_refs")):
+            raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
+        claims.append({**{key:wire[key] for key in base - {"limitation_refs"}},
+                       "text": source[wire[field]] if source is not None else wire[field],
+                       "limitations": [limits[ref] for ref in refs]})
+    indexes = output["summary_claim_indexes"]
+    if (len(indexes) > 4 or any(type(i) is not int or not 0 <= i < len(claims) or claims[i]["kind"] == "quote"
+                               for i in indexes) or len(set(indexes)) != len(indexes)):
+        raise ValueError("M8_DESCRIPTION_SUMMARY_INVALID")
+    return _validate({"summary": [claims[i]["text"] for i in indexes], "claims": claims},
+                     allowed, source_quotes=True)
+
+
+def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE, addressed=False) -> dict:
     package = load_package(package_path)
     contract_version = f"m8-descriptive-report/{package['manifest']['version']}"
     model_input, allowed = build_input(results, resolved, contract_version=contract_version)
@@ -390,11 +435,32 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
                     "Оба значения являются массивами. Соблюдай приложенную JSON Schema."
                 ),
             }
+        request_input = model_input
+        schema = package["schema"] if independent_validation else None
+        def validate_generation(raw):
+            return _validate(json.loads(raw), allowed)
+        if addressed and independent_validation:
+            manifest = json.loads((WIRE_PACKAGE / "manifest.json").read_bytes())
+            if (manifest["id"], manifest["version"]) != ("m8-descriptive-wire", "1.0.0"):
+                raise ValueError("M8_DESCRIPTION_WIRE_PACKAGE_INVALID")
+            files, signature = _checked_artifacts(WIRE_PACKAGE, manifest, ("prompt.md", "schema.json"))
+            metadata["wire"] = {"id": manifest["id"], "version": manifest["version"], "checksum": signature}
+            quotes, limits = _wire_sources(model_input, allowed)
+            request_input = {**model_input, "limitation_catalog": limits}
+            prompt = files["prompt.md"].decode()
+            schema = json.loads(files["schema.json"])
+            def validate_generation(raw):
+                return _expand_wire(json.loads(raw), quotes, limits, allowed)
+            corrections = {code: "Проверь ссылки, типы утверждений и схему. Наблюдения излагай нейтрально. "
+                                 "Рекомендации участника передавай только точной ссылкой вида quote, "
+                                 "а summary_claim_indexes выбирай среди остальных утверждений."
+                           for code in (*corrections, "M8_DESCRIPTION_TEXT_FORBIDDEN",
+                                        "M8_DESCRIPTION_SOURCE_REF_INVALID", "M8_DESCRIPTION_CLAIM_INVALID")}
         output = _validated_response(
-            gateway, prompt=prompt, body=json.dumps(model_input, ensure_ascii=False),
-            schema=package["schema"] if independent_validation else None,
-            execution=generation_execution, routing_key=f"m8-description:{results['revision_id']}",
-            validate=lambda raw: _validate(json.loads(raw), allowed), corrections=corrections,
+            gateway, prompt=prompt, body=json.dumps(request_input, ensure_ascii=False),
+            schema=schema, execution=generation_execution,
+            routing_key=f"m8-description:{results['revision_id']}",
+            validate=validate_generation, corrections=corrections,
         )
         if not (output["summary"] or output["claims"]):
             logger.warning("M8 descriptive report has no publishable content code=M8_DESCRIPTION_OUTPUT_EMPTY")

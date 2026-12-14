@@ -78,7 +78,7 @@ def decode_content(text):
 
 
 def addressable_content(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.4.0','2.5.0','2.6.0','2.7.0'}
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.4.0','2.5.0','2.6.0','2.7.0','2.7.1'}
 
 
 def _material_ids(source):
@@ -119,6 +119,32 @@ def complete_content(source, value, retained):
     return merged
 
 
+class PrematureDisclosure(ValueError):
+    def __init__(self, value, exposed):
+        super().__init__('AS_COMPILED_PREMATURE_DISCLOSURE')
+        self.details = {'protected_copy': exposed}
+        self.retained = {**value, 'materials': dict(value['materials'])}
+        for issue in exposed:
+            if issue['container'] == 'materials':
+                self.retained['materials'].pop(issue['field'], None)
+            else:
+                self.retained.pop(issue['field'], None)
+
+
+def guard_initial_text(source, value):
+    opening = source['spec']['body']['opening']['order']
+    materials = value['materials']
+    hidden = {mid: text.strip() for mid, text in materials.items() if mid not in opening
+              and len(text.split()) >= 8}
+    visible = [('body', field, value[field]) for field in ('scene','assignment')]
+    visible.extend(('materials', mid, materials[mid]) for mid in opening)
+    exposed = [{'container': container, 'field': field, 'protected_material_id': mid}
+               for container, field, text in visible for mid, protected in hidden.items()
+               if protected in text]
+    if exposed:
+        raise PrematureDisclosure(value, exposed)
+
+
 def assemble(source, value):
     require(isinstance(value, dict) and set(value) == {'scene', 'assignment', 'materials'},
             'AS_COMPILED_CONTENT_FIELDS_INVALID')
@@ -142,13 +168,15 @@ def assemble(source, value):
                        'recipients': targets, 'items': rule['materials'], 'repeatable': rule['mode'] != 'delivery'})
     alternative = spec['completion'].get('Иное условие окончания основного сценария')
     material = value['materials']
-    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0','2.5.0','2.6.0','2.7.0'}:
+    if source['prompts']['ref']['version'] in {'2.3.0','2.4.0','2.5.0','2.6.0','2.7.0','2.7.1'}:
         for mid, text in material.items():
             raw = spec.get('material_requirements', {}).get(mid, {})
             slots = sorted({slot for slot in _TEMPLATE_SLOT.findall(json.dumps(raw, ensure_ascii=False))
                             if slot in text})
             if slots:
                 raise UnfilledMaterial(mid, slots)
+    if source['prompts']['ref']['version'] == '2.7.1':
+        guard_initial_text(source, value)
     turns = [{'author': slot['actor'], 'recipients': ['participant'],
               'text': material[slot['material']], 'refs': [slot['material']]}
              for slot in structure['openings']]

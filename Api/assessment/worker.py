@@ -331,14 +331,14 @@ def process(connect,job,provider,*,at=None):
                     if isinstance(exc, compiled_as.UnfilledMaterial):
                         repair['template'] = exc.details
                     next_payload = {**next_payload, 'repair': repair}
-                    if isinstance(exc, compiled_as.MissingContent):
+                    if isinstance(exc, (compiled_as.MissingContent, compiled_as.PrematureDisclosure)):
                         repair.update(exc.details)
                         next_payload['content_patch'] = exc.retained
                     elif isinstance(exc, compiled_as.UnfilledMaterial) and not substantive_review.enabled(situation['input_json']):
                         next_payload.pop('content_patch',None)
                 if isinstance(exc, compiled_dialogue.TransferIssue):
                     response = {**response,'transfer_feedback':exc.details}
-                if isinstance(exc, compiled_as.MissingContent):
+                if isinstance(exc, (compiled_as.MissingContent, compiled_as.PrematureDisclosure)):
                     response = {**response,'generation_feedback':exc.details}
                 if isinstance(exc, addressing.AddressingError):
                     error = addressing.CODE

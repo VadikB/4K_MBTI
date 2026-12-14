@@ -8,7 +8,7 @@ from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
 _FIELDS = {'outcome', 'level', 'opportunity', 'status', 'basis', 'history_ids',
-           'fragments', 'turn_id', 'quote', 'rationale', 'action_proof', 'manifestation', 'object_quote', 'object_identified'}
+           'fragments', 'turn_id', 'quote', 'fragment_id', 'last_fragment_id', 'rationale', 'action_proof', 'manifestation', 'object_quote', 'object_identified'}
 _EXPECTED = {
     'extra_forbidden': 'return only fields declared in the schema',
     'missing': 'include the required field from the schema',

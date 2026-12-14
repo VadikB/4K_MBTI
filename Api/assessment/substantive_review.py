@@ -7,11 +7,12 @@ from Api.assessment.validation import nonempty
 from Api.m5_case_runtime import checksum
 
 
-VERSION = '2.7.0'
+PREVIOUS_VERSION = '2.7.0'
+VERSION = '2.7.1'
 
 
 def enabled(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') == VERSION
+    return source.get('prompts', {}).get('ref', {}).get('version') in {PREVIOUS_VERSION, VERSION}
 
 
 def packet(source, candidate):

@@ -1,5 +1,6 @@
 """Interpret proposals using the frozen structure. Only successful server actions create receipts."""
 from difflib import SequenceMatcher
+from Api.assessment.text_span import extract
 
 from Api.assessment import runtime, storage as db
 from Api.assessment.validation import evidence, require
@@ -18,11 +19,11 @@ class TransferIssue(ValueError):
 
 
 def structured_transfers(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.5.0','2.6.0','2.7.0'}
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.5.0','2.6.0','2.7.0','2.7.1'}
 
 
 def referenced_transfers(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.6.0','2.7.0'}
+    return source.get('prompts', {}).get('ref', {}).get('version') in {'2.6.0','2.7.0','2.7.1'}
 
 
 def submission_needs_dialogue(c, situation, recipients):
@@ -117,7 +118,7 @@ def _resolve_transfer_refs(action, rule, catalog, turn):
         if kind=='fragment' and fields=={'kind','source_id','start','end'}:
             start,end = entry['start'],entry['end']
             if type(start) is int and type(end) is int and 0<=start<end<=len(source_text):
-                fragment = {'text':source_text[start:end]}
+                fragment = {'text':extract(source_text,start,end)}
         if kind=='fragment' and fragment is not None:
             quote = anchor = fragment['text']
         elif kind=='document' and fields=={'kind','source_id'} and source['complete']:
@@ -280,7 +281,7 @@ def apply(c, row, situation, job, value, at, finish):
     proposal_context = context(situation['input_json'], situation, history, original_payload)
     available = proposal_context['allowed_actions']
     visible_history = proposal_context['history']
-    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0','2.6.0','2.7.0'}
+    modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0','2.6.0','2.7.0','2.7.1'}
     if use_refs:
         pending, prepared, issues = [], {}, []
         merged = {}

@@ -1,0 +1,114 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "claims",
+    "summary_claim_indexes"
+  ],
+  "properties": {
+    "summary_claim_indexes": {
+      "type": "array",
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "skill_ids",
+          "basis_refs",
+          "limitation_refs",
+          "context_refs"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "observation",
+              "explanation",
+              "context",
+              "limitation",
+              "quote"
+            ]
+          },
+          "skill_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "basis_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limitation_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "context_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "quote",
+                  "limitation"
+                ]
+              }
+            },
+            "required": [
+              "source_ref"
+            ],
+            "not": {
+              "required": [
+                "text"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "observation",
+                  "explanation",
+                  "context"
+                ]
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "not": {
+              "required": [
+                "source_ref"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

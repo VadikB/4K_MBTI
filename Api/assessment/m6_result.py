@@ -2,6 +2,8 @@
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from Api.assessment.validation import require
+from Api.assessment import m6_fragments
+from Api.assessment.text_span import extract
 
 class Record(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -42,7 +44,7 @@ def validate(value, source):
     for fragment in result.fragments:
         h = history.get(fragment.turn_id)
         require(h is not None and h['kind'] == 'turn' and h['author'] == 'participant', 'M6_FRAGMENT_NOT_PARTICIPANT_TURN')
-        require(fragment.start < fragment.end <= len(h['text']) and h['text'][fragment.start:fragment.end] == fragment.quote, 'M6_FRAGMENT_QUOTE_MISMATCH')
+        require(extract(h['text'], fragment.start, fragment.end) == fragment.quote, 'M6_FRAGMENT_QUOTE_MISMATCH')
         key = (fragment.turn_id,fragment.start,fragment.end)
         require(key not in seen, 'M6_FRAGMENT_DUPLICATE')
         seen.add(key)
@@ -107,6 +109,7 @@ EPISODE_DECISION_VERSION = '3.6.0'
 EPISODE_ANCHOR_VERSION = '3.6.1'
 PROJECTED_WIRE_VERSION = '3.7.0'
 IDENTICAL_KEYS_VERSION = '3.7.1'
+FRAGMENT_REFERENCE_VERSION = '3.8.0'
 
 
 class Manifestation(Record):
@@ -136,6 +139,29 @@ class EpisodeManifestation(ConcreteManifestation):
 
 class EpisodeWireResult(WireResult):
     action_proof: EpisodeManifestation
+
+
+class EvidenceReference(Record):
+    fragment_id: str = Field(min_length=1)
+    last_fragment_id: str | None = None
+
+
+class ReferencedEpisodeWireResult(EpisodeWireResult):
+    fragments: list[EvidenceReference]
+
+
+def episode_fragments(result, source, index):
+    turns = _participant_turns(source)
+    fragments = []
+    for n, item in enumerate(result):
+        located = m6_fragments.resolve(index, item.fragment_id, item.last_fragment_id)
+        if not located:
+            raise ResponseIssue('M6_FRAGMENT_REFERENCE_INVALID', ['fragments', n],
+                                'select IDs from the participant catalog; a range uses two word IDs in the same turn')
+        turn = located['turn_id']
+        start, end = located['start'], located['end']
+        fragments.append({'turn_id': turn, 'start': start, 'end': end, 'quote': extract(turns[turn],start,end)})
+    return fragments
 
 
 class ResponseIssue(ValueError):
@@ -187,7 +213,8 @@ def canonicalize(value, source, previous=None):
             EPISODE_DECISION_VERSION: EpisodeWireResult,
             EPISODE_ANCHOR_VERSION: EpisodeWireResult,
             PROJECTED_WIRE_VERSION: EpisodeWireResult,
-            IDENTICAL_KEYS_VERSION: EpisodeWireResult}.get(version, WireResult)
+            IDENTICAL_KEYS_VERSION: EpisodeWireResult,
+            FRAGMENT_REFERENCE_VERSION: ReferencedEpisodeWireResult}.get(version, WireResult)
     result = wire.model_validate(value)
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
     if wire is not WireResult and result.outcome=='level' and result.level!='L0':
@@ -195,7 +222,7 @@ def canonicalize(value, source, previous=None):
         if proof.manifestation not in {'partial','performed'}:
             raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
                                 'L1–L3 require at least a partial performance as defined by this indicator')
-        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION} and not proof.object_identified:
+        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION} and not proof.object_identified:
             raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
                                 'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
         if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
@@ -203,9 +230,11 @@ def canonicalize(value, source, previous=None):
             raise ResponseIssue('M6_ACTION_OBJECT_UNSUPPORTED', ['action_proof','object_quote'],
                                 'cite the concrete object from an exact participant fragment or reassess the outcome')
     turns = _participant_turns(source)
-    fragments = []
+    linked = version == FRAGMENT_REFERENCE_VERSION
+    references = m6_fragments.catalog(source)[0] if linked else {}
+    fragments = episode_fragments(result.fragments,source,references) if linked else []
     used = set()
-    for index, item in enumerate(result.fragments):
+    for index, item in enumerate(() if linked else result.fragments):
         path = ['fragments', index]
         if item.turn_id not in turns:
             raise ResponseIssue('M6_FRAGMENT_NOT_PARTICIPANT_TURN', path + ['turn_id'],
@@ -229,7 +258,12 @@ def canonicalize(value, source, previous=None):
         if prior[0] == 'level' and prior[1] in ('L0', 'L1', 'L2', 'L3') and prior != (result.outcome, result.level):
             raise ResponseIssue('M6_REPAIR_CHANGED_LEVEL', ['level'], 'preserve the original level claim during technical repair')
         prior_fragments = previous.get('fragments')
-        for fragment in prior_fragments if isinstance(prior_fragments, list) else ():
+        if linked and isinstance(prior_fragments,list):
+            old_refs = [EvidenceReference.model_validate(item) for item in prior_fragments]
+            old = episode_fragments(old_refs,source,references)
+            if any(fragment not in fragments for fragment in old):
+                raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'], 'preserve previously resolved evidence')
+        for fragment in prior_fragments if not linked and isinstance(prior_fragments, list) else ():
             try:
                 # The old response may contain unsupported coordinates/extra fields.
                 old = Quote.model_validate({k: fragment[k] for k in ('turn_id', 'quote')})
@@ -245,8 +279,12 @@ def canonicalize(value, source, previous=None):
             if not retained:
                 raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'],
                                     'preserve exact prior evidence and extend ambiguous quotes to resolve them')
-    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION}:
-        result = apply_episode_decision(result, source, allow_opportunity_anchors=version in {EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION})
+    if linked:
+        # The existing M6.3 rule reads the source turn of each opportunity anchor.
+        result = EpisodeWireResult.model_validate({**result.model_dump(exclude={'fragments'}),
+            'fragments': [{'turn_id': f['turn_id'], 'quote': f['quote']} for f in fragments]})
+    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION}:
+        result = apply_episode_decision(result, source, allow_opportunity_anchors=version != EPISODE_DECISION_VERSION)
         if result.action_proof.manifestation == 'absent_in_complete_episode':
             fragments = []
     history = source['as']['recording']['history']
@@ -259,6 +297,7 @@ def canonicalize(value, source, previous=None):
     except ValueError as exc:
         fields = {
             'M6_OPPORTUNITY_REFERENCE_INVALID': (['opportunity', 'history_ids'], 'use unique event IDs from this AS'),
+            'M6_FRAGMENT_DUPLICATE': (['fragments'], 'include each resolved fragment once'),
             'M6_RATIONALE_REQUIRED': (['rationale'], 'provide non-blank rationale and opportunity basis'),
             'M6_LEVEL_REQUIRES_OPPORTUNITY': (['opportunity'], 'provide present opportunity and its level'),
             'M6_LEVEL_REQUIRES_FRAGMENTS': (['fragments'], 'provide at least one confirmed quote for L1–L3'),

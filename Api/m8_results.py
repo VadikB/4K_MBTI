@@ -404,7 +404,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                            target_profile: dict | None, created_by: int, gateway=None,
                            connection_factory=None, service_recovery: bool = False,
                            claim_cycle_db_id: int | None = None, claim_token=None,
-                           claim_work_id=None, claim_work_token=None) -> dict:
+                           claim_work_id=None, claim_work_token=None, addressed=False) -> dict:
     """Generate and validate descriptive content outside the DB transaction."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
@@ -438,7 +438,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         resolved = resolve(connection, results)
         frozen_checksum = checksum({"revision_id": results["revision_id"], "results": results["results"]})
         connection.commit()
-    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path)
+    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, addressed=addressed)
     if audience == "assessee" and (descriptive.get("status") != "ready"
                                   or not (descriptive.get("summary") or descriptive.get("claims"))):
         raise ValueError("M8_REPORT_CONTENT_NOT_PUBLISHABLE")

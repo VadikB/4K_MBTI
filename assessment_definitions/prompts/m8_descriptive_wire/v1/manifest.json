@@ -1,0 +1,15 @@
+{
+  "id": "m8-descriptive-wire",
+  "version": "1.0.0",
+  "status": "draft",
+  "artifacts": [
+    {
+      "name": "prompt.md",
+      "sha256": "5923e3c1e1fea21b6351f0ae429405b43d9d57700c8203be2ab018366a73ed53"
+    },
+    {
+      "name": "schema.json",
+      "sha256": "97f3427405d4a5b3dd71abd5391809cf1aaed60f6aa47a85850f13ef0bc90876"
+    }
+  ]
+}

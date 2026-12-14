@@ -13,7 +13,8 @@ def process(connect,job,*,gateway=None):
         create_report_detached(results_revision_id=job['payload']['results_revision_id'],audience='assessee',
             key=f"assessment-report:{job['payload']['results_revision_id']}",target_profile=None,
             created_by=row['owner_user_id'],gateway=gateway,connection_factory=connect,
-            claim_work_id=job['id'],claim_work_token=job['attempt_token'])
+            claim_work_id=job['id'],claim_work_token=job['attempt_token'],
+            addressed=(row['plan_json'].get('as_prompt_package') or {}).get('version') == '2.7.1')
     except Exception as exc:
         error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
     with connect() as c:

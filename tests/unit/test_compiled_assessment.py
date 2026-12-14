@@ -172,10 +172,10 @@ def test_confirmed_automatic_delivery_is_scoped_to_the_current_operation_and_ide
         assert h[-1]['payload']['confirmed_rule_ids']==['clarify']
 
 
-def test_current_m6_contract_does_not_duplicate_a_proven_citation():
+def test_legacy_m6_contract_does_not_duplicate_a_proven_citation():
     from Api.assessment.m6_result import canonicalize
     quote='Предложил конкретный способ сверки заявок.'
-    source={'schema_version':2,'mechanism':m6_input.prompt_package(m6_input.FACTUAL_VERSION),
+    source={'schema_version':2,'mechanism':m6_input.prompt_package("3.7.1"),
             'target':{'indicator_id':'synthetic','m2_version':'v1.1'},'as':{'recording':{
               'opening_delivery':{'unconfirmed_material_ids':[]},
               'history':[{'id':'turn','sequence_no':1,'kind':'turn','author':'participant','text':quote}]}}}
