@@ -283,8 +283,18 @@ def apply(c, row, situation, job, value, at, finish):
     modern = situation['input_json']['prompts']['ref']['version'] in {'2.4.0','2.5.0','2.6.0'}
     if use_refs:
         pending, prepared, issues = [], {}, []
-        order = [action['rule_id'] for action in value['actions']]
-        require(len(set(order))==len(order),'AS_COMPILED_PROPOSAL_INVALID')
+        merged = {}
+        for action in value['actions']:
+            key = action['rule_id']
+            if key not in merged:
+                merged[key] = action
+                continue
+            field = 'transfers' if rules[key]['mode']=='transfer' else 'basis'
+            existing, incoming = merged[key][field], action[field]
+            require(isinstance(existing,list) and isinstance(incoming,list),'AS_COMPILED_PROPOSAL_INVALID')
+            merged[key] = {**merged[key],field:[*existing,*(item for item in incoming if item not in existing)]}
+        order = list(merged)
+        value = {**value,'actions':list(merged.values())}
         for action in value['actions']:
             key = action['rule_id']
             if key not in available or rules[key]['mode']!='transfer':

@@ -395,3 +395,29 @@ def test_paraphrase_accepts_a_material_reference_only_when_the_visible_source_is
     catalog['M04:1']={**catalog['M04:0'],'text':'Другой исходный текст.'}
     with pytest.raises(compiled_dialogue.TransferIssue):
         compiled_dialogue._resolve_transfer_refs(action,rule,catalog,turn)
+
+
+def test_json_duplicate_keys_require_identical_scalar_value_and_type():
+    from Api.assessment.wire_projection import collapse_identical_json_keys
+    assert collapse_identical_json_keys('{"a":[{"level":"L1","level":"L1"}]}')==(
+        {'a':[{'level':'L1'}]},[{'path':['a',0,'level'],'reason':'identical_json_key'}])
+    for body in ('{"level":"L1","level":null}','{"a":1,"a":true}','{"a":{},"a":{}}'):
+        with pytest.raises(ValueError,match='AS_DUPLICATE_JSON_FIELD'):
+            collapse_identical_json_keys(body)
+
+
+def test_same_reply_rule_with_two_exact_bases_is_executed_once():
+    frozen=source()
+    turn={'id':'turn','kind':'turn','sequence_no':1,'author':'participant',
+          'recipients':['peer'],'text':'Поясните справку и назовите срок.'}
+    state={'situation_id':'case','state':'active','input_json':frozen,'generated_json':compiled_as.assemble(frozen,content())}
+    job={'action_id':'a','payload':{'phase':'after_participant','recipients':['peer']}}
+    replies=[{'rule_id':'clarify','basis':[{'history_id':'turn','quote':phrase}]}
+             for phrase in ('Поясните справку','назовите срок')]
+    with patch.object(storage,'history',return_value=[turn]),patch.object(storage,'enqueue') as queued:
+        compiled_dialogue.apply(Mock(),{},state,job,{'intent':'continue','actions':replies},None,Mock())
+        queued.assert_called_once()
+        replies[1]['basis'][0]['quote']='Служебное знание'
+        with pytest.raises(ValueError,match='AS_DECISION_QUOTE_NOT_FOUND'):
+            compiled_dialogue.apply(Mock(),{},state,job,{'intent':'continue','actions':replies},None,Mock())
+        queued.assert_called_once()

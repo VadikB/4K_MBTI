@@ -106,6 +106,7 @@ MANIFESTATION_VERSION = '3.5.0'
 EPISODE_DECISION_VERSION = '3.6.0'
 EPISODE_ANCHOR_VERSION = '3.6.1'
 PROJECTED_WIRE_VERSION = '3.7.0'
+IDENTICAL_KEYS_VERSION = '3.7.1'
 
 
 class Manifestation(Record):
@@ -185,7 +186,8 @@ def canonicalize(value, source, previous=None):
             MANIFESTATION_VERSION: ManifestationWireResult,
             EPISODE_DECISION_VERSION: EpisodeWireResult,
             EPISODE_ANCHOR_VERSION: EpisodeWireResult,
-            PROJECTED_WIRE_VERSION: EpisodeWireResult}.get(version, WireResult)
+            PROJECTED_WIRE_VERSION: EpisodeWireResult,
+            IDENTICAL_KEYS_VERSION: EpisodeWireResult}.get(version, WireResult)
     result = wire.model_validate(value)
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
     if wire is not WireResult and result.outcome=='level' and result.level!='L0':
@@ -193,7 +195,7 @@ def canonicalize(value, source, previous=None):
         if proof.manifestation not in {'partial','performed'}:
             raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
                                 'L1–L3 require at least a partial performance as defined by this indicator')
-        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION} and not proof.object_identified:
+        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION} and not proof.object_identified:
             raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
                                 'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
         if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
@@ -243,8 +245,8 @@ def canonicalize(value, source, previous=None):
             if not retained:
                 raise ResponseIssue('M6_REPAIR_DROPPED_FRAGMENT', ['fragments'],
                                     'preserve exact prior evidence and extend ambiguous quotes to resolve them')
-    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION}:
-        result = apply_episode_decision(result, source, allow_opportunity_anchors=version in {EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION})
+    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION}:
+        result = apply_episode_decision(result, source, allow_opportunity_anchors=version in {EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION})
         if result.action_proof.manifestation == 'absent_in_complete_episode':
             fragments = []
     history = source['as']['recording']['history']

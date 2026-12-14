@@ -1,8 +1,40 @@
 """Project untrusted JSON only when extra fields are proven echoes of schema fields."""
 
 from copy import deepcopy
+import json
 
 from pydantic import ValidationError
+
+
+class _Pairs(list):
+    pass
+
+
+def collapse_identical_json_keys(text):
+    """Collapse exact scalar duplicates, preserving location and rejecting every conflict."""
+    diagnostics = []
+
+    def convert(value, path):
+        if isinstance(value, _Pairs):
+            data = {}
+            for key, child in value:
+                key_path = [*path,key]
+                child = convert(child,key_path)
+                if key in data:
+                    prior = data[key]
+                    if (type(prior) not in (str,int,float,bool,type(None))
+                            or type(prior) is not type(child) or prior != child):
+                        raise ValueError('AS_DUPLICATE_JSON_FIELD')
+                    diagnostics.append({'path':key_path,'reason':'identical_json_key'})
+                else:
+                    data[key] = child
+            return data
+        if isinstance(value,list):
+            return [convert(child,[*path,i]) for i,child in enumerate(value)]
+        return value
+
+    value = convert(json.loads(text,object_pairs_hook=_Pairs),[])
+    return value, diagnostics
 
 
 def _at(value, path):
