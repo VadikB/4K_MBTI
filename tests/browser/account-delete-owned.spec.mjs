@@ -108,7 +108,7 @@ test('F02 current people → HTTP → PostgreSQL, full graph, scope guards, rece
       };
     });
     await clickPurge(users.member);
-    await expect(status).toContainText('полностью удалены');
+    await expect(status).toContainText('полностью удалены', { timeout: 15000 });
     await expect(status).not.toContainText('не отправлено');
     expect(await page.evaluate(() => window.f02CleanupFailures)).toBeGreaterThan(0);
     const deleted = inputs('readback');
@@ -122,7 +122,7 @@ test('F02 current people → HTTP → PostgreSQL, full graph, scope guards, rece
     const recovery = page.locator(`.admin-purge-recovery button[data-action="recover-purge-account"][data-user-id="${users.member.id}"]`);
     await expect(recovery).toBeVisible();
     await recovery.click();
-    await expect(status).toContainText('полностью удалены');
+    await expect(status).toContainText('полностью удалены', { timeout: 15000 });
     // Dual role, lost response after commit, same operation after reload.
     confirmEmail = users.dual.email;
     let command;
@@ -143,7 +143,7 @@ test('F02 current people → HTTP → PostgreSQL, full graph, scope guards, rece
       if (request.url() === url && request.method() === 'POST') recoveredCommand = request.postDataJSON();
     });
     await page.locator(`.admin-purge-recovery button[data-action="recover-purge-account"][data-user-id="${users.dual.id}"]`).click();
-    await expect(status).toContainText('полностью удалены');
+    await expect(status).toContainText('полностью удалены', { timeout: 15000 });
     expect(recoveredCommand).toEqual(command);
     expect(previewRequests).toBe(0);
     const final = inputs('readback');

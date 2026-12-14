@@ -36,10 +36,14 @@ def assigned(release_db,monkeypatch,request):
             from Api.assessment.passport import CATALOG_VERSION, prompts
             frozen['as_prompt_package'] = prompts(CATALOG_VERSION)['ref']
             selected = 'CASE.SPEC.04'
-        if selected == 'addressed-spec04':
+        if selected in {'addressed-spec04','research-spec04'}:
             from Api.assessment import compiled_as, passport
 
             frozen['as_prompt_package'] = passport.prompts(passport.COMPILED_VERSION)['ref']
+            if selected == 'research-spec04':
+                from Api.assessment import research
+                frozen['test_research'] = research.ASSIGNMENT_REF
+                monkeypatch.setattr(research, 'test_contour', lambda: True)
             selected = 'CASE.SPEC.04'
             for entry in frozen['route']:
                 if entry['case']['id']==selected:
@@ -1104,3 +1108,38 @@ def test_addressed_substantive_review_repairs_only_confirmed_material(assigned):
         assert final['admission_json']['admitted'] and final['generated_json']['items']['M06']=='Исправленный текст M06'
         assert final['input_json']['prompts']['ref']['version']==substantive_review.VERSION
         assert final['presented_at'] is None
+
+
+@pytest.mark.parametrize('assigned',['research-spec04'],indirect=True)
+def test_research_admits_first_materials_revision_without_showing_review(assigned):
+    connect,identity,owner,_=assigned
+    with connect() as c:
+        sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
+
+    def provider(request,job):
+        payload=json.loads(request[0]['content'])
+        if job['kind']=='prepare':
+            required=payload['response_schema']['properties']['materials']['required']
+            value={'scene':'Рабочий разговор','assignment':'Уточните причину',
+                   'materials':{key:f'Текст {key}' for key in required}}
+        else:
+            value={'answers':[{'id':q['id'],'result':'clear'} for q in payload['questions']]}
+            next(x for x in value['answers'] if x['id']=='materials').update(
+                result='conflict',refs=['A-M06','P-M06'],reason='Замечание к содержанию материала')
+        return {'content':json.dumps(value,ensure_ascii=False),'provider':{'controlled':True},'sent':{'messages':request}}
+
+    assert drain(connect,provider=provider)==2
+    with connect() as c:
+        final=db.current(c,db.assessment(c,identity))
+        assert final['state']=='ready' and final['admission_json']['standard_admitted'] is False
+        assert final['generated_json']['items']['M06']=='Текст M06'
+        assert final['presented_at'] is None
+        started=command(c,identity,owner,'research-start',{'kind':'start'},at=T)
+        assert not started['problems']
+        assert started['current_situation']['admission_status'] is None
+        assert started['current_situation']['materials']['M06']=='Текст M06'
+        runtime.draft(c,identity,owner,sid,value={'expected_version':0,'text':'Личный черновик','recipients':['participant']},at=T)
+        assert runtime.read(c,identity,owner,at=T)['current_situation']['draft']['text']=='Личный черновик'
+        with pytest.raises(ValueError,match='ASSESSMENT_SKIP_UNAVAILABLE'):
+            with c.transaction():
+                command(c,identity,owner,'skip-available',{'kind':'skip','situation_id':sid},at=T)

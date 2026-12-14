@@ -157,6 +157,40 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
             "idempotency_key": "v23-cycle", "selected_skills": ["K1", "K2", "K3", "K4"],
         })
         assert legacy.status_code == 404, legacy.text
+        if addressable_m6:
+            from hashlib import sha256
+            from Api.assessment import research, runtime, storage, worker
+            from scripts.assign_specialist_research_test import provision
+            from tests.integration.test_assessment_runtime_db import command, drain, T
+
+            worker.dispatcher.stop()
+            monkeypatch.setattr(research, 'test_contour', lambda: True)
+            monkeypatch.setattr(storage, 'now', lambda c: T)
+            identity = pending['assessment_id']
+            with release_db() as connection:
+                runtime.prepare(connection,identity,participant,at=T)
+            drain(release_db)
+            with release_db() as connection:
+                state=command(connection,identity,participant,'historic-start',{'kind':'start'},at=T)
+            for i in range(3):
+                drain(release_db)
+                with release_db() as connection:
+                    state=command(connection,identity,participant,f'historic-answer-{i}',
+                        {'kind':'submit','expected_revision':state['current_situation']['revision'],
+                         'text':'Синтетический ответ прежней попытки'},at=T)
+                    if i<2:
+                        state=command(connection,identity,participant,f'historic-next-{i}',{'kind':'next'},at=T)
+            with release_db() as connection:
+                previous=storage.assessment(connection,identity)
+                digest=sha256(b'participant@example.test').hexdigest()
+                first=provision(connection,digest,apply=True)
+                second=provision(connection,digest,apply=True)
+                assert first==second and first['state']=='planned' and first['started_at'] is None
+                assert first['assignment_id']!=assignment_id and first['previous_submitted']==3
+                assert research.owner_entry(connection,participant)['assignment_id']==first['assignment_id']
+                assert research.owner_entry(connection,administrator) is None
+                assert storage.assessment(connection,identity)==previous
+            worker.dispatcher.stop()
     with release_db() as connection:
         assert connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone() is None
 

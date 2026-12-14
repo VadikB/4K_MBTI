@@ -90,3 +90,60 @@ for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and 
     expect(await panel.innerHTML()).toBe(before);
   }
 });
+
+
+test('Исследовательское назначение: самостоятельный старт, сбой и выгрузка', async ({page}) => {
+  const user = {id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant'};
+  let status = 'planned'; let revision = 0; let position = 0;
+  let draft = {version: 0, text: '', recipients: ['C1']};
+  const commands = [];
+  const view = () => ({ assessment_id: identity, assignment_id: 1, state: status, position,
+    research: true, planned_total: 9, remaining_seconds: 7200, waiting_for_result: status === 'collection_closed',
+    pending_action: status === 'active' && revision === 1 ? {state:'failed'} : null,
+    current_situation: {situation_id: situation, position, state: status === 'active' ? 'active' : 'ready', revision,
+      scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{id:'C1',name:'Коллега',active:true}],
+      default_recipients: ['C1'], materials: { M03: 'Показанный абзац' }, history: [], draft} });
+  await page.route('**/users/**', async (route) => {
+    const request = route.request(); const pathname = new URL(request.url()).pathname;
+    if (pathname === '/users/session/restore') return json(route,{authenticated:true,user,is_admin:false,dashboard:{}});
+    if (pathname === '/users/8/session-bootstrap') return json(route,{user,is_admin:false,dashboard:{}});
+    if (pathname === '/users/8/journey-state') return json(route,{next_action:'show_dashboard',profile:{status:'complete'}});
+    if (pathname.endsWith('/runtime') || pathname.endsWith('/runtime/prepare')) return json(route,view());
+    if (pathname.endsWith('/draft')) {
+      const value = request.postDataJSON();
+      expect(value.expected_version).toBe(draft.version);
+      draft = {version:draft.version+1, text:value.text, recipients:value.recipients};
+      return json(route,draft);
+    }
+    if (pathname.endsWith('/runtime/commands')) {
+      const {kind} = request.postDataJSON(); commands.push(kind);
+      if (kind === 'start' || kind === 'next') status = 'active';
+      if (kind === 'turn' || kind === 'retry') revision += 1;
+      if (kind === 'submit') { status = 'between'; position += 1; }
+      if (kind === 'finish') status = 'collection_closed';
+      return json(route,view());
+    }
+    return json(route,{},404);
+  });
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+  const panel = page.locator('#assessment-run-panel');
+  await panel.getByRole('button',{name:'Начать оценку',exact:true}).click();
+  await expect(panel.getByText('Показанный абзац')).toBeVisible();
+  await panel.locator('textarea').fill('Синтетический черновик');
+  await expect.poll(() => draft.text).toBe('Синтетический черновик');
+  await page.reload();
+  await expect(panel.locator('textarea')).toHaveValue('Синтетический черновик');
+  await panel.getByRole('button',{name:'Отправить',exact:true}).click();
+  await expect(panel.getByRole('status')).toContainText('Таймер ответов остановлен');
+  await expect(panel.getByRole('button',{name:'Пропустить ситуацию и перейти дальше'})).toBeVisible();
+  await panel.getByRole('button',{name:'Повторить обработку сохранённого шага'}).click();
+  await expect(panel.getByRole('button',{name:'Сдать итог ситуации'})).toBeEnabled();
+  await panel.getByRole('button',{name:'Сдать итог ситуации'}).click();
+  await expect(panel.getByText('Перерыв. Таймер ответов остановлен.')).toBeVisible();
+  await panel.getByRole('button',{name:'Открыть ситуацию'}).click();
+  await expect(panel.getByRole('heading',{name:'Ситуация 2'})).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await panel.getByRole('button',{name:'Завершить оценку с сохранёнными ответами'}).click();
+  await expect(panel.getByRole('link',{name:'Скачать разбор (HTML и JSON)'})).toHaveAttribute('href',`/users/assessment/${identity}/research-export`);
+  expect(commands).toEqual(['start','turn','retry','submit','next','finish']);
+});

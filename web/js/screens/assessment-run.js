@@ -40,22 +40,27 @@ export async function openAssessmentRun(identity) {
     inputCase = key; draftVersion = as?.draft?.version || 0;
     const active = model.state === 'active' && as?.state === 'active';
     const waiting = model.pending_action?.state === 'pending';
+    const blocked = as?.state === 'failed' || model.pending_action?.state === 'failed';
+    const disabled = waiting || (model.research && blocked);
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
-      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
+      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' +
+          (model.research ? '<a href="/users/assessment/' + encodeURIComponent(identity) + '/research-export" download>Скачать разбор (HTML и JSON)</a>' : '') :
         active ? '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
           '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
           '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>' +
           '<label>Ваш ответ<textarea rows="6" maxlength="100000">' + escape(text || '') + '</textarea></label><fieldset><legend>Адресаты</legend>' +
           [...as.actors, { id: 'participant', name: 'Письменный итог' }].map((a) => '<label><input type="checkbox" value="' + escape(a.id) + '" ' + ((Array.isArray(selected) ? selected : as.default_recipients).includes(a.id) ? 'checked' : '') + '>' + escape(a.name) + '</label>').join('') + '</fieldset>' +
-          '<button class="ghost-button" data-command="turn" ' + (waiting ? 'disabled' : '') + '>Отправить</button><button class="primary-button" data-command="submit" ' + (waiting ? 'disabled' : '') + '>Сдать итог ситуации</button>' :
+          '<button class="ghost-button" data-command="turn" ' + (disabled ? 'disabled' : '') + '>Отправить</button><button class="primary-button" data-command="submit" ' + (disabled ? 'disabled' : '') + '>Сдать итог ситуации</button>' :
           '<p>' + (as?.state === 'failed' ? 'Материалы не удалось подготовить. Повторите обработку сохранённого шага.' : ['preparing', 'waiting'].includes(model.state) ? 'Готовим материалы ситуации.' : model.state === 'between' ? 'Перерыв. Таймер ответов остановлен.' : 'Материалы готовы.') + '</p>' +
-          (as?.state === 'failed' ? '' : '<button data-command="' + (model.position === 0 ? 'start' : 'next') + '">Открыть ситуацию</button>')) +
+          (as?.state === 'failed' ? '' : '<button data-command="' + (model.position === 0 ? 'start' : 'next') + '">' + (model.research && model.position === 0 ? 'Начать оценку' : 'Открыть ситуацию') + '</button>')) +
       (!model.waiting_for_result ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
       (model.pending_action?.state === 'failed' || as?.state === 'failed' ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
+      (model.research && blocked ? '<button data-command="skip">Пропустить ситуацию и перейти дальше</button>' : '') +
       '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
     panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' + (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
     if (waiting) feedback('Ответ сохранён. Ожидаем ответ собеседников.');
     if (model.pending_action?.state === 'failed') feedback('Ответ сохранён. Обработка не завершилась; повторите сохранённый шаг.');
+    if (model.research && blocked) feedback('Введённые ответы сохранены. Таймер ответов остановлен. Повторите шаг или явно пропустите ситуацию.');
     const problem = model.problems?.[0];
     if (problem) {
       const action = problem.allowed_actions.includes('retry_saved_step') &&
@@ -79,7 +84,7 @@ export async function openAssessmentRun(identity) {
     panel.querySelector('textarea')?.addEventListener('input', save);
     panel.querySelectorAll('input[type=checkbox]').forEach((x) => x.addEventListener('change', save));
   };
-  const contentKey = (value) => JSON.stringify([value.state, value.position, value.pending_action, value.problems, value.current_situation?.situation_id, value.current_situation?.revision, value.current_situation?.history.map((x) => x.id), value.current_situation?.materials]);
+  const contentKey = (value) => JSON.stringify([value.research, value.state, value.position, value.pending_action, value.problems, value.current_situation?.situation_id, value.current_situation?.revision, value.current_situation?.history.map((x) => x.id), value.current_situation?.materials]);
   const refresh = async () => {
     if (busy || !current()) return;
     try { await saving; const next = await api(); const changed = !model || contentKey(next) !== contentKey(model); model = next;
@@ -98,6 +103,7 @@ export async function openAssessmentRun(identity) {
   };
   const command = async (kind) => {
     if (busy || !current()) return;
+    if (kind === 'skip' && !window.confirm('Пропустить эту ситуацию? Введённое сохранится, но ситуация не будет считаться сданной.')) return;
     if (kind === 'finish' && !window.confirm('Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.')) return;
     if (pending && pending.kind !== kind) { feedback('Сначала повторите предыдущее действие для проверки сохранённого запроса.'); return; }
     busy = true;

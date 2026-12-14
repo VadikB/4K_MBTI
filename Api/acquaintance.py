@@ -81,6 +81,7 @@ def early_readiness(connection, *, user_id: int) -> dict:
              FROM organization_assessment_assignments oa
              WHERE oa.recipient_user_id=%s AND oa.organization_id=%s
                AND oa.status='active' AND oa.revoked_at IS NULL
+               AND oa.assignment_ref<>'specialist-23-research-06'
              UNION
              SELECT oi.assignment_ref
              FROM organization_invitations oi

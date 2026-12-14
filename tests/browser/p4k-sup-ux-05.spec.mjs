@@ -72,7 +72,7 @@ test('Organization problems, isolated empty view and recovery after failed reads
   await expect(problemArea.locator('tbody tr')).toHaveCount(17);
   expect(requests.at(-1)).toBe('problems:3');
   await problemArea.getByRole('link', { name: 'SYNTH.1 · проблема AS', exact: true }).click();
-  await expect(problemArea.getByRole('heading', { name: 'Основания и история AS' })).toBeVisible();
+  await expect(problemArea.getByRole('heading', { name: 'Диагностика Assessment' })).toBeVisible();
   await expect(problemArea).toContainText('synthetic-assessment');
   await expect(problemArea.getByRole('link', { name: 'Подготовка', exact: true })).toHaveCount(0);
   await expect(problemArea.locator('dt').filter({ hasText: /^Cycle$/ })).toHaveCount(0);

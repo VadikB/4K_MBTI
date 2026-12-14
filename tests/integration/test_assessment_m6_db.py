@@ -34,8 +34,12 @@ def assessed(release_db,monkeypatch,request):
             'route':assignment._route(c,catalog=catalog,execution=execution,role=role),'timing':execution['timing']}
         if getattr(request, 'param', None) == 'v2':
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.ADDRESSABLE_VERSION)['ref']
-        if getattr(request, 'param', None) == 'wire-recovery':
+        if getattr(request, 'param', None) in {'wire-recovery', 'research-export'}:
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.FACTUAL_VERSION)['ref']
+        if getattr(request, 'param', None) == 'research-export':
+            from Api.assessment import research
+            plan['test_research'] = research.ASSIGNMENT_REF
+            monkeypatch.setattr(research, 'test_contour', lambda: True)
         aid=c.execute('''INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
             operation_id,request_fingerprint) VALUES(%s,%s,'m6-synthetic','m6-fixture','m6-fixture') RETURNING id''',(org,owner)).fetchone()['id']
         identity=uuid4()
@@ -789,3 +793,62 @@ def test_m6_restores_last_of_55_and_renders_full_report(assessed):
         assert full['c67']['descriptive']['status'] == 'ready'
         assert m8_results.render_pdf(full).startswith(b'%PDF')
         assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE state IN ('queued','running')").fetchone()['n'] == 0
+
+
+@pytest.mark.parametrize('assessed',['research-export'],indirect=True)
+def test_owner_export_after_m6_and_m8_failures(assessed,monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from Api import routes as web, database
+    from Api.assessment import routes, research
+
+    connect,identity,owner,other,_=assessed
+    app=FastAPI()
+    app.include_router(routes.router)
+    client=TestClient(app)
+    monkeypatch.setattr(database,'get_connection',connect)
+    monkeypatch.setattr(web.web_session_service,'get_user_by_token',lambda token:SimpleNamespace(id=owner if token=='mine' else other))
+    url=f'/users/assessment/{identity}/research-export'
+    session={web.SESSION_COOKIE_NAME:'mine'}
+    assert client.get(url,cookies=session).status_code==409
+    drain(connect)
+    close_current(assessed,text='Синтетический рабочий ответ')
+    fanout(connect)
+    with connect() as c:
+        assert c.execute('SELECT count(*) AS n FROM assessment_m6_pairs').fetchone()['n']==0
+        command(c,identity,owner,'next',{'kind':'next'},at=T)
+    close_current(assessed,key='submit-next',text='Синтетический ответ с M03')
+    with connect() as c:
+        runtime.close_collection(c,db.assessment(c,identity),T,'explicit_finish')
+    fanout(connect)
+    with connect() as c:
+        failed_id=c.execute("SELECT work_id FROM assessment_m6_pairs ORDER BY ordinal LIMIT 1").fetchone()['work_id']
+
+    def controlled_provider(request, job):
+        if job['id']==failed_id:
+            from Api.llm.contracts import LlmGatewayError
+            raise LlmGatewayError('M6_RESEARCH_INPUT_MISMATCH',sent={'input_audit':{'status':'invalid'}},provider={})
+        return evaluate_linked(request,job)
+
+    assert pairs(connect,controlled_provider)>1
+    with connect() as c:
+        assert not m6.collection(c,identity)['ready_for_total']
+        # Имитация отказов под owned БД. Результаты реальных оценок неизменяемы.
+        report=db.enqueue(c,db.assessment(c,identity),kind='report',key='research-test-report',payload={})
+        c.execute("UPDATE assessment_work SET state='failed',error_code='M8_TEST_FAILURE' WHERE id=%s",(report['id'],))
+    assert client.get(url,cookies={web.SESSION_COOKIE_NAME:'other'}).status_code==404
+    monkeypatch.setattr(research,'enabled',lambda row:False)
+    response=client.get(url,cookies=session)
+    assert response.status_code==200 and response.headers['cache-control']=='private, no-store'
+    with ZipFile(BytesIO(response.content)) as bundle:
+        raw=json.loads(bundle.read('research.json'))
+        page=bundle.read('research.html').decode()
+    assert 'Синтетический рабочий ответ' in page and 'Синтетический ответ с M03' in page
+    second=raw['situations'][1]
+    material=next(event['material'] for event in second['events'] if (event.get('material') or {}).get('material_id')=='M03')
+    assert material['text'] and any(p['accepted'] for p in second['pairs'])
+    assert any(p['error_code']=='M6_RESEARCH_INPUT_MISMATCH' for p in raw['situations'][0]['pairs'])
+    assert all(not case['scene'] for case in raw['situations'][2:])

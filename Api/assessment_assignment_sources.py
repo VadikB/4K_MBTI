@@ -234,9 +234,18 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
         if role['scope'] != 'base' or role['definition']['methodology_version'] != '1.1':
             raise ValueError('ASSIGNMENT_ROLE_NOT_AVAILABLE')
         revision_fields = 'id,briefing_json'
+    from Api.assessment import research
+    questionnaire_ref = assignment['assignment_ref']
+    if questionnaire_ref == research.ASSIGNMENT_REF:
+        if (not research.test_contour() or not program_binding
+                or operation_id != research.ASSIGNMENT_REF
+                or assignment['operation_id'] != operation_id
+                or program_binding.get('organization_id') != organization_id):
+            raise ValueError('ASSESSMENT_RESEARCH_TEST_SCOPE_REQUIRED')
+        questionnaire_ref = program_binding['assignment_ref']
     revision = connection.execute(f"""SELECT {revision_fields} FROM questionnaire_response_revisions
         WHERE id=%s AND organization_id=%s AND assignment_ref=%s AND status='confirmed'""",
-        (questionnaire_revision_id, organization_id, assignment['assignment_ref'])).fetchone()
+        (questionnaire_revision_id, organization_id, questionnaire_ref)).fetchone()
     if not revision or (revision_fields != 'id' and (revision.get('briefing_json') or {}).get(ref_key) != ref):
         raise ValueError('ASSIGNMENT_QUESTIONNAIRE_SCOPE_MISMATCH')
     prior = connection.execute("""SELECT * FROM organization_assessment_source_bindings

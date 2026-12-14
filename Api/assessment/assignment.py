@@ -122,7 +122,7 @@ def _execution(program: dict) -> dict:
     }
 
 
-def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[dict]:
+def _route(connection, *, catalog: dict, execution: dict, role: dict, research_mode=False) -> list[dict]:
     members = connection.execute("""SELECT member.id,member.case_id,member.case_version,member.base_role,
             member.content_json,member.content_checksum
         FROM m5_catalog_case_versions catalog_member
@@ -156,7 +156,7 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict) -> list[di
             from Api.m5_battery_contract import load_scenario
             scenario = load_scenario(source, scenario_path, pilot=True)
             entry['material_addressing'] = compile_policy(scenario)
-        if settings.assessment_compiled_as_enabled:
+        if settings.assessment_compiled_as_enabled or research_mode:
             from Api.assessment.compiled_as import freeze
             entry['as_structure'] = freeze(source, scenario if scenario_path else None)
         route.append(entry)
@@ -201,8 +201,15 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         JOIN assessment_role_profiles profile ON profile.id=version.role_profile_id
         WHERE version.id=%s""", (binding["role_profile_version_id"],)).fetchone()
     content = profile["content_json"]
+    from Api.assessment import research
+    assignment = connection.execute('SELECT assignment_ref FROM organization_assessment_assignments WHERE id=%s',
+                                    (assignment_id,)).fetchone()
+    research_mode = assignment['assignment_ref'] == research.ASSIGNMENT_REF
+    if research_mode and (not research.test_contour() or (program['code'],program['version']) != ('specialist_pilot','2.3')):
+        raise ValueError('ASSESSMENT_RESEARCH_TEST_SCOPE_REQUIRED')
     plan = {
         "schema_version": 1,
+        **({"test_research": research.ASSIGNMENT_REF} if research_mode else {}),
         "program": {"id": program["id"], "code": program["code"], "version": program["version"],
                     "checksum": row["program_checksum"]},
         "catalog": {"db_id": catalog["id"], "id": catalog["catalog_id"], "version": catalog["catalog_version"],
@@ -213,14 +220,14 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                     "sources": {key: profile[key + "_version_id"]
                                 for key in ("organization_context", "role_profile", "user_context")}},
         "role": dict(role),
-        "route": _route(connection, catalog=catalog, execution=execution, role=role),
+        "route": _route(connection, catalog=catalog, execution=execution, role=role, research_mode=research_mode),
         "timing": timing,
     }
-    if settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled:
+    if research_mode or settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled:
         from Api.assessment.passport import CATALOG_VERSION, COMPILED_VERSION, prompts
-        version = COMPILED_VERSION if settings.assessment_compiled_as_enabled else CATALOG_VERSION
+        version = COMPILED_VERSION if research_mode or settings.assessment_compiled_as_enabled else CATALOG_VERSION
         plan["as_prompt_package"] = prompts(version)["ref"]
-    if settings.assessment_m6_addressable_enabled:
+    if research_mode or settings.assessment_m6_addressable_enabled:
         from Api.assessment.m6_input import FACTUAL_VERSION, prompt_package
         plan["m6_mechanism"] = prompt_package(FACTUAL_VERSION)["ref"]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'

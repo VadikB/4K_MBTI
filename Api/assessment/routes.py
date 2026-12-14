@@ -2,7 +2,7 @@
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from Api import database
 from Api.assessment import runtime, storage as db, incidents, problems
@@ -12,7 +12,7 @@ router=APIRouter(prefix='/users/assessment')
 
 class Command(BaseModel):
     request_id: str=Field(min_length=1,max_length=160)
-    kind: Literal['start','next','turn','submit','finish','retry']
+    kind: Literal['start','next','turn','submit','finish','retry','skip']
     expected_position: int=Field(ge=0)
     situation_id: UUID | None=None
     expected_revision: int | None=None
@@ -87,6 +87,23 @@ def invoke(request,identity,operation,*args,**kwargs):
         return result
     except PermissionError as exc:raise HTTPException(404,detail=str(exc)) from exc
     except (ValueError,TypeError) as exc:raise HTTPException(409,detail=str(exc)) from exc
+
+@router.get('/{assessment_id}/research-export')
+def download_research_export(assessment_id: UUID, request: Request):
+    from Api.assessment import research_export
+
+    user = owner(request)
+    try:
+        with database.get_connection() as c:
+            data = research_export.build(c, assessment_id, int(user.id))
+    except PermissionError as exc:
+        raise HTTPException(404, detail='ASSESSMENT_NOT_AVAILABLE') from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    return Response(research_export.archive(data), media_type='application/zip',
+        headers={'Content-Disposition': 'attachment; filename=assessment-research.zip',
+                 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
 
 @router.get('/{assessment_id}/runtime')
 def read(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.read)

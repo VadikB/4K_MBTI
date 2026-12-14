@@ -760,6 +760,16 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                 organization_name=early.get('organization_name'), status=status, journey_state=status,
                 status_label=label, description=description, action=action, button_label=button))
 
+    from Api.assessment import research
+    research_entry = research.owner_entry(connection, int(user.id))
+    if research_entry:
+        identity = research_entry['assessment_id']
+        closed = research_entry['status'] == 'collection_closed'
+        current_assessments.insert(0, ParticipantAssessmentCard(
+            cycle_id=identity, title='Specialist 2.3 · исследовательская оценка',
+            status='closed' if closed else 'ready', status_label='Ответы сохранены' if closed else 'Доступно',
+            description='После завершения здесь доступен разбор ответов и решений М6.',
+            action='open_research', button_label='Открыть разбор' if closed else 'Открыть назначение'))
     report_rows = m8_results.list_owned_reports(connection, user.id)
     latest_cycle = dict(cycle_rows[0]) if cycle_rows else None
     completed_cases = int(latest_cycle['completed_cases'] or 0) if latest_cycle else 0
@@ -3294,6 +3304,8 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
     user = _require_matching_session_user(request, user_id)
     with get_connection() as connection:
         onboarding = get_or_create_onboarding_state(connection, user_id)
+        from Api.assessment import research
+        research_entry = research.owner_entry(connection, int(user.id))
         acquaintance_state = acquaintance.read_state(connection, user_id=user.id)
         early = acquaintance_state['readiness']
         assignment_scope = early.get('assignment_ref') if early.get('questionnaire_revision_id') is not None else None
@@ -3349,7 +3361,9 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
         elif report and report['status'] == 'ready':
             assessment_status = 'report_ready'
             report_status = 'ready'
-    if cycle and cycle['status'] == 'prepared' and canonical_assignment:
+    if research_entry:
+        next_action = 'show_dashboard'
+    elif cycle and cycle['status'] == 'prepared' and canonical_assignment:
         next_action = 'show_onboarding'
     elif cycle:
         next_action = determine_cycle_next_action(

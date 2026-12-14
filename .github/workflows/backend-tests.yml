@@ -220,3 +220,18 @@ jobs:
           deploy_script="$(git show "$deploy_commit:scripts/deploy_test_remote.sh")"
           exec sh -c "$deploy_script" "$project_dir/scripts/deploy_test_remote.sh" "$deploy_commit"
           REMOTE
+
+      - name: Provision the authorized Specialist research assignment
+        env:
+          TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
+          TEST_SSH_USER: ${{ secrets.TEST_SSH_USER }}
+          RESEARCH_SUBJECT: ${{ secrets.TEST_RESEARCH_06_SUBJECT_SHA256 }}
+          DEPLOY_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          if [ -z "$RESEARCH_SUBJECT" ]; then exit 0; fi
+          printf '%s\n' "$RESEARCH_SUBJECT" | ssh \
+            -i ~/.ssh/test_deploy_key \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            "$TEST_SSH_USER@$TEST_SSH_HOST" \
+            "cd /home/vadim_bogachev/projects/Agent4K-Test && test \$(git rev-parse HEAD) = '$DEPLOY_COMMIT' && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m scripts.assign_specialist_research_test --apply"

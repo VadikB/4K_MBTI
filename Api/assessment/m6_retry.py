@@ -133,6 +133,9 @@ def factual_feedback(feedback, content, source):
 
 
 def provider_feedback(exc, source=None):
+    sent = getattr(exc, 'sent', {}) or {}
+    if sent.get('input_audit', {}).get('status') == 'invalid':
+        return {'class': 'permanent', 'code': 'M6_RESEARCH_INPUT_MISMATCH'}
     kind = provider_failure_kind(exc)
     if kind == 'response':
         feedback = response_feedback(JSONDecodeError('incomplete', '', 0), exc.response_content, source)

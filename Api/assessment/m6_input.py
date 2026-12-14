@@ -89,6 +89,10 @@ def resolve_criteria(c,row):
                             set(indicator['levels']) == {'L0','L1','L2','L3'} and
                             all(isinstance(t,str) and t.strip() for t in indicator['levels'].values()), 'M6_CRITERION_INCOMPLETE')
                     criteria[indicator['id']] = {k:deepcopy(indicator[k]) for k in ('id','name','evidence_pattern','levels')}
+                    if row['plan_json'].get('test_research'):
+                        definition = indicator.get('definition') or indicator.get('function')
+                        require(isinstance(definition, str) and definition.strip(), 'M6_CRITERION_DEFINITION_REQUIRED')
+                        criteria[indicator['id']]['definition'] = definition
                     criteria[indicator['id']].update(skill_id=skill['id'],component_id=component['id'],
                         m2_version='v'+matrix['version'],ref={'methodology_version_id':source['methodology_version_id'],
                             'definition_checksum':source['checksum'],'publication_id':source['publication_id'],
@@ -129,7 +133,7 @@ def recording(final,problems):
         'close_reason':final['close_reason'],'problems':deepcopy(problems)}
 
 
-def factual_recording(final):
+def factual_recording(final, *, research=False):
     """Project the same perspective as the participant runtime from the frozen history."""
     original = recording(final, [])
     history = []
@@ -148,6 +152,8 @@ def factual_recording(final):
             payload = event['payload']
             item['payload'] = {key: payload[key] for key in ('material_id', 'text')}
             item['payload']['complete'] = payload.get('complete', True)
+            if research:
+                item['payload']['event_id'] = payload.get('event_id')
         history.append(item)
     expected_opening = set(final['source']['spec']['body']['opening']['order'])
     first_turn = next((h['sequence_no'] for h in history if h['kind'] == 'turn' and h['author'] == 'participant'), float('inf'))
@@ -169,7 +175,8 @@ def build(row,final,source_checksum,target,criterion,problems,package):
     return {'schema_version':2 if factual else 1,'assessment_id':str(row['assessment_id']),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
             'snapshot_checksum':source_checksum,
-            'recording':factual_recording(final) if factual else recording(final,problems)},
+                   'recording':factual_recording(final, research=bool(row['plan_json'].get('test_research'))) if factual else recording(final,problems)},
+        **({'test_research':True} if row['plan_json'].get('test_research') else {}),
         'context':{'role':{k:row['plan_json']['role'][k] for k in ('code','name')}},
         'target':target_contract(target,criterion),'criterion':deepcopy(criterion),
         'mechanism':deepcopy(package), 'provider':deepcopy(final['source']['provider']),

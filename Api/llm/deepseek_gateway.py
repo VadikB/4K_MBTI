@@ -7,7 +7,7 @@ import os
 import threading
 import time
 import zlib
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 from urllib import error, request
 
 from Api import cycle_review_capture
@@ -151,6 +151,7 @@ class DeepSeekGateway:
         response_format: dict[str, str] | None = None,
         operation_budget: OperationBudget | None = None,
         transport_attempts_limit: int | None = None,
+        inspect_request=None,
     ) -> LlmResponse:
         if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1":
             raise RuntimeError("SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN")
@@ -209,6 +210,11 @@ class DeepSeekGateway:
         transport_attempts: list[dict[str, object]] = []
         request_started_at = time.perf_counter()
         try:
+            if inspect_request is not None:
+                audit = inspect_request(payload)
+                sent['input_audit'] = audit
+                if audit['status'] != 'verified':
+                    raise LlmGatewayError('M6_RESEARCH_INPUT_MISMATCH', sent=sent, provider={})
             key_chain=self.get_key_chain(routing_key,messages)
             if transport_attempts_limit is not None:
                 if transport_attempts_limit<1:raise ValueError('TRANSPORT_ATTEMPTS_LIMIT_INVALID')
@@ -289,7 +295,7 @@ class DeepSeekGateway:
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                                                "outcome": "http_error", "status": exc.code,
                                                "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
-                except error.URLError as exc:
+                except (error.URLError, RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
                     cycle_review_capture.transport_finished(attempt_no, "network_error")
                     last_error = RuntimeError(f"DeepSeek request failed: {exc}")
                     transport_attempts.append({"attempt": len(transport_attempts) + 1, "outcome": "network_error",

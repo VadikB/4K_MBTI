@@ -71,7 +71,11 @@ def fanout(c,row,root):
 
 
 def fanout_pending(c):
-    candidates = c.execute("SELECT id,assessment_id FROM assessment_work WHERE kind='m6' AND state='queued' ORDER BY created_at,id LIMIT 50").fetchall()
+    candidates = c.execute("""SELECT w.id,w.assessment_id FROM assessment_work w
+        JOIN assessments a ON a.assessment_id=w.assessment_id
+        WHERE w.kind='m6' AND w.state='queued'
+          AND (a.plan_json->>'test_research' IS NULL OR a.status='collection_closed')
+        ORDER BY w.created_at,w.id LIMIT 50""").fetchall()
     for candidate in candidates:
         row = db.assessment(c,candidate['assessment_id'])
         root = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(candidate['id'],)).fetchone()
