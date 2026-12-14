@@ -31,6 +31,9 @@ def purge_db(test_database_url):
         connection.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
         connection.execute(psycopg.sql.SQL("SET search_path TO {}").format(psycopg.sql.Identifier(schema)))
         connection.execute("CREATE TABLE users(id BIGINT PRIMARY KEY, email TEXT NOT NULL, active_profile_id BIGINT)")
+        connection.execute("""CREATE TABLE user_platform_roles(
+            user_id BIGINT REFERENCES users(id), platform_role_id BIGINT, revoked_at TIMESTAMP)""")
+        connection.execute("CREATE TABLE platform_role_permissions(platform_role_id BIGINT)")
         connection.execute("""CREATE TABLE user_role_profiles(
             id BIGINT PRIMARY KEY,
             user_id BIGINT REFERENCES users(id),
@@ -288,7 +291,7 @@ def test_organization_purge_receipt_matches_original_target_actor_and_preview(pu
     assert http.post(f"{url}/purge", json=command).status_code == 200
     assert http.get(f"{url}/history").status_code == 404
     params = {"preview_fingerprint": command["preview_fingerprint"]}
-    expected = {"ok": True, "organization_id": 1, "operation_id": command["operation_id"]}
+    expected = {"ok": True, "organization_id": 1, "operation_id": command["operation_id"], **params}
     assert http.get(receipt_url, params=params).json() == expected
     assert http.get(receipt_url, params={"preview_fingerprint": "0" * 64}).status_code == 409
     assert http.get(receipt_url.replace("/1/", "/2/"), params=params).status_code == 409

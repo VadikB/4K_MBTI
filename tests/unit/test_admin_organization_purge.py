@@ -31,8 +31,9 @@ class FakeConnection:
                 if self.verified_aliases.intersection(_params[1]) else None)
         if "SELECT id, code, is_active FROM organizations" in str(query):
             return SimpleNamespace(fetchone=lambda: self.organization)
-        if "FROM organization_memberships membership JOIN users" in str(query):
-            return SimpleNamespace(fetchall=lambda: self.protected_accounts)
+        if "FROM organization_purge_members member JOIN users" in str(query):
+            return SimpleNamespace(fetchall=lambda: [
+                {"will_delete_account": True, **account} for account in self.protected_accounts])
         if "INSERT INTO configured_access_suppressions" in str(query):
             return SimpleNamespace(rowcount=1)
         raise AssertionError(str(query))
@@ -59,7 +60,12 @@ def setup_route(monkeypatch, connection):
     monkeypatch.setattr(routes.web_session_service, "get_user_by_token", lambda _token: user)
     monkeypatch.setattr(routes, "_require_superadmin", lambda _connection, _user: None)
     monkeypatch.setattr(routes, "get_connection", lambda: connection)
-    monkeypatch.setattr(routes, "purge_plan_fingerprint", lambda _connection: "a" * 64)
+    monkeypatch.setattr(routes, "purge_plan_fingerprint", lambda _connection, **_kwargs: "a" * 64)
+    monkeypatch.setattr(routes, "is_platform_protected_account", lambda *_args, **_kwargs: False)
+    def purge(_connection, *, validate_accounts, **_kwargs):
+        validate_accounts()
+        return {"public.organizations": 1}
+    monkeypatch.setattr(routes, "purge_organization", purge)
     monkeypatch.setattr(routes, "record_receipt", lambda *_args: None)
     monkeypatch.setattr(routes, "read_receipt", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(routes, "append_intent", lambda _path, **kwargs: {
@@ -100,20 +106,20 @@ def test_purge_rejects_missing_preconditions(monkeypatch, organization, request_
     assert not connection.committed
 
 
-def test_purge_commits_only_after_exact_confirmation(monkeypatch):
+def test_purge_commits_with_exact_fingerprint_and_authenticated_actor(monkeypatch):
     connection = FakeConnection({"id": 1, "code": "test-org", "is_active": False})
     request = setup_route(monkeypatch, connection)
     captured = {}
 
-    def purge(_connection, *, organization_id, confirm_code, expected_fingerprint, on_validated):
-        captured.update(organization_id=organization_id, confirm_code=confirm_code)
+    def purge(_connection, *, organization_id, confirm_code, expected_fingerprint, actor_user_id, validate_accounts):
+        captured.update(organization_id=organization_id, confirm_code=confirm_code, actor_user_id=actor_user_id)
         assert expected_fingerprint == "a" * 64
-        on_validated(expected_fingerprint)
+        validate_accounts()
         return {"public.organizations": 1, "public.organization_memberships": 2}
 
     monkeypatch.setattr(routes, "purge_organization", purge)
-    response = routes.purge_admin_organization(1, payload(), request)
-    assert captured == {"organization_id": 1, "confirm_code": "test-org"}
+    response = routes.purge_admin_organization(1, payload(confirmation_code=None), request)
+    assert captured == {"organization_id": 1, "confirm_code": None, "actor_user_id": 99}
     assert connection.committed and not connection.rolled_back
     assert response.items == []
 
@@ -175,7 +181,7 @@ def test_organization_preview_exposes_configured_target_as_execution_blocker(mon
 def test_organization_purge_preview_and_execute_protect_verified_configured_alias(monkeypatch):
     connection = FakeConnection(
         organization={'id': 1, 'code': 'test-org', 'is_active': False},
-        protected_accounts=[{'id': 12, 'email': 'person@example.test', 'will_delete_account': True}],
+        protected_accounts=[{'id': 12, 'email': None, 'will_delete_account': True}],
         verified_aliases=['configured@example.test'])
     request = setup_route(monkeypatch, connection)
     monkeypatch.setattr(routes, 'configured_superadmin_emails', lambda: {'configured@example.test'})

@@ -35,7 +35,7 @@ const historyRead = (org) => ({ method: 'GET', pathname: organizationUrl(org.id)
 const waitForCall = (page, call) => page.waitForRequest((request) =>
   request.method() === call.method && new URL(request.url()).pathname === call.pathname);
 const showPurge = async (page) => {
-  await page.getByRole('button', { name: 'Посмотреть состав удаления' }).click();
+  await page.getByRole('button', { name: 'Удалить организацию' }).click();
   await expect(page.getByRole('heading', { name: 'Состав полного удаления' })).toBeVisible();
 };
 
@@ -49,7 +49,7 @@ async function fixture(page, { superadmin = true } = {}) {
   liniya.admins = [{ user_id: 51, email: 'n.fomina@example.test', full_name: 'Нина Фомина' }];
   const state = { items: [vector, liniya], requests: [], posts: [], receipt: null, execution: false,
     blocked: false, stale: false, dropWrite: false, receiptMode: 'exact', lifecycleWriteLost: false,
-    lifecycleRead: 'exact', lifecycleWriteGate: null, lifecycleReadGate: null };
+    lifecycleRead: 'exact', lifecycleWriteGate: null, lifecycleReadGate: null, purgePreviewGate: null };
   const dashboard = { is_superadmin: superadmin, metrics: [], insights: [], activity_series: [], competency_average: [] };
   const listing = () => ({ is_superadmin: superadmin, purge_preview_available: true,
     physical_purge_available: state.execution, items: superadmin ? state.items : [vector], assessment_programs: [] });
@@ -80,7 +80,8 @@ async function fixture(page, { superadmin = true } = {}) {
           state.receipt.preview_fingerprint !== searchParams.get('preview_fingerprint')) {
         return json({ detail: 'DELETION_RECEIPT_NOT_FOUND' }, 404);
       }
-      return json({ ok: true, organization_id: id, operation_id: state.receiptMode === 'wrong' ? 'different' : operation[1] });
+      return json({ ok: true, organization_id: id, operation_id: state.receiptMode === 'wrong' ? 'different' : operation[1],
+        preview_fingerprint: state.receipt.preview_fingerprint });
     }
     if (!item) return json({}, 404);
     if (target[2] === '/history' && method === 'GET') {
@@ -99,17 +100,24 @@ async function fixture(page, { superadmin = true } = {}) {
       item.is_active = method === 'POST';
       return state.lifecycleWriteLost ? route.abort('connectionreset') : json(listing());
     }
-    if (target[2] === '/purge-preview') return json({
-      target_id: id, target_type: 'organization', fingerprint: (state.stale ? 'a' : 'b').repeat(64),
-      execution_available: state.execution,
-      tables: { 'public.organizations': 1, 'public.assessment_reports': item.reports_count },
-      total_rows: 1 + item.reports_count,
-      accounts: [
-        { email: 'shared@example.test', will_delete_account: false },
-        ...(state.blocked ? [{ email: 'protected@example.test', preserved_reason: 'configured_account', will_delete_account: false }] : []),
-      ],
-      execution_blockers: state.blocked ? [{ reason: 'configured_account', email: 'protected@example.test' }] : [],
-    });
+    if (target[2] === '/purge-preview') {
+      if (state.purgePreviewGate) {
+        await state.purgePreviewGate;
+        return json({ detail: 'Admin session not found' }, 401);
+      }
+      return json({
+        target_id: id, target_type: 'organization', fingerprint: (state.stale ? 'a' : 'b').repeat(64),
+        execution_available: state.execution,
+        tables: { 'public.organizations': 1, 'public.m8_reports': item.reports_count },
+        total_rows: 1 + item.reports_count,
+        accounts: [
+          { email: 'shared@example.test', will_delete_account: false },
+          { email: null, will_delete_account: true },
+          ...(state.blocked ? [{ email: 'protected@example.test', preserved_reason: 'configured_account', will_delete_account: false }] : []),
+        ],
+        execution_blockers: state.blocked ? [{ reason: 'configured_account', email: 'protected@example.test' }] : [],
+      });
+    }
     if (target[2] === '/purge' && method === 'POST') {
       const command = request.postDataJSON();
       state.posts.push(command);
@@ -164,7 +172,7 @@ for (const org of lifecycleCases) {
     await page.keyboard.press('Tab');
     await expect(cancel).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(page.getByRole('button', { name: 'Посмотреть состав удаления' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Удалить организацию' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(confirmation).toBeHidden();
     await expect(trigger).toBeFocused();
@@ -316,42 +324,41 @@ test('preview enforces safeguards and reload recovers the original purge receipt
   await expect(heading).toBeFocused();
   expect(state.requests.filter(({ method }) => method !== 'GET')).toEqual([]);
   await showPurge(page);
-  await expect(page.getByText('Команда полного удаления недоступна в этом контуре.').first()).toBeVisible();
+  await expect(page.getByText('Удаление недоступно в этом контуре. Обратитесь к техническому администратору.').first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Удалить полностью' })).toHaveCount(0);
-  const close = () => page.getByRole('button', { name: 'Закрыть просмотр' }).click();
-  const reopen = () => page.getByRole('button', { name: 'Посмотреть состав удаления' }).click();
+  const close = () => page.getByRole('region', { name: 'Полное удаление организации' }).getByRole('button', { name: 'Отмена' }).click();
+  const reopen = () => page.getByRole('button', { name: 'Удалить организацию' }).click();
   state.blocked = state.execution = true;
   await close();
-  await expect(page.getByRole('button', { name: 'Посмотреть состав удаления' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Удалить организацию' })).toBeFocused();
   await reopen();
   await expect(page.getByText('Аккаунт защищён настройками доступа')).toBeVisible();
-  await expect(page.getByText(/Удаление пока заблокировано/)).toBeVisible();
+  await expect(page.getByText(/Удаление заблокировано/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Удалить полностью' })).toHaveCount(0);
   state.blocked = false;
   state.stale = true;
   await close();
   await reopen();
-  const code = page.getByRole('textbox', { name: 'Код организации' });
-  const ack = page.getByRole('checkbox', { name: /Подтверждаю полное удаление/ });
-  const send = page.getByRole('button', { name: 'Удалить полностью' });
-  await code.fill('vector ');
-  await ack.check();
-  await send.click();
-  await expect(page.getByText(/Введите точный код/)).toBeVisible();
+  const purge = page.getByRole('region', { name: 'Полное удаление организации' });
+  const send = purge.getByRole('button', { name: 'Удалить полностью' });
+  await expect(purge.getByRole('textbox')).toHaveCount(0);
+  await expect(purge.getByRole('checkbox')).toHaveCount(0);
+  await expect(purge.getByText('Технический участник')).toBeVisible();
   expect(state.posts).toHaveLength(0);
-  await code.fill('vector');
+  await page.keyboard.press('Escape');
+  await expect(purge.getByRole('button', { name: 'Удалить организацию' })).toBeFocused();
+  expect(state.posts).toHaveLength(0);
+  await reopen();
   await send.click();
   await expect(page.getByText(/Состав удаления изменился/)).toBeVisible();
   await page.getByRole('button', { name: 'Обновить состав удаления' }).click();
-  await expect(code).toHaveValue('');
-  await expect(ack).not.toBeChecked();
+  await expect(send).toBeVisible();
+  expect(state.posts).toHaveLength(1);
   state.receiptMode = 'down';
-  await code.fill('vector');
-  await ack.check();
   await send.click();
   await expect(page.getByRole('button', { name: 'Проверить результат удаления' })).toBeVisible();
   const original = state.posts.at(-1);
-  expect(original).toEqual({ confirmation_code: 'vector', preview_fingerprint: 'b'.repeat(64),
+  expect(original).toEqual({ preview_fingerprint: 'b'.repeat(64),
     operation_id: expect.any(String), acknowledge_irreversible: true });
   expect(original.operation_id).not.toBe(state.posts[0].operation_id);
   await page.reload();
@@ -382,8 +389,6 @@ test('an absent receipt permits an explicit retry of the same confirmed command'
   state.execution = state.dropWrite = true;
   await openHistory(page, 'ООО «Вектор»');
   await showPurge(page);
-  await page.getByRole('textbox', { name: 'Код организации' }).fill('vector');
-  await page.getByRole('checkbox', { name: /Подтверждаю полное удаление/ }).check();
   await page.getByRole('button', { name: 'Удалить полностью' }).click();
   await expect(page.getByText(/Квитанция пока отсутствует/)).toBeVisible();
   expect(state.posts).toHaveLength(1);
@@ -400,6 +405,31 @@ test('an absent receipt permits an explicit retry of the same confirmed command'
   await page.getByRole('button', { name: 'Повторить ту же команду' }).click();
   await expect(page.getByText(/подтверждено квитанцией/)).toBeVisible();
   expect(state.posts).toEqual([state.posts[0], state.posts[0]]);
+});
+
+test('a late purge response for a previous card does not recover the session or replace the current card', async ({ page }) => {
+  const state = await fixture(page);
+  await openHistory(page, 'ООО «Вектор»');
+  const delayed = Promise.withResolvers();
+  state.purgePreviewGate = delayed.promise;
+  const started = waitForCall(page, { method: 'GET', pathname: organizationUrl(3) + '/purge-preview' });
+  try {
+    await page.getByRole('button', { name: 'Удалить организацию', exact: true }).click();
+    await started;
+    await expect(page.getByText('Читаем состав удаления…')).toBeVisible();
+    await page.getByRole('navigation', { name: 'Путь к организации' }).getByRole('link', { name: 'Организации' }).click();
+    await openHistory(page, 'АНО «Линия»');
+    const before = state.requests.filter(({ pathname }) => pathname.includes('/session')).length;
+    const response = page.waitForResponse((value) => new URL(value.url()).pathname === organizationUrl(3) + '/purge-preview');
+    delayed.resolve();
+    expect((await response).status()).toBe(401);
+    await expect(page.getByRole('heading', { name: 'АНО «Линия»', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Состав полного удаления' })).toHaveCount(0);
+    expect(state.requests.filter(({ pathname }) => pathname.includes('/session'))).toHaveLength(before);
+    expect(state.posts).toHaveLength(0);
+  } finally {
+    delayed.resolve();
+  }
 });
 
 test('product and v1.6 comparison at 1440, 390 and 320 px', async ({ page, browser }) => {
@@ -478,8 +508,8 @@ test('product and v1.6 comparison at 1440, 390 and 320 px', async ({ page, brows
       expect(await documentWidth(page)).toBe(width);
       if (org.id === 3) {
         state.execution = state.blocked = true;
-        const close = page.getByRole('button', { name: 'Закрыть просмотр' });
-        const open = page.getByRole('button', { name: 'Посмотреть состав удаления' });
+        const close = page.getByRole('region', { name: 'Полное удаление организации' }).getByRole('button', { name: 'Отмена' });
+        const open = page.getByRole('button', { name: 'Удалить организацию' });
         await close.click();
         await open.click();
         await expect(page.getByText('Аккаунт защищён настройками доступа')).toBeVisible();

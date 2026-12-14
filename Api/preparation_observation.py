@@ -67,13 +67,14 @@ def begin(source, operation_id, attempt_token, kind, stage, *, factory=None):
     with (factory or get_connection)() as connection:
         started_at = None
         if source == 'cycle':
-            current = connection.execute("SELECT status,attempt_token,created_at AT TIME ZONE current_setting('TimeZone') AS operation_started_at FROM product_cycle_preparation_operations WHERE operation_id=%s", (str(operation_id),)).fetchone()
+            current = connection.execute("SELECT status,attempt_token,created_at AT TIME ZONE current_setting('TimeZone') AS operation_started_at FROM product_cycle_preparation_operations WHERE operation_id=%s FOR KEY SHARE", (str(operation_id),)).fetchone()
             if not current or current['status'] != 'running' or str(current['attempt_token']) != str(attempt_token):
                 raise RuntimeError('PRODUCT_CYCLE_PREPARATION_ATTEMPT_STALE')
             started_at = current['operation_started_at']
         elif source == 'report':
             current = connection.execute('''SELECT 1 FROM m10_report_claims claim JOIN m5_cycles c ON c.id=claim.cycle_db_id
-                WHERE c.cycle_id=%s AND claim.token=%s AND claim.lease_until>NOW()''', (str(operation_id), attempt_token)).fetchone()
+                WHERE c.cycle_id=%s AND claim.token=%s AND claim.lease_until>NOW()
+                FOR KEY SHARE OF c,claim''', (str(operation_id), attempt_token)).fetchone()
             if not current:
                 raise RuntimeError('M10_REPORT_CLAIM_LOST')
         connection.execute('''INSERT INTO preparation_observations

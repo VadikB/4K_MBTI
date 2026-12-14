@@ -253,7 +253,11 @@ def process(connect,job,provider,*,at=None):
         from Api.assessment import m6
         m6.process(connect,job,provider)
         return
-    with connect() as c:request=context(c,job)
+    with connect() as c:
+        try:
+            request = context(c,job)
+        except PermissionError:
+            return
     response=None;error=None
     provider_error = None
     payload = job['payload']
@@ -269,7 +273,11 @@ def process(connect,job,provider,*,at=None):
             error=type(exc).__name__
             response={'content':getattr(exc,'response_content',None),'provider':getattr(exc,'provider',{}),'sent':getattr(exc,'sent',{})}
     with connect() as c:
-        row=db.assessment(c,job['assessment_id']);when=at or db.now(c);runtime.expire(c,row,when)
+        try:
+            row = db.assessment(c,job['assessment_id'])
+        except PermissionError:
+            return  # The assessment was physically removed while the provider was running.
+        when=at or db.now(c);runtime.expire(c,row,when)
         work=c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
         situation=dict(c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone())
         live=(work['attempt_token']==job['attempt_token'] and work['state']=='running' and row['status']!='collection_closed' and situation['state'] not in {'closed','cancelled'})

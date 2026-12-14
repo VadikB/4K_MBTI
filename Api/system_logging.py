@@ -54,6 +54,14 @@ def write_system_log(
     _logging_guard.active = True
     try:
         with get_connection() as connection:
+            if user_id is not None and not connection.execute(
+                "SELECT id FROM users WHERE id=%s FOR KEY SHARE", (user_id,),
+            ).fetchone():
+                return
+            if session_id is not None and not connection.execute(
+                "SELECT id FROM user_sessions WHERE id=%s FOR KEY SHARE", (session_id,),
+            ).fetchone():
+                return
             connection.execute(
                 """
                 INSERT INTO system_logs (

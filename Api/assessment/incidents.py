@@ -87,6 +87,10 @@ def transition(c, scope, stage, operation, outcome, *, code=None, situation=None
     operation = str(operation)
     key = checksum([scope['assignment_id'], str(scope.get('assessment_id')), stage, operation, version])
     if outcome == 'failed':
+        if not c.execute("""SELECT id FROM organization_assessment_assignments
+            WHERE id=%s AND organization_id=%s FOR KEY SHARE""",
+            (scope['assignment_id'], scope['organization_id'])).fetchone():
+            return
         # The unique key also serializes creation by concurrent producers.
         c.execute("""INSERT INTO preparation_observations
             (source,operation_id,attempt_token,kind,stage,status,stage_started_at)

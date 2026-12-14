@@ -128,7 +128,15 @@ def _route_coverage(coverage):
     return result
 
 
+def _lock_observed_cycle(connection, cycle_id):
+    return connection.execute(
+        "SELECT id FROM m5_cycles WHERE cycle_id=%s FOR KEY SHARE", (str(cycle_id),),
+    ).fetchone() is not None
+
+
 def _record(connection, *, key, kind, cycle_id, operation_id, questionnaire_revision_id, outcome, payload):
+    if not _lock_observed_cycle(connection, cycle_id):
+        return None
     scope = {
         "cycle_id": str(cycle_id), "questionnaire_revision_id": str(questionnaire_revision_id),
         "origin_operation_id": str(operation_id), "operation_id": str(operation_id), "outcome": outcome,
@@ -168,7 +176,7 @@ def record_deficit(connection, *, cycle_id, operation_id, questionnaire_revision
                str(decision_id) if decision_id else None)
     if not gaps:
         if outcome == "completed" and decision_id:
-            _resolve_deficit(connection, key=key, operation_id=operation_id, situation_id=situation_id)
+            _resolve_deficit(connection, key=key, cycle_id=cycle_id, operation_id=operation_id, situation_id=situation_id)
         return None
     payload = {
         "case_id": case_id, "case_version": case_version, "position": position,
@@ -183,9 +191,11 @@ def record_deficit(connection, *, cycle_id, operation_id, questionnaire_revision
                    questionnaire_revision_id=questionnaire_revision_id, outcome=outcome, payload=payload)
 
 
-def _resolve_deficit(connection, *, key, operation_id, situation_id):
+def _resolve_deficit(connection, *, key, cycle_id, operation_id, situation_id):
+    if not _lock_observed_cycle(connection, cycle_id):
+        return
     # The hidden marker prevents an older preparation attempt from reactivating a resolved gap.
-    resolution = {"outcome": "resolved", "operation_id": str(operation_id)}
+    resolution = {"outcome": "resolved", "cycle_id": str(cycle_id), "operation_id": str(operation_id)}
     if situation_id:
         resolution["situation_id"] = str(situation_id)
     connection.execute("""
@@ -201,10 +211,12 @@ def _resolve_deficit(connection, *, key, operation_id, situation_id):
 def record_context(connection, *, cycle_id, operation_id, questionnaire_revision_id, case_id, case_version,
                    decision_id, versions, order, at, receipt=None, selected=None, situation_id=None):
     """Project a committed receipt into one card per cause and keep older observations."""
+    if not _lock_observed_cycle(connection, cycle_id):
+        return
     subject = _key(cycle_id, questionnaire_revision_id, "context_case", case_id, case_version, decision_id)
     connection.execute("SELECT pg_advisory_xact_lock(%s)", (int.from_bytes(bytes.fromhex(subject[:16]), signed=True),))
     if selected is not None:
-        final = {"order": order, "operation_id": operation_id, "at": at,
+        final = {"order": order, "operation_id": operation_id, "at": at, "cycle_id": str(cycle_id),
                  "selected": selected, "situation_id": situation_id}
         connection.execute("""
             INSERT INTO preparation_observations (source, operation_id, attempt_token, kind, stage, scope_json, status)

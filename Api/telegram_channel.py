@@ -67,6 +67,23 @@ def ensure_channel_operation_schema(c) -> None:
         status TEXT NOT NULL CHECK(status IN ('processing','completed')),result_json JSONB,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),completed_at TIMESTAMPTZ,
         UNIQUE(assignment_ref,idempotency_key))""")
+    ensure_channel_operation_link(c)
+
+
+def ensure_channel_operation_link(c) -> None:
+    # Upgrade installed tables even when the channel has been switched off.
+    # Existing unlinked records are left in place for addressable reconciliation.
+    c.execute("""DO $migration$
+        BEGIN
+            IF to_regclass('educational_channel_operations') IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('educational_channel_operations')
+                  AND conname='educational_channel_operations_context_fk') THEN
+                ALTER TABLE educational_channel_operations
+                    ADD CONSTRAINT educational_channel_operations_context_fk
+                    FOREIGN KEY(assignment_ref) REFERENCES external_educational_contexts(assignment_ref) NOT VALID;
+            END IF;
+        END $migration$""")
 
 
 def reject_contacts(value) -> None:
@@ -104,14 +121,21 @@ def service_actor(c, organization_id: int) -> int:
     return int(owner)
 
 
-def context(c, assignment_ref: str) -> dict:
+def context(c, assignment_ref: str, *, expected_id: int | None = None) -> dict:
     row = c.execute(
         "SELECT * FROM external_educational_contexts WHERE source_system='4k_tg_bot' AND assignment_ref=%s",
         (assignment_ref,),
     ).fetchone()
-    if not row:
+    if not row or (expected_id is not None and row["id"] != expected_id):
         raise ValueError("EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
     return dict(row)
+
+
+def _action_context(c, assignment_ref: str, expected_id: int | None) -> dict:
+    # Each write phase revalidates the same context under the lock shared with
+    # other account writers. Purge can proceed between phases.
+    c.execute("SELECT pg_advisory_xact_lock_shared(%s)", (8_044_001,))
+    return context(c, assignment_ref, expected_id=expected_id)
 
 
 def project_role_for_cycle(c, *, assignment_id: int, profile: dict) -> dict | None:
@@ -213,9 +237,13 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         (ref,),
     ).fetchone()
     if previous:
-        if previous["snapshot_checksum"] != snapshot_checksum:
+        if (previous["snapshot_checksum"] != snapshot_checksum or previous["organization_id"] != organization_id
+                or previous["recipient_user_id"] != subject["runtime_owner_id"]):
             raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
     else:
+        # A pre-FK orphan must never become the replay record of a new context.
+        if c.execute("SELECT 1 FROM educational_channel_operations WHERE assignment_ref=%s LIMIT 1", (ref,)).fetchone():
+            raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
         refs = c.execute(
             """SELECT DISTINCT p.assignment_ref FROM assessment_program_definitions p
             JOIN assessment_program_allowed_roles r ON r.program_definition_id=p.id
@@ -563,6 +591,7 @@ def _apply_channel_action(
     expected_revision: int,
     action_input: dict,
     idempotency_key: str,
+    expected_context_id: int | None = None,
 ) -> dict:
     """Apply a channel command with durable replay before checking mutable state."""
     request, request_checksum = _channel_request(
@@ -572,6 +601,8 @@ def _apply_channel_action(
         action_input=action_input,
     )
     with connection_factory() as connection:
+        owner_context = _action_context(connection, assignment_ref, expected_context_id)
+        context_id = owner_context["id"]
         prior = connection.execute(
             """SELECT * FROM educational_channel_operations
                WHERE assignment_ref=%s AND idempotency_key=%s FOR UPDATE""",
@@ -592,18 +623,11 @@ def _apply_channel_action(
             )
             action = state["next_action"]
             cycle_id = str(state["cycle_id"]) if state["cycle_id"] else None
-            context = connection.execute(
-                """SELECT recipient_user_id,runtime_assignment_ref FROM external_educational_contexts
-                   WHERE source_system='4k_tg_bot' AND assignment_ref=%s""",
-                (assignment_ref,),
-            ).fetchone()
-            if context is None:
-                raise ValueError("EDUCATIONAL_ASSIGNMENT_NOT_FOUND")
             action_type = str(action["type"])
             execution = {
                 "action_type": action_type,
-                "user_id": int(context["recipient_user_id"]),
-                "runtime_assignment_ref": str(context["runtime_assignment_ref"]),
+                "user_id": int(owner_context["recipient_user_id"]),
+                "runtime_assignment_ref": str(owner_context["runtime_assignment_ref"]),
                 "cycle_id": cycle_id,
                 "input": action_input,
             }
@@ -656,6 +680,7 @@ def _apply_channel_action(
     if action_type=='assessment_command':
         from Api.assessment import runtime as runner
         with connection_factory() as connection:
+            _action_context(connection, assignment_ref, context_id)
             value=execution['input'];identity=execution['assessment_id']
             if value['command']=='prepare':runner.prepare(connection,identity,user_id)
             else:runner.command(connection,identity,user_id,'telegram:'+idempotency_key,{
@@ -665,6 +690,7 @@ def _apply_channel_action(
         dispatcher.notify()
     elif not cycle_id:
         with connection_factory() as connection:
+            _action_context(connection, assignment_ref, context_id)
             readiness = acquaintance.early_readiness(connection, user_id=user_id)
             if readiness.get("assignment_ref") != runtime_ref:
                 raise ValueError("ACTION_NOT_CURRENT")
@@ -697,8 +723,9 @@ def _apply_channel_action(
         raise ValueError("ACTION_NOT_CURRENT")
 
     if not cycle_id and action_type!='assessment_command':
-        refresh(connection_factory, assignment_ref)
+        refresh(connection_factory, assignment_ref, expected_context_id=context_id)
     with connection_factory() as connection:
+        _action_context(connection, assignment_ref, context_id)
         result = read_channel_state(connection, assignment_ref=assignment_ref)
         operation = connection.execute(
             """SELECT id,request_checksum,status,result_json FROM educational_channel_operations
@@ -794,11 +821,11 @@ def _read_acquaintance_channel_state(
     }
 
 
-def refresh(factory, assignment_ref: str) -> dict:
+def refresh(factory, assignment_ref: str, *, expected_context_id: int | None = None) -> dict:
     from Api.assessment.assignment import prepare_assignment
 
     with factory() as c:
-        row = context(c, assignment_ref)
+        row = _action_context(c, assignment_ref, expected_context_id)
         value = prepare(c, snapshot=dict(row["snapshot_json"]),
             snapshot_checksum=row["snapshot_checksum"], organization_id=row["organization_id"])
         scope = value.pop("preparation_request", None)

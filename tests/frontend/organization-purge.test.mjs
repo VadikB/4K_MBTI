@@ -17,9 +17,9 @@ test('full deletion shows exact preview and keeps production execution gated', (
   assert.match(history, /\/purge-preview/);
   assert.match(history, /preview\.total_rows/);
   assert.match(history, /preview\.execution_available === true/);
-  assert.match(history, /code !== organization\.code/);
+  assert.doesNotMatch(history, /name="confirmation_code"|type="checkbox"/);
   assert.match(history, /preview\.fingerprint/);
-  assert.match(history, /Действие необратимо/);
+  assert.match(history, /без возможности восстановления/);
 });
 
 test('deleting a person uses the same full account operation from the member card and organization history', () => {
@@ -30,8 +30,9 @@ test('deleting a person uses the same full account operation from the member car
   assert.doesNotMatch(organizations, /Аккаунт сохранится; повторная регистрация не потребуется|Убрать из участников/);
 });
 
-test('physical purge request includes all backend confirmations', () => {
-  assert.match(history, /confirmation_code/);
+test('new physical purge confirmation is code-free and legacy pending requests can be recovered', () => {
+  assert.match(history, /const payload = \{ operation_id, preview_fingerprint, acknowledge_irreversible \}/);
+  assert.match(history, /if \(confirmation_code\) payload\.confirmation_code = confirmation_code/);
   assert.match(history, /preview_fingerprint/);
   assert.match(history, /operation_id/);
   assert.match(history, /acknowledge_irreversible: true/);
@@ -49,5 +50,5 @@ test('purge preview explains protected accounts', () => {
   assert.match(history, /configured_access_will_be_revoked/);
   assert.match(history, /Настроенные полномочия будут отозваны/);
   assert.match(history, /preview\.execution_blockers/);
-  assert.match(history, /Удаление пока заблокировано/);
+  assert.match(history, /Удаление заблокировано/);
 });

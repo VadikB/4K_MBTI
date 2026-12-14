@@ -100,7 +100,8 @@ from Api.organization_invitation_service import (
     resolve_invitation_by_id,
 )
 from scripts.purge_test_organization import (
-    build_account_purge_plan, build_purge_plan, purge_account, purge_organization, purge_plan_fingerprint,
+    build_account_purge_plan, build_purge_plan, organization_purge_fingerprint,
+    purge_account, purge_organization, purge_plan_fingerprint,
     require_account_plan_organization_scope,
 )
 from Api.deletion_ledger import append_intent, read_receipt, record_receipt
@@ -1001,13 +1002,44 @@ def _protected_account_emails() -> set[str]:
 
 def _account_has_configured_access(connection, account) -> bool:
     protected = _protected_account_emails()
-    if normalize_email(account['email']) in protected:
+    email = str(account['email'] or '').strip().lower()
+    if email and email in protected:
         return True
     # Verified identities are authentication addresses of the same account.
     # A configured alias can recreate access just like its primary email.
     return connection.execute("""SELECT 1 FROM user_identities
-        WHERE user_id=%s AND is_verified=TRUE AND LOWER(email)=ANY(%s) LIMIT 1""",
+        WHERE user_id=%s AND is_verified=TRUE AND LOWER(BTRIM(email))=ANY(%s) LIMIT 1""",
         (int(account['id']), sorted(protected))).fetchone() is not None
+
+
+_ORGANIZATION_PURGE_BLOCKERS = {
+    'current_account': 'CANNOT_PURGE_ORGANIZATION_WITH_CURRENT_ACCOUNT',
+    'configured_account': 'CANNOT_PURGE_ORGANIZATION_WITH_CONFIGURED_ACCOUNT',
+    'platform_account': 'CANNOT_PURGE_ORGANIZATION_WITH_PLATFORM_ACCOUNT',
+}
+
+
+def _organization_purge_accounts(connection, actor_user_id: int) -> list[dict]:
+    accounts = connection.execute("""SELECT u.id,u.email,
+            candidate.user_id IS NOT NULL AS will_delete_account
+        FROM organization_purge_members member JOIN users u ON u.id=member.user_id
+        LEFT JOIN organization_purge_orphan_users candidate ON candidate.user_id=u.id
+        ORDER BY LOWER(u.email),u.id""").fetchall()
+    preview = []
+    for row in accounts:
+        user_id = int(row['id'])
+        reason = None
+        if row['will_delete_account']:
+            if user_id == actor_user_id:
+                reason = 'current_account'
+            elif _account_has_configured_access(connection, row):
+                reason = 'configured_account'
+            elif is_platform_protected_account(connection, email=row['email'], user_id=user_id):
+                reason = 'platform_account'
+        preview.append({'user_id': user_id, 'email': row['email'],
+                        'will_delete_account': bool(row['will_delete_account']) and reason is None,
+                        'preserved_reason': reason})
+    return preview
 
 
 def _require_account_purge_target(connection, *, scope: AdminScope, actor, account) -> None:
@@ -3789,24 +3821,8 @@ def preview_admin_organization_purge(organization_id: int, request: Request) -> 
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     with get_connection() as connection:
         _require_superadmin(connection, user)
-        accounts = connection.execute("""SELECT u.id,u.email,
-                NOT EXISTS(SELECT 1 FROM organization_memberships other
-                  WHERE other.user_id=u.id AND other.organization_id<>%s) AS will_delete_account
-            FROM organization_memberships membership JOIN users u ON u.id=membership.user_id
-            WHERE membership.organization_id=%s ORDER BY LOWER(u.email),u.id""",
-            (organization_id,organization_id)).fetchall()
-        preview_accounts = []
-        for row in accounts:
-            preserved_reason = None
-            if int(row['id']) == int(user.id):
-                preserved_reason = 'current_account'
-            elif row['will_delete_account'] and _account_has_configured_access(connection, row):
-                preserved_reason = 'configured_account'
-            preview_accounts.append({'user_id': int(row['id']), 'email': row['email'],
-                'will_delete_account': bool(row['will_delete_account']) and preserved_reason is None,
-                'preserved_reason': preserved_reason})
         try:
-            counts,_,_ = build_purge_plan(connection, organization_id)
+            counts,tables,_ = build_purge_plan(connection, organization_id)
         except LookupError as exc:
             raise HTTPException(404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -3817,14 +3833,17 @@ def preview_admin_organization_purge(organization_id: int, request: Request) -> 
                 logger.error("Organization purge preview blocked organization_id=%s reason=%s", organization_id, exc)
                 raise HTTPException(409, detail=code) from exc
             raise
+        preview_accounts = _organization_purge_accounts(connection, int(user.id))
+        fingerprint = organization_purge_fingerprint(purge_plan_fingerprint(connection, tables=tables),
+            organization_id=organization_id, actor_user_id=int(user.id))
         return {'target_type':'organization','target_id':organization_id,
-            'fingerprint':purge_plan_fingerprint(connection),
+            'fingerprint':fingerprint,
             'execution_available':_physical_organization_purge_available(),
             'tables':counts,'total_rows':sum(counts.values()),
             'accounts':preview_accounts,
             'execution_blockers':[{'user_id': account['user_id'], 'email': account['email'],
                 'reason': account['preserved_reason']} for account in preview_accounts
-                if account['preserved_reason'] is not None and not account['will_delete_account']]}
+                if account['preserved_reason'] is not None]}
 
 
 @router.get('/admin/users/{user_id}/purge-preview')
@@ -5008,7 +5027,8 @@ def read_admin_organization_purge_operation(
             raise HTTPException(409, detail=str(exc)) from exc
         if receipt is None:
             raise HTTPException(404, detail="DELETION_RECEIPT_NOT_FOUND")
-        return {"ok": True, "organization_id": organization_id, "operation_id": receipt["operation_id"]}
+        return {"ok": True, "organization_id": organization_id, "operation_id": receipt["operation_id"],
+                "preview_fingerprint": preview_fingerprint}
 
 
 @router.post("/admin/organizations/{organization_id}/purge", response_model=AdminOrganizationsResponse)
@@ -5023,7 +5043,7 @@ def purge_admin_organization(
         raise HTTPException(status_code=404, detail="Physical organization purge is unavailable")
     if not payload.acknowledge_irreversible:
         raise HTTPException(status_code=400, detail="Irreversible purge acknowledgement is required")
-    confirmation_code = str(payload.confirmation_code or "").strip()
+    confirmation_code = payload.confirmation_code.strip() if payload.confirmation_code is not None else None
     with get_connection() as connection:
         _require_superadmin(connection, user)
         connection.execute('SELECT pg_advisory_xact_lock(%s)', (8_044_001,))
@@ -5031,7 +5051,7 @@ def purge_admin_organization(
             prior = read_receipt(connection, operation_id=payload.operation_id,
                 target_type="organization", target_id=organization_id,
                 fingerprint=payload.preview_fingerprint,
-                actor_user_id=int(user.id), allow_legacy_actor=True)
+                actor_user_id=int(user.id), allow_legacy_actor=bool(confirmation_code))
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if prior:
@@ -5042,36 +5062,37 @@ def purge_admin_organization(
         ).fetchone()
         if organization is None:
             raise HTTPException(status_code=404, detail="Organization not found")
-        if confirmation_code != str(organization["code"]):
+        if confirmation_code is not None and confirmation_code != str(organization["code"]):
             raise HTTPException(status_code=409, detail="Confirmation code does not match organization code")
-        protected_account = connection.execute("""SELECT u.id,u.email
-            FROM organization_memberships membership JOIN users u ON u.id=membership.user_id
-            WHERE membership.organization_id=%s
-              AND NOT EXISTS(SELECT 1 FROM organization_memberships other
-                WHERE other.user_id=u.id AND other.organization_id<>%s)
-            ORDER BY u.id""", (organization_id, organization_id)).fetchall()
-        if any(int(row['id']) == int(user.id) for row in protected_account):
-            raise HTTPException(status_code=409, detail="CANNOT_PURGE_ORGANIZATION_WITH_CURRENT_ACCOUNT")
-        if any(_account_has_configured_access(connection, row) for row in protected_account):
-            raise HTTPException(status_code=409, detail="CANNOT_PURGE_ORGANIZATION_WITH_CONFIGURED_ACCOUNT")
+        deleted_accounts = []
+
+        def validate_accounts() -> None:
+            for account in _organization_purge_accounts(connection, int(user.id)):
+                if account['preserved_reason'] is not None:
+                    raise HTTPException(409, detail=_ORGANIZATION_PURGE_BLOCKERS[account['preserved_reason']])
+                if account['will_delete_account']:
+                    deleted_accounts.append(account['user_id'])
+
         try:
-            intent = {"operation_id": payload.operation_id, "target_type": "organization",
-                "target_id": organization_id, "preview_fingerprint": payload.preview_fingerprint}
-            def persist_intent(validated_fingerprint: str) -> None:
-                nonlocal intent
-                if settings.deletion_ledger_path:
-                    intent = append_intent(settings.deletion_ledger_path, operation_id=payload.operation_id,
-                        target_type="organization", target_id=organization_id,
-                        fingerprint=validated_fingerprint)
             counts = purge_organization(
                 connection,
                 organization_id=organization_id,
                 confirm_code=confirmation_code,
                 expected_fingerprint=payload.preview_fingerprint,
-                on_validated=persist_intent,
+                actor_user_id=int(user.id),
+                validate_accounts=validate_accounts,
             )
-            record_receipt(connection, {**intent, 'actor_user_id': int(user.id)})
+            record_receipt(connection, {
+                "operation_id": payload.operation_id, "target_type": "organization", "target_id": organization_id,
+                "preview_fingerprint": payload.preview_fingerprint, "actor_user_id": int(user.id),
+            })
+            if settings.deletion_ledger_path:
+                append_intent(settings.deletion_ledger_path, operation_id=payload.operation_id,
+                    target_type="organization", target_id=organization_id, fingerprint=payload.preview_fingerprint)
             connection.commit()
+        except HTTPException:
+            connection.rollback()
+            raise
         except (LookupError, ValueError) as exc:
             connection.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -5085,7 +5106,7 @@ def purge_admin_organization(
             connection.rollback()
             logger.exception("Physical organization purge failed organization_id=%s", organization_id)
             raise HTTPException(status_code=409, detail="PURGE_EXECUTION_FAILED") from exc
-        _invalidate_deleted_accounts(int(row['id']) for row in protected_account)
+        _invalidate_deleted_accounts(deleted_accounts)
         logger.warning(
             "Physical organization purge completed organization_id=%s actor_user_id=%s rows=%s operation_id=%s",
             organization_id,

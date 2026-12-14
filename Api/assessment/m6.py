@@ -198,7 +198,10 @@ def process(connect,job,provider):
     if repair:
         response = {**response, 'm6_repair_request': repair}
     with connect() as c:
-        row = db.assessment(c,job['assessment_id'])
+        try:
+            row = db.assessment(c,job['assessment_id'])
+        except PermissionError:
+            return  # The assessment was physically removed while the provider was running.
         work = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
         disposition = 'discarded'
         terminal = False

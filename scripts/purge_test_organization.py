@@ -44,6 +44,17 @@ USER_OWNERSHIP_COLUMNS = frozenset(
     {"user_id", "owner_user_id", "recipient_user_id", "subject_user_id"}
 )
 EMAIL_SCOPE_EXCLUDED_TABLES = frozenset({"configured_access_suppressions"})
+PROJECT_REGISTRY = "educational_project_organizations"
+ORGANIZATION_FINGERPRINT_PREFIX = "4f52475055524745"  # ORGPURGE as hex
+# These nullable references are cleared by PostgreSQL when the referenced row
+# goes away. The referencing row belongs to its own session, account or batch.
+NON_OWNING_REFERENCES = {
+    ("web_user_sessions", ("selected_organization_id",)),
+    ("case_set_reuse_audits", ("profile_id",)),
+    ("case_set_reuse_audits", ("source_profile_id",)),
+    ("case_set_reuse_audits", ("source_session_id",)),
+    ("assessment_preparation_batch_items", ("operation_id",)),
+}
 
 
 def _get(row, name: str, index: int):
@@ -80,7 +91,7 @@ def _tables(connection: psycopg.Connection) -> dict[int, TableRef]:
     }
 
 
-def _foreign_keys(connection: psycopg.Connection) -> list[ForeignKey]:
+def _foreign_keys(connection: psycopg.Connection, tables: dict[int, TableRef]) -> list[ForeignKey]:
     rows = connection.execute(
         """
         SELECT constraint_row.conrelid::bigint AS child_oid,
@@ -120,7 +131,7 @@ def _foreign_keys(connection: psycopg.Connection) -> list[ForeignKey]:
           AND parent_namespace.nspname = current_schema()
         """
     ).fetchall()
-    return [
+    keys = [
         ForeignKey(
             parent_oid=int(_get(row, "parent_oid", 1)),
             child_oid=int(_get(row, "child_oid", 0)),
@@ -131,6 +142,24 @@ def _foreign_keys(connection: psycopg.Connection) -> list[ForeignKey]:
         )
         for row in rows
     ]
+    by_name = {table.name: table.oid for table in tables.values()}
+    # Restore/replay can start from a backup taken before the Telegram FK existed.
+    # The other edges describe IDs in historical tables without SQL constraints.
+    for parent, child, parent_column, child_column in (
+        ("external_educational_contexts", "educational_channel_operations", "assignment_ref", "assignment_ref"),
+        ("organizations", "organization_transfer_operations", "id", "expected_source_organization_id"),
+        ("organizations", "organization_transfer_operations", "id", "target_organization_id"),
+        ("users", "system_logs", "id", "user_id"),
+        ("user_sessions", "system_logs", "id", "session_id"),
+    ):
+        if parent not in by_name or child not in by_name:
+            continue
+        edge = ForeignKey(by_name[parent], by_name[child], (parent_column,), (child_column,))
+        if not any((key.parent_oid, key.child_oid, key.parent_columns, key.child_columns)
+                   == (edge.parent_oid, edge.child_oid, edge.parent_columns, edge.child_columns)
+                   for key in keys):
+            keys.append(edge)
+    return keys
 
 
 def _column_tables(connection: psycopg.Connection, column_name: str) -> list[int]:
@@ -156,6 +185,8 @@ def _seed_by_organization_id(
 ) -> None:
     for oid in _column_tables(connection, "organization_id"):
         table = tables[oid]
+        if table.name == PROJECT_REGISTRY:
+            continue  # Its FK clears organization_id and retains the external identity.
         connection.execute(
             sql.SQL(
                 "INSERT INTO organization_purge_rows(table_oid, row_ctid) "
@@ -202,31 +233,38 @@ def _seed_orphan_users(
     memberships = by_name.get("organization_memberships")
     if users is None or memberships is None:
         return
-    connection.execute(
-        """
-        CREATE TEMP TABLE organization_purge_orphan_users (
-            user_id BIGINT NOT NULL,
-            email TEXT NOT NULL,
-            PRIMARY KEY (user_id, email)
-        ) ON COMMIT DROP
-        """
-    )
+    _create_purge_account_scope(connection)
+    connection.execute("""CREATE TEMP TABLE organization_purge_members(
+        user_id BIGINT PRIMARY KEY) ON COMMIT DROP""")
     connection.execute(
         sql.SQL(
-            "INSERT INTO organization_purge_orphan_users(user_id,email) "
-            "SELECT DISTINCT membership.user_id,account.email FROM {}.{} membership "
-            "JOIN users account ON account.id=membership.user_id "
-            "WHERE membership.organization_id = %s "
-            "AND NOT EXISTS (SELECT 1 FROM {}.{} other_membership "
-            "WHERE other_membership.user_id = membership.user_id "
+            "INSERT INTO organization_purge_members(user_id) "
+            "SELECT DISTINCT user_id FROM {}.{} WHERE organization_id=%s"
+        ).format(
+            sql.Identifier(memberships.schema),
+            sql.Identifier(memberships.name),
+        ),
+        (organization_id,),
+    )
+    subjects = by_name.get("telegram_assessment_subjects")
+    if subjects is not None:
+        # A technical user is provisioned for one organization. The opaque
+        # binding still owns that user if the membership was removed earlier.
+        connection.execute(sql.SQL("""
+            INSERT INTO organization_purge_members(user_id)
+            SELECT runtime_owner_id FROM {}.{} WHERE organization_id=%s ON CONFLICT DO NOTHING
+            """).format(sql.Identifier(subjects.schema), sql.Identifier(subjects.name)), (organization_id,))
+    connection.execute(
+        sql.SQL(
+            "INSERT INTO organization_purge_orphan_users(user_id) "
+            "SELECT candidate.user_id FROM organization_purge_members candidate WHERE NOT EXISTS "
+            "(SELECT 1 FROM {}.{} other_membership WHERE other_membership.user_id = candidate.user_id "
             "AND other_membership.organization_id <> %s)"
         ).format(
             sql.Identifier(memberships.schema),
             sql.Identifier(memberships.name),
-            sql.Identifier(memberships.schema),
-            sql.Identifier(memberships.name),
         ),
-        (organization_id, organization_id),
+        (organization_id,),
     )
     # Keep the ownership/attribution snapshot stable while preview or execute is
     # being built. A concurrent FK insert must wait and will either be included
@@ -236,17 +274,17 @@ def _seed_orphan_users(
         "JOIN organization_purge_orphan_users candidate ON candidate.user_id=account.id "
         "ORDER BY account.id FOR UPDATE"
     ).fetchall()
-    identities = by_name.get("user_identities")
-    if identities is not None:
-        connection.execute(
-            sql.SQL(
-                "INSERT INTO organization_purge_orphan_users(user_id,email) "
-                "SELECT identity.user_id,identity.email FROM {}.{} identity "
-                "JOIN organization_purge_orphan_users account ON account.user_id=identity.user_id "
-                "WHERE identity.is_verified=TRUE AND identity.email IS NOT NULL "
-                "ON CONFLICT DO NOTHING"
-            ).format(sql.Identifier(identities.schema), sql.Identifier(identities.name))
-        )
+    # A former member can still own an assignment or a profile in another
+    # organization. Keep that account even when its old membership is gone.
+    scoped_tables = set(_column_tables(connection, "organization_id"))
+    for column in USER_OWNERSHIP_COLUMNS:
+        for oid in scoped_tables.intersection(_column_tables(connection, column)):
+            table = tables[oid]
+            connection.execute(sql.SQL("""
+                DELETE FROM organization_purge_orphan_users candidate
+                USING {}.{} other WHERE other.{}=candidate.user_id AND other.organization_id<>%s
+                """).format(sql.Identifier(table.schema), sql.Identifier(table.name), sql.Identifier(column)),
+                (organization_id,))
     connection.execute(
         sql.SQL(
             "INSERT INTO organization_purge_rows(table_oid, row_ctid) "
@@ -256,43 +294,65 @@ def _seed_orphan_users(
         ).format(sql.Identifier(users.schema), sql.Identifier(users.name)),
         (users.oid,),
     )
-    _seed_account_email_rows(connection, tables)
+    _seed_account_email_rows(connection, tables, organization_only=True)
 
 
-def _seed_account_email_rows(connection: psycopg.Connection, tables: dict[int, TableRef]) -> None:
+def _create_purge_account_scope(connection) -> None:
+    connection.execute("""CREATE TEMP TABLE organization_purge_orphan_users(
+        user_id BIGINT PRIMARY KEY) ON COMMIT DROP""")
+    connection.execute("""CREATE TEMP TABLE organization_purge_account_emails(
+        email TEXT PRIMARY KEY) ON COMMIT DROP""")
+
+
+def _seed_account_email_rows(connection: psycopg.Connection, tables: dict[int, TableRef],
+                             *, organization_only: bool = False) -> None:
     """Include credentials and one-time tokens that intentionally have no user FK."""
+    email_sources = sql.SQL("SELECT id AS user_id, email FROM users")
+    if any(table.name == 'user_identities' for table in tables.values()):
+        email_sources += sql.SQL(" UNION ALL SELECT user_id,email FROM user_identities WHERE is_verified")
+    connection.execute(sql.SQL("""
+        WITH addresses AS NOT MATERIALIZED (
+            SELECT user_id,lower(btrim(email)) AS email FROM ({}) actual
+            WHERE btrim(email) ~ '^[^@[:space:]]+@[^@[:space:].]+[^@[:space:]]*[.][^@[:space:]]+$'
+        )
+        INSERT INTO organization_purge_account_emails(email)
+        SELECT DISTINCT address.email FROM addresses address
+        JOIN organization_purge_orphan_users candidate USING(user_id)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM addresses other WHERE other.email=address.email
+            AND NOT EXISTS (SELECT 1 FROM organization_purge_orphan_users owns WHERE owns.user_id=other.user_id))
+        """).format(email_sources))
+    owned_columns = set(_column_tables(connection, "organization_id")) | set(_column_tables(connection, "user_id"))
+    invitation_links = set(_column_tables(connection, "organization_invitation_id")) if organization_only else set()
     for column_name in ('email', 'recipient_email'):
         for oid in _column_tables(connection, column_name):
             table = tables[oid]
             if table.name in EMAIL_SCOPE_EXCLUDED_TABLES:
                 continue
+            if organization_only and (oid in owned_columns or table.name == 'users'):
+                continue
+            # Invitation-linked tokens follow their invitation FK. The same
+            # address may be invited independently by another organization.
+            unscoped = sql.SQL(" AND target.organization_invitation_id IS NULL") if oid in invitation_links else sql.SQL("")
             connection.execute(
                 sql.SQL(
                     "INSERT INTO organization_purge_rows(table_oid,row_ctid) "
                     "SELECT %s,target.ctid FROM {}.{} target "
-                    "WHERE EXISTS (SELECT 1 FROM organization_purge_orphan_users account "
-                    "WHERE LOWER(account.email)=LOWER(target.{})) ON CONFLICT DO NOTHING"
+                    "WHERE EXISTS (SELECT 1 FROM organization_purge_account_emails account "
+                    "WHERE account.email=LOWER(BTRIM(target.{}))){} ON CONFLICT DO NOTHING"
                 ).format(sql.Identifier(table.schema), sql.Identifier(table.name),
-                         sql.Identifier(column_name)),
+                         sql.Identifier(column_name), unscoped),
                 (oid,),
             )
 
 
 def _seed_selected_user(connection: psycopg.Connection, tables: dict[int, TableRef], user_id: int) -> None:
     users = next(table for table in tables.values() if table.name == 'users')
-    account = connection.execute('SELECT id,email FROM users WHERE id=%s FOR UPDATE', (user_id,)).fetchone()
+    account = connection.execute('SELECT id FROM users WHERE id=%s FOR UPDATE', (user_id,)).fetchone()
     if account is None:
         raise LookupError(f'User id={user_id} not found.')
-    connection.execute("""CREATE TEMP TABLE organization_purge_orphan_users(
-        user_id BIGINT NOT NULL,email TEXT NOT NULL,PRIMARY KEY(user_id,email)) ON COMMIT DROP""")
-    connection.execute('INSERT INTO organization_purge_orphan_users VALUES(%s,%s)',
-        (user_id, _get(account, 'email', 1)))
-    identities = next((table for table in tables.values() if table.name == 'user_identities'), None)
-    if identities is not None:
-        connection.execute(sql.SQL("""INSERT INTO organization_purge_orphan_users(user_id,email)
-            SELECT user_id,email FROM {}.{} WHERE user_id=%s AND is_verified=TRUE
-              AND email IS NOT NULL ON CONFLICT DO NOTHING""").format(
-            sql.Identifier(identities.schema), sql.Identifier(identities.name)), (user_id,))
+    _create_purge_account_scope(connection)
+    connection.execute('INSERT INTO organization_purge_orphan_users VALUES(%s)', (user_id,))
     connection.execute(sql.SQL("""INSERT INTO organization_purge_rows(table_oid,row_ctid)
         SELECT %s,target.ctid FROM {}.{} target WHERE target.id=%s""").format(
         sql.Identifier(users.schema), sql.Identifier(users.name)), (users.oid,user_id))
@@ -316,6 +376,8 @@ def _expand_foreign_keys(
         for foreign_key in foreign_keys:
             parent = tables[foreign_key.parent_oid]
             child = tables[foreign_key.child_oid]
+            if child.name == PROJECT_REGISTRY or (child.name, foreign_key.child_columns) in NON_OWNING_REFERENCES:
+                continue
             if parent.name == "users" and not all(
                 column in USER_OWNERSHIP_COLUMNS for column in foreign_key.child_columns
             ):
@@ -498,9 +560,56 @@ def _lock_purge_rows(connection, tables: dict[int, TableRef], staging_tables: It
             raise ValueError('PURGE_PREVIEW_STALE')
 
 
-def _freeze_purge_plan(connection, tables: dict[int, TableRef], foreign_keys: list[ForeignKey]) -> None:
+def _stage_preparation_observations(connection, tables: dict[int, TableRef]) -> None:
+    by_name = {table.name: table for table in tables.values()}
+    observations = by_name.get("preparation_observations")
+    if observations is None:
+        return
+    # These are the persisted joins used by the writers of the problem and
+    # progress projections. A canonical program's assignment_ref is not an
+    # identity for these rows.
+    links = (
+        ("organization_assessment_assignments", "id", "o.scope_json->>'assignment_id'",
+         "(o.source='assessment_incident' OR (o.source='alarm' AND o.kind='assessment_case'))"),
+        ("assessment_problem_outbox", "problem_id", "o.operation_id",
+         "o.source='alarm' AND o.kind='assessment_case'"),
+        ("m5_cycles", "cycle_id", "o.scope_json->>'cycle_id'", "o.source IN ('alarm','context_case_selection')"),
+        ("m5_assessment_situations", "assessment_situation_id", "o.scope_json->>'situation_id'",
+         "o.source IN ('alarm','context_case_selection') AND NOT o.scope_json ? 'cycle_id'"),
+        ("m5_cycles", "cycle_id", "o.operation_id", "o.source IN ('report','recovery')"),
+        ("product_cycle_preparation_operations", "operation_id", "o.operation_id", "o.source='cycle'"),
+        ("product_cycle_preparation_operations", "operation_id", "o.scope_json->>'operation_id'",
+         "o.source IN ('alarm','context_case_selection') AND NOT o.scope_json ? 'cycle_id'"),
+        ("users", "id", "o.scope_json->>'user_id'", "o.source='sync'"),
+    )
+    for parent_name, column, reference, source in links:
+        parent = by_name.get(parent_name)
+        if parent is None:
+            continue
+        connection.execute(sql.SQL("""
+            INSERT INTO organization_purge_rows(table_oid,row_ctid)
+            SELECT %s,o.ctid FROM {}.{} o WHERE {} AND EXISTS (
+              SELECT 1 FROM {}.{} p JOIN organization_purge_rows selected ON selected.row_ctid=p.ctid
+                AND selected.table_oid=%s WHERE p.{}::text=({})
+            ) ON CONFLICT DO NOTHING
+            """).format(sql.Identifier(observations.schema), sql.Identifier(observations.name), sql.SQL(source),
+                        sql.Identifier(parent.schema), sql.Identifier(parent.name), sql.Identifier(column),
+                        sql.SQL(reference)), (observations.oid, parent.oid))
+
+
+def _freeze_purge_plan(connection, tables: dict[int, TableRef], foreign_keys: list[ForeignKey],
+                       *, organization_id: int | None = None) -> None:
     _expand_foreign_keys(connection, tables, foreign_keys)
     _stage_user_attributions(connection, tables, foreign_keys)
+    if organization_id is not None:
+        _stage_preparation_observations(connection, tables)
+        registry = next((table for table in tables.values() if table.name == PROJECT_REGISTRY), None)
+        if registry is not None:
+            connection.execute(sql.SQL("""
+                INSERT INTO organization_purge_attribution_rows(table_oid,row_ctid,fk_name)
+                SELECT %s,ctid,'retire_project_registration' FROM {}.{} WHERE organization_id=%s
+                """).format(sql.Identifier(registry.schema), sql.Identifier(registry.name)),
+                (registry.oid, organization_id))
     while True:
         _lock_purge_rows(connection, tables, ('organization_purge_rows', 'organization_purge_attribution_rows'))
         before = connection.execute("""SELECT
@@ -512,6 +621,8 @@ def _freeze_purge_plan(connection, tables: dict[int, TableRef], foreign_keys: li
         # Once the closure is stable, FK inserts are blocked by these row locks.
         _expand_foreign_keys(connection, tables, foreign_keys)
         _stage_user_attributions(connection, tables, foreign_keys)
+        if organization_id is not None:
+            _stage_preparation_observations(connection, tables)
         after = connection.execute("""SELECT
             (SELECT COUNT(*) FROM organization_purge_rows) AS owned,
             (SELECT COUNT(*) FROM organization_purge_attribution_rows) AS attribution""").fetchone()
@@ -521,6 +632,7 @@ def _freeze_purge_plan(connection, tables: dict[int, TableRef], foreign_keys: li
 
 
 def build_purge_plan(connection: psycopg.Connection, organization_id: int) -> tuple[dict[str, int], dict[int, TableRef], list[ForeignKey]]:
+    connection.execute("SELECT pg_advisory_xact_lock(%s)", (8_044_001,))
     organization = connection.execute(
         "SELECT id, code, name FROM organizations WHERE id = %s FOR UPDATE",
         (organization_id,),
@@ -538,7 +650,7 @@ def build_purge_plan(connection: psycopg.Connection, organization_id: int) -> tu
         """
     )
     tables = _tables(connection)
-    foreign_keys = _foreign_keys(connection)
+    foreign_keys = _foreign_keys(connection, tables)
     organizations = next(table for table in tables.values() if table.name == "organizations")
     connection.execute(
         sql.SQL(
@@ -550,7 +662,27 @@ def build_purge_plan(connection: psycopg.Connection, organization_id: int) -> tu
     _seed_by_organization_id(connection, tables, organization_id)
     _seed_orphan_users(connection, tables, organization_id)
     _seed_legacy_assessment_rows(connection, tables)
-    _freeze_purge_plan(connection, tables, foreign_keys)
+    _freeze_purge_plan(connection, tables, foreign_keys, organization_id=organization_id)
+
+    # Stop on ownership that crosses the requested organization rather than
+    # cascading through a malformed reference or an unrelated shared artifact.
+    organizations_expected = set(_column_tables(connection, "organization_id")) | {organizations.oid}
+    for oid in organizations_expected:
+        table = tables[oid]
+        column = "id" if oid == organizations.oid else "organization_id"
+        if connection.execute(sql.SQL("""
+            SELECT 1 FROM {}.{} target JOIN organization_purge_rows selected ON selected.row_ctid=target.ctid
+            WHERE selected.table_oid=%s AND target.{}<>%s LIMIT 1
+            """).format(sql.Identifier(table.schema), sql.Identifier(table.name), sql.Identifier(column)),
+            (oid, organization_id)).fetchone():
+            raise ValueError("PURGE_ORGANIZATION_SCOPE_CONFLICT")
+    if connection.execute("""
+        SELECT 1 FROM users target JOIN organization_purge_rows selected ON selected.row_ctid=target.ctid
+        WHERE selected.table_oid='users'::regclass
+          AND NOT EXISTS (SELECT 1 FROM organization_purge_orphan_users candidate WHERE candidate.user_id=target.id)
+        LIMIT 1
+        """).fetchone():
+        raise ValueError("PURGE_ORGANIZATION_SCOPE_CONFLICT")
 
     rows = connection.execute(
         "SELECT table_oid::bigint AS table_oid, COUNT(*)::bigint AS row_count "
@@ -568,7 +700,7 @@ def build_account_purge_plan(connection: psycopg.Connection, user_id: int) -> tu
         table_oid OID NOT NULL,row_ctid TID NOT NULL,PRIMARY KEY(table_oid,row_ctid)
     ) ON COMMIT DROP""")
     tables = _tables(connection)
-    foreign_keys = _foreign_keys(connection)
+    foreign_keys = _foreign_keys(connection, tables)
     _seed_selected_user(connection, tables, user_id)
     _freeze_purge_plan(connection, tables, foreign_keys)
     rows = connection.execute("""SELECT table_oid::bigint AS table_oid,COUNT(*)::bigint AS row_count
@@ -654,7 +786,7 @@ def require_account_plan_organization_scope(connection: psycopg.Connection, *,
             raise ValueError('ACCOUNT_PURGE_SCOPE_FORBIDDEN')
 
 
-def purge_plan_fingerprint(connection: psycopg.Connection) -> str:
+def purge_plan_fingerprint(connection: psycopg.Connection, *, tables: dict[int, TableRef] | None = None) -> str:
     rows = connection.execute("""SELECT table_oid::bigint AS table_oid,row_ctid::text AS row_ctid
         FROM organization_purge_rows ORDER BY table_oid,row_ctid""").fetchall()
     destructive = [f"D:{_get(row,'table_oid',0)}:{_get(row,'row_ctid',1)}" for row in rows]
@@ -662,37 +794,76 @@ def purge_plan_fingerprint(connection: psycopg.Connection) -> str:
         FROM organization_purge_attribution_rows ORDER BY table_oid,row_ctid,fk_name""").fetchall()
     attribution = [f"A:{_get(row,'table_oid',0)}:{_get(row,'row_ctid',1)}:{_get(row,'fk_name',2)}"
                    for row in attribution_rows]
-    material = '\n'.join(destructive + attribution)
+    versions = []
+    if tables is not None:
+        # A physical slot can be reused after vacuum. Bind the preview to the
+        # row versions too, while keeping legacy code-based fingerprints readable.
+        selected_oids = {int(_get(row, 'table_oid', 0)) for row in [*rows, *attribution_rows]}
+        for oid in sorted(selected_oids):
+            table = tables[oid]
+            selected = connection.execute(sql.SQL("""
+                SELECT target.ctid::text AS location,target.xmin::text AS version FROM {}.{} target
+                JOIN (SELECT row_ctid FROM organization_purge_rows WHERE table_oid=%s
+                      UNION SELECT row_ctid FROM organization_purge_attribution_rows WHERE table_oid=%s) picked
+                  ON picked.row_ctid=target.ctid ORDER BY target.ctid
+                """).format(sql.Identifier(table.schema), sql.Identifier(table.name)), (oid, oid)).fetchall()
+            versions.extend(f"V:{oid}:{_get(row,'location',0)}:{_get(row,'version',1)}" for row in selected)
+    material = '\n'.join(destructive + attribution + versions)
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
+
+
+def organization_purge_fingerprint(physical_fingerprint: str, *, organization_id: int, actor_user_id: int) -> str:
+    material = f'organization:{organization_id}:actor:{actor_user_id}:{physical_fingerprint}'
+    digest = hashlib.sha256(material.encode('utf-8')).hexdigest()
+    # Replay can recover the verified actor from an intent while the external
+    # ledger keeps the same shape and remains readable after a code rollback.
+    return f'{ORGANIZATION_FINGERPRINT_PREFIX}{actor_user_id:016x}{digest[:32]}'
+
+
+def organization_purge_actor(fingerprint: str) -> int | None:
+    if len(fingerprint) != 64 or not fingerprint.startswith(ORGANIZATION_FINGERPRINT_PREFIX):
+        return None
+    start = len(ORGANIZATION_FINGERPRINT_PREFIX)
+    try:
+        return int(fingerprint[start:start + 16], 16) or None
+    except ValueError:
+        return None
 
 
 def purge_organization(
     connection: psycopg.Connection,
     *,
     organization_id: int,
-    confirm_code: str,
+    confirm_code: str | None = None,
     expected_fingerprint: str | None = None,
+    actor_user_id: int | None = None,
+    validate_accounts: Callable[[], None] | None = None,
     on_validated: Callable[[str], None] | None = None,
 ) -> dict[str, int]:
+    if confirm_code is None and (actor_user_id is None or expected_fingerprint is None):
+        raise ValueError('A verified actor and preview are required for organization purge.')
+    connection.execute("SELECT pg_advisory_xact_lock(%s)", (8_044_001,))
     organization = connection.execute(
         "SELECT code FROM organizations WHERE id = %s FOR UPDATE", (organization_id,)
     ).fetchone()
     if organization is None:
         raise LookupError(f"Organization id={organization_id} not found.")
     actual_code = str(_get(organization, "code", 0))
-    if confirm_code != actual_code:
+    if confirm_code is not None and confirm_code != actual_code:
         raise ValueError("Confirmation code does not match the selected organization.")
 
-    connection.execute("SELECT pg_advisory_xact_lock(%s)", (8_044_001,))
     connection.execute("""CREATE TABLE IF NOT EXISTS organization_deletion_tombstones(
         code_sha256 TEXT PRIMARY KEY,deleted_at TIMESTAMP NOT NULL DEFAULT NOW())""")
-    connection.execute("""INSERT INTO organization_deletion_tombstones(code_sha256)
-        VALUES(%s) ON CONFLICT(code_sha256) DO NOTHING""",
-        (hashlib.sha256(actual_code.encode('utf-8')).hexdigest(),))
     counts, tables, foreign_keys = build_purge_plan(connection, organization_id)
-    current_fingerprint = purge_plan_fingerprint(connection)
+    if validate_accounts is not None:
+        validate_accounts()
+    current_fingerprint = organization_purge_fingerprint(
+        purge_plan_fingerprint(connection, tables=tables), organization_id=organization_id, actor_user_id=actor_user_id,
+    ) if actor_user_id is not None else purge_plan_fingerprint(connection)
     if expected_fingerprint is not None and current_fingerprint != expected_fingerprint:
-        raise ValueError('PURGE_PREVIEW_STALE')
+        if confirm_code is None or purge_plan_fingerprint(connection) != expected_fingerprint:
+            raise ValueError('PURGE_PREVIEW_STALE')
+        current_fingerprint = expected_fingerprint  # Previously confirmed command with the exact legacy code.
     if on_validated is not None:
         on_validated(current_fingerprint)
     label_to_oid = {table.label: oid for oid, table in tables.items()}
@@ -702,6 +873,9 @@ def purge_organization(
     # A nested transaction is a savepoint when the caller already has an active
     # transaction. Any failure restores both deleted rows and trigger state.
     with connection.transaction():
+        connection.execute("""INSERT INTO organization_deletion_tombstones(code_sha256)
+            VALUES(%s) ON CONFLICT(code_sha256) DO NOTHING""",
+            (hashlib.sha256(actual_code.encode('utf-8')).hexdigest(),))
         trigger_states = _disable_purge_triggers(connection, tables, order)
         _clear_user_attributions(connection, tables, foreign_keys)
         users = next((table for table in tables.values() if table.name == "users"), None)
@@ -729,13 +903,15 @@ def purge_organization(
             )
         for oid in order:
             table = tables[oid]
-            connection.execute(
+            deleted = connection.execute(
                 sql.SQL(
                     "DELETE FROM {}.{} target USING organization_purge_rows selected "
                     "WHERE selected.table_oid = %s AND selected.row_ctid = target.ctid"
                 ).format(sql.Identifier(table.schema), sql.Identifier(table.name)),
                 (oid,),
-            )
+            ).rowcount
+            if deleted != counts[table.label]:
+                raise RuntimeError(f"Purge verification failed: deletion count differs for {table.label}.")
         _restore_purge_triggers(connection, trigger_states)
 
         if connection.execute("SELECT 1 FROM organizations WHERE id = %s", (organization_id,)).fetchone():
@@ -810,7 +986,7 @@ def purge_account(connection: psycopg.Connection, *, user_id: int,
                 if table.name in EMAIL_SCOPE_EXCLUDED_TABLES:
                     continue
                 if connection.execute(sql.SQL('''SELECT 1 FROM {}.{} target
-                        JOIN organization_purge_orphan_users account ON LOWER(account.email)=LOWER(target.{})
+                        JOIN organization_purge_account_emails account ON account.email=LOWER(BTRIM(target.{}))
                         LIMIT 1''').format(sql.Identifier(table.schema), sql.Identifier(table.name),
                                          sql.Identifier(column))).fetchone():
                     raise RuntimeError(f'Purge verification failed: email-owned rows remain in {table.label}.')

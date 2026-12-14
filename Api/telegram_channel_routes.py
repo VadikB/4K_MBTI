@@ -244,7 +244,7 @@ def channel_action(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     authorize(authorization)
-    authorize_context(assignment_ref)
+    authorized = authorize_context(assignment_ref)
     if not idempotency_key or len(idempotency_key) > 200:
         raise HTTPException(422, detail="ACTION_IDEMPOTENCY_KEY_REQUIRED")
     try:
@@ -255,6 +255,7 @@ def channel_action(
             expected_revision=payload.expected_revision,
             action_input=payload.input,
             idempotency_key=idempotency_key,
+            expected_context_id=authorized["id"],
         )
 
         return result
