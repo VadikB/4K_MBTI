@@ -104,7 +104,10 @@ def decode_result(response, source, previous=None, *, wire_audit=None):
     key_audit = []
     if version in {m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION,*m6_result.DECISION_VERSIONS}:
         from Api.assessment.wire_projection import collapse_identical_json_keys
-        value, key_audit = collapse_identical_json_keys(content)
+        if version == m6_result.WIRE_RECOVERY_VERSION:
+            value, key_audit = m6_retry.decode_wire(content)
+        else:
+            value, key_audit = collapse_identical_json_keys(content)
     else:
         value = decode_json(content)
     if m6_input.is_addressable(source):
@@ -112,7 +115,7 @@ def decode_result(response, source, previous=None, *, wire_audit=None):
             from Api.assessment.wire_projection import remove_redundant_fields
             schema = {m6_result.FRAGMENT_REFERENCE_VERSION: m6_result.ReferencedEpisodeWireResult,
                       m6_result.FRAGMENT_DECISION_VERSION: m6_result.ReferencedDecisionWireResult,
-                      m6_result.FRAGMENT_RANGE_VERSION: m6_result.ReferencedDecisionWireResult}.get(
+                      **dict.fromkeys(m6_result.RANGE_VERSIONS, m6_result.ReferencedDecisionWireResult)}.get(
                           version, m6_result.EpisodeWireResult)
             value, removed = remove_redundant_fields(value, schema)
             if wire_audit is not None:
@@ -142,9 +145,7 @@ def replay_context(c, work_id, prior, source):
     content, value = repair_context(c, work_id, repair)
     request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None, previous=content)
     require(prior['messages_json'] == request, 'M6_REVALIDATION_SOURCE_CHANGED')
-    if repair and repair['m6_repair']['class'] == 'reassessment':
-        value = None
-    return request, value
+    return request, m6_retry.previous_wire(source, repair, value)
 
 
 def process(connect,job,provider):
@@ -168,8 +169,7 @@ def process(connect,job,provider):
             if addressable and job['payload'].get('m6_repair'):
                 repair = {key: job['payload'][key] for key in ('m6_repair', 'm6_repair_attempt_token')}
             previous_output, previous_value = repair_context(c, job['id'], repair)
-            if repair and repair['m6_repair']['class'] == 'reassessment':
-                previous_value = None
+            previous_value = m6_retry.previous_wire(source, repair, previous_value)
             request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None,
                                         previous=previous_output)
         if job['payload'].get('revalidate_attempt_id'):
@@ -186,7 +186,7 @@ def process(connect,job,provider):
                 response = provider(request,job)
             except Exception as exc:
                 if addressable:
-                    feedback = m6_retry.provider_feedback(exc)
+                    feedback = m6_retry.provider_feedback(exc, source)
                 raise
     except Exception as exc:
         error = str(exc) if isinstance(exc,ValueError) else type(exc).__name__
@@ -209,7 +209,9 @@ def process(connect,job,provider):
                         result, alignment = decode_result(response, item['input_json'], previous_value, wire_audit=wire_audit)
                     except ValueError as exc:
                         if addressable:
-                            feedback = m6_retry.response_feedback(exc, response.get('content'))
+                            feedback = m6_retry.response_feedback(exc, response.get('content'), source)
+                        if wire_audit:
+                            response = {**response, 'wire_normalization': wire_audit}
                         raise
                     if wire_audit:
                         response = {**response,'wire_normalization':wire_audit}

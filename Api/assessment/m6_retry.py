@@ -3,7 +3,7 @@ from hashlib import sha256
 from json import JSONDecodeError, loads
 
 from pydantic import ValidationError
-from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, DECISION_VERSIONS
+from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, DECISION_VERSIONS, WIRE_RECOVERY_VERSION
 from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
@@ -21,7 +21,46 @@ _EXPECTED = {
 }
 
 
-def response_feedback(exc, content):
+def uses_wire_recovery(source):
+    return source and source['mechanism']['ref']['version'] == WIRE_RECOVERY_VERSION
+
+
+def decode_wire(content):
+    """Проверить узкий случай отделившегося последнего свойства объекта."""
+    from Api.assessment.wire_projection import collapse_identical_json_keys
+
+    try:
+        return collapse_identical_json_keys(content)
+    except JSONDecodeError as error:
+        if error.msg != 'Extra data' or content[error.pos] != ',':
+            raise
+        # Предшествующее значение полностью разобрано JSON-декодером.
+        head, audit = collapse_identical_json_keys(content[:error.pos])
+        try:
+            tail, tail_audit = collapse_identical_json_keys('{' + content[error.pos + 1:])
+        except ValueError:
+            raise error from None
+        if not isinstance(head, dict) or len(tail) != 1 or tail_audit or head.keys() & tail.keys():
+            raise
+        return {**head, **tail}, [*audit, {
+            'kind': 'reattached_final_property',
+            'offset': error.pos,
+            'raw_sha256': sha256(content.encode()).hexdigest(),
+        }]
+
+
+def previous_wire(source, repair, value):
+    if not repair:
+        return value
+    feedback = repair['m6_repair']
+    if feedback['class'] == 'reassessment':
+        return None
+    if uses_wire_recovery(source) and not feedback.get('previous_decision'):
+        return None
+    return value
+
+
+def response_feedback(exc, content, source=None):
     if isinstance(exc, ValidationError):
         code = 'M6_OUTPUT_SCHEMA_INVALID'
         issues = [{
@@ -34,10 +73,21 @@ def response_feedback(exc, content):
     elif isinstance(exc, JSONDecodeError) or str(exc) == 'AS_DUPLICATE_JSON_FIELD':
         code = 'M6_OUTPUT_JSON_INVALID'
         issues = [{'path': [], 'code': code, 'expected': 'return exactly one JSON object with unique keys'}]
+    elif uses_wire_recovery(source) and str(exc) in {
+        'M6_OPPORTUNITY_REFERENCE_INVALID', 'M6_RATIONALE_REQUIRED',
+        'M6_LEVEL_REQUIRES_OPPORTUNITY', 'M6_LEVEL_REQUIRES_FRAGMENTS',
+        'M6_EMPTY_L0_REQUIRES_EPISODE', 'M6_NO_OPPORTUNITY_INCONSISTENT',
+        'M6_INSUFFICIENT_DATA_REQUIRES_FRAGMENTS', 'M6_RECORDING_OR_PROCESSING_INCOMPLETE',
+    }:
+        code = str(exc)
+        issues = [{'path': [], 'code': code, 'expected': 'reassess the decision against the recorded episode'}]
     else:
         return None
+    if uses_wire_recovery(source) and isinstance(exc, JSONDecodeError):
+        issues[0]['parser'] = {'message': exc.msg, 'line': exc.lineno,
+                               'column': exc.colno, 'offset': exc.pos}
     return {'class': 'response', 'code': code, 'issues': issues,
-            'previous_response_sha256': sha256((content or '').encode()).hexdigest()}
+            'previous_response_sha256': sha256((content if isinstance(content, str) else '').encode()).hexdigest()}
 
 
 def factual_feedback(feedback, content, source):
@@ -70,11 +120,23 @@ def factual_feedback(feedback, content, source):
         else:
             previous = {'outcome': outcome, 'level': level, 'fragments': projected['fragments']}
             return {**feedback, 'previous_decision': previous}
+    if uses_wire_recovery(source):
+        if feedback['code'] == 'M6_OUTPUT_JSON_INVALID':
+            return feedback
+        structural = {'missing', 'extra_forbidden', 'string_type', 'list_type',
+                      'model_type', 'dict_type', 'int_type', 'bool_type', 'model_attributes_type'}
+        if feedback['code'] == 'M6_OUTPUT_SCHEMA_INVALID' and all(
+            issue['code'] in structural for issue in feedback['issues']
+        ):
+            return feedback
     return {**feedback, 'class': 'reassessment'}
 
 
-def provider_feedback(exc):
+def provider_feedback(exc, source=None):
     kind = provider_failure_kind(exc)
     if kind == 'response':
-        return response_feedback(JSONDecodeError('incomplete', '', 0), exc.response_content)
+        feedback = response_feedback(JSONDecodeError('incomplete', '', 0), exc.response_content, source)
+        if uses_wire_recovery(source):
+            feedback['issues'][0]['transport_outcome'] = exc.provider['transport_attempts'][-1]['outcome']
+        return feedback
     return {'class': kind, 'code': 'M6_PROVIDER_TEMPORARY' if kind == 'transport' else 'M6_PROVIDER_FAILED'}

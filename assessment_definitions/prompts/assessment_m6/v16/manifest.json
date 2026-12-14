@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "assessment-m6",
+  "version": "3.8.3",
+  "status": "draft",
+  "owner": "PM-05",
+  "source": {
+    "archive_sha256": "542a57aa19fc7ecfc6c884ebf5dd5651e40bd743cfa775a33c1bcff7355cbdb6",
+    "docx_sha256": "64db8ffb3374160ad0306a06fc011ec8265882c903a8983a62f1546bbfab963c",
+    "version": "M6 v1.9 WORKING CURRENT=NO",
+    "sections": [
+      "M6.1",
+      "M6.2",
+      "M6.3",
+      "M6.4"
+    ]
+  },
+  "artifacts": [
+    {
+      "name": "prompt.md",
+      "sha256": "78fd1846b3573c999e737e774a6fbfbc9bc215e4eafef2ebe68a02bd76aebd17"
+    },
+    {
+      "name": "reassess.txt",
+      "sha256": "67d7dd466e696c9de38b51fd072aa386e8e6cc495b06a889b36c07b6ae886d19"
+    },
+    {
+      "name": "repair.txt",
+      "sha256": "8f386a80076a2f39b69c602bf6a009150b771fa0c4e85ca5ac503cca58907d0d"
+    },
+    {
+      "name": "request.txt",
+      "sha256": "b82578d68865208ca394f4b64cce10bd2b787122717c29fa7f08709b03eeb476"
+    },
+    {
+      "name": "response.schema.json",
+      "sha256": "48eb374605fcae3db53e0302bf6a1445050301c6b86658c5856073af9cb2aad5"
+    },
+    {
+      "name": "source-m6-v1.9.txt",
+      "sha256": "984aa842d91aebf0316c55e9721bda3ef4274b08f82c5028f7529de0894d8e9d"
+    }
+  ]
+}

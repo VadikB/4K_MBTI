@@ -43,7 +43,7 @@ def _read_completion(response, *, sent, transport_attempts, started_at):
     })
     raise LlmGatewayError(
         "DeepSeek returned an unreadable completion",
-        sent=sent, provider={"transport_attempts": transport_attempts},
+        sent=sent, provider={"http_status": getattr(response, "status", None), "transport_attempts": transport_attempts},
         response_content=raw.decode("utf-8", errors="replace") if raw else None,
     )
 
@@ -231,6 +231,7 @@ class DeepSeekGateway:
                     attempt_no = len(transport_attempts) + 1
                     cycle_review_capture.transport_started(attempt_no, sent, effective_timeout)
                     with request.urlopen(req, timeout=effective_timeout) as response:
+                        http_status = getattr(response, "status", None)
                         body, choice = _read_completion(
                             response, sent=sent, transport_attempts=transport_attempts, started_at=attempt_started_at,
                         )
@@ -242,22 +243,25 @@ class DeepSeekGateway:
                         routing_key or "auto",
                     )
                     content = choice["message"].get("content")
+                    metadata = {
+                        "request_id": body.get("id"), "model": body.get("model"),
+                        "revision": body.get("system_fingerprint"), "http_status": http_status,
+                        "finish_reason": choice.get("finish_reason"), "usage": body.get("usage"),
+                        "transport_attempts": transport_attempts,
+                    }
                     if choice.get("finish_reason") == "length":
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "truncated",
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek response was truncated", sent=sent,
-                                              provider={"transport_attempts": transport_attempts,
-                                                        "request_id": body.get("id"), "model": body.get("model"),
-                                                        "revision": body.get("system_fingerprint"),
-                                                        "finish_reason": "length", "usage": body.get("usage")},
+                                              provider=metadata,
                                               response_content=str(content) if content is not None else None)
                     if content is None or not str(content).strip():
                         transport_attempts.append({"attempt": len(transport_attempts) + 1,
                             "outcome": "empty_response",
                             "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
                         raise LlmGatewayError("DeepSeek returned an empty response", sent=sent,
-                                              provider={"transport_attempts": transport_attempts},
+                                              provider=metadata,
                                               response_content=str(content) if content is not None else None)
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                         "outcome": "completed",
@@ -267,13 +271,7 @@ class DeepSeekGateway:
                     return LlmResponse(
                         content=str(content),
                         sent=sent,
-                        provider={
-                            "request_id": body.get("id"), "model": body.get("model"),
-                            "revision": body.get("system_fingerprint"),
-                            "finish_reason": choice.get("finish_reason"), "usage": body.get("usage"),
-                            "queue_wait_ms": queue_wait_ms,
-                            "transport_attempts": transport_attempts,
-                        },
+                        provider={**metadata, "queue_wait_ms": queue_wait_ms},
                     )
                 except LlmGatewayError as exc:
                     cycle_review_capture.transport_finished(

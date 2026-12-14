@@ -119,3 +119,33 @@ def test_m6_mixed_range_uses_only_exact_boundaries_of_same_turn():
     wire['fragments'][0]['last_fragment_id']='T3.w1'
     with pytest.raises(ValueError,match='M6_FRAGMENT_REFERENCE_INVALID'):
         m6_result.canonicalize(wire,s)
+
+
+def test_m6_wire_recovery_preserves_only_an_unambiguous_final_property():
+    import json
+    from Api.assessment import m6
+
+    source = episode()
+    source['mechanism'] = m6_input.prompt_package('3.8.3')
+    body = response([{'fragment_id': 'T1.f1'}])
+    body['decision'] = body.pop('level')
+    del body['outcome']
+    action = body.pop('action_proof')
+    head = json.dumps(body)
+    detached = ',' + json.dumps({'action_proof': action})[1:]
+    audit = []
+    actual, _ = m6.decode_result({'content': head + detached}, source, wire_audit=audit)
+    canonical, _ = m6.decode_result({'content': json.dumps({**body, 'action_proof': action})}, source)
+    assert actual == canonical
+    assert audit[-1]['kind'] == 'reattached_final_property'
+    for invalid in (
+        head + ',"decision":"L3"}',
+        head + ',"decision":"L2"}',
+        head + detached + '}',
+        head + '\n {"action_proof":{}}',
+        head + ',"action_proof":null,"other":true}',
+        head + ',"action_proof":{',
+        head + detached.replace('"performed"', '"intention"'),
+    ):
+        with pytest.raises(ValueError):
+            m6.decode_result({'content': invalid}, source)

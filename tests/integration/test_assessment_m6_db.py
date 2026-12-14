@@ -34,6 +34,8 @@ def assessed(release_db,monkeypatch,request):
             'route':assignment._route(c,catalog=catalog,execution=execution,role=role),'timing':execution['timing']}
         if getattr(request, 'param', None) == 'v2':
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.ADDRESSABLE_VERSION)['ref']
+        if getattr(request, 'param', None) == 'wire-recovery':
+            plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.FACTUAL_VERSION)['ref']
         aid=c.execute('''INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
             operation_id,request_fingerprint) VALUES(%s,%s,'m6-synthetic','m6-fixture','m6-fixture') RETURNING id''',(org,owner)).fetchone()['id']
         identity=uuid4()
@@ -624,3 +626,166 @@ def test_discovers_legacy_terminal_m6_and_restores_three_case_report(assessed, m
         assert published['c67']['descriptive']['status'] == 'ready'
         from Api.m8_results import render_pdf
         assert render_pdf(published).startswith(b'%PDF')
+
+
+def evaluate_linked(request, job):
+    source = json.loads(request[1]['content'].splitlines()[-1])
+    history = source['as']['recording']['history']
+    fragment_id, _ = source['participant_fragments'][0]['fragments'][0]
+    value = {
+        'decision': 'L1',
+        'opportunity': {'status': 'present', 'basis': 'Controlled response', 'history_ids': [history[0]['id']]},
+        'fragments': [{'fragment_id': fragment_id}],
+        'rationale': 'Controlled response',
+        'action_proof': {'manifestation': 'performed', 'object_identified': True},
+    }
+    return {'content': json.dumps(value, ensure_ascii=False), 'sent': {'messages': request}}
+
+
+@pytest.mark.parametrize('assessed', ['wire-recovery'], indirect=True)
+@pytest.mark.parametrize('first,second,expected_error', [
+    ('syntax', 'valid', None),
+    ('truncated', 'valid', None),
+    ('empty', 'valid', None),
+    ('syntax', 'semantic', 'M6_ACTION_UNSUPPORTED'),
+    ('structure', 'valid', None),
+    ('structure', 'detached_property', None),
+    ('syntax', 'syntax', 'M6_OUTPUT_JSON_INVALID'),
+])
+def test_m6_wire_recovery_uses_persisted_feedback_and_one_correction(assessed, first, second, expected_error):
+    from Api.llm.contracts import LlmGatewayError
+    from tests.assessment_incident_fixtures import active
+
+    connect, identity, _, _, _ = assessed
+    close_current(assessed)
+    fanout(connect)
+    with connect() as c:
+        work_id = c.execute("SELECT work_id FROM assessment_m6_pairs WHERE ordinal=0").fetchone()['work_id']
+
+    seen = []
+    def provider(request, job):
+        raw = evaluate_linked(request, job)
+        value = json.loads(raw['content'])
+        stage = (first, second)[len(seen)]
+        seen.append(request)
+        if stage == 'syntax':
+            raw['content'] = '{"decision":'
+        elif stage in {'truncated', 'empty'}:
+            truncated = stage == 'truncated'
+            raise LlmGatewayError('Controlled response', sent=raw['sent'], response_content='{"decision":' if truncated else '',
+                provider={'finish_reason': 'length' if truncated else 'stop', 'http_status': 200,
+                          'transport_attempts': [{'outcome': 'truncated' if truncated else 'empty_response'}]})
+        elif stage == 'structure':
+            del value['decision']
+            raw['content'] = json.dumps(value)
+        elif stage == 'semantic':
+            value['action_proof']['manifestation'] = 'intention'
+            raw['content'] = json.dumps(value)
+        elif stage == 'detached_property':
+            proof = value.pop('action_proof')
+            raw['content'] = json.dumps(value) + ',' + json.dumps({'action_proof': proof})[1:]
+        return raw
+
+    for n in range(2):
+        # Между попытками новый claim и новое соединение, как у перезапущенного воркера.
+        with connect() as c:
+            job = worker.claim(c, work_id, at=T)
+        assert job['attempt'] == n + 1
+        worker.process(connect, job, provider)
+    assert seen[0] == seen[1][:2]
+    repair = json.loads(seen[1][2]['content'].splitlines()[-1])
+    assert repair['feedback']['class'] == 'response'
+    assert repair['previous_decision'] is None
+    with connect() as c:
+        row = c.execute("SELECT state,error_code FROM assessment_work WHERE id=%s", (work_id,)).fetchone()
+        traces = c.execute("""SELECT disposition,response_json FROM assessment_llm_attempts
+            WHERE work_id=%s ORDER BY created_at,id""", (work_id,)).fetchall()
+        assert len(traces) == 2
+        assert traces[0]['disposition'] == 'rejected'
+        if first in {'truncated', 'empty'}:
+            assert traces[0]['response_json']['provider']['http_status'] == 200
+        if first == 'structure':
+            assert traces[0]['response_json']['m6_feedback']['issues'][0]['path'] == ['decision']
+        if second == 'detached_property':
+            assert traces[1]['response_json']['wire_normalization'][-1]['kind'] == 'reattached_final_property'
+        assert worker.claim(c, work_id, at=T) is None
+        if expected_error:
+            assert row == {'state': 'failed', 'error_code': expected_error}
+            issue = active(c, identity, 'М6')
+            assert issue['outcome'] == 'failed'
+            if second == 'semantic':
+                assert traces[1]['response_json']['m6_feedback']['class'] == 'reassessment'
+            m6.retry(c, identity, work_id)
+            assert active(c, identity, 'М6')['outcome'] == 'recovering'
+            reopened = worker.claim(c, work_id, at=T)
+            assert reopened
+        else:
+            assert row == {'state': 'completed', 'error_code': None}
+    if expected_error:
+        worker.process(connect, reopened, evaluate_linked)
+    worker.process(connect, reopened if expected_error else job, evaluate_linked)
+    with connect() as c:
+        assert c.execute("""SELECT count(*) AS n FROM assessment_m6_results r JOIN assessment_m6_pairs p
+            ON p.id=r.pair_id WHERE p.work_id=%s""", (work_id,)).fetchone()['n'] == 1
+        if expected_error:
+            problems.reconcile(c)
+            assert support_preparation.read(c, issue['reference'])['outcome'] == 'resolved'
+
+
+@pytest.mark.parametrize('assessed', ['wire-recovery'], indirect=True)
+def test_m6_restores_last_of_55_and_renders_full_report(assessed):
+    from Api import m8_results
+    from Api.assessment import report, results, total
+    from tests.assessment_incident_fixtures import active
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    connect, identity, owner, _, _ = assessed
+    for pos in range(9):
+        drain(connect)
+        close_current(assessed, key=f'submit-wire-{pos}')
+        if pos < 8:
+            with connect() as c:
+                command(c, identity, owner, f'next-wire-{pos}', {'kind': 'next'}, at=T)
+    fanout(connect)
+    with connect() as c:
+        target = c.execute("""SELECT p.work_id FROM assessment_m6_pairs p
+            JOIN assessment_situations s USING(situation_id)
+            WHERE s.case_id='CASE.SPEC.07' AND p.indicator_id='K3.I06'""").fetchone()['work_id']
+
+    def provider(request, job):
+        if job['id'] == target:
+            return {'content': '{"decision":'}
+        return evaluate_linked(request, job)
+
+    assert pairs(connect, provider) == 56
+    with connect() as c:
+        before = m6.collection(c, identity)
+        assert before['accepted_pairs'] == 54 and not before['ready_for_total']
+        old = c.execute('SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id').fetchall()
+        assert len(old) == 54 and total.register(c, identity) is None
+        issue = active(c, identity, 'М6')
+        m6.retry(c, identity, target)
+        assert active(c, identity, 'М6')['outcome'] == 'recovering'
+    assert pairs(connect, evaluate_linked) == 1
+    with connect() as c:
+        after = m6.collection(c, identity)
+        assert after['accepted_pairs'] == 55 and after['ready_for_total']
+        assert [x['source_checksum'] for x in before['closed_as']] == [x['source_checksum'] for x in after['closed_as']]
+        current = {x['pair_id']: x['result_checksum'] for x in
+                   c.execute('SELECT pair_id,result_checksum FROM assessment_m6_results').fetchall()}
+        assert len(current) == 55 and all(current[x['pair_id']] == x['result_checksum'] for x in old)
+        problems.reconcile(c)
+        assert support_preparation.read(c, issue['reference'])['outcome'] == 'resolved'
+        saved = total.register(c, identity)
+        assert saved['results']['partial_result']['plan_completed']
+        assert any(item['score'] for item in saved['results']['indicator_contributions'])
+        at = db.now(c) + timedelta(days=1)
+        job_id = c.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()['id']
+        job = worker.claim(c, job_id, at=at)
+    report.process(connect, job, gateway=ControlledReportGateway())
+    with connect() as c:
+        full = results.latest_report(c, identity)
+        assert full['results_revision_id'] == saved['revision_id']
+        assert full['c67']['descriptive']['status'] == 'ready'
+        assert m8_results.render_pdf(full).startswith(b'%PDF')
+        assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE state IN ('queued','running')").fetchone()['n'] == 0

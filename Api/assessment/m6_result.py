@@ -112,7 +112,9 @@ IDENTICAL_KEYS_VERSION = '3.7.1'
 FRAGMENT_REFERENCE_VERSION = '3.8.0'
 FRAGMENT_DECISION_VERSION = '3.8.1'
 FRAGMENT_RANGE_VERSION = '3.8.2'
-DECISION_VERSIONS = {FRAGMENT_DECISION_VERSION, FRAGMENT_RANGE_VERSION}
+WIRE_RECOVERY_VERSION = '3.8.3'
+RANGE_VERSIONS = {FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION}
+DECISION_VERSIONS = {FRAGMENT_DECISION_VERSION, *RANGE_VERSIONS}
 
 
 class Manifestation(Record):
@@ -170,7 +172,7 @@ def decision_fields(decision):
 def episode_fragments(result, source, index):
     turns = _participant_turns(source)
     fragments = []
-    mixed = source['mechanism']['ref']['version'] == FRAGMENT_RANGE_VERSION
+    mixed = source['mechanism']['ref']['version'] in RANGE_VERSIONS
     for n, item in enumerate(result):
         located = m6_fragments.resolve(index, item.fragment_id, item.last_fragment_id,mixed=mixed)
         if not located:
@@ -235,7 +237,7 @@ def canonicalize(value, source, previous=None):
             IDENTICAL_KEYS_VERSION: EpisodeWireResult,
             FRAGMENT_REFERENCE_VERSION: ReferencedEpisodeWireResult,
             FRAGMENT_DECISION_VERSION: ReferencedDecisionWireResult,
-            FRAGMENT_RANGE_VERSION: ReferencedDecisionWireResult}.get(version, WireResult)
+            **dict.fromkeys(RANGE_VERSIONS, ReferencedDecisionWireResult)}.get(version, WireResult)
     result = wire.model_validate(value)
     if version in DECISION_VERSIONS:
         result = ReferencedEpisodeWireResult.model_validate({
