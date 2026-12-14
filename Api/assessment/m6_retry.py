@@ -3,11 +3,11 @@ from hashlib import sha256
 from json import JSONDecodeError, loads
 
 from pydantic import ValidationError
-from Api.assessment.m6_result import ResponseIssue, canonicalize
+from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, FRAGMENT_DECISION_VERSION
 from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
-_FIELDS = {'outcome', 'level', 'opportunity', 'status', 'basis', 'history_ids',
+_FIELDS = {'outcome', 'level', 'decision', 'opportunity', 'status', 'basis', 'history_ids',
            'fragments', 'turn_id', 'quote', 'fragment_id', 'last_fragment_id', 'rationale', 'action_proof', 'manifestation', 'object_quote', 'object_identified'}
 _EXPECTED = {
     'extra_forbidden': 'return only fields declared in the schema',
@@ -50,13 +50,18 @@ def factual_feedback(feedback, content, source):
         value = None
     outcome = value.get('outcome') if isinstance(value, dict) else None
     level = value.get('level') if isinstance(value, dict) else None
+    linked_decision = source['mechanism']['ref']['version'] == FRAGMENT_DECISION_VERSION
+    if linked_decision and isinstance(value, dict) and isinstance(value.get('decision'),str):
+        decision = decision_fields(value['decision'])
+        outcome, level = decision['outcome'], decision['level']
     # Invalid evidence, opportunity or assessment fields need an independent decision.
     technical = outcome == 'level' and level in ('L0', 'L1', 'L2', 'L3') and (
         feedback['code'] == 'M6_OUTPUT_SCHEMA_INVALID'
         and all(issue['code'] == 'extra_forbidden' for issue in feedback['issues'])
     )
     if technical:
-        allowed = {'outcome', 'level', 'opportunity', 'fragments', 'rationale', 'action_proof'}
+        allowed = {'opportunity', 'fragments', 'rationale', 'action_proof'}
+        allowed.update({'decision'} if linked_decision else {'outcome', 'level'})
         projected = {key: item for key, item in value.items() if key in allowed}
         try:
             canonicalize(projected, source)

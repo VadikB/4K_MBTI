@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from Api.assessment.validation import require
-from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
+from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
 from Api.assessment import m6_fragments
@@ -17,9 +17,9 @@ FACTUAL_INITIAL_VERSION = '3.0.0'
 FACTUAL_PREVIOUS_VERSION = '3.1.0'
 FACTUAL_PROOF_VERSION = '3.2.0'
 FACTUAL_RUBRIC_VERSION = '3.3.0'
-FACTUAL_VERSION = FRAGMENT_REFERENCE_VERSION
+FACTUAL_VERSION = FRAGMENT_DECISION_VERSION
 FACTUAL_VERSIONS = {FACTUAL_INITIAL_VERSION, FACTUAL_PREVIOUS_VERSION, FACTUAL_PROOF_VERSION,
-                    FACTUAL_RUBRIC_VERSION, ACTION_PROOF_VERSION, MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FACTUAL_VERSION}
+                    FACTUAL_RUBRIC_VERSION, ACTION_PROOF_VERSION, MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FACTUAL_VERSION}
 SOURCE_REGISTRY = ROOT/'docs/methodology/source-sets/2026-10-01/manifest.json'
 
 
@@ -27,7 +27,7 @@ def prompt_package(version=LEGACY_VERSION):
     directories = {LEGACY_VERSION: 'v1', ADDRESSABLE_VERSION: 'v2',
                    FACTUAL_INITIAL_VERSION: 'v3', FACTUAL_PREVIOUS_VERSION: 'v4',
                    FACTUAL_PROOF_VERSION: 'v5', FACTUAL_RUBRIC_VERSION: 'v6',
-                   ACTION_PROOF_VERSION: 'v7', MANIFESTATION_VERSION: 'v8', EPISODE_DECISION_VERSION: 'v9', EPISODE_ANCHOR_VERSION: 'v10', PROJECTED_WIRE_VERSION: 'v11', IDENTICAL_KEYS_VERSION: 'v12', FACTUAL_VERSION: 'v13'}
+                   ACTION_PROOF_VERSION: 'v7', MANIFESTATION_VERSION: 'v8', EPISODE_DECISION_VERSION: 'v9', EPISODE_ANCHOR_VERSION: 'v10', PROJECTED_WIRE_VERSION: 'v11', IDENTICAL_KEYS_VERSION: 'v12', FRAGMENT_REFERENCE_VERSION: 'v13', FACTUAL_VERSION: 'v14'}
     require(version in directories, 'M6_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
     raw = (directory/'manifest.json').read_bytes()
@@ -199,7 +199,7 @@ def messages(source, *, repair=None, previous=None):
             'history_ids': [h['id'] for h in history],
             'participant_turn_ids': [h['id'] for h in history if h['kind']=='turn' and h['author']=='participant'],
         }
-        if source['mechanism']['ref']['version'] == FRAGMENT_REFERENCE_VERSION:
+        if source['mechanism']['ref']['version'] in {FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION}:
             payload['participant_fragments'] = m6_fragments.catalog(source)[1]
         request += '\n' + files['response.schema.json']
     messages = [{'role':'system','content':files['prompt.md']},

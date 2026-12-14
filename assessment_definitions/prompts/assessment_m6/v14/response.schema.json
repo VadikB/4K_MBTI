@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "EpisodeManifestation": {
+      "additionalProperties": false,
+      "properties": {
+        "manifestation": {
+          "enum": [
+            "none",
+            "intention",
+            "description",
+            "partial",
+            "performed",
+            "absent_in_complete_episode"
+          ],
+          "title": "Manifestation",
+          "type": "string"
+        },
+        "object_identified": {
+          "title": "Object Identified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "manifestation",
+        "object_identified"
+      ],
+      "title": "EpisodeManifestation",
+      "type": "object"
+    },
+    "EvidenceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "fragment_id": {
+          "minLength": 1,
+          "title": "Fragment Id",
+          "type": "string"
+        },
+        "last_fragment_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Fragment Id"
+        }
+      },
+      "required": [
+        "fragment_id"
+      ],
+      "title": "EvidenceReference",
+      "type": "object"
+    },
+    "Opportunity": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "present",
+            "absent",
+            "unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "basis": {
+          "minLength": 1,
+          "title": "Basis",
+          "type": "string"
+        },
+        "history_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "History Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "basis",
+        "history_ids"
+      ],
+      "title": "Opportunity",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "no_opportunity",
+        "insufficient_data",
+        "technical_failure"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "opportunity": {
+      "$ref": "#/$defs/Opportunity"
+    },
+    "fragments": {
+      "items": {
+        "$ref": "#/$defs/EvidenceReference"
+      },
+      "title": "Fragments",
+      "type": "array"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "action_proof": {
+      "$ref": "#/$defs/EpisodeManifestation"
+    }
+  },
+  "required": [
+    "decision",
+    "opportunity",
+    "fragments",
+    "rationale",
+    "action_proof"
+  ],
+  "title": "ReferencedDecisionWireResult",
+  "type": "object"
+}

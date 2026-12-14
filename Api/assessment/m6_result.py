@@ -110,6 +110,7 @@ EPISODE_ANCHOR_VERSION = '3.6.1'
 PROJECTED_WIRE_VERSION = '3.7.0'
 IDENTICAL_KEYS_VERSION = '3.7.1'
 FRAGMENT_REFERENCE_VERSION = '3.8.0'
+FRAGMENT_DECISION_VERSION = '3.8.1'
 
 
 class Manifestation(Record):
@@ -148,6 +149,20 @@ class EvidenceReference(Record):
 
 class ReferencedEpisodeWireResult(EpisodeWireResult):
     fragments: list[EvidenceReference]
+
+
+class ReferencedDecisionWireResult(Record):
+    decision: Literal['L0', 'L1', 'L2', 'L3', 'no_opportunity', 'insufficient_data', 'technical_failure']
+    opportunity: Opportunity
+    fragments: list[EvidenceReference]
+    rationale: str = Field(min_length=1)
+    action_proof: EpisodeManifestation
+
+
+def decision_fields(decision):
+    if decision in {'L0','L1','L2','L3'}:
+        return {'outcome':'level','level':decision}
+    return {'outcome':decision,'level':None}
 
 
 def episode_fragments(result, source, index):
@@ -214,15 +229,19 @@ def canonicalize(value, source, previous=None):
             EPISODE_ANCHOR_VERSION: EpisodeWireResult,
             PROJECTED_WIRE_VERSION: EpisodeWireResult,
             IDENTICAL_KEYS_VERSION: EpisodeWireResult,
-            FRAGMENT_REFERENCE_VERSION: ReferencedEpisodeWireResult}.get(version, WireResult)
+            FRAGMENT_REFERENCE_VERSION: ReferencedEpisodeWireResult,
+            FRAGMENT_DECISION_VERSION: ReferencedDecisionWireResult}.get(version, WireResult)
     result = wire.model_validate(value)
+    if version == FRAGMENT_DECISION_VERSION:
+        result = ReferencedEpisodeWireResult.model_validate({
+            **result.model_dump(exclude={'decision'}), **decision_fields(result.decision)})
     require(result.outcome != "technical_failure", "M6_RECORDING_OR_PROCESSING_INCOMPLETE")
     if wire is not WireResult and result.outcome=='level' and result.level!='L0':
         proof = result.action_proof
         if proof.manifestation not in {'partial','performed'}:
             raise ResponseIssue('M6_ACTION_UNSUPPORTED', ['action_proof','manifestation'],
                                 'L1–L3 require at least a partial performance as defined by this indicator')
-        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION} and not proof.object_identified:
+        if version in {MANIFESTATION_VERSION, EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION} and not proof.object_identified:
             raise ResponseIssue('M6_ACTION_OBJECT_UNIDENTIFIED', ['action_proof','object_identified'],
                                 'show that a concrete object is actually identified in the participant evidence or reassess the outcome')
         if version==ACTION_PROOF_VERSION and not (proof.object_quote and proof.object_quote.strip()
@@ -230,7 +249,7 @@ def canonicalize(value, source, previous=None):
             raise ResponseIssue('M6_ACTION_OBJECT_UNSUPPORTED', ['action_proof','object_quote'],
                                 'cite the concrete object from an exact participant fragment or reassess the outcome')
     turns = _participant_turns(source)
-    linked = version == FRAGMENT_REFERENCE_VERSION
+    linked = version in {FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION}
     references = m6_fragments.catalog(source)[0] if linked else {}
     fragments = episode_fragments(result.fragments,source,references) if linked else []
     used = set()
@@ -283,7 +302,7 @@ def canonicalize(value, source, previous=None):
         # The existing M6.3 rule reads the source turn of each opportunity anchor.
         result = EpisodeWireResult.model_validate({**result.model_dump(exclude={'fragments'}),
             'fragments': [{'turn_id': f['turn_id'], 'quote': f['quote']} for f in fragments]})
-    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION}:
+    if version in {EPISODE_DECISION_VERSION, EPISODE_ANCHOR_VERSION, PROJECTED_WIRE_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION}:
         result = apply_episode_decision(result, source, allow_opportunity_anchors=version != EPISODE_DECISION_VERSION)
         if result.action_proof.manifestation == 'absent_in_complete_episode':
             fragments = []

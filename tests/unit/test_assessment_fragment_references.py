@@ -88,3 +88,20 @@ def test_m8_resolves_source_quote_instead_of_authoring_advice():
     wire['summary_claim_indexes']=[0]
     with pytest.raises(ValueError,match='M8_DESCRIPTION_SUMMARY_INVALID'):
         _expand_wire(wire,{'q':quote},{},allowed)
+
+
+def test_m6_single_decision_projects_level_and_outcome_separately():
+    source=episode()
+    source['mechanism']=m6_input.prompt_package('3.8.1')
+    data=response([{'fragment_id':'T1.f1'}])
+    data.pop('outcome')
+    data.pop('level')
+    data['decision']='L2'
+    value=m6_result.canonicalize(data,source)
+    assert (value['outcome'],value['level'])==('level','L2')
+    data['decision']='insufficient_data'
+    data['action_proof']['manifestation']='partial'
+    value=m6_result.canonicalize(data,source)
+    assert (value['outcome'],value['level'])==('insufficient_data',None)
+    with pytest.raises(ValueError):
+        m6_result.canonicalize({**data,'level':'L2'},source)
