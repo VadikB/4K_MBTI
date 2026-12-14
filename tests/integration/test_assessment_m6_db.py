@@ -779,7 +779,7 @@ def test_m6_restores_last_of_55_and_renders_full_report(assessed):
         saved = total.register(c, identity)
         assert saved['results']['partial_result']['plan_completed']
         assert any(item['score'] for item in saved['results']['indicator_contributions'])
-        at = db.now(c) + timedelta(days=1)
+        at = c.execute('SELECT clock_timestamp() AS now').fetchone()['now']
         job_id = c.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()['id']
         job = worker.claim(c, job_id, at=at)
     report.process(connect, job, gateway=ControlledReportGateway())
