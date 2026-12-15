@@ -48,8 +48,8 @@ test('Organization problems, isolated empty view and recovery after failed reads
     }
     if (url.pathname === endpoint + '/' + issues[0].reference) {
       return route.fulfill({ json: { ...issues[0], assignment_id: 23, assessment_id: 'synthetic-assessment',
-        situation_id: 'synthetic-situation', finding: { premise: issues[0].summary, requirement: 'Паспорт',
-          consequence: 'Материал сохранён', sources_checked: [] }, history: [], handoff_text: 'Синтетическая запись' } });
+        situation_id: 'synthetic-situation', diagnosis: { reason: issues[0].summary,
+          consequence: 'Материал сохранён' }, history: [], handoff_text: 'Синтетическая запись' } });
     }
     if (url.pathname !== endpoint) return route.fallback();
     requests.push('problems:' + (org || 'all'));
@@ -352,6 +352,102 @@ test('UX-05 organization administrator sees the same case number but cannot open
   await expect(page.locator('#platform-problems')).toBeHidden();
   await expect(page.getByRole('link', { name: 'Проблемы', exact: true })).toBeHidden();
   expect(called).toBe(false);
+});
+
+test('S01 показывает позиции, причину и историю Assessment в карточке и передаче', async ({ page, context }) => {
+  const dialogue = 'Модель выбрала персонажа, которому сообщение не направлено';
+  const admission = 'Рецензент сослался на отсутствующий раздел паспорта';
+  const unknown = 'Причину установить не удалось';
+  const scenarios = [
+    { summary: dialogue, case_id: 'CASE.SPEC.01', position: 0, position_number: 1, route_length: 9, stage_label: 'Диалог' },
+    { summary: admission, case_id: 'CASE.SPEC.02', position: 1, position_number: 2, route_length: 9, stage_label: 'Допуск' },
+    { summary: 'Последняя ситуация специалиста', case_id: 'CASE.SPEC.09', position: 8, position_number: 9, route_length: 9 },
+    { summary: 'Первая ситуация студента', case_id: 'CASE.STUD.01', position: 0, position_number: 1, route_length: 5 },
+    { summary: 'Последняя ситуация студента', case_id: 'CASE.STUD.05', position: 4, position_number: 5, route_length: 5 },
+    { summary: unknown, case_id: 'CASE.SPEC.03', position: null, route_length: 9 },
+  ];
+  const items = scenarios.map((scenario, index) => ({ ...nativeProblem(3, index + 1), ...scenario }));
+  const occurredAt = '2026-12-11T12:00:00Z';
+  const firstDiagnosis = {
+    reason: dialogue, error_code: 'AS_UNADDRESSED_RESPONSE',
+    consequence: 'Новый ход ждёт обработки', saved: 'Текст сохранён',
+    work_id: 'ea68450f-7c47-4a80-a32c-c4979bedc50a',
+    package: { id: 'CASE.SPEC.01', version: '2.3' },
+    attempts: { number: 3, limit: 3 }, occurred_at: occurredAt, http_status: 422, work_scope: 'current',
+  };
+  const packet = ['Проблема Assessment', 'Ситуация: 1 из 9', 'Диалог', dialogue,
+    firstDiagnosis.error_code, firstDiagnosis.saved].join('\n');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**' + endpoint + '**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === endpoint) return route.fulfill({ json: { items, next_before: null } });
+    const item = items.find(candidate => url.pathname === endpoint + '/' + candidate.reference);
+    expect(item).toBeDefined();
+    const detail = {
+      ...item, assignment_id: 41, assessment_id: 'synthetic-assessment', outcome: 'failed',
+      diagnosis: { reason: item.summary }, history: [], handoff_text: item.summary,
+    };
+    if (item === items[0]) {
+      Object.assign(detail, {
+        diagnosis: firstDiagnosis, current_position_number: 2, handoff_text: packet,
+        history: [
+          { outcome: 'failed', occurred_at: occurredAt, position_number: 1, diagnosis: firstDiagnosis },
+          { outcome: 'failed', occurred_at: '2026-12-11T12:07:00Z', position_number: 1,
+            diagnosis: { reason: 'Повтор завершился другой ошибкой', error_code: 'AS_REVIEW_PROVIDER_FAILED' } },
+        ],
+      });
+    }
+    if (item === items[1]) {
+      detail.diagnosis = { reason: admission, error_code: 'AS_SOURCE_POINTER_UNRESOLVED',
+        consequence: 'Решение о допуске не принято', work_scope: 'background' };
+    }
+    return route.fulfill({ json: detail });
+  });
+  const root = page.locator('#platform-problems');
+  const row = (summary) => root.getByRole('row').filter({ hasText: summary });
+  const value = (label) => root.locator('.support-definitions > div')
+    .filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
+  const backToQueue = () => root.getByRole('link', { name: 'К проблемам' }).click();
+  await page.goto(preview.base + '/demo/superadmin/confirmed/');
+  await page.getByRole('link', { name: 'Проблемы', exact: true }).click();
+
+  for (const [summary, position] of [
+    [dialogue, '1 из 9'], [admission, '2 из 9'], ['Последняя ситуация специалиста', '9 из 9'],
+    ['Первая ситуация студента', '1 из 5'], ['Последняя ситуация студента', '5 из 5'],
+  ]) {
+    await expect(row(summary)).toContainText('Ситуация ' + position);
+    await row(summary).getByRole('link').click();
+    await expect(value('Позиция на момент сбоя')).toHaveText(position);
+    if (summary === admission) {
+      await expect(value('Внутренний код')).toHaveText('AS_SOURCE_POINTER_UNRESOLVED');
+      await expect(value('Последствие')).toHaveText('Решение о допуске не принято');
+      await expect(value('На момент сбоя')).toHaveText('Фоновая работа');
+    }
+    await backToQueue();
+  }
+  await row(unknown).getByRole('link').click();
+  await expect(value('Позиция на момент сбоя')).toHaveText('Позиция не подтверждена');
+  await expect(value('Причина')).toHaveText(unknown);
+  await backToQueue();
+  await row(dialogue).getByRole('link').click();
+  await expect(value('Текущая позиция')).toHaveText('2 из 9');
+  await expect(value('Причина')).toHaveText(dialogue);
+  await expect(value('Внутренний код')).toHaveText('AS_UNADDRESSED_RESPONSE');
+  await expect(value('Попытка в серии')).toHaveText('3 из 3');
+  await expect(value('Что сохранилось')).toHaveText('Текст сохранён');
+  await expect(value('Пакет')).toHaveText('CASE.SPEC.01 · 2.3');
+  await expect(value('HTTP')).toHaveText('422');
+  await expect(value('На момент сбоя')).toHaveText('Текущая работа');
+  await expect(root.getByRole('heading', { name: 'История проблемы' })).toBeVisible();
+  await expect(root).toContainText('Повтор завершился другой ошибкой · AS_REVIEW_PROVIDER_FAILED');
+  await expect(root.getByRole('button', { name: /повторить|восстановить/i })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await root.getByRole('link', { name: 'Подготовить передачу' }).click();
+  await expect(root.getByLabel('Текст передачи')).toHaveText(packet);
+  await root.getByRole('button', { name: 'Скопировать сведения' }).click();
+  await expect(root.getByText('Сведения скопированы.')).toBeVisible();
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n')).toBe(packet);
 });
 
 test('Карточка расхождения показывает основание и исход в мобильной очереди', async ({ page }, info) => {

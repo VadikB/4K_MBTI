@@ -6,8 +6,26 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { browserEvidence } from '../browser/fixtures/run-evidence.mjs';
+import RunReceipt from '../browser/fixtures/run-receipt.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
+
+test('ADM-VIS-03 timeout evidence contains only known unfinished operations', () => {
+  const receipt = new RunReceipt({ publication: path.join(root, '.test-stand/browser-public') });
+  const type = 'adm-vis-03-await';
+  const annotations = ['download:start', 'download:end', 'parallel-route-held:start',
+    'parallel-route-fetch:start', 'private-value:start', 'filechooser:start:private-value']
+    .map(description => ({ type, description }));
+  receipt.onTestEnd({
+    location: { file: path.join(root, 'tests/browser/adm-vis-03.spec.mjs'), line: 10 },
+    expectedStatus: 'passed',
+  }, {
+    status: 'timedOut', duration: 150000, retry: 0, steps: [],
+    errors: [{ message: 'private-value' }], annotations,
+  });
+  assert.deepEqual(receipt.failures[0].pending_operations, ['parallel-route-held', 'parallel-route-fetch']);
+  assert.doesNotMatch(JSON.stringify(receipt.failures), /private-value/);
+});
 
 test('both CLI output overrides are rejected before cleanup', () => {
   const marker = path.join(root, 'docs/evc');

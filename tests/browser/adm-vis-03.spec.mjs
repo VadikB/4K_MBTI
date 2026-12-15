@@ -14,6 +14,8 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
   const base = 'http://127.0.0.1:' + port;
   const statePath = standPath(browserStand(info, 'adm-vis-03'), 'state.json');
   const inputs = 'tests/path_admin_browser_inputs.py';
+  const markAwait = (operation, phase) =>
+    info.annotations.push({ type: 'adm-vis-03-await', description: operation + ':' + phase });
   mkdirSync(path.dirname(statePath), { recursive: true });
   const run = (file, action, options = []) => {
     const result = spawnSync(python, [file, action, '--state', statePath, ...options], { encoding: 'utf8', timeout: 45000 });
@@ -41,7 +43,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     const log = openSync(standPath(standDirectory(statePath), 'server.log'), 'w');
     server = spawn(python, [inputs, 'serve-participants', '--state', statePath], { stdio: ['ignore', log, log] });
     closeSync(log);
+    markAwait('stand-ready', 'start');
     await expect.poll(async () => (await fetch(base + '/health/ready').catch(() => null))?.status, { timeout: 30000 }).toBe(200);
+    markAwait('stand-ready', 'end');
     await context.addCookies([{ name: fixture.cookie_name, value: fixture.session, url: base }]);
     const id = fixture.organization_id;
     const emptyId = fixture.empty_organization_id;
@@ -78,7 +82,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 });
         await expect(add).toBeVisible();
+        markAwait('document-fonts', 'start');
         await page.evaluate(() => document.fonts.ready);
+        markAwait('document-fonts', 'end');
         const sizes = await card(emptyId).evaluate((node) => {
           const list = node.querySelector('.admin-people-list').getBoundingClientRect();
           const form = node.querySelector('[data-action="add-member"]');
@@ -119,7 +125,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await email.fill('manual-adm-vis-03@example.test');
       const added = post(emptyId, 'members');
       await submit.press('Enter');
+      markAwait('manual-add-response', 'start');
       expect((await added).status()).toBe(200);
+      markAwait('manual-add-response', 'end');
       await expect(list(emptyId).getByRole('button', { name: 'Синтетический аналитик', exact: true })).toBeVisible();
       await expect(list(emptyId).locator('.admin-organization-member')).toHaveCount(1);
       await expect(email).toHaveValue('');
@@ -141,7 +149,10 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       const selectFile = async (name, content) => {
         const opened = page.waitForEvent('filechooser');
         await chooseFile.press('Enter');
-        await (await opened).setFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(content) });
+        markAwait('filechooser', 'start');
+        const selectedFile = await opened;
+        markAwait('filechooser', 'end');
+        await selectedFile.setFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(content) });
         await expect(fileName).toHaveText(name);
         await expect(submit).toBeEnabled();
       };
@@ -155,7 +166,12 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
         await expect(template).toBeFocused();
         const downloaded = page.waitForEvent('download');
         await page.keyboard.press('Enter');
-        const header = readFileSync(await (await downloaded).path(), 'utf-8');
+        markAwait('download', 'start');
+        const savedDownload = await downloaded;
+        markAwait('download', 'end');
+        markAwait('download-path', 'start');
+        const header = readFileSync(await savedDownload.path(), 'utf-8');
+        markAwait('download-path', 'end');
         expect(header.trim()).toBe('Email,ФИО,Должность');
         await page.keyboard.press('Tab');
         await expect(chooseFile).toBeFocused();
@@ -170,7 +186,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
         await expect(submit).toBeFocused();
         const imported = post(emptyId, 'members/import');
         await page.keyboard.press('Enter');
+        markAwait('import-response', 'start');
         expect((await imported).status()).toBe(200);
+        markAwait('import-response', 'end');
         await expect(status).toHaveText('Импортировано: 1. Пропущено: 0.');
         await expect(status).toHaveAttribute('data-tone', 'success');
         await expect(submit).toBeDisabled();
@@ -180,7 +198,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
         await selectFile('stroka-s-oshibkoy.csv', header + 'bad-address,Синтетическая ошибка,Специалист\n');
         const failed = post(emptyId, 'members/import');
         await submit.press('Enter');
+        markAwait('invalid-import-response', 'start');
         expect((await failed).status()).toBe(200);
+        markAwait('invalid-import-response', 'end');
         await expect(status).toHaveAttribute('data-tone', 'error');
         await expect(status).toContainText('email не указан или некорректен');
         await expect(fileName).toHaveText('stroka-s-oshibkoy.csv');
@@ -194,14 +214,18 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await selectFile('legacy.csv', 'email,full_name,role_description,job_instructions\nlegacy-adm-vis-03@example.test,Старый формат,Специалист,Работа с данными\n');
       const legacy = post(emptyId, 'members/import');
       await submit.press('Enter');
+      markAwait('legacy-import-response', 'start');
       expect((await legacy).status()).toBe(200);
+      markAwait('legacy-import-response', 'end');
       await expect(status).toHaveText('Импортировано: 1. Пропущено: 0.');
       await expect(list(emptyId).getByRole('button', { name: 'Старый формат' })).toBeVisible();
 
       await selectFile('mixed.csv', 'Email,ФИО,Должность\nwrong,Неверная строка,Специалист\nmixed-adm-vis-03@example.test,Корректная строка,Инженер\n');
       const mixed = post(emptyId, 'members/import');
       await submit.press('Enter');
+      markAwait('mixed-import-response', 'start');
       expect((await mixed).status()).toBe(200);
+      markAwait('mixed-import-response', 'end');
       await expect(status).toContainText('Импортировано: 1. Пропущено: 1.');
       await expect(status).toContainText('Строка 2: email не указан или некорректен');
       await expect(list(emptyId).getByRole('button', { name: 'Корректная строка' })).toBeVisible();
@@ -235,7 +259,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
         const { promise: held, resolve: markHeld } = Promise.withResolvers();
         const { promise: released, resolve: release } = Promise.withResolvers();
         await page.route(delayedUrl, async (route) => {
+          if (holdResponse) markAwait('parallel-route-fetch', 'start');
           const response = holdResponse ? await route.fetch() : null;
+          if (holdResponse) markAwait('parallel-route-fetch', 'end');
           markHeld();
           await released;
           if (response) await route.fulfill({ response });
@@ -250,10 +276,14 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
           await add.getByLabel('Должность').fill('Аналитик');
           const delayed = post(emptyId, delayedAction);
           await (importFirst ? submitImport() : submitManual());
+          markAwait('parallel-route-held', 'start');
           await held;
+          markAwait('parallel-route-held', 'end');
           const immediate = post(emptyId, importFirst ? 'members' : 'members/import');
           await (importFirst ? submitManual() : submitImport());
+          markAwait('parallel-immediate-response', 'start');
           expect((await immediate).status()).toBe(200);
+          markAwait('parallel-immediate-response', 'end');
           await expect(rowByName(importFirst ? manualName : csvName)).toBeVisible();
           if (holdResponse) {
             // The older POST has committed but its collection snapshot predates the manual add.
@@ -269,7 +299,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
             await expect(rowByName(importFirst ? csvName : manualName)).toHaveCount(0);
           }
           release();
+          markAwait('parallel-delayed-response', 'start');
           const delayedResponse = await delayed;
+          markAwait('parallel-delayed-response', 'end');
           expect(delayedResponse.status()).toBe(200);
           if (holdResponse) {
             const receipt = await delayedResponse.json();
@@ -312,7 +344,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await card(id).getByRole('button', { name: 'Участники оценки' }).click();
       const invited = post(id, 'personal-invitations');
       await member.getByRole('button', { name: 'Пригласить', exact: true }).click();
+      markAwait('invitation-refusal-response', 'start');
       expect((await (await invited).json()).items[0]).toMatchObject({ reason_code: 'questionnaire_unconfirmed', outcome: 'failed' });
+      markAwait('invitation-refusal-response', 'end');
       await expect(member).toContainText('не подтверждены сведения организации');
       await member.locator('.admin-organization-member-menu summary').press('Enter');
       await member.getByRole('menuitem', { name: 'Проверить сведения организации' }).press('Enter');
@@ -434,7 +468,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await expect(action('assign')).toContainText('Подходят для действия: 2 из 3');
       const sent = post(id, 'personal-invitations');
       await invite.press('Enter');
+      markAwait('batch-invitation-response', 'start');
       const sentResult = await sent;
+      markAwait('batch-invitation-response', 'end');
       expect(sentResult.status()).toBe(200);
       expect(sentResult.request().postDataJSON()).toMatchObject({ emails, assignment_ref: fixture.ref });
       expect((await sentResult.json()).items.map((item) => item.outcome)).toEqual(['accepted', 'accepted']);
@@ -442,7 +478,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await action('assign').getByLabel('Роль в оценке').selectOption(String(fixture.role));
       const assigned = post(id, 'assessment-assignments');
       await assign.press('Enter');
+      markAwait('batch-assignment-response', 'start');
       const assignedResult = await assigned;
+      markAwait('batch-assignment-response', 'end');
       expect(assignedResult.status()).toBe(200);
       expect(assignedResult.request().postDataJSON()).toMatchObject({ user_ids: [fixture.member_id, fixture.registered_id],
         assignment_ref: fixture.ref, role_profile_version_id: fixture.role });
@@ -456,7 +494,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     if (server && server.exitCode === null && server.signalCode === null) {
       const exited = once(server, 'exit');
       server.kill();
+      markAwait('stand-shutdown', 'start');
       await exited;
+      markAwait('stand-shutdown', 'end');
     }
     cli('destroy');
   }

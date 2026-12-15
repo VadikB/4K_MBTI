@@ -96,6 +96,8 @@ def open_first(assigned):
 
 
 def test_all_nine_passports_close_once_and_advance_independently_of_m6(assigned):
+    from tests.assessment_incident_fixtures import verify_incident_position
+
     connect,identity,owner,_=assigned
     state=open_first(assigned)
     for position in range(9):
@@ -105,6 +107,8 @@ def test_all_nine_passports_close_once_and_advance_independently_of_m6(assigned)
         drain(connect,at=T+timedelta(seconds=position*10))
         request={'kind':'submit','expected_position':position,'situation_id':situation['situation_id'],'expected_revision':0,'text':'Синтетический неполный итог','recipients':['participant']}
         with connect() as c:
+            if position in (0, 8):
+                verify_incident_position(c, identity, position + 1, 9, T)
             result=command(c,identity,owner,f'submit-{position}',request,at=T+timedelta(seconds=position*10+1))
             assert command(c,identity,owner,f'submit-{position}',request,at=T+timedelta(seconds=999))==result
             assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE kind='m6'").fetchone()['n']==position+1
@@ -180,7 +184,10 @@ def test_problem_delivery_failure_does_not_rollback_closed_snapshot_and_deduplic
         from Api import support_preparation
         result=support_preparation.list_failures(c)
         card=next(x for x in result['items'] if x['kind']=='assessment_case')
-        assert support_preparation.read(c,card['reference'])['finding']['cause_key']=='same-defect'
+        detail = support_preparation.read(c, card['reference'])
+        assert detail['reference'] == card['reference']
+        assert len({event['occurred_at'] for event in detail['history']}) == 2
+        assert 'evidence' not in detail['history'][0]
 
 
 @pytest.mark.parametrize("pool_max,pool_timeout", [(1, 0.4), (15, 10.0)])
@@ -971,7 +978,7 @@ def test_catalog_review_uses_separate_terminal_budgets(assigned,repeat_invalid):
         from Api.assessment import incidents, problems
         problems.reconcile(c)
         entry, = [item for item in incidents.list_active(c, assessment_id=identity) if item['stage']=='review']
-        detail = problems.project(problems.read(c, entry['reference']), detail=True)
+        detail = problems.project(problems.read(c, entry['reference']), connection=c, detail=True)
         assert detail['finding']['evidence']['error_code']==terminal['error_code']
         assert detail['outcome']=='failed'
 

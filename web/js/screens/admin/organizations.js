@@ -3859,7 +3859,7 @@ function mountOrganizationAssessmentProblems(root) {
       const items = data.items.map((item) => {
         const row = document.createElement('li');
         const outcome = item.state === 'recovering' ? 'Обработка возобновлена' : 'Требуется внимание';
-        row.textContent = [item.stage_label, outcome, item.message, item.error_code,
+        row.textContent = [item.stage_label, outcome, item.message,
           'Назначение №' + item.assignment_id, item.reference].filter(Boolean).join(' · ');
         if (item.allowed_actions?.includes('escalate_to_platform_support')) {
           const action = document.createElement('p');

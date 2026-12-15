@@ -299,6 +299,7 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
     # №07: complete the actual five-case STUD route on that same ordinary assignment.
     # Controlled replies validate execution/data contracts, never methodological quality.
     from Api.assessment import storage as db,m6,total,worker,report,results
+    from tests.assessment_incident_fixtures import verify_incident_position
     from tests.integration.test_assessment_runtime_db import command
     from tests.integration.test_assessment_m6_db import fanout,pairs
     from datetime import timedelta
@@ -311,6 +312,8 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
             frozen_ids.append(state['current_situation']['situation_id'])
             assert state['position']==position and state['state']=='active'
             assert state['current_situation']['case_id']==bundle.manifest['case_order'][position]
+            if position in (0, 4):
+                verify_incident_position(connection, identity, position + 1, 5, now)
             command(connection,identity,participant,f'stud-submit-{position}',{'kind':'submit',
                 'expected_revision':state['current_situation']['revision'],
                 'text':'Синтетический контроль полного маршрута STUD.'},at=now)

@@ -400,10 +400,10 @@ def _outcome(row, scope):
     return "pending"
 
 
-def project(row, *, detail=False):
+def project(row, *, connection, detail=False):
     if row["kind"]=="assessment_case":
         from Api.assessment.problems import project as project_assessment
-        return project_assessment(row,detail=detail)
+        return project_assessment(row, connection=connection, detail=detail)
     scope = row["scope_json"]
     outcome = _outcome(row, scope)
     stage = row["stage"] if row["stage"] in observation.STAGES else None

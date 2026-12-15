@@ -6,6 +6,7 @@ import pytest
 
 from Api import m8_results, routes, support_preparation
 from Api.assessment import incidents, m6, problems, report, results, total, worker
+from Api.assessment import storage as db
 from tests.assessment_report_fixture import ControlledReportGateway
 
 
@@ -16,6 +17,21 @@ def active(c, identity, stage):
            if item['assessment_id']==str(identity) and item['stage_label']==stage]
     problem,=found
     return problem
+
+
+def verify_incident_position(c, identity, expected_number, expected_total, at):
+    row = db.assessment(c, identity)
+    situation = db.current(c, row)
+    operation = f"synthetic-position-{expected_number}"
+    incidents.transition(c, row, 'transition', operation, 'failed', situation=situation, at=at)
+    item = active(c, identity, 'Переход')
+    assert (item['position'], item['position_number'], item['route_length']) == (
+        expected_number - 1, expected_number, expected_total,
+    )
+    detail = support_preparation.read(c, item['reference'])
+    assert (detail['position_number'], detail['current_position_number']) == (expected_number, expected_number)
+    incidents.transition(c, row, 'transition', operation, 'resolved', situation=situation, at=at)
+    problems.reconcile(c)
 
 
 def verify_terminal_m6(connect, identity, pairs):
