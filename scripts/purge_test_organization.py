@@ -540,6 +540,18 @@ def _delete_order(selected_oids: set[int], foreign_keys: Iterable[ForeignKey]) -
     return []
 
 
+def _observation_lock_groups(connection, relation: sql.Identifier, expected: set[str]) -> tuple[set[str], set[str]]:
+    # Read the staged versions without locking a projection. If a staged source
+    # has moved, stop before taking any projection locks.
+    rows = connection.execute(sql.SQL("""
+        SELECT ctid::text AS row_ctid,source FROM {} WHERE ctid=ANY(%s::tid[])
+        """).format(relation), (sorted(expected),)).fetchall()
+    if {_get(row, 'row_ctid', 0) for row in rows} != expected:
+        raise ValueError('PURGE_PREVIEW_STALE')
+    sources = {_get(row, 'row_ctid', 0) for row in rows if _get(row, 'source', 1) == 'assessment_incident'}
+    return sources, expected - sources
+
+
 def _lock_purge_rows(connection, tables: dict[int, TableRef], staging_tables: Iterable[str]) -> None:
     selectors = sql.SQL(' UNION ').join(sql.SQL('SELECT table_oid,row_ctid FROM {}').format(
         sql.Identifier(name)) for name in staging_tables)
@@ -552,14 +564,25 @@ def _lock_purge_rows(connection, tables: dict[int, TableRef], staging_tables: It
     # touching the observation. Lock those owners first irrespective of DDL order.
     for oid in sorted(expected, key=lambda value: (tables[value].name == "preparation_observations", value)):
         table = tables[oid]
-        locked = connection.execute(sql.SQL('''SELECT ctid::text AS row_ctid FROM {}.{}
-            WHERE ctid=ANY(%s::tid[]) ORDER BY ctid FOR UPDATE''').format(
-            sql.Identifier(table.schema), sql.Identifier(table.name)), (sorted(expected[oid]),)).fetchall()
-        # An UPDATE committed before/while acquiring the lock changes ctid. Do
-        # not authorize the old physical selector or let ON DELETE CASCADE turn
-        # it into deletion of a row whose organization has changed meanwhile.
-        if {str(_get(row, 'row_ctid', 0)) for row in locked} != expected[oid]:
-            raise ValueError('PURGE_PREVIEW_STALE')
+        relation = sql.Identifier(table.schema, table.name)
+        if table.name == "preparation_observations":
+            # incidents.deliver() claims incident sources before upserting
+            # alarms. Use the same phases regardless of the heap layout.
+            groups = _observation_lock_groups(connection, relation, expected[oid])
+            order_by = sql.Identifier("id")
+        else:
+            groups = (expected[oid],)
+            order_by = sql.Identifier("ctid")
+        for group in groups:
+            if not group:
+                continue
+            locked = connection.execute(sql.SQL('''SELECT ctid::text AS row_ctid FROM {}
+                WHERE ctid=ANY(%s::tid[]) ORDER BY {} FOR UPDATE''').format(
+                    relation, order_by), (sorted(group),)).fetchall()
+            # Validate each phase before locking the next group. An UPDATE
+            # during the wait invalidates the plan's physical row selector.
+            if {str(_get(row, 'row_ctid', 0)) for row in locked} != group:
+                raise ValueError('PURGE_PREVIEW_STALE')
 
 
 def _stage_preparation_observations(connection, tables: dict[int, TableRef]) -> None:

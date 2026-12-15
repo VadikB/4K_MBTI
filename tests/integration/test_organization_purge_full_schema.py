@@ -3,12 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from psycopg import errors, sql
+from psycopg import Error, errors, sql
 from psycopg.types.json import Jsonb
 import pytest
 
@@ -344,6 +345,136 @@ def test_purge_and_incident_writer_share_the_assessment_lock_order(assigned, ses
                                       (str(identity),)).fetchone()
         assert not connection.execute("SELECT 1 FROM organizations WHERE id=%s", (target,)).fetchone()
         assert connection.execute("SELECT 1 FROM organizations WHERE id=%s", (control,)).fetchone()
+
+
+@pytest.mark.parametrize("entry", ["preview", "post"])
+@pytest.mark.parametrize("projection_first", [True, False], ids=["alarm-first", "source-first"])
+def test_purge_and_incident_redelivery_lock_source_before_projection(
+    assigned, session_factory, monkeypatch, entry, projection_first,
+):
+    connect, identity, _, actor = assigned
+    signed_in, ledger = session_factory
+    http = signed_in(actor)
+    with connect() as connection:
+        scope = storage.assessment(connection, identity)
+        target = scope["organization_id"]
+        control = create_organization(connection, "redelivery-control")
+        control_user = connection.execute(
+            "INSERT INTO users(email) VALUES('redelivery-control@example.test') RETURNING id",
+        ).fetchone()["id"]
+        control_assignment = connection.execute("""INSERT INTO organization_assessment_assignments
+            (organization_id,recipient_user_id,assignment_ref,operation_id,request_fingerprint)
+            VALUES(%s,%s,'redelivery-control','redelivery-control','redelivery-control') RETURNING id""",
+            (control, control_user)).fetchone()["id"]
+        incidents.transition(connection, scope, "calculation", "redelivery", "failed", at=T)
+        incidents.transition(connection, {"organization_id": control, "assignment_id": control_assignment},
+                             "assignment", "control", "failed", at=T)
+        incidents.deliver(connection)
+
+    def control_observations(connection):
+        return connection.execute("""SELECT to_jsonb(o) AS row
+            FROM preparation_observations o WHERE scope_json->>'assignment_id'=%s ORDER BY id""",
+            (str(control_assignment),)).fetchall()
+
+    with connect() as connection:
+        control_before = control_observations(connection)
+        assert len(control_before) == 2
+        incidents.transition(connection, scope, "calculation", "redelivery", "failed",
+                             code="TOTAL_INPUT_CHANGED", at=T)
+        # Force either heap order after reopening the incident, even if a tuple
+        # slot was reused. The projection and original already share a key.
+        direction = sql.SQL("ASC" if projection_first else "DESC")
+        connection.execute(sql.SQL("CREATE INDEX redelivery_heap_order ON preparation_observations (source {}, id)")
+                           .format(direction))
+        connection.execute("CLUSTER preparation_observations USING redelivery_heap_order")
+        connection.execute("DROP INDEX redelivery_heap_order")
+        rows = connection.execute("""SELECT source, status, operation_id FROM preparation_observations
+            WHERE scope_json->>'assessment_id'=%s ORDER BY ctid""", (str(identity),)).fetchall()
+        assert [row["source"] for row in rows] == (
+            ["alarm", "assessment_incident"] if projection_first else ["assessment_incident", "alarm"])
+        assert len({row["operation_id"] for row in rows}) == 1
+        assert {row["source"]: row["status"] for row in rows} == {"assessment_incident": "pending", "alarm": "alarm"}
+
+    original, old_command = preview_command(http, target)
+    assert original["tables"]["public.preparation_observations"] == 2
+    url = organization_url(target)
+    source_claimed, continue_delivery = Event(), Event()
+    delivery_pids, delivery_sqlstates = [], []
+
+    def background_delivery():
+        with connect() as writer:
+            writer.execute("SET LOCAL deadlock_timeout='100ms'")
+            writer.execute("SET LOCAL lock_timeout='8s'")
+            delivery_pids.append(writer.info.backend_pid)
+            execute = writer.execute
+
+            def paused_execute(query, params=None):
+                try:
+                    cursor = execute(query, params)
+                except Error as exc:
+                    # deliver() records a failed attempt instead of propagating its SQLSTATE.
+                    delivery_sqlstates.append(exc.sqlstate)
+                    raise
+                if "FOR UPDATE SKIP LOCKED" in query:
+                    source_claimed.set()
+                    assert continue_delivery.wait(8), "delivery was not released"
+                return cursor
+
+            with monkeypatch.context() as pause:
+                pause.setattr(writer, "execute", paused_execute)
+                incidents.deliver(writer)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        delivery = pool.submit(background_delivery)
+        try:
+            assert source_claimed.wait(6), "delivery did not claim the incident"
+            call = (pool.submit(http.get, url + "/purge-preview") if entry == "preview"
+                    else pool.submit(http.post, url + "/purge", json=old_command))
+            deadline = monotonic() + 6
+            with connect() as observer:
+                while not observer.execute("""SELECT 1 FROM pg_stat_activity
+                    WHERE position('"preparation_observations"' in query)>0
+                      AND %s=ANY(pg_blocking_pids(pid))""", (delivery_pids[0],)).fetchone():
+                    assert monotonic() < deadline and not call.done(), "purge did not wait for the claimed incident"
+                    observer.commit()
+                    sleep(.02)
+        finally:
+            continue_delivery.set()
+        delivery.result(timeout=10)
+        response = call.result(timeout=10)
+
+    assert delivery_sqlstates == []
+    assert payload(response, 409)["detail"] == "PURGE_PREVIEW_STALE"
+    assert read_intents(str(ledger)) == []
+    assert read_receipt(http, target, old_command).status_code == 404
+    with connect() as connection:
+        rows = connection.execute("""SELECT source,status,error_category,
+            scope_json->'finding'->'evidence'->>'error_code' AS error_code
+            FROM preparation_observations WHERE scope_json->>'assessment_id'=%s ORDER BY source""",
+            (str(identity),)).fetchall()
+        assert rows == [
+            {"source": "alarm", "status": "alarm", "error_category": None, "error_code": "TOTAL_INPUT_CHANGED"},
+            {"source": "assessment_incident", "status": "delivered", "error_category": None,
+             "error_code": "TOTAL_INPUT_CHANGED"},
+        ]
+        assert connection.execute("SELECT 1 FROM organizations WHERE id=%s", (target,)).fetchone()
+        assert connection.execute("SELECT 1 FROM assessments WHERE assessment_id=%s", (identity,)).fetchone()
+        assert not connection.execute("SELECT 1 FROM organization_deletion_tombstones").fetchone()
+        assert control_observations(connection) == control_before
+
+    updated, new_command = preview_command(http, target)
+    assert updated["tables"] == original["tables"]
+    assert updated["fingerprint"] != original["fingerprint"]
+    assert payload(http.post(url + "/purge", json=old_command), 409)["detail"] == "PURGE_PREVIEW_STALE"
+    payload(http.post(url + "/purge", json=new_command))
+    payload(read_receipt(http, target, new_command))
+    assert [intent["operation_id"] for intent in read_intents(str(ledger))] == [new_command["operation_id"]]
+    with connect() as connection:
+        assert not connection.execute("SELECT 1 FROM organizations WHERE id=%s", (target,)).fetchone()
+        assert not connection.execute("SELECT 1 FROM preparation_observations WHERE scope_json->>'assessment_id'=%s",
+                                      (str(identity),)).fetchone()
+        assert connection.execute("SELECT 1 FROM organizations WHERE id=%s", (control,)).fetchone()
+        assert control_observations(connection) == control_before
 
 
 def test_legacy_form_rollback_bootstrap_and_ledger_replay(release_db, session_factory, monkeypatch):

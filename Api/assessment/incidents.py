@@ -173,6 +173,7 @@ def supersede_collection(c, identity, at):
 
 
 def deliver(c):
+    # Organization purge locks incident sources before their alarm projections, too.
     rows = c.execute("""SELECT operation_id,scope_json,stage_started_at FROM preparation_observations
         WHERE source=%s AND status='pending'
         ORDER BY (error_category IS NOT NULL),id LIMIT 50 FOR UPDATE SKIP LOCKED""", (_SOURCE,)).fetchall()
