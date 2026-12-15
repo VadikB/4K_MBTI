@@ -6,12 +6,17 @@ from fastapi.testclient import TestClient
 import pytest
 
 from Api import telegram_channel_routes as routes
-from Api.config import _parse_additional_telegram_subject_projects
+from Api.config import (
+    _parse_additional_telegram_subject_projects,
+    _parse_telegram_registered_project_codes,
+)
 
 pytestmark = pytest.mark.e2e
 TOKEN = "synthetic-service-token-at-least-32-characters"
 SUBJECT = str(uuid4())
 ADDITIONAL_SUBJECT = str(uuid4())
+PROJECT_A = "PRJ-100000000001"
+PROJECT_B = "PRJ-200000000002"
 
 
 @pytest.fixture
@@ -24,6 +29,7 @@ def client(monkeypatch):
     )
     monkeypatch.setattr(routes.settings, "tg_student_allowed_project_code", "SYNTH-1")
     monkeypatch.setattr(routes.settings, "tg_student_additional_subject_projects", {})
+    monkeypatch.setattr(routes.settings, "tg_student_registered_project_codes", frozenset())
     app = FastAPI()
     app.include_router(routes.router)
     return TestClient(app)
@@ -236,3 +242,135 @@ def test_additional_subject_resolve_uses_configured_organization(client, monkeyp
         "/integration/v1/subjects/resolve", headers=headers,
         json={**request(ADDITIONAL_SUBJECT), "organization_ref": "organization:18"},
     ).status_code == 409
+
+
+@pytest.mark.parametrize("raw", ["{}", '["SYNTH-1"]', '[42]', '["PRJ-100000000001",null]'])
+def test_registered_project_codes_reject_invalid_configuration(raw):
+    with pytest.raises(ValueError, match="INVALID_TG_STUDENT_REGISTERED_PROJECT_CODES"):
+        _parse_telegram_registered_project_codes(raw)
+
+
+@pytest.fixture
+def registered_connection(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(routes.settings, "app_base_url", routes.registry.TEST_ORIGIN)
+    monkeypatch.setattr(routes.settings, "app_origin_mode", "public")
+    monkeypatch.setattr(
+        routes.settings, "tg_student_registered_project_codes",
+        _parse_telegram_registered_project_codes(f'["{PROJECT_A}","{PROJECT_B}"]'),
+    )
+    projects = [
+        {"organization_id": 41, "project_code": PROJECT_A, "project_ref": "project:11"},
+        {"organization_id": 42, "project_code": PROJECT_B, "project_ref": "project:22"},
+        {"organization_id": 43, "project_code": "PRJ-300000000003", "project_ref": "project:33"},
+    ]
+
+    class Connection:
+        def execute(self, query, args):
+            source, enabled_codes, organization_id, _, project_code, _ = args
+            assert source == routes.registry.SOURCE_SYSTEM
+            assert "o.is_active" in query
+            found = next((
+                project for project in projects
+                if project["project_code"] in enabled_codes
+                and organization_id in (None, project["organization_id"])
+                and project_code in (None, project["project_code"])
+            ), None)
+            return SimpleNamespace(fetchone=lambda: found)
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def connection():
+        yield Connection()
+    monkeypatch.setattr(routes, "get_connection", connection)
+
+
+def test_registered_subjects_allow_multiple_orgs_without_moving_legacy_subject(
+    client, monkeypatch, registered_connection,
+):
+    calls = []
+
+    def resolve(c, *, external_subject_ref, organization_id):
+        calls.append(organization_id)
+        return {"external_subject_ref": external_subject_ref, "status": "provisioned"}
+
+    monkeypatch.setattr(routes.subjects, "resolve", resolve)
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    for organization, code, ref, expected in (
+        (41, PROJECT_A, "project:11", 200),
+        (42, PROJECT_B, "project:22", 200),
+        (43, PROJECT_A, "project:11", 404),
+        (42, PROJECT_A, "project:11", 404),
+        (41, PROJECT_A, "project:22", 404),
+    ):
+        response = client.post(
+            "/integration/v1/subjects/resolve", headers=headers,
+            json={**request(str(uuid4())), "organization_ref": f"organization:{organization}",
+                  "project_code": code, "project_ref": ref},
+        )
+        assert response.status_code == expected
+    response = client.post(
+        "/integration/v1/subjects/resolve", headers=headers,
+        json={**request(), "organization_ref": "organization:41"},
+    )
+    assert response.status_code == 409
+    assert calls == [41, 42]
+
+
+def test_registered_context_matches_exact_project_and_org(
+    client, monkeypatch, registered_connection,
+):
+    subject = str(uuid4())
+    snapshot = {
+        "participant": {"external_subject_ref": subject},
+        "project": {"code": PROJECT_A, "local_ref": "project:11"},
+    }
+    calls = []
+
+    def prepare(c, *, organization_id, **kwargs):
+        calls.append(organization_id)
+        return {"assignment_ref": "synthetic"}
+
+    monkeypatch.setattr(routes.channel, "prepare", prepare)
+    monkeypatch.setattr(routes.channel, "refresh", lambda *args: {"status": "preparing"})
+    monkeypatch.setattr(routes.channel, "program_options", lambda *args: [])
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    def post_snapshot(value):
+        return client.post(
+            "/integration/v1/educational-contexts/prepare", headers=headers,
+            json={"snapshot": value, "checksum": "a" * 64},
+        )
+
+    assert post_snapshot(snapshot).status_code == 200
+    assert post_snapshot({
+        **snapshot, "project": {"code": PROJECT_B, "local_ref": "project:11"},
+    }).status_code == 404
+    assert calls == [41]
+    for organization, status in ((41, 200), (42, 404)):
+        monkeypatch.setattr(routes.channel, "context", lambda *args: {
+            "organization_id": organization, "external_subject_ref": subject,
+            "snapshot_json": snapshot,
+        })
+        assert client.post(
+            "/integration/v1/educational-contexts/program-options", headers=headers,
+            json={"assignment_ref": "synthetic"},
+        ).status_code == status
+
+
+def test_registered_scope_is_test_only(client, monkeypatch, registered_connection):
+    monkeypatch.setattr(routes.settings, "app_base_url", "https://pilot.4k-assistant.ru")
+
+    def forbidden():
+        raise AssertionError("Database must not be opened")
+
+    monkeypatch.setattr(routes, "get_connection", forbidden)
+    response = client.post(
+        "/integration/v1/subjects/resolve", headers={"Authorization": f"Bearer {TOKEN}"},
+        json={**request(str(uuid4())), "organization_ref": "organization:41",
+              "project_code": PROJECT_A, "project_ref": "project:11"},
+    )
+    assert response.status_code == 404
