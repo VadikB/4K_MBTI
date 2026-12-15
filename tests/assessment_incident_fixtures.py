@@ -34,14 +34,16 @@ def verify_incident_position(c, identity, expected_number, expected_total, at):
     problems.reconcile(c)
 
 
-def verify_terminal_m6(connect, identity, pairs):
+def verify_terminal_m6(connect, identity, pairs, *, provider=None):
     with connect() as c:
         work=c.execute("""SELECT work_id FROM assessment_m6_pairs WHERE assessment_id=%s
             ORDER BY created_at,ordinal LIMIT 1""",(identity,)).fetchone()['work_id']
 
     from tests.integration.test_assessment_m6_db import evaluate
+    responder = provider or evaluate
+
     def inject(request, job):
-        return {'content':'{}'} if job['id']==work else evaluate(request,job)
+        return {'content':'{}'} if job['id']==work else responder(request,job)
 
     pairs(connect,inject)
     with connect() as c:
@@ -53,7 +55,7 @@ def verify_terminal_m6(connect, identity, pairs):
         assert issue['outcome']=='failed'
         m6.retry(c,identity,work)
         assert active(c,identity,'М6')['outcome']=='recovering'
-    assert pairs(connect)==1
+    assert pairs(connect,responder)==1
     with connect() as c:
         problems.reconcile(c)
         assert support_preparation.read(c,issue['reference'])['outcome']=='resolved'

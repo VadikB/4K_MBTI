@@ -5,9 +5,17 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from Api.config import settings
+from Api.assessment import research
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
+
+
+_SPECIALIST = ("specialist_pilot", "2.3")
+_STUDENT = ("student_pilot", "1.0")
+_AS_VERSION = "2.7.1"
+_AS_CHECKSUM = "3be97d28812b471dcbeeb8e161b7993e64509deef441e1b61ab88e86b5be2a4a"
+_M6_VERSION = "3.8.3"
+_M6_CHECKSUM = "f216d3c1d3558c8e4f70db8198e5c6103d5d8af0efa0a1b5f08b16def2bd3021"
 
 
 def ensure_schema(connection) -> None:
@@ -65,6 +73,8 @@ def supports_program(program: dict) -> bool:
 
 def record_assignment(connection, assignment: dict, program: dict | None) -> None:
     """Assign the program in the same transaction as the ordinary assignment."""
+    if assignment["assignment_ref"] == research.ASSIGNMENT_REF:
+        raise ValueError("ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED")
     if program and supports_program(program):
         connection.execute("""INSERT INTO assessments
             (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
@@ -122,7 +132,8 @@ def _execution(program: dict) -> dict:
     }
 
 
-def _route(connection, *, catalog: dict, execution: dict, role: dict, research_mode=False) -> list[dict]:
+def _route(connection, *, catalog: dict, execution: dict, role: dict,
+           compiled: bool = False, student: bool = False) -> list[dict]:
     members = connection.execute("""SELECT member.id,member.case_id,member.case_version,member.base_role,
             member.content_json,member.content_checksum
         FROM m5_catalog_case_versions catalog_member
@@ -134,10 +145,16 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict, research_m
     if not references or len(set(references)) != len(references) or set(references) - bank.keys():
         raise ValueError("ASSESSMENT_ROUTE_INVALID")
     scenario_path = None
-    if (settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled) and (scenario_ref := catalog['manifest'].get('scenario_ref')):
+    if student:
         from Api.cycle_execution_manifest import ROOT, battery_scenario_path
-        package_version = catalog['manifest']['package_ref']['version']
-        scenario_path = ROOT / battery_scenario_path(package_version, scenario_ref)
+        manifest = catalog["manifest"]
+        scenario_ref = manifest.get("scenario_ref")
+        if not scenario_ref:
+            raise ValueError("ASSESSMENT_STUDENT_SCENARIO_REQUIRED")
+        try:
+            scenario_path = ROOT / battery_scenario_path(manifest["package_ref"]["version"], scenario_ref)
+        except (KeyError, TypeError) as exc:
+            raise ValueError("ASSESSMENT_STUDENT_SCENARIO_INVALID") from exc
     route = []
     for item in entries:
         case = bank[item["id"], item["version"]]
@@ -151,16 +168,43 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict, research_m
         if not targets:
             raise ValueError("ASSESSMENT_CASE_TARGETS_REQUIRED")
         entry = {"case": {**item, "db_id": case["id"]}, "source": source, "targets": targets}
+        scenario = None
         if scenario_path:
             from Api.assessment.addressing import compile_policy
             from Api.m5_battery_contract import load_scenario
-            scenario = load_scenario(source, scenario_path, pilot=True)
+            try:
+                scenario = load_scenario(source, scenario_path, pilot=True)
+            except (KeyError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError("ASSESSMENT_STUDENT_SCENARIO_INVALID") from exc
             entry['material_addressing'] = compile_policy(scenario)
-        if settings.assessment_compiled_as_enabled or research_mode:
+        if compiled:
             from Api.assessment.compiled_as import freeze
-            entry['as_structure'] = freeze(source, scenario if scenario_path else None)
+            entry["as_structure"] = freeze(source, scenario)
         route.append(entry)
     return route
+
+
+def _standard_mechanism() -> dict:
+    from Api.assessment.m6_input import prompt_package
+    from Api.assessment.passport import prompts
+
+    try:
+        as_ref = prompts(_AS_VERSION)["ref"]
+    except FileNotFoundError as exc:
+        raise ValueError("ASSESSMENT_PROMPT_PACKAGE_MISSING") from exc
+    except (KeyError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("ASSESSMENT_PROMPT_PACKAGE_INVALID") from exc
+    if as_ref["checksum"] != _AS_CHECKSUM:
+        raise ValueError("ASSESSMENT_PROMPT_CHECKSUM_MISMATCH")
+    try:
+        m6_ref = prompt_package(_M6_VERSION)["ref"]
+    except FileNotFoundError as exc:
+        raise ValueError("M6_PROMPT_PACKAGE_MISSING") from exc
+    except (KeyError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("M6_PROMPT_PACKAGE_INVALID") from exc
+    if m6_ref["checksum"] != _M6_CHECKSUM:
+        raise ValueError("M6_PROMPT_CHECKSUM_MISMATCH")
+    return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref}
 
 
 def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, profile_id: int) -> None:
@@ -169,7 +213,7 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
 
     if not schema_available(connection):
         return
-    row = connection.execute("""SELECT a.* FROM assessments a
+    row = connection.execute("""SELECT a.*, assignment.assignment_ref FROM assessments a
         JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
         WHERE a.assignment_id=%s AND a.owner_user_id=%s
           AND assignment.status='active' AND assignment.revoked_at IS NULL FOR UPDATE OF a""",
@@ -180,6 +224,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         if profile_id != row["profile_id"] or checksum(row["plan_json"]) != row["plan_checksum"]:
             raise ValueError("ASSESSMENT_FROZEN_PLAN_MISMATCH")
         return
+    if row["assignment_ref"] == research.ASSIGNMENT_REF:
+        raise ValueError("ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED")
     profile = profile_for_start(connection, user_id=owner_user_id, profile_id=profile_id)
     binding = connection.execute("""SELECT * FROM organization_assessment_source_bindings
         WHERE assignment_id=%s ORDER BY id DESC LIMIT 1""", (assignment_id,)).fetchone()
@@ -188,6 +234,9 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     ):
         raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
     program = _verified_program(connection, row, binding)
+    program_version = (program["code"], program["version"])
+    common_mechanism = program_version in (_SPECIALIST, _STUDENT)
+    mechanism = _standard_mechanism() if common_mechanism else {}
     execution = _execution(program)
     catalog = catalog_readback(connection, row["catalog_version_id"])
     if catalog["manifest_checksum"] != execution["catalog_checksum"]:
@@ -201,15 +250,9 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         JOIN assessment_role_profiles profile ON profile.id=version.role_profile_id
         WHERE version.id=%s""", (binding["role_profile_version_id"],)).fetchone()
     content = profile["content_json"]
-    from Api.assessment import research
-    assignment = connection.execute('SELECT assignment_ref FROM organization_assessment_assignments WHERE id=%s',
-                                    (assignment_id,)).fetchone()
-    research_mode = assignment['assignment_ref'] == research.ASSIGNMENT_REF
-    if research_mode and (not research.test_contour() or (program['code'],program['version']) != ('specialist_pilot','2.3')):
-        raise ValueError('ASSESSMENT_RESEARCH_TEST_SCOPE_REQUIRED')
     plan = {
         "schema_version": 1,
-        **({"test_research": research.ASSIGNMENT_REF} if research_mode else {}),
+        **mechanism,
         "program": {"id": program["id"], "code": program["code"], "version": program["version"],
                     "checksum": row["program_checksum"]},
         "catalog": {"db_id": catalog["id"], "id": catalog["catalog_id"], "version": catalog["catalog_version"],
@@ -220,16 +263,10 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                     "sources": {key: profile[key + "_version_id"]
                                 for key in ("organization_context", "role_profile", "user_context")}},
         "role": dict(role),
-        "route": _route(connection, catalog=catalog, execution=execution, role=role, research_mode=research_mode),
+        "route": _route(connection, catalog=catalog, execution=execution, role=role,
+                        compiled=common_mechanism, student=program_version == _STUDENT),
         "timing": timing,
     }
-    if research_mode or settings.assessment_as_review_catalog_enabled or settings.assessment_compiled_as_enabled:
-        from Api.assessment.passport import CATALOG_VERSION, COMPILED_VERSION, prompts
-        version = COMPILED_VERSION if research_mode or settings.assessment_compiled_as_enabled else CATALOG_VERSION
-        plan["as_prompt_package"] = prompts(version)["ref"]
-    if research_mode or settings.assessment_m6_addressable_enabled:
-        from Api.assessment.m6_input import FACTUAL_VERSION, prompt_package
-        plan["m6_mechanism"] = prompt_package(FACTUAL_VERSION)["ref"]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
         WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
                                     row["assessment_id"]))

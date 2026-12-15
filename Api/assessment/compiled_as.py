@@ -10,6 +10,9 @@ from Api.m5_case_runtime import checksum
 
 _PACKAGE = (Path(__file__).resolve().parents[2] /
             'assessment_definitions/cases/competencies_4k/specialist-assessment-compiled/1.2.0')
+_PACKAGE_IDENTITY = ('specialist-assessment-compiled-projection', '1.2.0')
+_MANIFEST_CHECKSUM = '0c86460d4263b48bd717feec2fb6d9598f5a7e72147270443d445f848ef0c255'
+_PROJECTION_CHECKSUM = 'fe0434fdb5625eabc5f470cd369eab98ad513c3dcf8fdff3c349f8ff4e3a70fe'
 _FACILITATOR = 'FACILITATOR'
 _TEMPLATE_SLOT = re.compile(r'\[[^\[\]\n]+\]')
 
@@ -21,16 +24,25 @@ class UnfilledMaterial(ValueError):
 
 
 def _specialist(passport):
-    data = (_PACKAGE / 'projection.json').read_bytes()
-    manifest = json.loads((_PACKAGE / 'manifest.json').read_bytes())
-    require(manifest['artifacts'] == [{'name': 'projection.json', 'sha256': sha256(data).hexdigest()}],
+    try:
+        data = (_PACKAGE / 'projection.json').read_bytes()
+        manifest_bytes = (_PACKAGE / 'manifest.json').read_bytes()
+    except FileNotFoundError as exc:
+        raise ValueError('AS_COMPILED_PROJECTION_MISSING') from exc
+    require(sha256(manifest_bytes).hexdigest() == _MANIFEST_CHECKSUM,
+            'AS_COMPILED_PROJECTION_CHECKSUM_MISMATCH')
+    manifest = json.loads(manifest_bytes)
+    digest = sha256(data).hexdigest()
+    require(digest == _PROJECTION_CHECKSUM
+            and manifest['artifacts'] == [{'name': 'projection.json', 'sha256': digest}],
             'AS_COMPILED_PROJECTION_CHECKSUM_MISMATCH')
     package = json.loads(data)
-    require((package['id'], package['version']) == (manifest['id'], manifest['version']),
+    require((manifest['id'], manifest['version']) == _PACKAGE_IDENTITY
+            and (package['id'], package['version']) == _PACKAGE_IDENTITY,
             'AS_COMPILED_PROJECTION_VERSION_MISMATCH')
     projection = package['passports'].get(checksum(passport))
     require(projection is not None, 'AS_COMPILED_PASSPORT_UNRESOLVED')
-    return {**projection, 'source': {**projection['source'], 'checksum': sha256(data).hexdigest()}}
+    return {**projection, 'source': {**projection['source'], 'checksum': digest}}
 
 
 def _student(passport, scenario):
