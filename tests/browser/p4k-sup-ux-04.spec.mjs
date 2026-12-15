@@ -310,6 +310,25 @@ test('sign-out prevents the previous session from reading back the pending comma
   }
 });
 
+test('registry offers both pending receipt formats even beside an unreadable entry', async ({ page }) => {
+  const state = await fixture(page);
+  await page.evaluate(() => {
+    const seed = (id, fields) => localStorage.setItem('agent4k.organizationPurge.18.' + id, JSON.stringify({
+      actorId: 18, organizationId: id, operation_id: 'operation-' + id,
+      preview_fingerprint: 'b'.repeat(64), acknowledge_irreversible: true, ...fields,
+    }));
+    seed(3, { organizationName: 'ООО «Вектор»' });
+    seed(5, { confirmation_code: 'liniya' });
+    seed(6, { actorId: 19 });
+    localStorage.setItem('agent4k.organizationPurge.18.4', '{');
+  });
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Проверить результат удаления' })).toHaveCount(2);
+  await expect(page.locator('[data-org-purge-recovery="3"]')).toBeVisible();
+  await expect(page.locator('[data-org-purge-recovery="5"]')).toBeVisible();
+  expect(writes(state)).toEqual([]);
+});
+
 test('preview enforces safeguards and reload recovers the original purge receipt by GET', async ({ page }) => {
   const state = await fixture(page);
   await page.getByRole('link', { name: 'ООО «Вектор»', exact: true }).click();

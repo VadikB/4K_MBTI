@@ -1,7 +1,9 @@
 """HTTP and database regression coverage for P4K-SUP-UX-ORG-DELETE-01."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from time import monotonic, sleep
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -282,6 +284,66 @@ def test_late_provider_completion_cannot_recreate_work(assigned, session_factory
     with connect() as c:
         assert not c.execute("SELECT 1 FROM assessment_work WHERE id=%s", (work_id,)).fetchone()
         assert not c.execute("SELECT 1 FROM assessment_llm_attempts WHERE work_id=%s", (work_id,)).fetchone()
+
+
+@pytest.mark.parametrize("entry", ["preview", "post"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_purge_and_incident_writer_share_the_assessment_lock_order(assigned, session_factory, entry, existing):
+    connect, identity, _, actor = assigned
+    signed_in, ledger = session_factory
+    client = signed_in(actor)
+    with connect() as connection:
+        scope = storage.assessment(connection, identity)
+        target = scope["organization_id"]
+        control = create_organization(connection, "incident-race-control")
+        if existing:
+            incidents.transition(connection, scope, "calculation", "concurrent-purge-incident", "failed", at=T)
+    _, command_before = preview_command(client, target)
+    url = organization_url(target)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connect() as writer, connect() as observer:
+            writer.execute("SET LOCAL lock_timeout='8s'")
+            writer.execute("SET LOCAL deadlock_timeout='100ms'")
+            scope = storage.assessment(writer, identity)
+            if entry == "preview":
+                call = pool.submit(client.get, url + "/purge-preview")
+            else:
+                call = pool.submit(client.post, url + "/purge", json=command_before)
+            deadline = monotonic() + 6
+            while not observer.execute("""SELECT 1 FROM pg_stat_activity
+                WHERE position('"assessments"' in query)>0
+                  AND %s=ANY(pg_blocking_pids(pid))""", (writer.info.backend_pid,)).fetchone():
+                assert monotonic() < deadline and not call.done(), "purge did not reach the locked Assessment"
+                observer.commit()
+                sleep(.02)
+            incidents.transition(writer, scope, "calculation", "concurrent-purge-incident", "failed",
+                                 code="TOTAL_INPUT_CHANGED", at=T)
+        response = call.result(timeout=10)
+
+    if entry == "preview" and not existing:
+        after = payload(response)
+        assert after["tables"]["public.preparation_observations"] == 1
+        assert after["fingerprint"] != command_before["preview_fingerprint"]
+    else:
+        assert payload(response, 409)["detail"] == "PURGE_PREVIEW_STALE"
+    assert read_intents(str(ledger)) == []
+    assert read_receipt(client, target, command_before).status_code == 404
+    with connect() as connection:
+        assert connection.execute("SELECT 1 FROM assessments WHERE assessment_id=%s", (identity,)).fetchone()
+        assert connection.execute("SELECT 1 FROM organizations WHERE id=%s", (control,)).fetchone()
+
+    final_preview, final_command = preview_command(client, target)
+    assert final_preview["tables"]["public.preparation_observations"] == 1
+    assert final_preview["fingerprint"] != command_before["preview_fingerprint"]
+    payload(client.post(url + "/purge", json=final_command))
+    payload(read_receipt(client, target, final_command))
+    with connect() as connection:
+        incidents.transition(connection, scope, "calculation", "late-purge-incident", "failed", at=T)
+        assert not connection.execute("SELECT 1 FROM preparation_observations WHERE scope_json->>'assessment_id'=%s",
+                                      (str(identity),)).fetchone()
+        assert not connection.execute("SELECT 1 FROM organizations WHERE id=%s", (target,)).fetchone()
+        assert connection.execute("SELECT 1 FROM organizations WHERE id=%s", (control,)).fetchone()
 
 
 def test_legacy_form_rollback_bootstrap_and_ledger_replay(release_db, session_factory, monkeypatch):

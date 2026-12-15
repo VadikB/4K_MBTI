@@ -70,12 +70,20 @@ const pendingPurge = (actorId, organizationId) => {
 
 export const pendingOrganizationPurges = (actorId) => {
   const prefix = storagePrefix(actorId);
+  let keys;
   try {
-    return Object.keys(localStorage).filter((key) => key.startsWith(prefix))
-      .map((key) => pendingPurge(actorId, Number(key.slice(prefix.length)))).filter(Boolean);
+    keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
   } catch {
     return [];
   }
+  return keys.flatMap((key) => {
+    try {
+      const command = pendingPurge(actorId, Number(key.slice(prefix.length)));
+      return command ? [command] : [];
+    } catch {
+      return [];
+    }
+  });
 };
 
 const savePurge = (actorId, organizationId, organizationName, fingerprint) => {

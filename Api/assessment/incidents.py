@@ -78,7 +78,30 @@ def assignment_intake_scope(c, assignment_id, owner):
     return row if row and supports_program(row) else None
 
 
-def transition(c, scope, stage, operation, outcome, *, code=None, situation=None, at=None):
+def _lock_incident_owner(c, scope, work_id):
+    # Keep the non-FK observation behind the row its writer already owns.
+    # Purge locks that row before its final scan of observations. Going back
+    # from a locked Assessment or job to the assignment would invert the order.
+    assessment_id = scope.get('assessment_id')
+    if work_id is not None:
+        return c.execute("""SELECT 1 FROM assessment_work w
+            JOIN assessments a ON a.assessment_id=w.assessment_id
+            JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
+            WHERE w.id=%s AND a.assessment_id=%s AND aa.id=%s AND aa.organization_id=%s
+            FOR KEY SHARE OF w""",
+            (work_id, assessment_id, scope['assignment_id'], scope['organization_id'])).fetchone()
+    if assessment_id is not None:
+        return c.execute("""SELECT 1 FROM assessments a
+            JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
+            WHERE a.assessment_id=%s AND aa.id=%s AND aa.organization_id=%s
+            FOR KEY SHARE OF a""",
+            (assessment_id, scope['assignment_id'], scope['organization_id'])).fetchone()
+    return c.execute("""SELECT 1 FROM organization_assessment_assignments
+        WHERE id=%s AND organization_id=%s FOR KEY SHARE""",
+        (scope['assignment_id'], scope['organization_id'])).fetchone()
+
+
+def transition(c, scope, stage, operation, outcome, *, code=None, situation=None, at=None, work_id=None):
     if not scope:
         return
     when = at or db.now(c)
@@ -87,9 +110,7 @@ def transition(c, scope, stage, operation, outcome, *, code=None, situation=None
     operation = str(operation)
     key = checksum([scope['assignment_id'], str(scope.get('assessment_id')), stage, operation, version])
     if outcome == 'failed':
-        if not c.execute("""SELECT id FROM organization_assessment_assignments
-            WHERE id=%s AND organization_id=%s FOR KEY SHARE""",
-            (scope['assignment_id'], scope['organization_id'])).fetchone():
+        if not _lock_incident_owner(c, scope, work_id):
             return
         # The unique key also serializes creation by concurrent producers.
         c.execute("""INSERT INTO preparation_observations
@@ -131,7 +152,8 @@ def work_state(c, work, outcome, *, at=None, code=None, situation=None):
     if work['kind'] not in _WORK_KINDS:
         return
     scope = assessment_scope(c,work['assessment_id'])
-    transition(c, scope, work['kind'], work['id'], outcome, code=code, situation=situation, at=at)
+    transition(c, scope, work['kind'], work['id'], outcome, code=code, situation=situation, at=at,
+               work_id=work['id'])
 
 
 def supersede_collection(c, identity, at):
@@ -228,7 +250,8 @@ def watchdog(c):
         ORDER BY w.created_at,w.id LIMIT 50 FOR UPDATE OF w SKIP LOCKED""", (delay,)).fetchall()
     for work in queued:
         transition(c,assessment_scope(c,work['assessment_id']),'queue',work['id'],'failed',
-                   code='ASSESSMENT_LEASE_EXPIRED' if work['state']=='running' else 'ASSESSMENT_WORK_DELAYED')
+                   code='ASSESSMENT_LEASE_EXPIRED' if work['state']=='running' else 'ASSESSMENT_WORK_DELAYED',
+                   work_id=work['id'])
     missing = c.execute("""SELECT * FROM (
         SELECT s.assessment_id,s.created_at,'missing:prepare:'||s.situation_id AS operation
           FROM assessment_situations s WHERE s.state='preparing'

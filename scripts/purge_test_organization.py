@@ -548,7 +548,9 @@ def _lock_purge_rows(connection, tables: dict[int, TableRef], staging_tables: It
     expected: dict[int, set[str]] = {}
     for row in rows:
         expected.setdefault(int(_get(row, 'table_oid', 0)), set()).add(str(_get(row, 'row_ctid', 1)))
-    for oid in sorted(expected):
+    # An incident writer locks its Assignment, Assessment or Work before
+    # touching the observation. Lock those owners first irrespective of DDL order.
+    for oid in sorted(expected, key=lambda value: (tables[value].name == "preparation_observations", value)):
         table = tables[oid]
         locked = connection.execute(sql.SQL('''SELECT ctid::text AS row_ctid FROM {}.{}
             WHERE ctid=ANY(%s::tid[]) ORDER BY ctid FOR UPDATE''').format(

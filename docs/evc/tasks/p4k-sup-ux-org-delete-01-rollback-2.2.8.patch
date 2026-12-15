@@ -1,0 +1,99 @@
+--- a/Api/routes.py
++++ b/Api/routes.py
+@@ -3784,7 +3784,6 @@
+         }
+
+
+-@router.get('/admin/organizations/{organization_id}/purge-preview')
+ def preview_admin_organization_purge(organization_id: int, request: Request) -> dict:
+     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+     with get_connection() as connection:
+@@ -5008,10 +5007,10 @@
+             raise HTTPException(409, detail=str(exc)) from exc
+         if receipt is None:
+             raise HTTPException(404, detail="DELETION_RECEIPT_NOT_FOUND")
+-        return {"ok": True, "organization_id": organization_id, "operation_id": receipt["operation_id"]}
+-
+-
+-@router.post("/admin/organizations/{organization_id}/purge", response_model=AdminOrganizationsResponse)
++        return {"ok": True, "organization_id": organization_id, "operation_id": receipt["operation_id"],
++            "preview_fingerprint": receipt["preview_fingerprint"]}
++
++
+ def purge_admin_organization(
+     organization_id: int,
+     payload: AdminOrganizationPurgeRequest,
+--- a/web/js/screens/admin/organization-history.js
++++ b/web/js/screens/admin/organization-history.js
+@@ -61,7 +61,7 @@
+   if (!raw) return null;
+   const command = JSON.parse(raw);
+   if (command.actorId !== actorId || command.organizationId !== organizationId ||
+-      !command.confirmation_code || !command.preview_fingerprint || !command.operation_id) {
++      !command.preview_fingerprint || !command.operation_id || command.acknowledge_irreversible !== true) {
+     throw new Error('Не удалось прочитать ключ подтверждённой операции удаления.');
+   }
+   return settledPurges.has(command.operation_id) ? null : command;
+@@ -69,12 +69,20 @@
+
+ export const pendingOrganizationPurges = (actorId) => {
+   const prefix = storagePrefix(actorId);
++  let keys;
+   try {
+-    return Object.keys(localStorage).filter((key) => key.startsWith(prefix))
+-      .map((key) => pendingPurge(actorId, Number(key.slice(prefix.length)))).filter(Boolean);
++    keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+   } catch {
+     return [];
+   }
++  return keys.flatMap((key) => {
++    try {
++      const command = pendingPurge(actorId, Number(key.slice(prefix.length)));
++      return command ? [command] : [];
++    } catch {
++      return [];
++    }
++  });
+ };
+
+ const savePurge = (actorId, organizationId, code, fingerprint) => {
+@@ -121,7 +129,8 @@
+     try {
+       const receipt = await request(organizationUrl(id) + '/purge/operations/' + encodeURIComponent(operation_id) +
+         '?' + new URLSearchParams({ preview_fingerprint }), {}, 'Не удалось прочитать квитанцию удаления.');
+-      if (receipt.ok !== true || receipt.organization_id !== id || receipt.operation_id !== operation_id) {
++      if (receipt.ok !== true || receipt.organization_id !== id || receipt.operation_id !== operation_id ||
++          receipt.preview_fingerprint !== preview_fingerprint) {
+         throw new Error('Сервер вернул другую операцию.');
+       }
+       clearPurge(command);
+--- a/web/js/screens/admin/organizations.js
++++ b/web/js/screens/admin/organizations.js
+@@ -3320,7 +3320,8 @@
+   const pendingOrganizations = isSuperadmin ? pendingOrganizationPurges(actorId) : [];
+   const organizationPurgeRecoveryMarkup = pendingOrganizations.map((command) =>
+     '<section class="platform-org-summary-panel" data-org-purge-recovery="' + command.organizationId +
+-    '"><h3>Удаление организации · ' + escapeHtml(command.confirmation_code) + '</h3><div></div></section>',
++    '"><h3>Удаление организации · ' + escapeHtml(command.organizationName || command.confirmation_code ||
++      ('ID ' + command.organizationId)) + '</h3><div></div></section>',
+   ).join('');
+   const pendingPurges = pendingAdminAccountPurges();
+   const purgeRecoveryMarkup = pendingPurges.length ? '<section class="card card--inset admin-purge-recovery" role="status">' +
+@@ -3355,7 +3356,7 @@
+     if (showingRegistry) for (const command of pendingOrganizations) {
+       mountOrganizationPurgeRecovery(adminOrganizationsList.querySelector('[data-org-purge-recovery="' +
+         command.organizationId + '"] > div'), command, {
+-        isCurrent, onPurged, allowRetry: physicalPurgeAvailable && purgePreviewAvailable,
++        isCurrent, onPurged, allowRetry: false,
+       });
+     }
+     if (showingCreate) showOrganizationCreateAttempt();
+@@ -3395,7 +3396,7 @@
+     if (isHistory) {
+       const history = adminOrganizationsList.querySelector('.organization-history');
+       mountOrganizationHistory(history, selectedOrganization, {
+-        actorId, isCurrent, onPurged, purgePreviewAvailable, physicalPurgeAvailable,
++        actorId, isCurrent, onPurged, purgePreviewAvailable: false, physicalPurgeAvailable: false,
+         isAvailabilityVisible: () => state.currentScreen === 'admin-organizations' &&
+           platformOrganizationView === 'history' && selectedOrganizationId === id,
+         onAvailability: (organizationId, isActive) => {
