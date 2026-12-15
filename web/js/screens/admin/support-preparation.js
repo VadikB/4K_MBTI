@@ -58,6 +58,14 @@ const stateFor = (model) => isInvitation(model) ? 'invitation_' + model.outcome
   : model.kind === 'report' ? 'report_' + model.state : model.state;
 const presentation = (model) => states[stateFor(model)] || states.unconfirmed;
 const caseCode = (value) => String(value || '').replace(/^CASE\./, '');
+const knownPosition = (value) => Number.isInteger(value) && value > 0;
+const positionLabel = (position, total) => position + (knownPosition(total) ? ' из ' + total : '');
+const attemptLabel = (attempts) => knownPosition(attempts?.number) ? positionLabel(attempts.number, attempts.limit) : '';
+const workScopeLabels = {
+  current: 'Текущая работа',
+  background: 'Фоновая работа',
+  unknown: 'Роль работы не подтверждена',
+};
 
 const reasonLabels = {
   case_not_applicable: 'Требование применимости явно не выполнено',
@@ -89,7 +97,12 @@ function coverageLabel(coverage) {
 }
 
 function queueSummary(model) {
-  if (['deficit', 'context_case', 'assessment_case'].includes(model.kind)) return model.summary;
+  if (model.kind === 'assessment_case') {
+    const position = knownPosition(model.position_number)
+      ? 'Ситуация ' + positionLabel(model.position_number, model.route_length) : '';
+    return [position, model.summary].filter(Boolean).join(' · ');
+  }
+  if (['deficit', 'context_case'].includes(model.kind)) return model.summary;
   if (model.kind !== 'route') return '';
   const coverage = model.coverage;
   const omitted = coverage.excluded_cases.map((item) => caseCode(item.case_id)).join(', ');
@@ -230,26 +243,39 @@ function contextCaseSections(model) {
 }
 
 function assessmentAlarmSections(model) {
-  const finding = model.finding;
-  const evidence = finding.evidence || {};
-  const history = model.history || [];
+  const diagnosis = model.diagnosis || {};
+  const attempt = attemptLabel(diagnosis.attempts);
+  const workScope = workScopeLabels[diagnosis.work_scope];
   const labels = { failed: 'Сбой зарегистрирован', recovering: 'Обработка возобновлена',
     resolved: 'Проблема закрыта', superseded: 'Шаг больше не нужен', repair_required: 'Требуется исправление',
     admitted_with_context_issue: 'Ситуация допущена с замечанием' };
-  const events = history.map((entry) => [
-    labels[entry.outcome] || entry.outcome,
-    [date(entry.occurred_at), entry.error_code].filter(Boolean).join(' · '),
-  ]);
-  const jobs = (evidence.work || []).map((work) => [
+  const events = (model.history || []).map((entry) => {
+    const event = entry.diagnosis || {};
+    return [
+      entry.outcome_label || labels[entry.outcome] || 'Изменение состояния',
+      [date(entry.occurred_at), knownPosition(entry.position_number)
+        ? 'Ситуация ' + positionLabel(entry.position_number, model.route_length) : '',
+      event.reason, event.error_code, attemptLabel(event.attempts)].filter(Boolean).join(' · '),
+    ];
+  });
+  const jobs = (diagnosis.work || []).map((work) => [
     [work.case_id, work.indicator_id].filter(Boolean).join(' · '),
     [work.error_code, work.work_id].filter(Boolean).join(' · '),
   ]);
   return '<section class="support-card"><h2>Диагностика Assessment</h2>' + definitions([
-    ['Assessment', model.assessment_id], ['AS', model.situation_id],
-    ['Требование', finding.requirement], ['Причина', finding.premise], ['Последствие', finding.consequence],
-    ['Проверенные источники', (finding.sources_checked || []).join(' · ')],
-    ...(evidence.operation ? [['Операция', evidence.operation]] : []),
-    ...(evidence.error_code ? [['Код ошибки', evidence.error_code]] : []),
+    ...(model.assessment_id ? [['Assessment', model.assessment_id]] : []),
+    ...(model.situation_id ? [['AS', model.situation_id]] : []),
+    ['Этап', model.stage_label || 'Этап не подтверждён'],
+    ['Причина', diagnosis.reason || model.summary || 'Причину установить не удалось'],
+    ...(diagnosis.consequence ? [['Последствие', diagnosis.consequence]] : []),
+    ...(diagnosis.saved ? [['Что сохранилось', diagnosis.saved]] : []),
+    ...(diagnosis.error_code ? [['Внутренний код', diagnosis.error_code]] : []),
+    ...(diagnosis.package ? [['Пакет', versionLabel(diagnosis.package)]] : []),
+    ...(diagnosis.occurred_at ? [['Время сбоя', date(diagnosis.occurred_at)]] : []),
+    ...(attempt ? [['Попытка в серии', attempt]] : []),
+    ...(diagnosis.http_status ? [['HTTP', diagnosis.http_status]] : []),
+    ...(diagnosis.work_id ? [['Работа', diagnosis.work_id]] : []),
+    ...(workScope ? [['На момент сбоя', workScope]] : []),
     ...jobs,
   ]) + (events.length ? '<h2>История проблемы</h2>' + definitions(events) : '') + '</section>';
 }
@@ -258,6 +284,7 @@ function alarmHtml(model, queueUrl, handoffUrl, stale) {
   const byReference = (reference) => workspaceUrl({ org: model.organization_id, issue: reference });
   const versionNames = { program: 'Программа', battery: 'Батарея', rules: 'Правила', model: 'Модель', catalog: 'Каталог' };
   const route = model.kind === 'route';
+  const assessment = model.kind === 'assessment_case';
   return '<a class="support-link" href="' + escapeHtml(queueUrl) + '">← К проблемам</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
     '</div><h1 id="platform-problems-title" tabindex="-1">' + escapeHtml(problemTitle(model)) + '</h1>' +
@@ -280,11 +307,16 @@ function alarmHtml(model, queueUrl, handoffUrl, stale) {
       ['Организация', '#' + model.organization_id],
       ...(model.cycle_id ? [['Cycle', model.cycle_id]] : []),
       ...(model.questionnaire_revision_id ? [['Редакция ответов', model.questionnaire_revision_id]] : []),
-      ...(model.case_id ? [['Ситуация', caseCode(model.case_id) + ' · ' + model.case_version]] : []),
-      ...(model.position ? [['Позиция', model.position]] : []),
+      ...(model.case_id ? [['Ситуация', [caseCode(model.case_id), model.case_version].filter(Boolean).join(' · ')]] : []),
+      ...(assessment ? [
+        ['Позиция на момент сбоя', knownPosition(model.position_number)
+          ? positionLabel(model.position_number, model.route_length) : 'Позиция не подтверждена'],
+        ['Текущая позиция', knownPosition(model.current_position_number)
+          ? positionLabel(model.current_position_number, model.route_length) : 'Позиция не подтверждена'],
+      ] : model.position ? [['Позиция', model.position]] : []),
       ...(model.situation_id ? [['Экземпляр ситуации', model.situation_id]] : []),
       ...(model.decision_id ? [['Решение M7', model.decision_id]] : []),
-      ...(model.stage_label ? [['Последний этап подготовки', model.stage_label]] : []),
+      ...(!assessment && model.stage_label ? [['Последний этап подготовки', model.stage_label]] : []),
       ...Object.entries(model.versions || {}).map(([name, value]) => [versionNames[name], versionLabel(value)]),
       ['Последний сохранённый факт', date(model.last_confirmed_at)],
     ]) + '<div class="support-actions"><a class="support-button" href="' +
@@ -486,7 +518,8 @@ function handoffHtml(model, problemUrl, packet) {
     '<p class="support-copy-status" data-support-copy-status role="status"></p>' +
     '<pre class="support-packet" tabindex="0" aria-label="Текст передачи">' + escapeHtml(packet) + '</pre></section>' +
     '<section class="support-card"><h2>Порядок разбора</h2><p>Разработчик ищет исходную попытку по ' +
-    (isInvitation(model) ? 'номеру приглашения и организации' : model.kind === 'report' ? 'Cycle и номеру подготовки' : 'номеру подготовки') +
+    (isInvitation(model) ? 'номеру приглашения и организации' : model.kind === 'report' ? 'Cycle и номеру подготовки'
+      : model.kind === 'assessment_case' ? 'номеру проблемы' : 'номеру подготовки') +
     ' в закрытой диагностике. Текущий статус можно проверить в карточке этого случая.</p></section></div>';
 }
 

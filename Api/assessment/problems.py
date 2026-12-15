@@ -1,4 +1,6 @@
 """Надёжная доставка фактов AS в существующий реестр «Проблемы»."""
+from datetime import datetime
+import re
 from uuid import UUID, uuid4
 from Api.assessment import incidents, storage as db
 from Api import preparation_observation as observations
@@ -168,33 +170,140 @@ def read(c,reference):
         (reference,)).fetchone()
 
 
-def project(row,*,detail=False):
-    scope=row['scope_json'];finding=scope['finding']
-    value={'kind':'assessment_case','status':'alarm','state':'alarm','reference':observations.reference('alarm',row['operation_id']),
-        'organization_id':scope['organization_id'],'assignment_id':scope['assignment_id'],
-        'assessment_id':scope['assessment_id'],'situation_id':scope['situation_id'],
-        'case_id':scope['case_id'],'case_version':scope['case_version'],'position':scope['position'],
-        'summary':finding['premise'],'outcome':scope['outcome'],'outcome_label':scope['outcome'],
-        'last_confirmed_at':row['updated_at'].isoformat(),'stage_label':scope['phase'],'active':True}
-    if scope['phase'] == 'm6':
-        value.update(stage_label='М6', outcome_label=_M6_LABELS[scope['outcome']], active=not _is_resolved(scope))
+_ADMISSION_LABELS = {
+    'repair_required': 'Требуется исправление кандидата',
+    'admitted_with_context_issue': 'Ситуация допущена с замечанием к контексту',
+    'resolved': 'Допуск восстановлен',
+    'superseded': 'Проверка допуска завершена',
+}
+_REPORTED_LABELS = {
+    'reported': 'Проблема зарегистрирована',
+    'reported_after_close': 'Проблема зарегистрирована после закрытия ситуации',
+    'pending': 'Требуется внимание',
+}
+
+
+def _identifier(value, pattern):
+    return value if isinstance(value, str) and re.fullmatch(pattern, value) else None
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromisoformat(value).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _m6_work(scope):
+    evidence = scope['finding'].get('evidence')
+    rows = evidence.get('work') if isinstance(evidence, dict) else None
+    if not isinstance(rows, list):
+        return []
+    works = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            work_id = str(UUID(row['work_id']))
+            situation_id = str(UUID(row['situation_id']))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        state = row.get('state')
+        error_code = row.get('error_code')
+        works.append({
+            'work_id': work_id,
+            'situation_id': situation_id,
+            'kind': row.get('kind') if row.get('kind') in ('m6', 'm6_indicator') else None,
+            'state': state if state in ('failed', 'queued', 'completed', 'cancelled') else None,
+            'case_id': _identifier(row.get('case_id'), r'[A-Z][A-Z0-9._-]{0,62}'),
+            'indicator_id': _identifier(row.get('indicator_id'), r'K\d+\.I\d+'),
+            'source_checksum': _identifier(row.get('source_checksum'), r'[a-f0-9]{64}'),
+            'error_code': error_code if isinstance(error_code, str)
+            and error_code in _M6_PUBLIC_ERRORS | {'M6_PROCESSING_FAILED'} else None,
+        })
+    return works
+
+
+def _registered_problem(scope):
+    phase = scope['phase']
+    if phase == 'm6':
+        return 'М6', _M6_LABELS, {
+            'reason': _M6_LABELS[scope['outcome']],
+            'saved': 'Ответы сохранены',
+            'consequence': ('Обработка М6 продолжена' if scope['outcome'] == 'resolved'
+                            else 'Для расчёта нужны результаты М6'),
+        }
+    if phase == 'admission':
+        return 'Допуск', _ADMISSION_LABELS, {
+            'reason': 'Рецензент зарегистрировал замечание к AS',
+            'consequence': _ADMISSION_LABELS.get(scope['outcome']),
+        }
+    return 'Ситуация', _REPORTED_LABELS, {'reason': 'Зарегистрирована проблема ситуации'}
+
+
+def project(row, *, connection, detail=False):
+    scope = row['scope_json']
+    phase, outcome = scope['phase'], scope['outcome']
+    assessment_id = scope['assessment_id']
+    value = {
+        'kind': 'assessment_case', 'status': 'alarm', 'state': 'alarm',
+        'reference': observations.reference('alarm', row['operation_id']),
+        'organization_id': scope['organization_id'], 'assignment_id': scope['assignment_id'],
+        'assessment_id': assessment_id, 'situation_id': scope.get('situation_id'),
+        'case_id': scope.get('case_id'), 'case_version': scope.get('case_version'),
+        'position': scope.get('position'), 'outcome': outcome,
+        'last_confirmed_at': row['updated_at'].isoformat(),
+    }
     if scope.get('incident_version'):
-        state=incidents.summary(scope,row['operation_id'])
-        value.update(stage_label=state['stage_label'],outcome_label=incidents._OUTCOMES[scope['outcome']],
-                     active=scope['outcome'] not in incidents._INACTIVE,allowed_actions=state['allowed_actions'])
-        if scope['outcome']=='failed':
-            base=f"/users/assessment/{scope['assessment_id']}"
-            action={'report':f'{base}/report/retry','calculation':f'{base}/total/retry'}.get(scope['phase'])
-            if action:
-                value['operator_actions']=[{'method':'POST','path':action,
-                                            'label':'Повторить формирование отчёта' if scope['phase']=='report'
-                                            else 'Повторить расчёт'}]
-    if scope['phase']=='m6' and detail and scope['outcome']=='failed':
-        value['operator_actions']=[{'method':'POST',
-                                    'path':f"/users/assessment/{scope['assessment_id']}/m6/{work['work_id']}/retry",
-                                    'label':f"Повторить М6 · {work['case_id']} {work['indicator_id'] or ''}".strip()}
-                                   for work in finding['evidence']['work'] if work['state']=='failed']
-    if scope['phase']=='admission':
-        value['active']=not _is_resolved(scope)
-    if detail:value.update(finding=finding,history=scope['history'] if scope['phase'] in {'m6','admission'} or scope.get('incident_version') else [scope],receipt={'source_checksum':scope['source_checksum'],'plan_checksum':scope['plan_checksum']})
+        state = incidents.summary(scope, row['operation_id'])
+        diagnosis = incidents.diagnose(connection, scope, detail=detail)
+        history = diagnosis.pop('history', [])
+        for field in ('situation_id', 'case_id', 'case_version', 'position',
+                      'position_number', 'route_length', 'current_position_number'):
+            value[field] = diagnosis.pop(field)
+        value.update(stage_label='Допуск' if phase == 'review' else state['stage_label'],
+                     outcome_label=incidents._OUTCOMES[outcome],
+                     active=outcome not in incidents._INACTIVE, allowed_actions=state['allowed_actions'])
+        if outcome == 'failed' and phase in ('report', 'calculation'):
+            endpoint, label = ('report', 'Повторить формирование отчёта') if phase == 'report' else (
+                'total', 'Повторить расчёт')
+            value['operator_actions'] = [{'method': 'POST',
+                                          'path': f'/users/assessment/{assessment_id}/{endpoint}/retry',
+                                          'label': label}]
+        evidence = {'error_code': diagnosis['error_code']}
+        operation = scope['finding'].get('evidence', {}).get('operation')
+        if phase in ('assignment', 'profile') and operation == 'prepare':
+            evidence['operation'] = operation
+        elif diagnosis.get('work_id'):
+            evidence['operation'] = diagnosis['work_id']
+    else:
+        stage_label, labels, diagnosis = _registered_problem(scope)
+        diagnosis['occurred_at'] = _timestamp(scope.get('occurred_at'))
+        value.update(incidents.route_positions(connection, scope), stage_label=stage_label,
+                     outcome_label=labels.get(outcome, 'Требуется внимание'), active=not _is_resolved(scope))
+        history = [{
+            'occurred_at': _timestamp(event.get('occurred_at')),
+            'outcome': event['outcome'],
+            'outcome_label': labels[event['outcome']],
+            'position_number': value['position_number'],
+        } for event in (scope.get('history') or [scope])
+            if detail and isinstance(event, dict) and event.get('outcome') in labels]
+        evidence = {}
+        if phase == 'm6' and detail:
+            works = _m6_work(scope)
+            diagnosis['work'] = evidence['work'] = works
+            if outcome == 'failed':
+                value['operator_actions'] = [{
+                    'method': 'POST',
+                    'path': f"/users/assessment/{assessment_id}/m6/{work['work_id']}/retry",
+                    'label': ' · '.join(filter(None, ['Повторить М6', work['case_id'], work['indicator_id']])),
+                } for work in works if work['state'] == 'failed']
+    value.update(diagnosis=diagnosis, summary=diagnosis['reason'] if value['active'] else value['outcome_label'])
+    if detail:
+        value.update(
+            finding={'premise': diagnosis['reason'], 'consequence': diagnosis.get('consequence'), 'evidence': evidence},
+            history=history,
+            receipt={field: _identifier(scope.get(field), r'[a-f0-9]{64}')
+                     for field in ('source_checksum', 'plan_checksum')},
+        )
     return value

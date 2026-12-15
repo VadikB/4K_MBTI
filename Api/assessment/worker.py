@@ -315,7 +315,8 @@ def process(connect,job,provider,*,at=None):
                         error = applied_error
                 disposition='applied'
                 incidents.work_state(c,job,'failed' if applied_error else 'resolved',code=applied_error,
-                                     situation=situation,at=when)
+                                     situation=situation,at=when,
+                                     http_status=incidents.provider_http_status(response.get('provider')))
             except Exception as exc:
                 retry_priority=3 if error is not None or job['kind'] in {'dialogue','character'} or isinstance(exc,json.JSONDecodeError) else 2
                 error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
@@ -372,7 +373,8 @@ def process(connect,job,provider,*,at=None):
                     if situation['presented_at'] is None:c.execute("UPDATE assessment_situations SET state='failed' WHERE situation_id=%s",(situation['situation_id'],))
                     if job['action_id']:c.execute("UPDATE assessment_actions SET state='failed' WHERE id=%s",(job['action_id'],))
                 if terminal:
-                    incidents.work_state(c,job,'failed',code=error,situation=situation,at=when)
+                    incidents.work_state(c,job,'failed',code=error,situation=situation,at=when,
+                                         http_status=incidents.provider_http_status((response or {}).get('provider')))
                 disposition='rejected'
         c.execute('''INSERT INTO assessment_llm_attempts(id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
             VALUES(%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s) ON CONFLICT(work_id,attempt_token) DO NOTHING''',
