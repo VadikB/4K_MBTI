@@ -80,10 +80,15 @@ export function browserOutput(parent) {
   // CLI overrides are applied after config import, before the runner clears output.
   checkOverrides();
   if (process.env.GITHUB_ACTIONS === 'true') {
+    const publication = evidencePath(browserPublication);
+    const reporters = [[reporter, { publication }]];
+    if (process.env.P4K_S01_ADM_DIAGNOSTIC === '1') {
+      reporters.push([fileURLToPath(new URL('./s01-adm-diagnostic-reporter.mjs', import.meta.url)), { publication }]);
+    }
     return {
       updateSnapshots: 'none',
       outputDir: evidencePath('.test-stand/browser-output'),
-      reporter: [[reporter, { publication: evidencePath(browserPublication) }]],
+      reporter: reporters,
     };
   }
   // Playwright evaluates the config again in workers. Reuse the parent run.
