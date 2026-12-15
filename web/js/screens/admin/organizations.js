@@ -3320,7 +3320,9 @@ export const renderAdminOrganizations = () => {
   const pendingOrganizations = isSuperadmin ? pendingOrganizationPurges(actorId) : [];
   const organizationPurgeRecoveryMarkup = pendingOrganizations.map((command) =>
     '<section class="platform-org-summary-panel" data-org-purge-recovery="' + command.organizationId +
-    '"><h3>Удаление организации · ' + escapeHtml(command.confirmation_code) + '</h3><div></div></section>',
+    '"><h3>Удаление организации · ' +
+    escapeHtml(command.organizationName || organizationById(command.organizationId)?.name || '№ ' + command.organizationId) +
+    '</h3><div></div></section>',
   ).join('');
   const pendingPurges = pendingAdminAccountPurges();
   const purgeRecoveryMarkup = pendingPurges.length ? '<section class="card card--inset admin-purge-recovery" role="status">' +

@@ -52,11 +52,17 @@ if educational_project_organizations.registration_enabled(settings):
         )
         educational_project_organizations.ensure_schema(educational_project_connection)
         educational_project_connection.commit()
-if settings.tg_student_channel_enabled:
-    from Api.telegram_channel import ensure_schema as ensure_telegram_schema
-    with get_connection() as telegram_schema_connection:
+with get_connection() as telegram_schema_connection:
+    telegram_schema_connection.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("educational-channel-schema",),
+    )
+    if settings.tg_student_channel_enabled:
+        from Api.telegram_channel import ensure_schema as ensure_telegram_schema
         ensure_telegram_schema(telegram_schema_connection)
-        telegram_schema_connection.commit()
+    else:
+        from Api.telegram_channel import ensure_channel_operation_link
+        ensure_channel_operation_link(telegram_schema_connection)
+    telegram_schema_connection.commit()
 
 with get_connection() as connection:
     if settings.deletion_ledger_path:

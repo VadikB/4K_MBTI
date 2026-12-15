@@ -2,9 +2,10 @@ import { createOperationId, fetchWithDeadline, getSessionGeneration, readApiResp
 import { escapeHtml } from '../../utils/format.js';
 
 const organizationUrl = (id) => '/users/admin/organizations/' + Number(id);
-const request = async (url, options, message) => readApiResponse(await fetchWithDeadline(url, {
+const request = async (url, options, message, responseOptions) => readApiResponse(await fetchWithDeadline(url, {
   credentials: 'same-origin', cache: 'no-store', ...options,
-}), message);
+}), message, responseOptions);
+const purgeRequest = (url, options, message) => request(url, options, message, { recoverUnauthorized: false });
 
 const button = (label, action, classes = 'ghost-button compact-ghost', extra = '') =>
   '<button type="button" class="' + classes + '" data-history-action="' + action + '"' + extra + '>' + label + '</button>';
@@ -61,7 +62,7 @@ const pendingPurge = (actorId, organizationId) => {
   if (!raw) return null;
   const command = JSON.parse(raw);
   if (command.actorId !== actorId || command.organizationId !== organizationId ||
-      !command.confirmation_code || !command.preview_fingerprint || !command.operation_id) {
+      !command.preview_fingerprint || !command.operation_id || command.acknowledge_irreversible !== true) {
     throw new Error('Не удалось прочитать ключ подтверждённой операции удаления.');
   }
   return settledPurges.has(command.operation_id) ? null : command;
@@ -69,18 +70,26 @@ const pendingPurge = (actorId, organizationId) => {
 
 export const pendingOrganizationPurges = (actorId) => {
   const prefix = storagePrefix(actorId);
+  let keys;
   try {
-    return Object.keys(localStorage).filter((key) => key.startsWith(prefix))
-      .map((key) => pendingPurge(actorId, Number(key.slice(prefix.length)))).filter(Boolean);
+    keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
   } catch {
     return [];
   }
+  return keys.flatMap((key) => {
+    try {
+      const command = pendingPurge(actorId, Number(key.slice(prefix.length)));
+      return command ? [command] : [];
+    } catch {
+      return [];
+    }
+  });
 };
 
-const savePurge = (actorId, organizationId, code, fingerprint) => {
+const savePurge = (actorId, organizationId, organizationName, fingerprint) => {
   if (pendingPurge(actorId, organizationId)) throw new Error('Сначала проверьте исход прежней операции удаления.');
   const command = {
-    actorId, organizationId, confirmation_code: code, preview_fingerprint: fingerprint,
+    actorId, organizationId, organizationName, preview_fingerprint: fingerprint,
     operation_id: createOperationId(), acknowledge_irreversible: true,
   };
   const key = storageKey(actorId, organizationId);
@@ -105,9 +114,11 @@ const purgeResult = async (command, mode, isCurrent) => {
   try {
     if (mode !== 'read') {
       try {
-        await request(organizationUrl(id) + '/purge', {
+        const payload = { operation_id, preview_fingerprint, acknowledge_irreversible };
+        if (confirmation_code) payload.confirmation_code = confirmation_code;
+        await purgeRequest(organizationUrl(id) + '/purge', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ operation_id, preview_fingerprint, confirmation_code, acknowledge_irreversible }),
+          body: JSON.stringify(payload),
         }, 'Не удалось подтвердить удаление организации.');
       } catch (error) {
         if ((mode === 'send' && error.status >= 400 && error.status < 500 &&
@@ -119,15 +130,17 @@ const purgeResult = async (command, mode, isCurrent) => {
     }
     if (!isCurrent()) return null;
     try {
-      const receipt = await request(organizationUrl(id) + '/purge/operations/' + encodeURIComponent(operation_id) +
+      const receipt = await purgeRequest(organizationUrl(id) + '/purge/operations/' + encodeURIComponent(operation_id) +
         '?' + new URLSearchParams({ preview_fingerprint }), {}, 'Не удалось прочитать квитанцию удаления.');
-      if (receipt.ok !== true || receipt.organization_id !== id || receipt.operation_id !== operation_id) {
+      if (receipt.ok !== true || receipt.organization_id !== id || receipt.operation_id !== operation_id ||
+          receipt.preview_fingerprint !== preview_fingerprint) {
         throw new Error('Сервер вернул другую операцию.');
       }
       clearPurge(command);
       return { confirmed: true };
     } catch (error) {
       const missing = error.code === 'DELETION_RECEIPT_NOT_FOUND';
+      if (error.status === 401) return { missing, error: 'Сеанс завершён. Войдите снова и проверьте квитанцию.' };
       return { missing, error: missing ? 'Квитанция пока отсутствует. Можно проверить снова или повторить ту же команду.'
         : 'Исход удаления пока неизвестен. Проверьте квитанцию той же операции.' };
     }
@@ -176,29 +189,49 @@ export function mountOrganizationPurgeRecovery(root, command, { isCurrent, onPur
 const accountEffect = (account) => {
   if (account.preserved_reason === 'current_account') return 'Текущий аккаунт защищён';
   if (account.preserved_reason === 'configured_account') return 'Аккаунт защищён настройками доступа';
+  if (account.preserved_reason === 'platform_account') return 'Защищённая учётная запись платформы';
   if (account.configured_access_will_be_revoked) return 'Аккаунт удаляется. Настроенные полномочия будут отозваны';
+  if (!account.email) return account.will_delete_account
+    ? 'Данные участника удаляются' : 'Данные участника сохраняются для другой организации';
   return account.will_delete_account ? 'Аккаунт удаляется' : 'Аккаунт сохраняется для другой организации';
 };
 
-const previewContent = (organization, preview) => {
-  const blocked = preview.execution_blockers?.length > 0;
+const previewContent = (preview) => {
+  const blockerHelp = {
+    current_account: 'Войдите под другим суперадминистратором.',
+    configured_account: 'Передайте техническому администратору запрос на снятие настроенного доступа.',
+    platform_account: 'Передайте техническому администратору запрос на снятие полномочий платформы.',
+  };
+  const actions = [...new Set(preview.execution_blockers.map((item) => blockerHelp[item.reason]).filter(Boolean))];
+  const blocked = preview.execution_blockers.length > 0;
   const tableRows = Object.entries(preview.tables).filter(([, count]) => count > 0);
   const accounts = preview.accounts;
-  return '<h4 tabindex="-1" data-purge-preview-title>Состав полного удаления</h4><p>' +
-    escapeHtml(organization.name) + ' · код ' + escapeHtml(organization.code) + '</p>' +
-    '<p>Всего связанных записей · <strong>' + Number(preview.total_rows) + '</strong></p>' +
-    '<dl class="org-purge-counts">' + tableRows.map(([name, count]) =>
+  const groups = [
+    ['Участники и администраторы', 'organization_memberships'],
+    ['Записи пользователей', 'users'],
+    ['Оценки', 'assessments'],
+    ['Исторические циклы оценки', 'm5_cycles'],
+    ['Отчёты', 'm8_reports'],
+  ].map(([label, table]) => [label, Number(preview.tables['public.' + table] || 0)]);
+  const other = Number(preview.total_rows) - Number(preview.tables['public.organizations'] || 0) -
+    groups.reduce((count, [, rows]) => count + rows, 0);
+  const summary = [...groups, ['Другие связанные записи', other]].filter(([, count]) => count > 0);
+  return '<h4 tabindex="-1" data-purge-preview-title>Состав полного удаления</h4>' +
+    (summary.length ? '<dl class="org-purge-counts">' + summary.map(([name, count]) =>
+      '<div><dt>' + name + '</dt><dd>' + count + '</dd></div>',
+    ).join('') + '</dl>' : '<p>У организации нет связанных записей.</p>') +
+    '<details><summary>Технический состав</summary><dl class="org-purge-counts">' + tableRows.map(([name, count]) =>
       '<div><dt>' + escapeHtml(name) + '</dt><dd>' + Number(count) + '</dd></div>',
-    ).join('') + '</dl><h5>Учётные записи</h5>' +
-    (accounts.length ? '<ul class="org-purge-accounts">' + accounts.map((account) =>
-      '<li><strong>' + escapeHtml(account.email) + '</strong><span>' + accountEffect(account) + '</span></li>',
-    ).join('') + '</ul>' : '<p>Связанных аккаунтов нет.</p>') +
-    (blocked ? '<p role="status">Удаление пока заблокировано защищёнными аккаунтами.</p>' : '') +
-    (!blocked && preview.execution_available === true ?
-      '<form data-org-purge-form><label>Код организации<input name="confirmation_code" required autocomplete="off"></label>' +
-      '<label class="org-purge-ack"><input type="checkbox" name="acknowledge_irreversible" required>Подтверждаю полное удаление. Действие необратимо.</label>' +
-      '<button type="submit" class="ghost-button compact-ghost danger">Удалить полностью</button></form>' : '') +
-    '<p role="status" data-purge-feedback></p>' + button('Закрыть просмотр', 'close-preview');
+    ).join('') + '</dl></details>' +
+    (accounts.length ? '<h5>Участники и учётные записи</h5><ul class="org-purge-accounts">' + accounts.map((account) =>
+      '<li><strong>' + escapeHtml(account.email || 'Технический участник') + '</strong><span>' + accountEffect(account) + '</span></li>',
+    ).join('') + '</ul>' : '') +
+    (blocked ? '<p role="status">Удаление заблокировано. ' + (actions.join(' ') || 'Обратитесь к техническому администратору.') + '</p>'
+      : preview.execution_available === true ? '<p>Организация и перечисленные данные будут удалены без возможности восстановления.</p>'
+        : '<p role="status">Удаление недоступно в этом контуре. Обратитесь к техническому администратору.</p>') +
+    '<div class="org-history-actions" data-purge-actions>' +
+    (!blocked && preview.execution_available === true ? button('Удалить полностью', 'confirm-purge', 'ghost-button compact-ghost danger') : '') +
+    button('Отмена', 'close-preview') + '</div><p role="status" data-purge-feedback></p>';
 };
 
 export function mountOrganizationHistory(root, organization, context) {
@@ -224,12 +257,9 @@ export function mountOrganizationHistory(root, organization, context) {
     '<p data-lifecycle-status class="platform-org-note" tabindex="-1" role="status"></p></section>' +
     '<section class="platform-org-summary-panel org-history-details" aria-labelledby="org-purge-heading">' +
     '<h3 id="org-purge-heading" tabindex="-1">Полное удаление организации</h3><p>' +
-    escapeHtml(organization.name) + ' · код ' + escapeHtml(organization.code) + '</p>' +
-    '<p>Связанные данные будут удалены без возможности восстановления.</p>' +
-    '<p class="platform-org-note" role="status" data-execution-availability>' +
-    (purgePreviewAvailable && physicalPurgeAvailable ? 'Доступность исполнения уточняется при просмотре состава.'
-      : 'Команда полного удаления недоступна в этом контуре.') + '</p><div data-org-purge>' +
-    (purgePreviewAvailable ? button('Посмотреть состав удаления', 'preview') : '<p>Состав удаления недоступен.</p>') +
+    escapeHtml(organization.name) + '</p><div data-org-purge>' +
+    (purgePreviewAvailable ? button('Удалить организацию', 'preview')
+      : '<p>Состав удаления недоступен. Обратитесь к техническому администратору.</p>') +
     '</div></section>';
   const list = root.querySelector('[data-history-events]');
   const actions = root.querySelector('[data-lifecycle-actions]');
@@ -341,8 +371,8 @@ export function mountOrganizationHistory(root, organization, context) {
 
   const purge = root.querySelector('[data-org-purge]');
   const showPreviewButton = (message = '', focus = false) => {
-    purge.innerHTML = '<p role="status">' + escapeHtml(message) + '</p>' +
-      button(message ? 'Обновить состав удаления' : 'Посмотреть состав удаления', 'preview');
+    purge.innerHTML = (message ? '<p role="status">' + escapeHtml(message) + '</p>' : '') +
+      button(message ? 'Обновить состав удаления' : 'Удалить организацию', 'preview');
     if (focus) purge.querySelector('button').focus();
   };
   const recover = (command, initialResult) => {
@@ -363,44 +393,38 @@ export function mountOrganizationHistory(root, organization, context) {
     }
   }
   const showPreview = async (trigger) => {
+    if (trigger.disabled) return;
     trigger.disabled = true;
+    const waiting = document.createElement('p');
+    waiting.setAttribute('role', 'status');
+    waiting.textContent = 'Читаем состав удаления…';
+    purge.append(waiting);
     try {
       const pending = pendingPurge(actorId, id);
       if (pending) return recover(pending);
-      const preview = await request(organizationUrl(id) + '/purge-preview', {}, 'Не удалось получить состав удаления.');
+      const preview = await purgeRequest(organizationUrl(id) + '/purge-preview', {}, 'Не удалось получить состав удаления.');
       if (!visible()) return;
       if (preview.target_id !== id || preview.target_type !== 'organization' ||
           !preview.fingerprint || !preview.tables || !Array.isArray(preview.accounts) ||
           !Array.isArray(preview.execution_blockers)) throw new Error('Сервер не подтвердил состав для этой организации.');
       executionAvailable = preview.execution_available === true;
-      root.querySelector('[data-execution-availability]').textContent = !executionAvailable
-        ? 'Команда полного удаления недоступна в этом контуре.'
-        : preview.execution_blockers.length ? 'Исполнение заблокировано.' : 'Команда полного удаления доступна.';
-      purge.innerHTML = previewContent(organization, preview);
+      purge.innerHTML = previewContent(preview);
       purge.querySelector('[data-purge-preview-title]').focus();
-      const form = purge.querySelector('form');
-      form?.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        if (!visible()) return;
-        const code = form.elements.confirmation_code.value;
+      const submit = purge.querySelector('[data-history-action="confirm-purge"]');
+      submit?.addEventListener('click', async () => {
+        if (!visible() || submit.disabled) return;
         const feedback = purge.querySelector('[data-purge-feedback]');
-        if (code !== organization.code || !form.elements.acknowledge_irreversible.checked) {
-          feedback.textContent = 'Введите точный код организации и подтвердите необратимость.';
-          form.elements.confirmation_code.focus();
-          return;
-        }
-        const submit = form.querySelector('button');
         submit.disabled = true;
         let command;
         try {
-          command = savePurge(actorId, id, code, preview.fingerprint);
+          command = savePurge(actorId, id, organization.name, preview.fingerprint);
         } catch {
           feedback.textContent = 'Не удалось сохранить подтверждённую команду. Проверьте доступ к хранилищу и состояние удаления.';
           submit.disabled = false;
           return;
         }
-        form.hidden = true;
-        feedback.textContent = 'Отправляем подтверждённую команду и проверяем квитанцию…';
+        purge.querySelector('[data-purge-actions]').hidden = true;
+        feedback.textContent = 'Удаляем…';
         const result = await purgeResult(command, 'send', isCurrent);
         if (!result || !isCurrent()) return;
         if (result.confirmed) return onPurged(id);
@@ -421,6 +445,13 @@ export function mountOrganizationHistory(root, organization, context) {
     if (!trigger || !visible()) return;
     if (trigger.dataset.historyAction === 'preview') void showPreview(trigger);
     if (trigger.dataset.historyAction === 'close-preview') showPreviewButton('', true);
+  });
+  purge.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !visible()) return;
+    const cancel = purge.querySelector('[data-history-action="close-preview"]');
+    if (!cancel || cancel.closest('[hidden]')) return;
+    event.preventDefault();
+    showPreviewButton('', true);
   });
   void check();
 }

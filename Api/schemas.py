@@ -1042,7 +1042,7 @@ class AdminOrganizationUpdateRequest(BaseModel):
 
 
 class AdminOrganizationPurgeRequest(BaseModel):
-    confirmation_code: str = Field(min_length=1, max_length=80)
+    confirmation_code: str | None = Field(default=None, min_length=1, max_length=80)
     preview_fingerprint: str = Field(min_length=64, max_length=64)
     operation_id: str = Field(min_length=8, max_length=200)
     acknowledge_irreversible: bool = False

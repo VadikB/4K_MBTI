@@ -6,7 +6,7 @@ import argparse
 from Api.config import settings
 from Api.database import get_connection
 from Api.deletion_ledger import assert_reconciled, ensure_receipt_schema, read_intents, record_receipt
-from scripts.purge_test_organization import purge_account, purge_organization
+from scripts.purge_test_organization import organization_purge_actor, purge_account, purge_organization
 
 
 def _get(row,name,index):
@@ -44,6 +44,7 @@ def main() -> int:
                 if target:
                     purge_organization(connection,organization_id=int(record['target_id']),
                         confirm_code=str(_get(target,'code',0)))
+                record = {**record, 'actor_user_id': organization_purge_actor(record['preview_fingerprint'])}
             else:
                 target=connection.execute('SELECT id FROM users WHERE id=%s FOR UPDATE',
                     (record['target_id'],)).fetchone()

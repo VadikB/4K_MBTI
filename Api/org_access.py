@@ -99,7 +99,7 @@ def is_platform_protected_account(connection, *, email: str | None, user_id: int
         JOIN platform_role_permissions permission
           ON permission.platform_role_id = assignment.platform_role_id
         WHERE assignment.revoked_at IS NULL
-          AND (account.id = %s OR LOWER(account.email) = %s)
+          AND (account.id = %s OR LOWER(account.email) = NULLIF(%s,''))
         LIMIT 1
         """,
         (user_id, normalized_email),
