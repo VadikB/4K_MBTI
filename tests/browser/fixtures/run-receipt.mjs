@@ -87,6 +87,26 @@ function describeError(sources, error, status, step) {
   return { category, location: errorLocation(sources, error) ?? safeLocation(sources, step?.location), reason };
 }
 
+const admWaits = new Set([
+  'stand-ready', 'document-fonts', 'manual-add-response', 'filechooser', 'download', 'download-path',
+  'import-response', 'invalid-import-response', 'legacy-import-response', 'mixed-import-response',
+  'parallel-route-fetch', 'parallel-route-held', 'parallel-immediate-response', 'parallel-delayed-response',
+  'invitation-refusal-response', 'batch-invitation-response', 'batch-assignment-response', 'stand-shutdown',
+]);
+
+function unfinishedAdmWaits(result, location) {
+  if (result.status !== 'timedOut' || location?.file !== 'tests/browser/adm-vis-03.spec.mjs') return [];
+  const pending = new Set();
+  for (const { type, description } of result.annotations || []) {
+    if (type !== 'adm-vis-03-await' || typeof description !== 'string') continue;
+    const [operation, phase, extra] = description.split(':');
+    if (extra !== undefined || !admWaits.has(operation)) continue;
+    if (phase === 'start') pending.add(operation);
+    if (phase === 'end') pending.delete(operation);
+  }
+  return [...pending];
+}
+
 export default class RunReceipt {
   constructor(options = {}) {
     this.publication = options.publication;
@@ -126,9 +146,11 @@ export default class RunReceipt {
       return { phase: match?.phase ?? 'test', ...describeError(this.sources, error, result.status, match?.step) };
     }) : [{ phase: 'test', category: result.status === 'passed' ? 'unexpected-pass' : 'missing-error',
       location: null, reason: null }];
+    const pending = unfinishedAdmWaits(result, location);
     this.failures.push({
       location, id, title: sourceTitle(location), status: result.status,
       duration_ms: Math.max(0, Math.round(result.duration)), attempt: result.retry + 1, errors,
+      ...(pending.length ? { pending_operations: pending } : {}),
     });
   }
 

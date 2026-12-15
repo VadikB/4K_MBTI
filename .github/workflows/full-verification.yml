@@ -182,7 +182,6 @@ jobs:
         if: matrix.shard == ''
         env:
           BROWSER_SUITE: fast
-          P4K_S01_ADM_DIAGNOSTIC: "1"
         run: node tests/browser/fixtures/run-receipt.mjs
 
       - name: Browser acceptance — runtime shard ${{ matrix.shard }}
@@ -204,7 +203,6 @@ jobs:
             .test-stand/browser-public/run-status.json
             .test-stand/browser-public/run-receipt.json
             .test-stand/browser-public/browser-results.json
-            .test-stand/browser-public/s01-adm-steps.json
           if-no-files-found: error
 
   full-verification:
