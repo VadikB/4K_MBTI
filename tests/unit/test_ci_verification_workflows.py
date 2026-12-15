@@ -108,6 +108,11 @@ def test_main_push_deploys_without_repeating_pre_merge_checks() -> None:
     assert deploy.index("Verify merged application release") < deploy.index("Configure SSH")
 
 
+def test_main_deploy_no_longer_provisions_specialist_research() -> None:
+    assert 'assign_specialist_research_test' not in CI
+    assert 'TEST_RESEARCH_06_SUBJECT_SHA256' not in CI
+
+
 def test_integration_has_explicit_owned_stand_admin_on_same_ci_postgres() -> None:
     integration = FULL.split('  integration:', 1)[1].split('  browser:', 1)[0]
     assert 'TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest' in integration
