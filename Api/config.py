@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from uuid import UUID
 
@@ -43,6 +44,18 @@ def _parse_additional_telegram_subject_projects(raw_value: str) -> dict[str, str
         raise ValueError("INVALID_TG_STUDENT_ADDITIONAL_SUBJECT_PROJECTS") from None
 
 
+def _parse_telegram_registered_project_codes(raw_value: str) -> frozenset[str]:
+    try:
+        codes = json.loads(raw_value)
+        if not isinstance(codes, list) or not all(
+            isinstance(code, str) and re.fullmatch(r"PRJ-[0-9A-F]{12}", code) for code in codes
+        ):
+            raise ValueError
+        return frozenset(codes)
+    except ValueError:
+        raise ValueError("INVALID_TG_STUDENT_REGISTERED_PROJECT_CODES") from None
+
+
 class Settings:
     tg_project_organization_registration_enabled: bool = (
         os.getenv("TG_PROJECT_ORGANIZATION_REGISTRATION_ENABLED", "false").strip().lower() == "true"
@@ -56,6 +69,9 @@ class Settings:
         _parse_additional_telegram_subject_projects(
             os.getenv("TG_STUDENT_ADDITIONAL_SUBJECT_PROJECTS", "{}")
         )
+    )
+    tg_student_registered_project_codes: frozenset[str] = _parse_telegram_registered_project_codes(
+        os.getenv("TG_STUDENT_REGISTERED_PROJECT_CODES", "[]")
     )
     tg_bot_integration_token: str = os.getenv("TG_BOT_INTEGRATION_TOKEN", "").strip()
     # UX threshold only; no later than five minutes, independent of worker leases.
