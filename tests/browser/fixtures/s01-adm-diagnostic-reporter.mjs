@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const specs = new Set(['adm-vis-03.spec.mjs', 's01-adm-instrumented.spec.mjs']);
@@ -68,11 +68,14 @@ export default class AdmDiagnosticReporter {
     this.report({ event: 'test-end', line: sourceLine(test.location), duration_ms: Math.round(result.duration),
       status: statuses.has(result.status) ? result.status : 'unknown',
       error_lines: result.errors.map((error) => sourceLine(error.location)).filter((line) => line !== null) });
+    this.persist();
   }
 
-  onEnd() {
+  persist() {
     if (!this.publication || !this.records.length) return;
     mkdirSync(this.publication, { recursive: true });
-    writeFileSync(path.join(this.publication, 's01-adm-steps.json'), JSON.stringify(this.records) + '\n', { flag: 'wx' });
+    const target = path.join(this.publication, 's01-adm-steps.json');
+    writeFileSync(target + '.tmp', JSON.stringify(this.records) + '\n', { flag: 'wx' });
+    renameSync(target + '.tmp', target);
   }
 }

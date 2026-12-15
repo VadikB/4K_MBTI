@@ -11,7 +11,7 @@ jobs:
   compare:
     if: github.event.pull_request.number == 361
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -86,19 +86,36 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - if: steps.chromium-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
-      - name: Run the fast-lane prefix through ADM-VIS-03
+      - name: Collect the full fast suite and observe ADM-VIS-03
         run: |
+          set -eu
+          report=.test-stand/browser-public/s01-adm-steps.json
+          printed=0
+          show_target_result() {
+            if [ "$printed" -eq 0 ] && [ -s "$report" ]; then
+              jq -c '[.[] | select(.operation or .failed or .event=="test-end")] | .[-40:]' "$report"
+              printed=1
+            fi
+          }
+          setsid xvfb-run -a node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.ci.config.mjs >/dev/null 2>&1 &
+          runner=$!
+          while kill -0 "$runner" 2>/dev/null; do
+            show_target_result
+            if [ "$printed" -eq 1 ]; then
+              # This is the comparison probe. Required full-verification still runs every test.
+              kill -INT -- "-$runner" 2>/dev/null || true
+              break
+            fi
+            sleep 2
+          done
           status=0
-          xvfb-run -a node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.ci.config.mjs \
-            tests/browser/account-delete-owned.spec.mjs \
-            tests/browser/adm-program-guards.spec.mjs tests/browser/adm-program-positive.spec.mjs \
-            tests/browser/adm-program-visual.spec.mjs tests/browser/adm-ui-01.spec.mjs \
-            tests/browser/adm-ui-03-reentry.spec.mjs tests/browser/adm-vis-02.spec.mjs \
-            tests/browser/adm-vis-03.spec.mjs >/dev/null 2>&1 || status=$?
-          if [ -f .test-stand/browser-public/s01-adm-steps.json ]; then
-            cat .test-stand/browser-public/s01-adm-steps.json
+          wait "$runner" || status=$?
+          show_target_result
+          if [ "$printed" -eq 1 ]; then
+            jq -e 'last | .event=="test-end" and .status=="passed"' "$report" >/dev/null
+          else
+            exit "$status"
           fi
-          exit "$status"
       - name: Compare database lifecycle after the run
         if: always()
         env:
@@ -113,7 +130,5 @@ jobs:
         with:
           name: s01-adm-diagnostic-${{ matrix.tree }}
           path: |
-            .test-stand/browser-public/run-status.json
-            .test-stand/browser-public/browser-results.json
             .test-stand/browser-public/s01-adm-steps.json
           if-no-files-found: error
