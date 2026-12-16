@@ -16,6 +16,7 @@ from tests.integration.test_assessment_assignment_db import _controlled_as, _con
 from tests.integration.test_assessment_m6_db import fanout, pairs
 from tests.integration.test_assessment_recovery_db import scenario  # noqa: F401
 from tests.integration.test_assessment_runtime_db import drain
+from tests.path_admin_browser_inputs import seed_cabinet_cycle
 
 pytestmark = pytest.mark.integration
 START = {"request_id": "adm-path-start", "kind": "start", "expected_position": 0}
@@ -61,6 +62,49 @@ def _assignment_snapshot(scenario):
                     WHERE audit.assignment_id=assignment.id) AS audit
             FROM organization_assessment_assignments assignment WHERE assignment.id=%s
         """, (scenario.assignment,)).fetchone()
+
+
+def _diagnostic_rows(scenario):
+    with scenario.connect() as connection:
+        connection.autocommit = True
+        cursor = connection.execute(DIAGNOSTIC.read_text(encoding="utf-8"))
+        assert cursor.nextset()
+        return cursor.fetchall()
+
+
+def _simulate_historical_revocation(scenario):
+    with scenario.connect() as connection:
+        # Состояние, которое оставляла прежняя успешная отмена.
+        connection.execute("""
+            UPDATE organization_assessment_assignments
+            SET status='revoked', revoked_at=(clock_timestamp() AT TIME ZONE 'UTC') WHERE id=%s
+        """, (scenario.assignment,))
+
+
+def _close_revoked_preparation(scenario):
+    with scenario.connect() as connection:
+        work, = connection.execute("""
+            SELECT id FROM assessment_work
+            WHERE assessment_id=%s AND kind='prepare' AND state='queued'
+        """, (scenario.identity,)).fetchall()
+        scenario.clock.now = connection.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+        job = worker.claim(connection, work["id"], at=scenario.clock.now)
+    assert job is not None
+
+    def unexpected_provider(*_):
+        pytest.fail("Воркер обратился к провайдеру после отзыва")
+
+    worker.process(scenario.connect, job, unexpected_provider, at=scenario.clock.now)
+    with scenario.connect() as connection:
+        closed = connection.execute("""
+            SELECT status, started_at, closed_at, close_reason, continue_requested, collection_json
+            FROM assessments WHERE assessment_id=%s
+        """, (scenario.identity,)).fetchone()
+        assert connection.execute("SELECT state FROM assessment_work WHERE id=%s",
+                                  (job["id"],)).fetchone()["state"] == "cancelled"
+    assert closed["status"] == "collection_closed" and closed["close_reason"] == "assignment_revoked"
+    assert closed["started_at"] is None and closed["continue_requested"] is False
+    assert closed["collection_json"]["presented"] == []
 
 
 def _prepare_first(scenario):
@@ -155,6 +199,26 @@ def test_before_start_cancellation_replays_only_one_transition(scenario, acts_on
     assert payload(_send_command(scenario, START), 404) == {"detail": "ASSESSMENT_NOT_AVAILABLE"}
 
 
+def test_diagnostic_excludes_pre_start_cancellation_after_worker_closes_preparation(scenario):
+    refused = _send_command(scenario, {**START, "expected_revision": 9})
+    assert payload(refused, 409) == {"detail": "ASSESSMENT_REVISION_CONFLICT"}
+    assert _assessment_stage(scenario)["can_cancel"] is True
+    operation_id = "adm-path-ac4-cancel-preparation"
+    receipt = payload(_cancel(scenario, operation_id))
+    assert receipt["status"] == "revoked" and receipt["assignment_id"] == scenario.assignment
+    before_worker = _assignment_snapshot(scenario)
+
+    _close_revoked_preparation(scenario)
+
+    assert payload(_cancel(scenario, operation_id)) == receipt
+    assert _assignment_snapshot(scenario) == before_worker
+    assert before_worker["operations"] == before_worker["audit"] == 1
+    with scenario.connect() as connection:
+        assert connection.execute("SELECT 1 FROM assessment_actions WHERE assessment_id=%s",
+                                  (scenario.identity,)).fetchone() is None
+    assert _diagnostic_rows(scenario) == []
+
+
 def test_accepted_start_is_protected_while_first_situation_is_preparing(scenario):
     waiting = payload(_send_command(scenario, START))
     assert waiting["state"] == "waiting" and waiting["calendar_deadline"] is None
@@ -162,6 +226,25 @@ def test_accepted_start_is_protected_while_first_situation_is_preparing(scenario
     drain(scenario.connect, provider=_controlled_as, at=scenario.clock.now)
     opened = payload(scenario.owner.get(scenario.url + "/runtime"))
     assert opened["state"] == "active" and opened["assessment_id"] == scenario.identity
+
+
+@pytest.mark.parametrize("kind", ["start", "next"])
+def test_diagnostic_reads_accepted_first_transition_after_preparation_is_closed(scenario, kind):
+    waiting = payload(_send_command(scenario, {**START, "kind": kind}))
+    assert waiting["state"] == "waiting" and waiting["calendar_deadline"] is None
+    receipt = payload(scenario.owner.get(scenario.url + "/runtime/receipt",
+                                         params={"request_id": START["request_id"]}))
+    assert receipt["accepted"] is True and receipt["kind"] == kind
+
+    _simulate_historical_revocation(scenario)
+    _close_revoked_preparation(scenario)
+
+    row, = _diagnostic_rows(scenario)
+    assert row["runtime_id"] == scenario.identity
+    assert row["revocation_phase"] == "start_accepted_before_presentation"
+    assert row["runtime_status"] == "collection_closed" and row["close_reason"] == "assignment_revoked"
+    assert row["started_at_utc"] is None
+    assert row["start_accepted_at_utc"] < row["revoked_at_utc"] <= row["closed_at_utc"]
 
 
 def test_cancellation_between_situations_processing_and_after_report(scenario):
@@ -215,12 +298,7 @@ def test_cancellation_between_situations_processing_and_after_report(scenario):
 def test_historical_started_generation_does_not_block_new_assignment(scenario):
     _prepare_first(scenario)
     _start(scenario)
-    with scenario.connect() as connection:
-        # Историческое состояние, которое оставляла прежняя успешная отмена.
-        connection.execute("""
-            UPDATE organization_assessment_assignments
-            SET status='revoked', revoked_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id=%s
-        """, (scenario.assignment,))
+    _simulate_historical_revocation(scenario)
     new = payload(scenario.admin.post(
         f"/users/admin/organizations/{scenario.organization}/assessment-assignments", json={
             "user_ids": [scenario.participant], "assignment_ref": "specialist-pilot",
@@ -239,15 +317,65 @@ def test_historical_started_generation_does_not_block_new_assignment(scenario):
     assert _assignment_snapshot(scenario) == before
     assert payload(_cancel(scenario, "adm-path-cancel-new", assignment=new))["assignment_id"] == new
 
-    with scenario.connect() as connection:
-        connection.autocommit = True
-        cursor = connection.execute(DIAGNOSTIC.read_text(encoding="utf-8"))
-        assert cursor.nextset()
-        rows = cursor.fetchall()
-        assert [(row["assignment_id"], row["runtime_id"], row["runtime_kind"]) for row in rows] == [
-            (scenario.assignment, scenario.identity, "assessment"),
-        ]
+    row, = _diagnostic_rows(scenario)
+    assert (row["assignment_id"], row["runtime_id"], row["runtime_kind"]) == (
+        scenario.assignment, scenario.identity, "assessment",
+    )
+    assert row["revocation_phase"] == "started_before_revocation"
+    assert row["started_at_utc"] < row["revoked_at_utc"] and row["closed_at_utc"] is None
     assert _assignment_snapshot(scenario) == before
+
+
+def test_diagnostic_distinguishes_completion_before_revocation(scenario):
+    _prepare_first(scenario)
+    _start(scenario)
+    with scenario.connect() as connection:
+        scenario.clock.now = connection.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+    closed = payload(_send_command(scenario, {**START, "request_id": "adm-path-ac4-finish", "kind": "finish"}))
+    assert closed["state"] == "collection_closed" and closed["close_reason"] == "participant_finished"
+
+    _simulate_historical_revocation(scenario)
+
+    row, = _diagnostic_rows(scenario)
+    assert row["runtime_id"] == scenario.identity and row["revocation_phase"] == "completed_before_revocation"
+    assert row["started_at_utc"] <= row["closed_at_utc"] < row["revoked_at_utc"]
+
+
+def test_diagnostic_marks_closed_history_without_start_evidence_as_ambiguous(scenario):
+    with scenario.connect() as connection:
+        # Неполная историческая запись с датой закрытия и без свидетельств начала.
+        connection.execute("""
+            UPDATE assessments SET status='collection_closed', closed_at=clock_timestamp()
+            WHERE assessment_id=%s
+        """, (scenario.identity,))
+    _simulate_historical_revocation(scenario)
+    row, = _diagnostic_rows(scenario)
+    assert row["runtime_id"] == scenario.identity and row["revocation_phase"] == "ambiguous_history"
+    assert row["closed_at_utc"] < row["revoked_at_utc"]
+    assert row["started_at_utc"] is row["start_accepted_at_utc"] is None
+
+
+def test_diagnostic_uses_legacy_cycle_evidence_and_requires_exact_link(scenario):
+    with scenario.connect() as connection:
+        profile_id = connection.execute("SELECT profile_id FROM assessments WHERE assessment_id=%s",
+                                        (scenario.identity,)).fetchone()["profile_id"]
+        scope = {"org": scenario.organization}
+        cycle_args = (connection, scope, scenario.participant, scenario.assignment, profile_id)
+        begun, _ = seed_cabinet_cycle(*cycle_args, "active")
+        completed, _ = seed_cabinet_cycle(*cycle_args, "calculated")
+        ambiguous, legacy_id = seed_cabinet_cycle(*cycle_args, "active")
+        connection.execute("UPDATE m5_cycles SET started_at=NULL WHERE id=%s", (legacy_id,))
+        seed_cabinet_cycle(*cycle_args, "prepared")
+        seed_cabinet_cycle(connection, scope, scenario.participant, None, profile_id, "active")
+    _simulate_historical_revocation(scenario)
+
+    rows = _diagnostic_rows(scenario)
+    assert {row["runtime_id"]: row["revocation_phase"] for row in rows} == {
+        str(begun): "started_before_revocation",
+        str(completed): "completed_before_revocation",
+        str(ambiguous): "ambiguous_history",
+    }
+    assert all(row["runtime_kind"] == "legacy_cycle" and row["assignment_id"] == scenario.assignment for row in rows)
 
 
 def _wait_for_assignment_lock(scenario, blocker_pid, concurrent_call):
