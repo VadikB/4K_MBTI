@@ -91,6 +91,7 @@ from Api.org_access import (
     has_superadmin_access,
     is_platform_protected_account,
     normalize_org_code,
+    record_organization_admin_grant,
 )
 from Api.organization_invitation_service import (
     OrganizationInvitationError,
@@ -5293,10 +5294,8 @@ def add_admin_organization_admin(organization_id: int, payload: AdminOrganizatio
             params=(organization_id, user_id, actor_user_id),
         )
         if grant is not None and grant.rowcount == 1:
-            connection.execute(
-                """INSERT INTO organization_admin_grants (organization_id, user_id, granted_by_user_id)
-                   VALUES (%s, %s, %s)""",
-                (organization_id, user_id, actor_user_id),
+            record_organization_admin_grant(
+                connection, organization_id=organization_id, user_id=user_id, granted_by_user_id=actor_user_id,
             )
         connection.commit()
         return _build_admin_organizations(connection)

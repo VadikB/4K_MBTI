@@ -269,7 +269,16 @@ def test_organization_purge_receipt_matches_original_target_actor_and_preview(pu
     http, _ = organization_http
     url = "/users/admin/organizations/1"
     purge_db.execute("UPDATE organizations SET is_active=%s WHERE id=1", (active,))
+    purge_db.execute(
+        """INSERT INTO organization_admin_grants (organization_id, user_id, granted_by_user_id)
+        VALUES (2,30,20)"""
+    )
     purge_db.commit()
+    unrelated_grants = [
+        event for event in http.get("/users/admin/organizations/2/history").json()["events"]
+        if event["kind"] == "administrator_added"
+    ]
+    assert len(unrelated_grants) == 1
     monkeypatch.setattr(routes, "_protected_account_emails", lambda: {"orphan@example.test"})
     protected = http.get(f"{url}/purge-preview").json()
     assert protected["execution_blockers"] == [
@@ -293,6 +302,13 @@ def test_organization_purge_receipt_matches_original_target_actor_and_preview(pu
     command["preview_fingerprint"] = http.get(f"{url}/purge-preview").json()["fingerprint"]
     assert http.post(f"{url}/purge", json=command).status_code == 200
     assert http.get(f"{url}/history").status_code == 404
+    assert [
+        event for event in http.get("/users/admin/organizations/2/history").json()["events"]
+        if event["kind"] == "administrator_added"
+    ] == unrelated_grants
+    assert purge_db.execute(
+        "SELECT id FROM organization_admin_grants WHERE organization_id=1"
+    ).fetchall() == []
     params = {"preview_fingerprint": command["preview_fingerprint"]}
     expected = {"ok": True, "organization_id": 1, "operation_id": command["operation_id"], **params}
     assert http.get(receipt_url, params=params).json() == expected
