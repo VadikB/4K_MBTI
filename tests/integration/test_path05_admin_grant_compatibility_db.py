@@ -1,7 +1,6 @@
 """ADM-PATH-05 v2 compatibility with the deployed ADM-PATH-06 grant schema."""
 
 from fastapi.testclient import TestClient
-from httpx import ReadError
 import pytest
 
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
@@ -63,10 +62,10 @@ def test_self_participation_keeps_original_grant_after_response_loss_and_replay(
             sent.append(message)
 
         await admin.app(scope, receive, hold_response)
-        raise ReadError("Синтетическая потеря ответа после завершения POST")
+        raise ConnectionError("Синтетическая потеря ответа после завершения POST")
 
     with TestClient(lose_completed_post, cookies=admin.cookies) as unreliable:
-        with pytest.raises(ReadError):
+        with pytest.raises(ConnectionError, match="Синтетическая потеря ответа"):
             unreliable.post(path, json=command)
     assert sent[0]["status"] == 200
     assert sent[-1]["type"] == "http.response.body" and not sent[-1].get("more_body")
