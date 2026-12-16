@@ -23,9 +23,7 @@ REQUIRED_BRIEFING_FIELDS = ("purpose", "results_usage")
 def _participant_fields(connection, *, user_id: int, organization_id: int,
                         assignment_ref: str, questionnaire_revision_id: int | None,
                         student: bool = False) -> list[dict]:
-    row = connection.execute("""SELECT to_jsonb(u)->>'full_name' AS full_name,
-        to_jsonb(u)->>'email' AS email,to_jsonb(u)->>'job_description' AS position
-        FROM users u WHERE u.id=%s""", (user_id,)).fetchone() or {}
+    row = participant_profile.read_participant_record(connection, user_id)
     binding = assignment_sources.current_binding(connection, user_id=user_id,
         organization_id=organization_id, assignment_ref=assignment_ref,
         questionnaire_revision_id=questionnaire_revision_id)
@@ -43,7 +41,7 @@ def _participant_fields(connection, *, user_id: int, organization_id: int,
              'source': source, 'readonly': True} for key, label, value, source in (
         ('full_name', 'ФИО', row.get('full_name'), 'organization_participant_record'),
         ('email', 'Email', row.get('email'), 'organization_participant_record'),
-        ('position', 'Должность', row.get('position'), 'organization_participant_record'),
+        ('position', 'Должность', participant_profile.professional_position(row), 'organization_participant_record'),
         ('role', 'Роль в оценке', role_name, 'assessment_assignment'),
     ) if not student or key != 'position']
 
@@ -562,9 +560,10 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
         state = state_store.read(connection, user_id=user_id, readiness=readiness) or {}
         if not mandatory_complete(readiness, state) or state.get('answers_json') != answers:
             raise ValueError('W02_CONFIRMATION_REQUIRED')
-    user = connection.execute("SELECT full_name,to_jsonb(users)->>'job_description' AS position FROM users WHERE id=%s", (user_id,)).fetchone()
+    user = participant_profile.read_participant_record(connection, user_id)
+    position = None if student else participant_profile.professional_position(user)
     professional = {"acquaintance_answers": answer_set, **student_context_fields(items)} if student else {
-        "position_or_status": str((user or {}).get('position') or '').strip(),
+        "position_or_status": position or "",
         "regular_tasks": items[0]["raw_answer"],
         "decision_situations": items[1]["raw_answer"],
         "constraints_and_interactions": items[2]["raw_answer"],
@@ -572,7 +571,7 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     }
     user_context_version_id = None
     profile_id = None
-    if binding is not None and str((user or {}).get("full_name") or "").strip():
+    if binding is not None and str(user.get("full_name") or "").strip():
         previous = connection.execute('''SELECT conflicts_json FROM assessment_personalized_profiles
             WHERE user_id=%s AND organization_id=%s AND assessment_configuration_id=%s
             ORDER BY frozen_at DESC,id DESC LIMIT 1''',
@@ -629,7 +628,7 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
         run = cycle_review_store.for_assignment(connection, binding["assignment_id"], user_id=user_id)
         if run:
             cycle_review_provenance.record_profile(connection, run["run_no"], row,
-                                                   source_position=(user or {}).get("position"))
+                                                   source_position=position)
     return dict(row)
 
 

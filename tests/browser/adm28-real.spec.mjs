@@ -6,6 +6,7 @@ import path from 'node:path';
 
 test('ADM28 real isolated backend: draft, publication, self-assignment and own journey', async ({ page }) => {
   test.setTimeout(150000);
+  page.setDefaultTimeout(10000);
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const root = process.cwd();
   const python = process.env.BROWSER_PYTHON || path.join(root, '.venv/bin/python');
@@ -21,7 +22,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
   try {
     cli('bootstrap');
     cli('seed');
-    const fixture = spawnSync(python, ['scripts/adm28_browser_fixture.py', '--state', statePath], { encoding: 'utf8' });
+    const fixture = spawnSync(python, ['scripts/adm28_browser_fixture.py', '--state', statePath, '--admin-only'], { encoding: 'utf8' });
     if (fixture.status !== 0) throw new Error(fixture.stderr);
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     const fd = fs.openSync(path.join(dir, 'server.log'), 'a');
@@ -42,6 +43,109 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
     const summary = page.locator('.org-admin-account-menu summary');
     await summary.click();
     await expect(page.getByRole('button', { name: 'К сводке', exact: true })).toHaveCount(0);
+    const organizationsUrl = base + '/users/admin/organizations';
+    const initial = await (await page.request.get(organizationsUrl)).json();
+    const [organization] = initial.items;
+    const [ownAdmin] = organization.admins;
+    expect(ownAdmin).toMatchObject({ email: 'admin@example.test', is_participant: false });
+
+    await test.step('Администратор выбирает организацию, подтверждает участие и открывает список', async () => {
+      // Only the multi-organization read is synthetic. The current schema allows one membership per user.
+      await page.route(organizationsUrl, async (route) => {
+        const response = await route.fetch();
+        const data = await response.json();
+        await route.fulfill({ response, json: { ...data, items: [
+          { ...organization, id: organization.id + 1000, name: 'Другой контекст' }, ...data.items,
+        ] } });
+      });
+      const empty = page.locator('#admin-assessment-empty-panel');
+      const openParticipants = empty.getByRole('button', { name: 'Перейти к участникам и назначению', exact: true });
+      const addUrl = organizationsUrl + '/' + organization.id + '/members';
+      let additions = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url() === addUrl) additions += 1;
+      });
+      await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+      const organizationChoice = empty.getByRole('combobox', { name: 'Выберите организацию' });
+      await expect(organizationChoice).toBeVisible();
+      await expect(organizationChoice).toHaveValue(String(organization.id));
+      await expect(openParticipants).toBeVisible();
+      await expect(empty).toContainText('Чтобы пройти оценку, сначала добавьте себя в участники своей организации, затем назначьте себе оценку');
+      await page.unroute(organizationsUrl);
+      await openParticipants.click();
+      const target = page.locator('[data-organization-id="' + organization.id + '"]');
+      const selfForm = target.locator('form[data-action="add-self-participant"]');
+      await expect(selfForm).toHaveCount(0);
+      const addSelf = target.getByRole('button', { name: 'Добавить себя в участники', exact: true });
+      await addSelf.focus();
+      await addSelf.press('Enter');
+      await expect(selfForm.getByLabel('Email')).toHaveValue('admin@example.test');
+      await expect(selfForm.getByLabel('ФИО')).toHaveValue('Синтетический admin');
+      await expect(selfForm.getByLabel('Email')).not.toBeEditable();
+      await expect(selfForm.getByLabel('Должность')).toHaveValue('Инженер из профиля');
+      await expect(selfForm).toContainText(organization.name);
+      await expect(target.locator('.admin-people-import summary')).toBeVisible();
+      for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 1000 });
+        const layout = await selfForm.evaluate(async (form) => {
+          await document.fonts.ready;
+          const card = form.getBoundingClientRect();
+          const fields = [...form.querySelectorAll('input')].map((input) => input.offsetHeight);
+          const button = form.querySelector('button[type="submit"]');
+          const importBlock = form.nextElementSibling.getBoundingClientRect();
+          return {
+            width: card.width, fields, button: button.offsetHeight,
+            font: getComputedStyle(form).fontFamily, background: getComputedStyle(form).backgroundColor,
+            importBelow: importBlock.top > card.bottom, scrollWidth: document.documentElement.scrollWidth,
+          };
+        });
+        expect(layout).toMatchObject({
+          width: width === 1440 ? 254 : width - 28, fields: [56, 56, 56],
+          button: 48, background: 'rgb(255, 255, 255)', importBelow: true, scrollWidth: width,
+        });
+        expect(layout.font).toContain('Onest');
+      }
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await selfForm.getByRole('button', { name: 'Отмена', exact: true }).click();
+      const normalForm = target.locator('form[data-action="add-member"]');
+      await expect(normalForm.getByLabel('Email')).toHaveValue('');
+      expect(additions).toBe(0);
+      await normalForm.getByLabel('Email').fill('draft@example.test');
+      await normalForm.getByRole('button', { name: 'Добавить себя в участники' }).click();
+      await selfForm.getByRole('button', { name: 'Отмена', exact: true }).click();
+      await expect(normalForm.getByLabel('Email')).toHaveValue('draft@example.test');
+      await target.getByRole('button', { name: 'С обращениями', exact: true }).click();
+      await expect(target.getByRole('button', { name: 'Все участники', exact: true })).toBeVisible();
+      await normalForm.getByRole('button', { name: 'Добавить себя в участники' }).click();
+      await expect(selfForm.getByLabel('Должность')).toHaveValue('Инженер из профиля');
+      // Commit on the real server, then lose only the response to the browser.
+      const { promise: confirmation, resolve: confirmSaved } = Promise.withResolvers();
+      await page.route(addUrl, async (route) => {
+        const response = await route.fetch();
+        confirmSaved({ status: response.status(), body: await response.json() });
+        await route.abort('connectionreset');
+      }, { times: 1 });
+      await selfForm.getByRole('button', { name: 'Добавить себя', exact: true }).click();
+      const reply = await confirmation;
+      expect(reply.status).toBe(200);
+      const [saved] = reply.body.items;
+      expect(saved.admins).toContainEqual({ ...ownAdmin, is_participant: true });
+      expect(saved.members.filter((member) => member.user_id === ownAdmin.user_id)).toHaveLength(1);
+      await expect(target.getByRole('button', { name: 'С обращениями', exact: true })).toBeVisible();
+      expect(additions).toBe(1);
+      await expect(normalForm.getByRole('status')).toContainText('Вы добавлены в участники');
+      await expect(normalForm.getByLabel('Email')).toHaveValue('draft@example.test');
+      const ownRow = target.locator('[data-member-user-id="' + ownAdmin.user_id + '"]');
+      await expect(ownRow).toBeVisible();
+      await expect(ownRow.locator('[data-action="open-member-card"]')).toBeFocused();
+      await expect(target.locator('form[data-action="assign-member-assessment"]')).toHaveCount(0);
+
+      await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+      await expect(empty.getByRole('button', { name: 'Перейти к участникам и назначению' })).toBeVisible();
+      await empty.getByRole('button', { name: 'Перейти к участникам и назначению' }).click();
+      await expect(target).toBeVisible();
+      await expect(addSelf).toHaveCount(0);
+    });
     await page.goto(base + '/?screen=admin');
     await expect(page.locator('#admin-panel')).toBeVisible();
     await expect(page.locator('#admin-metrics-grid .admin-metric-card')).toHaveCount(2);
@@ -200,6 +304,34 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
     await expect(page.locator('#auth-panel')).toBeHidden();
     await page.reload();
     await expect(page.locator('#onboarding-panel')).toBeVisible();
+    await test.step('Первый администратор может подать обращение участника в своей организации', async () => {
+      const ownUrl = base + '/users/' + ownAdmin.user_id;
+      const bootstrap = await page.request.get(ownUrl + '/session-bootstrap');
+      expect(bootstrap.status()).toBe(200);
+      expect((await bootstrap.json()).dashboard.administrator_contact).toEqual({
+        organization_name: organization.name, name: ownAdmin.full_name, email: ownAdmin.email,
+      });
+      const acquaintanceUrl = ownUrl + '/acquaintance';
+      const response = await page.request.get(acquaintanceUrl);
+      expect(response.status()).toBe(200);
+      const { readiness } = await response.json();
+      expect(readiness.status).toBe('ready');
+      const issue = await page.request.post(acquaintanceUrl + '/issues', { data: {
+        message: 'Синтетическое уточнение для PATH05',
+        operation_id: 'path05-own-issue',
+        assignment_id: readiness.assignment_id,
+        questionnaire_revision_id: readiness.questionnaire_revision_id,
+      } });
+      expect(issue.status()).toBe(201);
+      const receipt = await issue.json();
+      expect(receipt.status).toBe('open');
+      const inboxUrl = organizationsUrl + '/' + organization.id + '/members/' + ownAdmin.user_id + '/issues';
+      const inbox = await page.request.get(inboxUrl);
+      expect(inbox.status()).toBe(200);
+      expect((await inbox.json()).items).toContainEqual(expect.objectContaining({
+        id: receipt.id, organization_id: organization.id, user_id: ownAdmin.user_id, claimed_by_user_id: null,
+      }));
+    });
     expect(starts).toBe(0);
     await page.getByRole('button', { name: 'Управление', exact: true }).click();
     await expect(page.locator('#admin-organizations-panel')).toBeVisible();

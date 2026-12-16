@@ -2291,7 +2291,14 @@ test('UX-FIX20-02 keeps newer input when an older preview response arrives', asy
 });
 
 test('ADM19-02 routes org-admin own assessment by server journey and preserves management capability', async ({ page }) => {
-  await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }));
+  const ownAdmin = { user_id: adminUser.id, email: adminUser.email, full_name: adminUser.full_name };
+  const organization = {
+    ...adminOrganization,
+    admins: [{ ...ownAdmin, is_participant: true }],
+    members_count: adminOrganization.members_count + 1,
+    members: [...adminOrganization.members, { ...ownAdmin, role: 'admin', registration_status: 'registered' }],
+  };
+  await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
   let profileReopens = 0;
   await page.route('**/users/18/session-bootstrap', (route) => fulfillJson(route, {
     user: adminUser, is_admin: true,
@@ -2313,7 +2320,8 @@ test('ADM19-02 routes org-admin own assessment by server journey and preserves m
   await expect(page.locator('#admin-assessment-empty-panel')).toBeVisible();
   await expect(page.locator('#participant-area-navigation')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Моя оценка', exact: true }).filter({ visible: true })).toHaveCount(1);
-  await expect(page.locator('#admin-assessment-empty-description')).toContainText('Вы можете назначить себе оценку');
+  await expect(page.locator('#admin-assessment-empty-panel [data-self-participation-description]'))
+    .toContainText('Вы можете назначить себе оценку');
   await expect(page.locator('#auth-complete-panel')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Перейти к участникам и назначению' })).toBeVisible();
   expect(profileReopens).toBe(0);
@@ -2541,11 +2549,19 @@ test('F22-04 keeps a newer confirmed revision and input entered after confirm st
 });
 
 test('ADM19-01 adds a participant with only email, name and role', async ({ page }) => {
-  await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }));
+  const organization = { ...adminOrganization };
+  await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
   let submittedPayload;
   await page.route('**/users/admin/organizations/3/members', async (route) => {
     submittedPayload = route.request().postDataJSON();
-    return fulfillJson(route, { item: { email: submittedPayload.email } });
+    const member = {
+      user_id: 19, email: submittedPayload.email, full_name: submittedPayload.full_name,
+      role: 'member', job_description: submittedPayload.role_description,
+      invitation_status: 'not_sent', registration_status: 'pending',
+    };
+    organization.members = [...organization.members, member];
+    organization.members_count = organization.members.length;
+    return fulfillJson(route, { is_superadmin: false, items: [organization] });
   });
 
   const form = page.locator('[data-organization-id="3"] [data-action="add-member"]');
@@ -2555,6 +2571,7 @@ test('ADM19-01 adds a participant with only email, name and role', async ({ page
   await form.getByRole('button', { name: 'Добавить', exact: true }).click();
 
   await expect(page.locator('#admin-organizations-status')).toContainText('Участник привязан');
+  await expect(page.locator('[data-member-user-id="19"]')).toContainText('Новый Участник');
   expect(submittedPayload).toEqual({
     email: 'new.person@example.test', full_name: 'Новый Участник',
     role_description: 'Руководитель направления', job_instructions: null,

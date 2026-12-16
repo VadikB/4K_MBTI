@@ -17,7 +17,9 @@ def test_w02_readiness_answers_consent_and_tenant_issue_are_independent_from_m4(
         schema = "w02_" + uuid4().hex
         connection.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
         connection.execute(psycopg.sql.SQL("SET LOCAL search_path TO {}").format(psycopg.sql.Identifier(schema)))
-        connection.execute("CREATE TABLE users(id BIGINT PRIMARY KEY,email TEXT)")
+        connection.execute("CREATE TABLE users(id BIGINT PRIMARY KEY,email TEXT,full_name TEXT,job_description TEXT,role_id BIGINT,active_profile_id BIGINT)")
+        connection.execute("CREATE TABLE roles(id BIGINT PRIMARY KEY,code TEXT)")
+        connection.execute("CREATE TABLE user_role_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,raw_position TEXT)")
         connection.execute("CREATE TABLE organizations(id BIGINT PRIMARY KEY,name TEXT,is_active BOOLEAN)")
         connection.execute("""CREATE TABLE organization_memberships(
             organization_id BIGINT,user_id BIGINT,role TEXT,UNIQUE(organization_id,user_id))""")
@@ -48,7 +50,7 @@ def test_w02_readiness_answers_consent_and_tenant_issue_are_independent_from_m4(
         connection.execute('''CREATE TABLE participant_acquaintance_confirmations(
             user_id BIGINT,organization_id BIGINT,assignment_ref TEXT,
             questionnaire_revision_id BIGINT,personalized_profile_id BIGINT)''')
-        connection.execute("""INSERT INTO users VALUES
+        connection.execute("""INSERT INTO users(id,email) VALUES
             (1,'participant@example.test'),(2,'admin-a@example.test'),(3,'admin-b@example.test')""")
         connection.execute("INSERT INTO organizations VALUES(10,'Организация А',TRUE),(20,'Организация Б',TRUE)")
         connection.execute("INSERT INTO organization_memberships VALUES(10,1,'member'),(10,2,'admin'),(20,3,'admin')")

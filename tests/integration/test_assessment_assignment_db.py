@@ -21,7 +21,7 @@ from Api.llm.contracts import LlmGatewayError
 from Api.m5_case_runtime import checksum
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from Api.m5_specialist_passport_catalog import CATALOG_PATH, load_catalog
-from tests.assessment_assignment_fixtures import confirm_profile, create_assignment
+from tests.assessment_assignment_fixtures import confirm_profile, create_assignment, payload
 from tests.assessment_assignment_fixtures import release_db, seed_baseline
 from tests.assessment_incident_fixtures import verify_incident_position
 from tests.assessment_report_fixture import ControlledReportGateway
@@ -539,6 +539,32 @@ def _verify_profile_problem(release_db, monkeypatch, owner_client, admin, supera
     assert detail['outcome']=='resolved' and not detail['active']
 
 
+def _own_context(release_db, administrator, assignment_id):
+    with release_db() as connection:
+        return connection.execute("""
+            SELECT v.id, v.checksum, v.professional_context_json
+            FROM participant_acquaintance_confirmations c
+            JOIN assessment_user_context_versions v ON v.id=c.user_context_version_id
+            WHERE c.user_id=%s AND (c.answers_json->>'assignment_id')::bigint=%s
+        """, (administrator, assignment_id)).fetchone()
+
+
+def _confirm_own_context(release_db, admin, administrator, assignment_id, answers, position):
+    path = f"/users/{administrator}/acquaintance"
+    provided = payload(admin.get(path))["readiness"]["briefing"]["provided_participant_fields"]
+    assert [field["value"] for field in provided if field["key"] == "position"] == (
+        [] if position is None else [position]
+    )
+    assert confirm_profile(admin, administrator, answers) == path
+    frozen = _own_context(release_db, administrator, assignment_id)
+    professional = frozen["professional_context_json"]
+    if position is None:
+        assert "position_or_status" not in professional
+    else:
+        assert professional["position_or_status"] == position
+    return path, frozen
+
+
 @pytest.mark.parametrize(("legacy_flags", "review_failure"), [(False, None), (True, "response"), (True, "snapshot")],
                          ids=["False", "True", "review-snapshot"])
 def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monkeypatch, tmp_path, legacy_flags,
@@ -592,6 +618,45 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
         })
         assert connected.status_code == 200, connected.text
         assignment_id = create_assignment(admin, organization, participant)
+        own_email = "v23-admin@example.test"
+        position = "Специалист из профиля" if legacy_flags else "Специалист из формы"
+        with release_db() as connection:
+            if legacy_flags:
+                connection.execute("UPDATE users SET job_description='Другая должность' WHERE id=%s", (administrator,))
+                routes._upsert_org_member_profile(connection, user_id=administrator, role_description=position)
+            else:
+                routes._upsert_org_member_profile(connection, user_id=administrator, job_instructions="Изучает заявки")
+            before = connection.execute("SELECT * FROM user_role_profiles WHERE user_id=%s", (administrator,)).fetchall()
+        base = f"/users/admin/organizations/{organization}"
+        own_before = next(a for a in payload(admin.get("/users/admin/organizations"))["items"][0]["admins"]
+                          if a["user_id"] == administrator)
+        assert own_before["participant_position"] == (position if legacy_flags else None)
+        details = {"full_name": "Синтетический администратор"}
+        if not legacy_flags:
+            details["role_description"] = position
+            assert admin.post(base + "/members", json={
+                "email": own_email, "self_participation": True, "missing_details": {"full_name": details["full_name"]},
+            }).status_code == 422
+        payload(admin.post(base + "/members", json={
+            "email": own_email, "self_participation": True, "missing_details": details,
+        }))
+        with release_db() as connection:
+            assert connection.execute("SELECT * FROM user_role_profiles WHERE user_id=%s",
+                                      (administrator,)).fetchall() == before
+        own = payload(admin.post(base + "/assessment-assignments", json={
+            "user_ids": [administrator], "assignment_ref": "specialist-pilot", "operation_id": "v23-own-assign",
+        }))["items"][0]
+        self_path, frozen = _confirm_own_context(release_db, admin, administrator, own["assignment_id"], {
+            "answer_1": "Проверяю синтетические заявки.", "answer_2": "Сопоставляю данные.",
+            "answer_3": "Учитываю сроки проверки.",
+        }, position)
+        with release_db() as connection:
+            connection.execute("UPDATE users SET job_description='Должность после закрепления' WHERE id=%s", (administrator,))
+            connection.execute("UPDATE user_role_profiles SET raw_position='Профиль после закрепления' WHERE user_id=%s",
+                               (administrator,))
+        payload(admin.post(self_path + "/resolve-profile"))
+        assert _own_context(release_db, administrator, own["assignment_id"]) == frozen
+
         path = f"/users/assessment/assignments/{assignment_id}/assessment"
         pending = client.get(path).json()
         assert pending["status"] == "awaiting_profile"
@@ -691,6 +756,19 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
             "program_definition_id": published["program_id"], "operation_id": "student-connect",
         })
         assert connected.status_code == 200, connected.text
+        own = admin.post(base + "/members", json={
+            "email": "stud-admin@example.test", "self_participation": True,
+            "missing_details": {"full_name": "Синтетический администратор Student"},
+        })
+        assert own.status_code == 200, own.text
+        assert own.json()["items"][0]["admins"][0]["is_participant"] is True
+        with release_db() as connection:
+            person = connection.execute(
+                "SELECT full_name, job_description, active_profile_id FROM users WHERE id=%s",
+                (administrator,),
+            ).fetchone()
+        assert person == {"full_name": "Синтетический администратор Student",
+                          "job_description": None, "active_profile_id": None}
         form = ROOT / "assessment_definitions/questionnaires/corporate/0.2/example.synthetic.csv"
         answers = questionnaire_sources.parse_csv(form.read_text(encoding="utf-8"))["answers"]
         answers["C01"].update(name="Учебная организация", organization_type="Университет",
@@ -703,6 +781,13 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         assert draft.status_code == 201, draft.text
         confirmation = admin.post(base + f"/questionnaire/{draft.json()['id']}/confirm", json={})
         assert confirmation.status_code == 200, confirmation.text
+        own_assignment = admin.post(base + "/assessment-assignments", json={
+            "user_ids": [administrator], "assignment_ref": "student-pilot", "operation_id": "student-self-assign",
+        })
+        assert own_assignment.status_code == 200, own_assignment.text
+        own = own_assignment.json()["items"][0]
+        assert own["status"] == "assigned"
+        _confirm_own_context(release_db, admin, administrator, own["assignment_id"], {}, None)
         assignment = admin.post(base + "/assessment-assignments", json={
             "user_ids": [participant], "assignment_ref": "student-pilot", "operation_id": "student-assign",
         })

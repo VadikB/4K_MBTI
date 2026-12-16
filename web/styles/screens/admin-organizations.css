@@ -1994,7 +1994,8 @@
     line-height: 28px;
 }
 
-.admin-people-list :is(.admin-appeals-filter, .admin-people-batch .text-button, .admin-member-action-help .text-button) {
+.admin-people-list :is(.admin-appeals-filter, .admin-people-batch .text-button, .admin-member-action-help .text-button),
+.admin-people-add .admin-self-participation-toggle {
     min-height: 32px;
     padding: 5px 0;
     border: 0;
@@ -2201,6 +2202,10 @@
 .admin-people-add .admin-organization-member-form label { margin-bottom: 24px; }
 .admin-people-add input { width: 100%; }
 .admin-people-add button[type="submit"] { justify-self: start; }
+.admin-people-add .admin-self-participation-toggle {
+    justify-self: start;
+    margin-top: var(--space-2);
+}
 .admin-people-import { padding: 8px 16px; }
 .admin-people-import > summary {
     min-height: 32px;
@@ -2227,7 +2232,8 @@
 .admin-people-import [data-member-file-name]:empty { display: none; }
 .admin-people-add summary:focus-visible,
 .admin-people-list summary:focus-visible,
-.admin-people-list .text-button:focus-visible {
+.admin-people-list .text-button:focus-visible,
+.admin-people-add .admin-self-participation-toggle:focus-visible {
     outline: 2px solid var(--palette-outcome-link);
     outline-offset: 2px;
 }

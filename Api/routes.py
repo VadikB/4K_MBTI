@@ -157,6 +157,7 @@ from Api.schemas import (
     AdminOrganizationDomainRequest,
     AdminOrganizationItem,
     AdminOrganizationMemberRequest,
+    AdminOrganizationSelfParticipationRequest,
     AdminOrganizationTransferRequest,
     AdminOrganizationMembersImportRequest,
     AdminOrganizationPurgeRequest,
@@ -277,8 +278,8 @@ class InvitationDeliveryUncertainError(RuntimeError):
 
 assessment_logger = logging.getLogger("agent4k.assessment")
 SESSION_COOKIE_NAME = "agent4k_session_token"
-ADMIN_ROLE_CODE = "admin"
-ADMIN_ROLE_NAME = "Администратор"
+ADMIN_ROLE_CODE = participant_profile.LEGACY_ADMIN_ROLE_CODE
+ADMIN_ROLE_NAME = participant_profile.LEGACY_ADMIN_ROLE_NAME
 ADMIN_FULL_NAME = "Администратор системы"
 ADMIN_EMAIL = LOCAL_SUPERADMIN_EMAIL
 
@@ -1220,6 +1221,18 @@ def _remember_newest_assessment_stage(stages: dict, member_key: tuple[int, int],
     stages.setdefault(member_key, {}).setdefault(assignment_ref, stage)
 
 
+def _org_admin_default_name(email: str) -> str:
+    local_name = email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
+    return local_name[:255] or "Администратор организации"
+
+
+def _admin_participant_details(account: dict) -> tuple[str | None, str | None]:
+    full_name = str(account["full_name"] or "").strip()
+    if full_name == _org_admin_default_name(str(account["email"])):
+        full_name = ""
+    return full_name or None, participant_profile.professional_position(account)
+
+
 def _build_admin_organizations(connection, scope: AdminScope | None = None, *, actor_user_id: int | None = None) -> AdminOrganizationsResponse:
     ensure_configured_organizations(connection)
     connection.commit()
@@ -1251,6 +1264,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
           )
         """
         hidden_user_params = (sorted(configured_superadmin_emails() | {LOCAL_SUPERADMIN_EMAIL}),)
+    own_admin_id = scope.actor_user_id if scope is not None and not scope.is_superadmin else None
     domains_by_org: dict[int, list[str]] = {org_id: [] for org_id in org_ids}
     admins_by_org: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
     members_by_org_list: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
@@ -1275,9 +1289,12 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
 
         admin_rows = connection.execute(
             f"""
-            SELECT om.organization_id, u.id AS user_id, u.email, u.full_name, om.is_participant
+            SELECT om.organization_id, u.id AS user_id, u.email, u.full_name, om.is_participant,
+                   u.job_description, role.code AS role_code, profile.raw_position
             FROM organization_memberships om
             JOIN users u ON u.id = om.user_id
+            LEFT JOIN roles role ON role.id=u.role_id
+            LEFT JOIN user_role_profiles profile ON profile.id=u.active_profile_id AND profile.user_id=u.id
             WHERE om.organization_id = ANY(%s)
               AND om.role = 'admin'
               {hidden_user_sql}
@@ -1289,10 +1306,14 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             email = str(row["email"] or "").strip()
             if not email:
                 continue
+            own_details = {}
+            if row["user_id"] == own_admin_id:
+                full_name, position = _admin_participant_details(row)
+                own_details = {"participant_full_name": full_name, "participant_position": position}
             admins_by_org.setdefault(int(row["organization_id"]), []).append(
                 {
                     "user_id": int(row["user_id"]), "email": email, "full_name": row["full_name"],
-                    "is_participant": row["is_participant"],
+                    "is_participant": row["is_participant"], **own_details,
                 }
             )
 
@@ -1410,10 +1431,11 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             WHERE om.organization_id = ANY(%s)
               AND om.is_participant = TRUE
               {hidden_user_sql}
-            ORDER BY LOWER(COALESCE(u.email, '')) ASC
+            ORDER BY CASE WHEN u.id=%s AND om.role='admin' THEN 0 ELSE 1 END,
+                     LOWER(COALESCE(u.email, '')) ASC, u.id ASC
             LIMIT 500
             """,
-            (org_ids, *hidden_user_params),
+            (org_ids, *hidden_user_params, own_admin_id),
         ).fetchall()
         for row in member_detail_rows:
             email = str(row["email"] or "").strip()
@@ -1574,15 +1596,14 @@ def _ensure_org_admin_user(connection, *, email: str, full_name: str | None = No
     if user_row is not None:
         user_id = int(user_row["id"])
     else:
-        fallback_name = normalized_email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
-        name = _normalize_optional_admin_text(full_name, max_length=255) or fallback_name[:255]
+        name = _normalize_optional_admin_text(full_name, max_length=255) or _org_admin_default_name(normalized_email)
         created_user = connection.execute(
             """
             INSERT INTO users (full_name, email, role_id, job_description, phone, company_industry)
             VALUES (%s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (name or "Администратор организации", normalized_email, None, None, None, None),
+            (name, normalized_email, None, None, None, None),
         ).fetchone()
         user_id = int(created_user["id"])
 
@@ -1724,10 +1745,18 @@ def _upsert_org_member_profile(
     connection.execute("UPDATE users SET active_profile_id = %s WHERE id = %s", (int(profile_row["id"]), user_id))
 
 
+def _lock_member_email(connection, email: str) -> None:
+    connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (email,))
+
+
 def _lock_membership_by_email(connection, *, email: str) -> dict | None:
     """Serialize membership changes for one normalized account and return its current scope."""
     normalized_email = normalize_email(email)
-    connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (normalized_email,))
+    _lock_member_email(connection, normalized_email)
+    return _membership_by_email(connection, normalized_email)
+
+
+def _membership_by_email(connection, email: str) -> dict | None:
     row = connection.execute(
         """
         SELECT u.id AS user_id, membership.organization_id, membership.role,
@@ -1738,7 +1767,7 @@ def _lock_membership_by_email(connection, *, email: str) -> dict | None:
         WHERE LOWER(u.email) = %s
         LIMIT 1
         """,
-        (normalized_email,),
+        (email,),
     ).fetchone()
     return dict(row) if row is not None else None
 
@@ -1819,14 +1848,21 @@ def _attach_user_to_organization(
     admission_source: str,
     admitted_by_user_id: int,
     expose_existing_organization: bool = False,
+    expected_admin_user_id: int | None = None,
 ) -> int:
+    email = normalize_email(email)
+    _lock_member_email(connection, email)
     org_row = connection.execute(
-        "SELECT id FROM organizations WHERE id = %s AND is_active = TRUE LIMIT 1",
+        "SELECT id FROM organizations WHERE id = %s AND is_active = TRUE FOR SHARE",
         (organization_id,),
     ).fetchone()
     if org_row is None:
+        if expected_admin_user_id is not None:
+            raise HTTPException(status_code=409, detail="ORGANIZATION_ACCESS_PAUSED")
         raise HTTPException(status_code=404, detail="Active organization not found")
-    membership = _lock_membership_by_email(connection, email=email)
+    # Configured grants use the organization lock without the email lock.
+    # Read the membership after both locks are held before deciding what to write.
+    membership = _membership_by_email(connection, email)
     _reject_platform_protected_account(
         connection,
         email=email,
@@ -1837,6 +1873,16 @@ def _attach_user_to_organization(
         organization_id=organization_id,
         expose_organization=expose_existing_organization,
     )
+    admin_membership = membership and membership["role"] == "admin"
+    if expected_admin_user_id is not None and (not admin_membership or membership["user_id"] != expected_admin_user_id):
+        raise HTTPException(status_code=403, detail="Organization admin access required")
+    if admin_membership:
+        user_id = int(membership["user_id"])
+        _add_organization_admin_as_participant(
+            connection, organization_id=organization_id, user_id=user_id, email=email,
+            full_name=full_name, role_description=role_description,
+        )
+        return user_id
     user_id = _ensure_org_member_user(
         connection,
         email=email,
@@ -5343,16 +5389,80 @@ def delete_admin_organization_admin(organization_id: int, email: str, request: R
         return _build_admin_organizations(connection)
 
 
+def _add_organization_admin_as_participant(
+    connection,
+    *,
+    organization_id: int,
+    user_id: int,
+    email: str,
+    full_name: str | None,
+    role_description: str | None,
+) -> None:
+    account = connection.execute(
+        """SELECT u.email, u.full_name, u.job_description, u.active_profile_id,
+                  role.code AS role_code, profile.raw_position
+           FROM users u LEFT JOIN roles role ON role.id=u.role_id
+           LEFT JOIN user_role_profiles profile ON profile.id=u.active_profile_id AND profile.user_id=u.id
+           WHERE u.id=%s AND LOWER(u.email)=%s FOR UPDATE OF u""",
+        (user_id, email),
+    ).fetchone()
+    if account is None:
+        raise HTTPException(status_code=403, detail="Organization admin access required")
+    membership = connection.execute(
+        """SELECT id, is_participant FROM organization_memberships
+           WHERE organization_id=%s AND user_id=%s AND role='admin' FOR UPDATE""",
+        (organization_id, user_id),
+    ).fetchone()
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Organization admin access required")
+    current_name, current_position = _admin_participant_details(account)
+    student = questionnaire_sources.is_student_program(
+        assessment_programs.current_connection(connection, organization_id=organization_id)
+    )
+    missing_name = None if current_name else _normalize_optional_admin_text(full_name, max_length=255)
+    missing_position = None if current_position or student else _normalize_optional_admin_text(role_description, max_length=300)
+    if not membership["is_participant"]:
+        if not (current_name or missing_name):
+            raise HTTPException(status_code=422, detail="Укажите ФИО участника.")
+        if not (student or current_position or missing_position):
+            raise HTTPException(status_code=422, detail="Укажите должность участника.")
+    if missing_name or missing_position:
+        connection.execute(
+            """UPDATE users SET full_name=COALESCE(%s, full_name),
+                   job_description=COALESCE(%s, job_description) WHERE id=%s""",
+            (missing_name, missing_position, user_id),
+        )
+        if missing_position and account["active_profile_id"] is None:
+            _upsert_org_member_profile(connection, user_id=user_id, role_description=missing_position)
+    if not membership["is_participant"]:
+        connection.execute(
+            "UPDATE organization_memberships SET is_participant=TRUE, updated_at=NOW() WHERE id=%s",
+            (membership["id"],),
+        )
+
+
 @router.post("/admin/organizations/{organization_id}/members", response_model=AdminOrganizationsResponse)
-def add_admin_organization_member(organization_id: int, payload: AdminOrganizationMemberRequest, request: Request) -> AdminOrganizationsResponse:
+def add_admin_organization_member(
+    organization_id: int,
+    payload: AdminOrganizationSelfParticipationRequest | AdminOrganizationMemberRequest,
+    request: Request,
+) -> AdminOrganizationsResponse:
     token = request.cookies.get(SESSION_COOKIE_NAME)
     user = web_session_service.get_user_by_token(token)
-    normalized_email = normalize_email(payload.email)
-    if not normalized_email:
-        raise HTTPException(status_code=400, detail="Valid member email is required")
+    try:
+        normalized_email = normalize_email(payload.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Valid member email is required") from exc
     with get_connection() as connection:
         scope = _require_organization_admin(connection, user, organization_id)
-        if not str(payload.role_description or '').strip():
+        own_account = not scope.is_superadmin and normalized_email == str(user.email or "").strip().lower()
+        explicit = isinstance(payload, AdminOrganizationSelfParticipationRequest)
+        if explicit and not own_account:
+            raise HTTPException(status_code=403, detail="Organization admin access required")
+        details = payload.missing_details if explicit else payload
+        connection.execute("SELECT pg_advisory_xact_lock_shared(%s)", (8_044_001,))
+        if not own_account and not str(payload.role_description or '').strip():
+            _lock_member_email(connection, normalized_email)
             connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
             program = assessment_programs.current_connection(connection, organization_id=organization_id)
             if not questionnaire_sources.is_student_program(program):
@@ -5361,12 +5471,13 @@ def add_admin_organization_member(organization_id: int, payload: AdminOrganizati
             connection,
             organization_id=organization_id,
             email=normalized_email,
-            full_name=payload.full_name,
-            role_description=payload.role_description,
-            job_instructions=payload.job_instructions,
+            full_name=details.full_name if details else None,
+            role_description=details.role_description if details else None,
+            job_instructions=None if explicit else payload.job_instructions,
             admission_source="admin_add",
             admitted_by_user_id=int(user.id),
             expose_existing_organization=scope.is_superadmin,
+            expected_admin_user_id=int(user.id) if own_account else None,
         )
         connection.commit()
         return _build_admin_organizations(connection, scope)
@@ -5552,17 +5663,33 @@ def import_admin_organization_members(
     errors: list[str] = []
     with get_connection() as connection:
         scope = _require_organization_admin(connection, user, organization_id)
-        connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
-        program = assessment_programs.current_connection(connection, organization_id=organization_id)
-        position_optional = questionnaire_sources.is_student_program(program)
         reader = csv.DictReader(io.StringIO(csv_text))
         if not reader.fieldnames:
             raise HTTPException(status_code=400, detail="CSV header is required")
+        rows = []
         for line_number, row in enumerate(reader, start=2):
             try:
                 email = normalize_email(_csv_value(row, "email", "e-mail", "mail"))
             except ValueError:
                 email = None
+            rows.append((line_number, row, email))
+        connection.execute("SELECT pg_advisory_xact_lock_shared(%s)", (8_044_001,))
+        # CSV already holds a shared organization lock for the entire import.
+        # Acquire all email locks before it, in the same order across imports.
+        emails = list({email for _, _, email in rows if email})
+        if emails:
+            connection.execute("""
+                SELECT pg_advisory_xact_lock(lock_key)
+                FROM (
+                    SELECT DISTINCT hashtextextended(email, 0) AS lock_key
+                    FROM unnest(%s::text[]) AS accounts(email)
+                    ORDER BY lock_key
+                ) ordered_locks
+            """, (emails,))
+        connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
+        program = assessment_programs.current_connection(connection, organization_id=organization_id)
+        position_optional = questionnaire_sources.is_student_program(program)
+        for line_number, row, email in rows:
             if not email:
                 skipped_count += 1
                 errors.append(f"Строка {line_number}: email не указан или некорректен")
@@ -5579,16 +5706,19 @@ def import_admin_organization_members(
                 errors.append(f"Строка {line_number}: не указаны обязательные поля: {missing}")
                 continue
             try:
-                _attach_user_to_organization(
-                    connection,
-                    organization_id=organization_id,
-                    email=email,
-                    full_name=full_name,
-                    role_description=role_description,
-                    job_instructions=_csv_value(row, "job_instructions", "duties", "instructions", "job_description", "обязанности", "инструкции"),
-                    admission_source="csv_import",
-                    admitted_by_user_id=int(user.id),
-                )
+                own_account = not scope.is_superadmin and email == str(user.email or "").strip().lower()
+                with connection.transaction():
+                    _attach_user_to_organization(
+                        connection,
+                        organization_id=organization_id,
+                        email=email,
+                        full_name=full_name,
+                        role_description=role_description,
+                        job_instructions=_csv_value(row, "job_instructions", "duties", "instructions", "job_description", "обязанности", "инструкции"),
+                        admission_source="csv_import",
+                        admitted_by_user_id=int(user.id),
+                        expected_admin_user_id=int(user.id) if own_account else None,
+                    )
                 imported_count += 1
             except Exception as exc:
                 skipped_count += 1

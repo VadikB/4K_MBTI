@@ -28,6 +28,8 @@ export {
   addAdminOrganizationAdmin,
   deleteAdminOrganizationAdmin,
   addAdminOrganizationMember,
+  addAdminSelfParticipant,
+  showAdminSelfParticipation,
   resetAdminOrganizationMemberPassword,
   sendAdminOrganizationMemberInvitation,
   recoverAdminOrganizationInvitation,
