@@ -78,11 +78,17 @@ def context(c,job):
         actor = {'id': actor_id, 'name': role['name'], 'role': role['name']}
         history, items = compiled_dialogue.character_context(c,situation,payload)
         reply = payload['replies'][actor_id]
+        action = {'recipients': payload['recipients'], 'reply_rule': reply['rule'],
+                  'allowed_material_refs': list(items),
+                  'allowed_visible_turn_refs': [entry['id'] for entry in history]}
+        if reply['mode'] == 'transfer_reply':
+            transfer = compiled_dialogue.received_information(c, situation, job)
+            if transfer:
+                action['received_information'] = {'turn_ref': transfer['payload']['trigger_turn_id'],
+                                                  'text': transfer['text']}
         return messages(source,'character',actor=actor,
                         history=history,visible_items=items,
-                        action={'recipients':payload['recipients'],'reply_rule':reply['rule'],
-                                'allowed_material_refs':list(items),
-                                'allowed_visible_turn_refs':[entry['id'] for entry in history]},
+                        action=action,
                         previous_error=payload.get('repair'))
     actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},

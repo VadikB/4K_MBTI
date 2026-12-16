@@ -1,9 +1,31 @@
 """Interpret proposals using the frozen structure. Only successful server actions create receipts."""
 from difflib import SequenceMatcher
+import re
 from Api.assessment.text_span import extract
 
 from Api.assessment import addressing, runtime, storage as db
 from Api.assessment.validation import evidence, require
+
+
+_LIMITED_DELIVERY = re.compile(
+    r'\b(?:только|лишь|исключительно)\s+(?:(?:одн\w*|сам\w*)\s+)?'
+    r'(?:числ\w*|цифр\w*|показател\w*|значени\w*|процент\w*|основани\w*|'
+    r'(?:закрыт\w*\s+)?ссылк\w*)\b', re.IGNORECASE,
+)
+_TEXT_CHANNEL_REFUSED = re.compile(
+    r'\bне\s+(?:(?:нужно|надо)\s+)?(?:присыла\w*|прислать|отправ\w*|передава\w*|'
+    r'передать|пиши\w*|писать)\b', re.IGNORECASE,
+)
+_TEXT_CHANNEL = re.compile(r'\b(?:сюда|текст\w*|(?:в|через)\s+чат\w*)\b', re.IGNORECASE)
+_DOCUMENT_OBJECT = re.compile(r'\b(?:сводк\w*|документ\w*|файл\w*|текст\w*|'
+                              r'вс[еёю]\s+(?:содержим\w*|материал\w*|данн\w*))\b', re.IGNORECASE)
+_DOCUMENT_REQUEST = re.compile(r'\b(?:пришл\w*|присл\w*|отправ\w*|переда\w*|перешл\w*|'
+                               r'пересыл\w*|вылож\w*|встав\w*|перенес\w*|внес\w*|покаж\w*|показать|'
+                               r'скин\w*|копиру\w*|скопир\w*|подел\w*|да[йв]\w*|нуж\w*)\b', re.IGNORECASE)
+_FULL_SCOPE = re.compile(r'\b(?:целиком|полностью)\b', re.IGNORECASE)
+_QUANTITY = re.compile(r'\d+(?:[.,]\d+)?\s*%?')
+_QUANTITY_INTRODUCTIONS = {'вот', 'делюсь', 'лишь', 'передаю', 'получилось', 'сейчас',
+                           'сообщаю', 'составляет', 'теперь', 'только'}
 
 
 class TransferIssue(ValueError):
@@ -162,6 +184,105 @@ def _resolve_transfer_refs(action, rule, catalog, turn):
     return {**action,'transfers':resolved}
 
 
+def _scoped_delivery(rule):
+    return rule['mode'] == 'delivery' and rule.get('addressed') and rule.get('condition')
+
+
+def _dialogue_fields(rule):
+    if rule['mode'] == 'transfer_reply':
+        return {'receipt': ('kind: received или arranged. Для received укажи source '
+                            'с history_id и дословной quote исходного материала или реплики. '
+                            'Источник должен предшествовать текущему ходу и быть известен участнику. '
+                            'В basis приведи фактически сообщённый текст, в anchor — общий дословный '
+                            'фрагмент факта из source.quote и текущего сообщения, в том же значении. Для arranged '
+                            'укажи такое же основание конкретной адресной передачи. '
+                            'Простая просьба или обещание без фактов не подтверждают получение.')}
+    if _scoped_delivery(rule):
+        return {'delivery_scope': ('document только при паспортном условии полной выдачи. '
+                                   'Для числа, объяснения или закрытого канала выбери правило ответа.')}
+    return {}
+
+
+def _literal_anchor(anchor, original_quote, reported_quote, original_text, turn):
+    literal = rf'(?<!\w){re.escape(anchor)}(?!\w)'
+    if not all(re.search(literal, quote, re.IGNORECASE) for quote in (original_quote, reported_quote)):
+        return False
+    words = re.compile(r'[^\W\d_]{3,}')
+    source_words = set(words.findall(original_text.casefold()))
+    if _QUANTITY.fullmatch(anchor):
+        qualifiers = re.findall(r'\b([^\W\d_]{3,})\s*[:=–—-]?\s*' + literal, turn.casefold())
+        if set(qualifiers) - source_words - _QUANTITY_INTRODUCTIONS:
+            return False
+    meaning = re.search(literal + r'\s*(?:[—–:-]\s*)?это\s+([^.!?;\n]+)', turn, re.IGNORECASE)
+    return meaning is None or bool(set(words.findall(meaning[1].casefold())) & source_words)
+
+
+def _document_requested(action, turn, materials):
+    if action.get('delivery_scope') != 'document' or _LIMITED_DELIVERY.search(turn):
+        return False
+    if any(_TEXT_CHANNEL.search(clause) and _TEXT_CHANNEL_REFUSED.search(clause)
+           for clause in re.split(r'[.!?;,\n]', turn)):
+        return False
+    requested_object = _DOCUMENT_OBJECT.search(turn) or set(materials) & set(re.findall(r'\b\w+\b', turn))
+    return bool(_FULL_SCOPE.search(turn) or (requested_object and _DOCUMENT_REQUEST.search(turn)))
+
+
+def _record_receipt(c, situation, job, action, history, own, actors, at):
+    receipt = action.get('receipt')
+    if not isinstance(receipt, dict):
+        return []
+    source = receipt.get('source')
+    anchor = receipt.get('anchor')
+    if (set(receipt) != {'kind', 'source', 'anchor'} or receipt['kind'] not in ('received', 'arranged')
+            or not isinstance(anchor, str) or (len(anchor.strip()) < 2 and not anchor.strip().isdigit())
+            or not isinstance(source, dict) or set(source) != {'history_id', 'quote'}
+            or not all(isinstance(value, str) and value.strip() for value in source.values())):
+        return []
+    original = next((entry for entry in history if entry['id'] == source['history_id']), None)
+    if (original is None or original['sequence_no'] >= own['sequence_no']
+            or original['kind'] not in {'material', 'turn'}
+            or ('participant' not in original['recipients'] and original['author'] != 'participant')):
+        return []
+    source_text = original['payload']['text'] if original['kind'] == 'material' else original['text']
+    if source['quote'] not in source_text:
+        return []
+    anchor = anchor.strip()
+    trigger = next((ref for ref in action['basis'] if ref['history_id'] == own['id']
+                    and _literal_anchor(anchor, source['quote'], ref['quote'], source_text, own['text'])), None)
+    if trigger is None:
+        return []
+    if receipt['kind'] == 'arranged':
+        confirmed = set()
+        for entry in history:
+            if entry['sequence_no'] >= own['sequence_no']:
+                break
+            data = entry['payload']
+            if ((entry['kind'] == 'material' and original['kind'] == 'material'
+                 and data['material_id'] == original['payload']['material_id'] and source['quote'] in data['text'])
+                    or (entry['kind'] == 'information_transfer' and data['source'] == source)):
+                confirmed.update(entry['recipients'])
+        return [actor for actor in actors if actor in confirmed]
+    prior = {holder for entry in history if entry['kind'] == 'information_transfer'
+             and entry['payload']['source']['history_id'] == original['id']
+             and entry['text'].casefold().strip() == trigger['quote'].casefold().strip()
+             for holder in entry['recipients']}
+    recipients = [actor for actor in actors if actor in own['recipients'] and actor not in prior]
+    if recipients:
+        db.event(c, situation['situation_id'], 'information_transfer', at, author='participant',
+                 recipients=recipients, text=trigger['quote'], payload={'source': source, 'anchor': anchor,
+                 'trigger_turn_id': own['id'], 'rule_id': action['rule_id'],
+                 'operation_id': str(job['action_id'])})
+    return recipients
+
+
+def received_information(c, situation, job):
+    return next((entry for entry in db.history(c, situation['situation_id'])
+                 if entry['kind'] == 'information_transfer'
+                 and entry['payload']['operation_id'] == str(job['action_id'])
+                 and entry['payload']['rule_id'] == job['payload']['replies'][job['payload']['actor']]['rule']
+                 and job['payload']['actor'] in entry['recipients']), None)
+
+
 def context(source, situation, history, payload):
     rule_texts = {event['ID']: event for event in source['spec']['body']['events']}
     latest = next((event for event in reversed(history) if event['kind'] == 'turn'
@@ -175,15 +296,25 @@ def context(source, situation, history, payload):
     modern = structured_transfers(source)
     submission = payload['phase'] == 'after_submission'
     sources = _material_sources(history, 'participant', latest['sequence_no']) if modern and latest else {}
+    full_deliveries = {(entry['payload']['material_id'], recipient)
+                       for entry in history if entry['kind'] == 'material' and entry['payload'].get('complete', True)
+                       for recipient in entry['recipients']}
     for key, rule in source['as_structure']['events'].items():
         if submission and rule['mode'] != 'transfer':
             continue
-        if rule['mode']=='close' or (rule['mode']=='delivery' and set(rule['materials']) <= sent):
+        scoped_delivery = modern and _scoped_delivery(rule)
+        already_delivered = (all((material, actor) in full_deliveries for material in rule['materials']
+                                 for actor in _audience(rule, payload)) if scoped_delivery
+                             else set(rule['materials']) <= sent)
+        if rule['mode']=='close' or (rule['mode']=='delivery' and already_delivered):
             continue
         if not addressing.event_actors(source, rule, payload['recipients']):
             continue
         available[key] = {'rule': rule_texts[key], 'mode': rule['mode'], 'condition': rule.get('condition'),
                           'after_any': rule.get('after_any', [])}
+        fields = _dialogue_fields(rule) if modern else {}
+        if fields:
+            available[key]['action_fields'] = fields
         if modern and rule['mode']=='transfer':
             if referenced_transfers(source):
                 allowed = (_source_catalog(sources,rule['materials'],latest['text'],
@@ -299,8 +430,11 @@ def apply(c, row, situation, job, value, at, finish):
         require(isinstance(action,dict) and isinstance(action.get('rule_id'),str)
                 and action['rule_id'] in rules, 'AS_COMPILED_ACTION_UNKNOWN')
         transfer = transfers_enabled and rules[action['rule_id']]['mode']=='transfer'
-        require(set(action) in ({'rule_id','transfers'}, {'rule_id','basis','transfers'})
-                if transfer else set(action)=={'rule_id','basis'}, 'AS_COMPILED_ACTION_UNKNOWN')
+        base_fields = {'rule_id', 'basis'}
+        require(set(action) in ({'rule_id','transfers'}, {'rule_id','basis','transfers'}) if transfer
+                else base_fields <= action.keys() <= base_fields | (
+                    _dialogue_fields(rules[action['rule_id']]).keys() if transfers_enabled else set()),
+                'AS_COMPILED_ACTION_UNKNOWN')
     own = next(event for event in reversed(history) if event['kind']=='turn' and event['author']=='participant')
     responded = set(payload.get('responded', []))
     applied = [event['payload']['id'] for event in history if event['kind']=='event']
@@ -364,13 +498,17 @@ def apply(c, row, situation, job, value, at, finish):
             continue
         actors = addressing.event_actors(situation['input_json'], rule, payload['recipients'])
         if mode=='delivery':
-            if value['intent']!='continue' or key in applied or not actors:
+            scoped_delivery = transfers_enabled and _scoped_delivery(rule)
+            if value['intent']!='continue' or (key in applied and not scoped_delivery) or not actors:
+                continue
+            if scoped_delivery and not _document_requested(action, own['text'], rule['materials']):
                 continue
             actor = actors[0]
             if rule.get('source_arrival'):
                 runtime.deliver(c, situation, rule['materials'], [actor], at, event_id=key)
             runtime.deliver(c, situation, rule['materials'], recipients, at, actor=actor, event_id=key)
-            applied.append(key)
+            if key not in applied:
+                applied.append(key)
             db.event(c,situation['situation_id'],'event',at,author=actor,recipients=recipients,
                      payload={'id':key,'mode':mode,'operation_id':str(job['action_id']),'basis':refs})
         elif mode=='transfer' and transfers_enabled:
@@ -390,12 +528,15 @@ def apply(c, row, situation, job, value, at, finish):
                              recipients=[recipient for recipient in recipients if recipient!=actor],
                              payload={'id':key,'mode':mode,'operation_id':str(job['action_id']),'basis':refs})
         elif payload['phase']=='after_participant':
-            for actor in actors:
-                if actor!='participant' and actor not in responded:
-                    reply = {'rule': key, 'audience': recipients, 'mode': mode}
-                    if transfers_enabled and rule.get('delivery_status_rule'):
-                        reply['delivery_status_rule'] = rule['delivery_status_rule']
-                    replies.setdefault(actor, reply)
+            eligible = [actor for actor in actors if actor != 'participant' and actor not in responded
+                        and actor not in replies]
+            if mode == 'transfer_reply' and transfers_enabled:
+                eligible = _record_receipt(c, situation, job, action, history, own, eligible, at)
+            for actor in eligible:
+                reply = {'rule': key, 'audience': recipients, 'mode': mode}
+                if transfers_enabled and rule.get('delivery_status_rule'):
+                    reply['delivery_status_rule'] = rule['delivery_status_rule']
+                replies[actor] = reply
     if submission:
         situation['runtime_json'] = {'events': applied}
         runtime.close_case(c,row,situation,at,'explicit_submission')
@@ -503,8 +644,14 @@ def save_character(c,row,situation,job,value,at):
             'AS_CHARACTER_HIDDEN_SOURCE')
     material_refs = [ref for ref in refs if ref in items]
     turn_refs = [ref for ref in refs if ref in visible_turns]
+    transfer = received_information(c, situation, job) if reply['mode'] == 'transfer_reply' else None
+    if transfer:
+        require(transfer['payload']['trigger_turn_id'] in turn_refs, 'AS_TRANSFER_REPLY_SOURCE_REQUIRED')
+    response_payload = {'refs': material_refs, 'turn_refs': turn_refs, 'action_id': str(job['action_id'])}
+    if transfer:
+        response_payload['information_transfer_id'] = transfer['id']
     db.event(c,situation['situation_id'],'turn',at,author=actor,recipients=payload['recipients'],text=value['text'],
-             payload={'refs':material_refs,'turn_refs':turn_refs,'action_id':str(job['action_id'])})
+             payload=response_payload)
     db.event(c,situation['situation_id'],'event',at,author=actor,recipients=payload['recipients'],
              payload={'id':reply['rule'],'mode':reply['mode'],'operation_id':str(job['action_id'])})
     responded=[*payload['responded'],actor]

@@ -341,20 +341,33 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
         assert render_pdf(saved_report).startswith(b'%PDF')
         assert not connection.execute("""SELECT 1 FROM assessment_work
             WHERE assessment_id=%s AND state IN ('queued','running','failed')""", (identity,)).fetchone()
-        situations = connection.execute("""SELECT input_json FROM assessment_situations
-            WHERE assessment_id=%s ORDER BY position""", (identity,)).fetchall()
+        situations = connection.execute("""SELECT situation.state, situation.admission_json,
+                situation.input_json, situation.input_checksum,
+                EXISTS (SELECT 1 FROM assessment_work work
+                    JOIN assessment_llm_attempts attempt ON attempt.work_id=work.id
+                    WHERE work.situation_id=situation.situation_id AND work.kind='review'
+                    AND attempt.disposition='applied') AS review_applied
+            FROM assessment_situations situation WHERE assessment_id=%s ORDER BY position""",
+                                        (identity,)).fetchall()
         assert len(situations) == (9 if is_specialist else 5)
         for situation, entry in zip(situations, plan['route'], strict=True):
+            assert situation['state'] == 'closed' and situation['admission_json']['admitted']
+            assert situation['review_applied']
             source = situation['input_json']
+            assert situation['input_checksum'] == checksum(source)
             assert source['prompts']['ref'] == plan['as_prompt_package']
             assert source['as_structure'] == entry['as_structure']
-        pair_rows = connection.execute("""SELECT pair.indicator_id, pair.input_json, pair.work_id,
-                EXISTS (SELECT 1 FROM assessment_llm_attempts a WHERE a.work_id=pair.work_id) AS recorded
+        pair_rows = connection.execute("""SELECT pair.indicator_id, pair.input_json, pair.input_checksum,
+                EXISTS (SELECT 1 FROM assessment_llm_attempts attempt WHERE attempt.work_id=pair.work_id
+                    AND attempt.disposition='applied') AS applied
             FROM assessment_m6_pairs pair WHERE assessment_id=%s""", (identity,)).fetchall()
         assert len(pair_rows) == packet['accepted_pairs']
         assert len({pair['indicator_id'] for pair in pair_rows}) == (39 if is_specialist else 36)
-        assert all(pair['recorded'] and pair['input_json']['mechanism']['ref'] == plan['m6_mechanism']
-                   and not pair['input_json'].get('test_research') for pair in pair_rows)
+        for pair in pair_rows:
+            assert pair['applied']
+            assert pair['input_checksum'] == checksum(pair['input_json'])
+            assert pair['input_json']['mechanism']['ref'] == plan['m6_mechanism']
+            assert not pair['input_json'].get('test_research')
         assert connection.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n'] == 0
         assert connection.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n'] == 0
         _verify_addressed_review_readback(connection, identity, review_case)
@@ -621,8 +634,10 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         assert planned["timing"] == {"time_budget_seconds": 3600, "calendar_window_seconds": 259200}
         assert [item["id"] for item in planned["route"]] == bundle.manifest["case_order"]
     with release_db() as connection:
-        plan = connection.execute("SELECT plan_json FROM assessments WHERE assignment_id=%s",
-                                  (assignment_id,)).fetchone()["plan_json"]
+        saved = connection.execute("SELECT plan_json,plan_checksum FROM assessments WHERE assignment_id=%s",
+                                   (assignment_id,)).fetchone()
+        plan = saved["plan_json"]
+        assert saved["plan_checksum"] == checksum(plan)
         assert plan["role"]["code"] == "student"
         assert all(item["targets"] for item in plan["route"])
         assert connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone() is None
