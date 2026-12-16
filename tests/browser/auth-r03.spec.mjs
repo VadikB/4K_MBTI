@@ -1301,9 +1301,12 @@ async function openAdminOrganizations(page, invitationHandler, organization = ad
       return fulfillJson(route, { is_superadmin: isSuperadmin, purge_preview_available: true, items: [organization] });
     }
     if (pathname === '/users/admin/organizations/3/questionnaire') {
+      const program = organization.assessment_program;
       const fallback = { items: [{ id: 11, assignment_ref: 'competencies_4k',
         status: 'confirmed', channel: 'product_form', validation_json: {}, briefing: {},
         readiness: {
+          program_definition_id: program?.program_definition_id ?? null,
+          program_version: program?.program_version ?? null,
           status: 'incomplete',
           early: { status: 'ready', message: 'Ранний минимум подтверждён. Участников можно приглашать.' },
           context: { status: 'ready', message: 'Контекст выбранной оценки подтверждён и закреплён сервером.' },
@@ -1989,9 +1992,12 @@ test('UX-FIX20-04 shows server readiness and routes to missing roles without blo
 });
 
 test('F22-07 explains participant acquaintance wait without a false roles action', async ({ page }) => {
+  const program = adminOrganization.assessment_program;
   const body = { items: [{
     id: 11, assignment_ref: 'competencies_4k', status: 'confirmed', channel: 'product_form',
     validation_json: {}, briefing: {}, readiness: {
+      program_definition_id: program.program_definition_id,
+      program_version: program.program_version,
       status: 'incomplete',
       early: { status: 'ready', message: 'Ранний минимум подтверждён.' },
       context: { status: 'ready', message: 'Контекст подтверждён.' },
@@ -2030,7 +2036,9 @@ test('ADMIN-02 org-admin edits one organization name and never sees free tenant 
 });
 
 test('UX-FIX20-04 keeps readiness separated when org-admin switches assessment', async ({ page }) => {
-  const readiness = (status, message) => ({
+  const readiness = (program, status, message) => ({
+    program_definition_id: program.program_definition_id,
+    program_version: program.program_version,
     status: 'incomplete',
     early: { status, message },
     context: { status, message },
@@ -2038,12 +2046,14 @@ test('UX-FIX20-04 keeps readiness separated when org-admin switches assessment',
     preparation: { status: 'idle', message: 'Активной подготовки сейчас нет.' },
   });
   const organization = withConnectedAssessment('assessment-a');
+  const programA = organization.assessment_program;
+  const programB = syntheticAdminProgram('assessment-b', 8);
   await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization, {
     body: { items: [
       { id: 21, assignment_ref: 'assessment-a', status: 'confirmed', channel: 'product_form',
-        validation_json: {}, answers_json: {}, readiness: readiness('ready', 'Контекст A подтверждён.') },
+        validation_json: {}, answers_json: {}, readiness: readiness(programA, 'ready', 'Контекст A подтверждён.') },
       { id: 22, assignment_ref: 'assessment-b', status: 'ready_for_confirmation', channel: 'product_form',
-        validation_json: {}, answers_json: {}, readiness: readiness('draft_unconfirmed', 'Черновик B не подтверждён.') },
+        validation_json: {}, answers_json: {}, readiness: readiness(programB, 'draft_unconfirmed', 'Черновик B не подтверждён.') },
     ] },
   });
   const card = page.locator('[data-organization-id="3"]');
@@ -2052,7 +2062,7 @@ test('UX-FIX20-04 keeps readiness separated when org-admin switches assessment',
   const panel = card.locator('[data-admin-view="questionnaire"] .admin-readiness-panel');
   await expect(panel).toContainText('Контекст A подтверждён.');
   await expect(assignment).toHaveAttribute('type', 'hidden');
-  organization.assessment_program = syntheticAdminProgram('assessment-b', 8);
+  organization.assessment_program = programB;
   await reopenAdminOrganizations(page);
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: 'Анкета', exact: true }).click();

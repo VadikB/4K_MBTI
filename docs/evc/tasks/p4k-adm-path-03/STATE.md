@@ -148,3 +148,14 @@ A05 владеет публикацией программ и контракто
 - `branch_push=true`, `pr=true`, `version_bump=true`, `merge=false`,
   `deploy=false`, `artifact_publish=false`. Назначение ревьюеров не входит в шаг.
 - Откат кандидата выполняется revert коммита подготовки вместе с его `web/dist`.
+
+[Первый Full verification](https://github.com/VadikB/4K_MBTI/actions/runs/49892849422)
+на head `2ce16b8399efc3423fb721434b3d5bf8bb42925d` завершился с FAIL в
+`browser (fast)`. В четырёх сценариях HTTP-фикстуры готовности не передавали
+`program_definition_id` и `program_version`. `integration` и четыре
+браузерных runtime-шарда прошли. Исправление соответствует контракту
+`Api/questionnaire_sources.py` и затрагивает только фикстуры
+`tests/browser/auth-r03.spec.mjs` и `tests/browser/qa02-invitations.spec.mjs`.
+Chromium локально воспроизвёл 4 FAIL до правки и 4 PASS после неё.
+Повторный `ready:prepare` подтвердил 2.2.26, `git diff --exit-code` подтвердил
+совпадение файлов версии и `web/dist`. Полный CI повторяется на новом head.
