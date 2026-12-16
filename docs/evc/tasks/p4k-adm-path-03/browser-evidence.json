@@ -412,5 +412,90 @@
       ],
       "collection": "collection_closed"
     }
-  ]
+  ],
+  "baseline_specialist_http_and_sql": {
+    "base": "2fe6994e112b3b53e126074fe41fce96da719700",
+    "assessment_id": "69a6b100-7f58-4f02-9d26-d0a726a16945",
+    "assignment_id": 1,
+    "runtime": {
+      "state": "between",
+      "position": 2,
+      "planned_total": 9
+    },
+    "positions": [
+      {
+        "case_id": "CASE.SPEC.01",
+        "situation_id": "88fd36ec-22fb-48f0-b420-49e6fbcc84a9",
+        "state": "closed",
+        "presented_at": "2026-12-16T22:14:52.546386+03:00",
+        "closed_at": "2026-12-16T22:14:52.546386+03:00",
+        "close_reason": "explicit_submission"
+      },
+      {
+        "case_id": "CASE.SPEC.02",
+        "situation_id": "a5a8abc0-2dc2-4c28-bab0-12597c22d8e9",
+        "state": "closed",
+        "presented_at": "2026-12-16T22:14:52.546386+03:00",
+        "closed_at": "2026-12-16T22:14:52.546386+03:00",
+        "close_reason": "explicit_submission"
+      },
+      {
+        "case_id": "CASE.SPEC.03",
+        "situation_id": "5307a187-5f24-4130-a00c-89d5fa859b57",
+        "state": "ready",
+        "presented_at": null,
+        "closed_at": null,
+        "close_reason": null
+      }
+    ],
+    "commands": [
+      {
+        "kind": "start",
+        "state": "completed"
+      },
+      {
+        "kind": "submit",
+        "state": "completed"
+      },
+      {
+        "kind": "next",
+        "state": "completed"
+      },
+      {
+        "kind": "submit",
+        "state": "completed"
+      }
+    ],
+    "legacy_cycles": 0,
+    "dashboard": [
+      {
+        "assessment_id": null,
+        "assignment_id": null,
+        "status": "preparing",
+        "action": "open_readiness",
+        "completed_cases": null,
+        "total_cases": null
+      }
+    ],
+    "journey": {
+      "next_action": "show_onboarding",
+      "assessment": {
+        "status": "not_started",
+        "session_id": null,
+        "session_code": null,
+        "runtime_kind": null,
+        "cycle_id": null,
+        "cycle_session_id": null,
+        "assessment_situation_id": null
+      }
+    },
+    "admin": {
+      "code": "acquaintance_complete",
+      "action": "prepare_assessment",
+      "cycle_id": null,
+      "assessment_id": null,
+      "progress": null,
+      "can_cancel": false
+    }
+  }
 }
