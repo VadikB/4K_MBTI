@@ -224,7 +224,8 @@ test('student program uses the ordinary member and assignment forms without a jo
   await expect(assign.locator('option[disabled]').filter({ hasText: /Специалист/ })).toHaveCount(1);
   await assign.getByRole('button', { name: 'Назначить оценку', exact: true }).click();
   await expect.poll(() => scopedPosts(state).find((request) => request.path.endsWith('/assessment-assignments'))?.body)
-    .toMatchObject({ assignment_ref: 'pilot-11', user_ids: [28], role_profile_version_id: 96 });
+    .toMatchObject({ assignment_ref: 'pilot-11', user_ids: [28], role_profile_version_id: 96,
+      program_definition_id: 11 });
   expect(state.requests.some((request) => request.path.endsWith('/assessment-source-options'))).toBe(false);
 });
 

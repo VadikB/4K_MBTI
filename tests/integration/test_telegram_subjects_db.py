@@ -35,7 +35,8 @@ def db(test_database_url):
     c.execute("""CREATE UNIQUE INDEX assignment_active_unique ON organization_assessment_assignments
         (organization_id,recipient_user_id,assignment_ref) WHERE status='active' AND revoked_at IS NULL""")
     c.execute("""CREATE TABLE assessment_program_definitions(id BIGINT,code TEXT,version TEXT,name TEXT,
-        status TEXT,assessment_configuration_id BIGINT,assignment_ref TEXT,definition_checksum TEXT)""")
+        status TEXT,assessment_configuration_id BIGINT,assignment_ref TEXT,definition_checksum TEXT,
+        source_refs_json JSONB NOT NULL DEFAULT '{}'::jsonb)""")
     c.execute(
         "CREATE TABLE assessment_program_allowed_roles(program_definition_id BIGINT,role_profile_version_id BIGINT)"
     )

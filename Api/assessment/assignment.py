@@ -10,8 +10,7 @@ from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
 
-_SPECIALIST = ("specialist_pilot", "2.3")
-_STUDENT = ("student_pilot", "1.0")
+_ORDINARY_PROGRAMS = frozenset({"specialist_pilot", "student_pilot"})
 _AS_VERSION = "2.7.1"
 _AS_CHECKSUM = "3be97d28812b471dcbeeb8e161b7993e64509deef441e1b61ab88e86b5be2a4a"
 _M6_VERSION = "3.8.3"
@@ -234,8 +233,7 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     ):
         raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
     program = _verified_program(connection, row, binding)
-    program_version = (program["code"], program["version"])
-    common_mechanism = program_version in (_SPECIALIST, _STUDENT)
+    common_mechanism = program["code"] in _ORDINARY_PROGRAMS and supports_program(program)
     mechanism = _standard_mechanism() if common_mechanism else {}
     execution = _execution(program)
     catalog = catalog_readback(connection, row["catalog_version_id"])
@@ -264,7 +262,7 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                                 for key in ("organization_context", "role_profile", "user_context")}},
         "role": dict(role),
         "route": _route(connection, catalog=catalog, execution=execution, role=role,
-                        compiled=common_mechanism, student=program_version == _STUDENT),
+                        compiled=common_mechanism, student=common_mechanism and program["code"] == "student_pilot"),
         "timing": timing,
     }
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'

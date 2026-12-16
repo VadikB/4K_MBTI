@@ -214,6 +214,19 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
         FOR UPDATE""", (assignment_id, organization_id)).fetchone()
     if not assignment:
         raise ValueError('ASSIGNMENT_NOT_AVAILABLE')
+    from Api.assessment import research
+
+    prior = connection.execute("""SELECT * FROM organization_assessment_source_bindings
+        WHERE assignment_id=%s AND operation_id=%s""", (assignment_id, operation_id)).fetchone()
+    expected_sources = (configuration_id, role_version_id, questionnaire_revision_id)
+    if assignment['assignment_ref'] == research.ASSIGNMENT_REF:
+        if not prior:
+            raise ValueError('ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED')
+        # A previous operation already recorded its questionnaire and source IDs.
+        if (prior['assessment_configuration_id'], prior['role_profile_version_id'],
+                prior['questionnaire_revision_id']) != expected_sources:
+            raise ValueError('ASSIGNMENT_SOURCE_IDEMPOTENCY_CONFLICT')
+        return dict(prior)
     # A new command must validate admission even when it reuses historical refs.
     available = options(connection, organization_id=organization_id)
     if configuration_id not in {row['id'] for row in available['configurations']}:
@@ -234,25 +247,14 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
         if role['scope'] != 'base' or role['definition']['methodology_version'] != '1.1':
             raise ValueError('ASSIGNMENT_ROLE_NOT_AVAILABLE')
         revision_fields = 'id,briefing_json'
-    from Api.assessment import research
-    questionnaire_ref = assignment['assignment_ref']
-    if questionnaire_ref == research.ASSIGNMENT_REF:
-        if (not research.test_contour() or not program_binding
-                or operation_id != research.ASSIGNMENT_REF
-                or assignment['operation_id'] != operation_id
-                or program_binding.get('organization_id') != organization_id):
-            raise ValueError('ASSESSMENT_RESEARCH_TEST_SCOPE_REQUIRED')
-        questionnaire_ref = program_binding['assignment_ref']
     revision = connection.execute(f"""SELECT {revision_fields} FROM questionnaire_response_revisions
         WHERE id=%s AND organization_id=%s AND assignment_ref=%s AND status='confirmed'""",
-        (questionnaire_revision_id, organization_id, questionnaire_ref)).fetchone()
+        (questionnaire_revision_id, organization_id, assignment['assignment_ref'])).fetchone()
     if not revision or (revision_fields != 'id' and (revision.get('briefing_json') or {}).get(ref_key) != ref):
         raise ValueError('ASSIGNMENT_QUESTIONNAIRE_SCOPE_MISMATCH')
-    prior = connection.execute("""SELECT * FROM organization_assessment_source_bindings
-        WHERE assignment_id=%s AND operation_id=%s""", (assignment_id, operation_id)).fetchone()
     if prior:
-        if (prior['assessment_configuration_id'], prior['role_profile_version_id'], prior['questionnaire_revision_id']) != (
-                configuration_id, role_version_id, questionnaire_revision_id):
+        if (prior['assessment_configuration_id'], prior['role_profile_version_id'],
+                prior['questionnaire_revision_id']) != expected_sources:
             raise ValueError('ASSIGNMENT_SOURCE_IDEMPOTENCY_CONFLICT')
         return dict(prior)
     latest = connection.execute("""SELECT * FROM organization_assessment_source_bindings
@@ -260,7 +262,7 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     if latest and (latest['assessment_configuration_id'], latest['role_profile_version_id'],
                    latest['questionnaire_revision_id']) == (configuration_id, role_version_id, questionnaire_revision_id):
         return dict(latest)
-    if connection.execute("""SELECT 1 FROM participant_acquaintance_confirmations confirmation
+    if latest and connection.execute("""SELECT 1 FROM participant_acquaintance_confirmations confirmation
         JOIN organization_assessment_source_bindings binding
           ON binding.assignment_id=%s
          AND binding.questionnaire_revision_id=confirmation.questionnaire_revision_id

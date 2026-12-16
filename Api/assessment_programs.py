@@ -265,6 +265,17 @@ def list_published(connection) -> list[dict]:
     return result
 
 
+def allows_new_assignment(program: dict) -> bool:
+    """Keep earlier editions of the current programs out of new issuance."""
+    from Api.assessment.assignment import supports_program
+
+    return program['assignment_ref'] not in {'specialist-pilot', 'student-pilot'} or supports_program(program)
+
+
+def list_assignable(connection) -> list[dict]:
+    return [program for program in list_published(connection) if allows_new_assignment(program)]
+
+
 def current_connection(connection, *, organization_id: int) -> dict | None:
     row = connection.execute("""SELECT c.id AS connection_id,c.organization_id,c.connected_at,
             p.id AS program_definition_id,p.code AS program_code,p.version AS program_version,
@@ -291,6 +302,22 @@ def current_connection(connection, *, organization_id: int) -> dict | None:
         available_version_ids={int(role['version_id']) for role in result['roles']},
     )
     return result
+
+
+def assignment_options(connection, *, organization_id: int) -> dict:
+    program = current_connection(connection, organization_id=organization_id)
+    if not program or program['program_status'] != 'published' or not allows_new_assignment(program):
+        return {'configurations': [], 'roles': []}
+    configuration = connection.execute("""SELECT c.id,c.name,c.catalog_version_id
+        FROM assessment_configurations c JOIN m5_catalogs catalog ON catalog.id=c.catalog_version_id
+        WHERE c.id=%s AND c.status='published' AND catalog.id=%s
+          AND catalog.status='published' AND catalog.usage_scope='assessment'
+          AND (catalog.organization_id IS NULL OR catalog.organization_id=%s)""",
+        (program['assessment_configuration_id'],program['catalog_version_id'],organization_id)).fetchone()
+    if configuration is None:
+        return {'configurations': [], 'roles': []}
+    return {'configurations': [dict(configuration)],
+            'roles': [{key: role[key] for key in ('version_id', 'name', 'version')} for role in program['roles']]}
 
 
 def validate_questionnaire_assignment(connection, *, organization_id: int,
@@ -333,26 +360,29 @@ def connect(connection, *, organization_id: int, program_definition_id: int,
             WHERE c.organization_id=%s AND c.operation_id=%s""",
             (organization_id,operation_id)).fetchone()
         return dict(row)
+    if not allows_new_assignment(program):
+        raise ValueError('PROGRAM_NOT_AVAILABLE')
     current = current_connection(connection, organization_id=organization_id)
     if current and int(current['program_definition_id']) == program_definition_id:
         return current
+    from Api.assessment.assignment import supports_program
+
     if (program.get('source_refs_json') or {}).get('pilot_plan_admission') is not None:
-        # Same authority order as first start: connection -> timing. No schema
-        # bootstrap/ACCESS EXCLUSIVE locks inside this normal product write.
-        connection.execute("""SELECT id FROM organization_assessment_program_connections
-            WHERE organization_id=%s AND is_current=TRUE FOR UPDATE""", (organization_id,)).fetchall()
-        # Explicit program connection is configuration, not runtime fallback.
-        # Scope/two values come from the accepted published program; old Cycles
-        # retain their own frozen sources. Replay above never reconfigures time.
         from Api.pilot_plan_binding import validate_published_program
-        from Api.pilot_plan_admission import validate_snapshot
-        from Api.m7_parameter_resolution import save_revision
-        accepted = validate_snapshot(validate_published_program(connection, dict(program)))
-        save_revision(connection, source_scope='program', organization_id=organization_id,
-            assessment_configuration_id=program['assessment_configuration_id'],
-            values={name: accepted['timing_basis'][name]
-                    for name in ('time_budget_seconds', 'calendar_window_seconds')},
-            created_by=actor_user_id, bootstrap_schema=False)
+
+        snapshot = validate_published_program(connection, dict(program))
+        if not supports_program(program):
+            # The older path serializes connection changes with its timing record.
+            connection.execute("""SELECT id FROM organization_assessment_program_connections
+                WHERE organization_id=%s AND is_current=TRUE FOR UPDATE""", (organization_id,)).fetchall()
+            from Api.pilot_plan_admission import validate_snapshot
+            from Api.m7_parameter_resolution import save_revision
+
+            timing = validate_snapshot(snapshot)['timing_basis']
+            save_revision(connection, source_scope='program', organization_id=organization_id,
+                assessment_configuration_id=program['assessment_configuration_id'],
+                values={name: timing[name] for name in ('time_budget_seconds', 'calendar_window_seconds')},
+                created_by=actor_user_id, bootstrap_schema=False)
     connection.execute("""UPDATE organization_assessment_program_connections
         SET is_current=FALSE,superseded_at=NOW()
         WHERE organization_id=%s AND is_current=TRUE""", (organization_id,))
@@ -367,6 +397,7 @@ def public_program(value: dict | None) -> dict | None:
     """Program choice/connection APIs expose a ref, not hidden plan conditions."""
     if value is None:
         return None
+    value = {**value, 'available_for_new_assignments': allows_new_assignment(value)}
     sources = dict(value.get('source_refs_json') or {})
     snapshot = sources.get('pilot_plan_admission')
     if not isinstance(snapshot, dict):
@@ -379,14 +410,16 @@ def public_program(value: dict | None) -> dict | None:
 
 
 def resolve(connection, *, organization_id: int, assignment_ref: str,
-            role_profile_version_id: int | None = None) -> dict:
+            role_profile_version_id: int | None = None, program_definition_id: int | None = None) -> dict:
     program = current_connection(connection, organization_id=organization_id)
     if not program:
         raise ValueError('PROGRAM_NOT_CONNECTED')
-    if program['program_status'] != 'published':
+    if program['program_status'] != 'published' or not allows_new_assignment(program):
         raise ValueError('PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS')
     if program['assignment_ref'] != assignment_ref:
         raise ValueError('PROGRAM_ASSIGNMENT_REF_MISMATCH')
+    if program_definition_id is not None and program['program_definition_id'] != program_definition_id:
+        raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     roles = connection.execute("""SELECT ar.role_profile_version_id,r.code AS role_code,
             rv.status AS role_status,rv.methodology_version
         FROM assessment_program_allowed_roles ar
