@@ -1,6 +1,6 @@
 
 import { state, persistAssessmentContext, clearAssessmentContext, safeStorage, STORAGE_KEYS, setCurrentScreen, applyJourneyAssessmentContext } from './state.js';
-import { authEmailForm, emailInput, authTokenForm, authCredentialEmailInput, authCredentialLabel, magicTokenInput, authPasswordConfirmField, authPasswordRequirements, authPasswordGenerateRow, authPasswordGenerateButton, authPasswordToggleButton, authPasswordConfirmInput, authPasswordConfirmToggleButton, requestMagicLinkButton, forgotPasswordButton, forgotPasswordCredentialButton, authTitle, authSubtitle, authEmailSent, authEmailSentAddress, authResendEmailButton, authResendCountdown, authChangeEmailButton, verifyMagicLinkButton, authStatus, authError, organizationInvitationContext, organizationInvitationName, organizationInvitationIntro, authChangeCredentialEmailButton, authCompleteContinueButton, authCompleteLogoutButton, adminAssessmentEmptyAction, adminAssessmentEmptyLogoutButton, chatForm, chatInput, restartButton, dashboardRestartButton, dashboardMobileExitButton, participantReturnManagementButton, dashboardProfileButton, dashboardOnboardingButton, adminLogoutButton, adminProfileButton, adminOpenReportsButton, adminOpenPromptLabButton, adminOpenMethodologyButton, adminSummaryOrganizationsButton, adminOpenRegressionTestsButton, adminRegressionTestsBackButton, adminRegressionTestsRunTechnicalButton, adminRegressionTestsCleanupButton, adminOrganizationsLogoutButton, adminOrganizationCreateForm, adminOrganizationSelect, adminOrganizationsList, adminReportsBackButton, adminReportsPrevButton, adminReportsNextButton, adminPromptLabBackButton, adminMethodologyBackButton, adminMethodologySearch, adminMethodologyPrevButton, adminMethodologyNextButton, adminMethodologyDetailClose, adminMethodologyDetailEdit, adminMethodologyDetailCancel, adminMethodologyDetailSave, adminMethodologyDrawerBackdrop, adminMethodologyTabLibrary, adminMethodologyTabBranches, adminMethodologyTabPassports, processingBackButton, reportBackButton, reportHomeButton, reportDownloadButton, reportInfoModal, reportInfoModalClose, reportsBackButton, profileBackButton, profileAvatarInput, profileEmail, profileTelegram, newUserExitButton, prechatExitButton, prechatStartButton, assessmentActionButton, startFirstAssessmentButton, libraryStartButton, welcomeProfileButton } from "./dom.js";
+import { authEmailForm, emailInput, authTokenForm, authCredentialEmailInput, authCredentialLabel, magicTokenInput, authPasswordConfirmField, authPasswordRequirements, authPasswordGenerateRow, authPasswordGenerateButton, authPasswordToggleButton, authPasswordConfirmInput, authPasswordConfirmToggleButton, requestMagicLinkButton, forgotPasswordButton, forgotPasswordCredentialButton, authTitle, authSubtitle, authEmailSent, authEmailSentAddress, authResendEmailButton, authResendCountdown, authChangeEmailButton, verifyMagicLinkButton, authStatus, authError, organizationInvitationContext, organizationInvitationName, organizationInvitationIntro, authChangeCredentialEmailButton, authCompleteContinueButton, authCompleteLogoutButton, adminAssessmentEmptyLogoutButton, chatForm, chatInput, restartButton, dashboardRestartButton, dashboardMobileExitButton, participantReturnManagementButton, dashboardProfileButton, dashboardOnboardingButton, adminLogoutButton, adminProfileButton, adminOpenReportsButton, adminOpenPromptLabButton, adminOpenMethodologyButton, adminSummaryOrganizationsButton, adminOpenRegressionTestsButton, adminRegressionTestsBackButton, adminRegressionTestsRunTechnicalButton, adminRegressionTestsCleanupButton, adminOrganizationsLogoutButton, adminOrganizationCreateForm, adminOrganizationSelect, adminOrganizationsList, adminReportsBackButton, adminReportsPrevButton, adminReportsNextButton, adminPromptLabBackButton, adminMethodologyBackButton, adminMethodologySearch, adminMethodologyPrevButton, adminMethodologyNextButton, adminMethodologyDetailClose, adminMethodologyDetailEdit, adminMethodologyDetailCancel, adminMethodologyDetailSave, adminMethodologyDrawerBackdrop, adminMethodologyTabLibrary, adminMethodologyTabBranches, adminMethodologyTabPassports, processingBackButton, reportBackButton, reportHomeButton, reportDownloadButton, reportInfoModal, reportInfoModalClose, reportsBackButton, profileBackButton, profileAvatarInput, profileEmail, profileTelegram, newUserExitButton, prechatExitButton, prechatStartButton, assessmentActionButton, startFirstAssessmentButton, libraryStartButton, welcomeProfileButton } from "./dom.js";
 
 let organizationInvitationToken = '';
 
@@ -1161,16 +1161,6 @@ if (authCompleteLogoutButton) {
   authCompleteLogoutButton.addEventListener('click', () => void logoutAndReturnToStart(authCompleteLogoutButton));
 }
 
-if (adminAssessmentEmptyAction) {
-  adminAssessmentEmptyAction.addEventListener('click', () => {
-    withScreen(loadAdminOrganizations, async (module) => {
-      await module.openAdminOrganizations();
-      const organizationId = Number(document.querySelector('[data-organization-id]')?.dataset.organizationId);
-      if (organizationId) module.selectAdminOrganizationView(organizationId, 'people');
-    });
-  });
-}
-
 if (adminAssessmentEmptyLogoutButton) {
   adminAssessmentEmptyLogoutButton.addEventListener('click', (event) =>
     void logoutAndReturnToStart(event.currentTarget));
@@ -1630,6 +1620,10 @@ if (adminOrganizationsList) {
       });
       return;
     }
+    if (form.dataset.action === 'add-self-participant') {
+      withScreen(loadAdminOrganizations, (module) => module.addAdminSelfParticipant(organizationId, form));
+      return;
+    }
     if (form.dataset.action === 'add-member') {
       const formData = new FormData(form);
       withScreen(loadAdminOrganizations, async (module) => {
@@ -1821,6 +1815,11 @@ if (adminOrganizationsList) {
     if (button.dataset.action === 'refresh-admin-organizations') {
       button.disabled = true;
       withScreen(loadAdminOrganizations, (module) => module.refreshAdminOrganizationsSafely());
+      return;
+    }
+    if (['show-self-participation', 'cancel-self-participation'].includes(button.dataset.action)) {
+      withScreen(loadAdminOrganizations, (module) =>
+        module.showAdminSelfParticipation(organizationId, button.dataset.action === 'show-self-participation'));
       return;
     }
     if (button.dataset.action === 'check-member-invitation') {

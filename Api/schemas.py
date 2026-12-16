@@ -1069,6 +1069,13 @@ class AdminOrganizationAdminRequest(BaseModel):
     full_name: str | None = None
 
 
+class AdminOrganizationSelfParticipationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    self_participation: Literal[True]
+    email: str
+
+
 class AdminOrganizationMemberRequest(BaseModel):
     email: str
     full_name: str = Field(min_length=1, max_length=200)

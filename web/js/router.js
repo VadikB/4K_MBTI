@@ -1,5 +1,6 @@
 import { waitingPresentation, readinessIcon } from './readiness-presentation.js';
 import { state, persistAssessmentContext, clearAssessmentContext } from './state.js';
+import { mountAdminSelfParticipation } from './components/admin-self-participation.js';
 import { openParticipantReplies } from './components/participant-appeals.js';
 import {
   authPanel,
@@ -20,7 +21,6 @@ import {
   adminPanel,
   adminOrganizationsPanel,
   adminAssessmentEmptyPanel,
-  adminAssessmentEmptyDescription,
   adminRegressionTestsPanel,
   adminPromptLabPanel,
   adminMethodologyPanel,
@@ -89,10 +89,8 @@ export const openAcquaintanceWaiting = (readiness = {}) => {
     state.currentScreen = 'admin-assessment-empty';
     state.activeArea = 'assessment';
     persistAssessmentContext();
-    if (adminAssessmentEmptyDescription) {
-      adminAssessmentEmptyDescription.textContent = 'Вы можете назначить себе оценку в разделе «Участники оценки» после подготовки необходимых сведений.';
-    }
     adminAssessmentEmptyPanel?.classList.remove('hidden');
+    if (adminAssessmentEmptyPanel) void mountAdminSelfParticipation(adminAssessmentEmptyPanel);
     window.history.replaceState({ screen: 'admin-assessment-empty' }, '', '/?screen=admin-assessment-empty');
     return;
   }

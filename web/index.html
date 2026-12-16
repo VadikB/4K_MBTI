@@ -530,8 +530,13 @@
         <section class="card card--lg admin-assessment-empty-card">
           <p class="section-label accent-label">Моя оценка</p>
           <h1>Оценка пока не назначена</h1>
-          <p id="admin-assessment-empty-description">Вы можете назначить себе оценку в разделе «Участники оценки» после подготовки необходимых сведений.</p>
-          <button id="admin-assessment-empty-action" class="primary-button" type="button">Перейти к участникам и назначению</button>
+          <p data-self-participation-description role="status"></p>
+          <label class="admin-organization-picker hidden" data-self-participation-picker>
+            <span>Выберите организацию</span>
+            <select></select>
+          </label>
+          <button data-self-participation-action class="primary-button hidden" type="button"></button>
+          <p data-self-participation-error role="alert"></p>
         </section>
       </main>
     </section>

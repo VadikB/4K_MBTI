@@ -156,6 +156,7 @@ from Api.schemas import (
     AdminOrganizationDomainRequest,
     AdminOrganizationItem,
     AdminOrganizationMemberRequest,
+    AdminOrganizationSelfParticipationRequest,
     AdminOrganizationTransferRequest,
     AdminOrganizationMembersImportRequest,
     AdminOrganizationPurgeRequest,
@@ -5349,30 +5350,53 @@ def delete_admin_organization_admin(organization_id: int, email: str, request: R
 
 
 @router.post("/admin/organizations/{organization_id}/members", response_model=AdminOrganizationsResponse)
-def add_admin_organization_member(organization_id: int, payload: AdminOrganizationMemberRequest, request: Request) -> AdminOrganizationsResponse:
+def add_admin_organization_member(
+    organization_id: int,
+    payload: AdminOrganizationSelfParticipationRequest | AdminOrganizationMemberRequest,
+    request: Request,
+) -> AdminOrganizationsResponse:
     token = request.cookies.get(SESSION_COOKIE_NAME)
     user = web_session_service.get_user_by_token(token)
-    normalized_email = normalize_email(payload.email)
-    if not normalized_email:
-        raise HTTPException(status_code=400, detail="Valid member email is required")
+    try:
+        normalized_email = normalize_email(payload.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Valid member email is required") from exc
     with get_connection() as connection:
         scope = _require_organization_admin(connection, user, organization_id)
-        if not str(payload.role_description or '').strip():
-            connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
-            program = assessment_programs.current_connection(connection, organization_id=organization_id)
-            if not questionnaire_sources.is_student_program(program):
-                raise HTTPException(status_code=422, detail='Укажите должность участника.')
-        _attach_user_to_organization(
-            connection,
-            organization_id=organization_id,
-            email=normalized_email,
-            full_name=payload.full_name,
-            role_description=payload.role_description,
-            job_instructions=payload.job_instructions,
-            admission_source="admin_add",
-            admitted_by_user_id=int(user.id),
-            expose_existing_organization=scope.is_superadmin,
-        )
+        if isinstance(payload, AdminOrganizationSelfParticipationRequest):
+            if scope.is_superadmin or normalized_email != str(user.email or "").strip().lower():
+                raise HTTPException(status_code=403, detail="Organization admin access required")
+            _lock_active_organization_for_admin_write(connection, organization_id)
+            membership = connection.execute(
+                """SELECT id, is_participant FROM organization_memberships
+                   WHERE organization_id=%s AND user_id=%s AND role='admin' FOR UPDATE""",
+                (organization_id, int(user.id)),
+            ).fetchone()
+            if membership is None:
+                raise HTTPException(status_code=403, detail="Organization admin access required")
+            if not membership["is_participant"]:
+                # Preserve the administrator's original admission and existing role profile.
+                connection.execute(
+                    "UPDATE organization_memberships SET is_participant=TRUE, updated_at=NOW() WHERE id=%s",
+                    (membership["id"],),
+                )
+        else:
+            if not str(payload.role_description or '').strip():
+                connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
+                program = assessment_programs.current_connection(connection, organization_id=organization_id)
+                if not questionnaire_sources.is_student_program(program):
+                    raise HTTPException(status_code=422, detail='Укажите должность участника.')
+            _attach_user_to_organization(
+                connection,
+                organization_id=organization_id,
+                email=normalized_email,
+                full_name=payload.full_name,
+                role_description=payload.role_description,
+                job_instructions=payload.job_instructions,
+                admission_source="admin_add",
+                admitted_by_user_id=int(user.id),
+                expose_existing_organization=scope.is_superadmin,
+            )
         connection.commit()
         return _build_admin_organizations(connection, scope)
 
