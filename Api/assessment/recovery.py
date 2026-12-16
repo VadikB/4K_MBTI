@@ -250,7 +250,7 @@ def _status(state, reason=None):
     return value
 
 
-def _live_status(c, work, receipt, *, scope=None):
+def _live_status(c, work, receipt):
     if work['state'] == 'queued':
         delayed = c.execute('''SELECT 1 FROM preparation_observations WHERE source='assessment_incident'
             AND stage='queue' AND scope_json->>'assessment_id'=%s AND scope_json->>'outcome'='failed'
@@ -263,10 +263,7 @@ def _live_status(c, work, receipt, *, scope=None):
     if work['state'] == 'completed' and receipt and work['attempt'] > receipt['failure_version']:
         return _status('restored')
     if work['state'] == 'failed' and receipt and work['attempt'] > receipt['failure_version']:
-        history = incidents.diagnose(c, scope, detail=True)['history'] if scope else []
-        latest = next((event['diagnosis'] for event in reversed(history) if event['outcome'] == 'failed'), {})
-        reason = latest.get('reason') if scope and scope.get('outcome') == 'failed' else None
-        return _status('failed_again', reason)
+        return _status('failed_again', incidents.failure_reason(work['error_code']))
     if work['state'] in {'completed', 'cancelled'}:
         return _status('obsolete')
     return None
@@ -291,7 +288,7 @@ def operator_projection(c, scope, reference):
     assignment = assignment_scope(c, identity)
     at = db.now(c)
     latest = db.latest_recovery_receipt(c, work_id)
-    state = _live_status(c, work, latest, scope=scope)
+    state = _live_status(c, work, latest)
     if state and state['state'] == 'restored':
         return {'recovery': state}
     stopped = _active_scope(c, row, assignment, at)
@@ -312,7 +309,9 @@ def operator_projection(c, scope, reference):
     warnings = []
     last_failure = next((event for event in reversed(scope.get('history') or [])
                          if isinstance(event, dict) and event.get('outcome') == 'failed'), {})
-    if (last_failure.get('diagnostic') or {}).get('http_status') in (401, 403):
+    diagnostic = last_failure.get('diagnostic') or {}
+    if (work['attempt_token'] is not None and diagnostic.get('attempt_token') == str(work['attempt_token'])
+            and diagnostic.get('http_status') in (401, 403)):
         warnings.append('Последняя попытка получила отказ в доступе у поставщика. Проверьте доступ перед повтором.')
     if work['action_id']:
         warnings.append('После успешной обработки текущей операции время может продолжить расходоваться.')

@@ -77,6 +77,10 @@ def _known_code(value):
     return value if isinstance(value, str) and value in _REASONS else None
 
 
+def failure_reason(error_code):
+    return _REASONS.get(_known_code(error_code), _UNCONFIRMED_REASON)
+
+
 def _uuid(value):
     try:
         return UUID(str(value))
@@ -255,7 +259,7 @@ def _failure_diagnosis(c, scope, work, route, history, index):
         attempts = None
     work_scope = diagnostic.get('work_scope')
     saved, consequence = _saved_and_consequence(scope['phase'], diagnostic)
-    return {'reason': _REASONS.get(code, _UNCONFIRMED_REASON), 'error_code': code,
+    return {'reason': failure_reason(code), 'error_code': code,
             'consequence': consequence, 'saved': saved, 'work_id': str(work_id) if work_id else None,
             'package': _package(diagnostic.get('package') or (
                 route.get('package') if scope['phase'] in {'prepare', 'review', 'dialogue', 'character'} else None)),
