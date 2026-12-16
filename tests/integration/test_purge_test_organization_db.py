@@ -12,6 +12,7 @@ from psycopg.rows import dict_row, tuple_row
 import pytest
 
 from Api import org_access, routes
+from Api.database import ensure_organization_admin_grant_history_schema
 from Api.deletion_ledger import append_intent, assert_reconciled, ensure_receipt_schema, record_receipt
 from Api.schemas import AdminOrganizationsResponse
 from scripts.purge_test_organization import (
@@ -162,10 +163,12 @@ def organization_http(purge_db, monkeypatch):
         ADD COLUMN is_participant BOOLEAN NOT NULL DEFAULT TRUE,
         ADD COLUMN admission_source TEXT, ADD COLUMN admitted_by_user_id BIGINT,
         ADD COLUMN created_at TIMESTAMP NOT NULL DEFAULT '2026-11-19 10:30',
+        ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT '2026-11-19 10:30',
         ADD COLUMN admitted_at TIMESTAMP""")
     purge_db.execute("""UPDATE organization_memberships SET role='admin', is_participant=FALSE,
         admission_source='admin_add', admitted_at=created_at, admitted_by_user_id=20
         WHERE organization_id=1 AND user_id=10""")
+    ensure_organization_admin_grant_history_schema(purge_db)
     purge_db.execute("""CREATE TABLE assessment_program_definitions(
         id BIGINT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL)""")
     purge_db.execute("INSERT INTO assessment_program_definitions VALUES (1111, 'Синтетическая программа', '1.2')")
