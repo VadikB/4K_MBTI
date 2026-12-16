@@ -34,6 +34,11 @@ def _setup(connection, name: str) -> None:
     connection.execute("""CREATE UNIQUE INDEX uq_active_assignment
         ON organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref)
         WHERE status='active' AND revoked_at IS NULL""")
+    connection.execute("""CREATE TABLE assessments(
+        assignment_id BIGINT NOT NULL UNIQUE REFERENCES organization_assessment_assignments(id),
+        owner_user_id BIGINT NOT NULL REFERENCES users(id), program_definition_id BIGINT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, continue_requested BOOLEAN NOT NULL DEFAULT FALSE)""")
     connection.execute("""CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY,
         user_id bigint,organization_id bigint,assessment_configuration_id bigint,role_profile_version_id bigint)""")
     connection.execute("""CREATE TABLE m5_cycles(
@@ -151,6 +156,22 @@ def test_cancel_rejects_started_cycle_and_unknown_legacy_link(test_database_url)
         with pytest.raises(cancellation.CancellationError, match="ASSIGNMENT_LINK_UNKNOWN"):
             cancellation.cancel(connection, organization_id=10, assignment_id=legacy_id,
                                 actor_user_id=1, operation_id="cancel-legacy-01")
+
+
+def test_cancel_rejects_an_assessment_with_an_inconsistent_owner(test_database_url):
+    schema = "adm31_owner_pytest_" + uuid4().hex
+    with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
+        _setup(connection, schema)
+        assignment_id = _assignment(connection, "assessment-owner")
+        connection.execute("""INSERT INTO assessments(assignment_id,owner_user_id,program_definition_id,status)
+            VALUES(%s,1,1,'ready')""", (assignment_id,))
+        with pytest.raises(cancellation.CancellationError, match="ASSIGNMENT_LINK_UNKNOWN"):
+            cancellation.cancel(connection, organization_id=10, assignment_id=assignment_id,
+                                actor_user_id=1, operation_id="cancel-unknown-owner")
+        row = connection.execute("""SELECT status,revoked_at FROM organization_assessment_assignments
+            WHERE id=%s""", (assignment_id,)).fetchone()
+        assert row == {"status": "active", "revoked_at": None}
+        assert connection.execute("SELECT 1 FROM organization_assessment_cancellation_operations").fetchone() is None
         connection.rollback()
 
 

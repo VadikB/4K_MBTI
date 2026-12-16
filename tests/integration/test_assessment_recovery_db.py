@@ -526,11 +526,13 @@ def test_revocation_during_provider_call_discards_retry_result(scenario):
     before = _current_snapshot(scenario)[2]
 
     def revoke_during_response(messages, job):
-        result = payload(scenario.admin.post(
-            f"/users/admin/organizations/{scenario.organization}/assessment-assignments/{scenario.assignment}/cancel",
-            json={"operation_id": "s02-revoke-while-running"},
-        ))
-        assert result["status"] == "revoked"
+        # A legacy revocation can still be present when an in-flight response is applied.
+        with scenario.connect() as connection:
+            connection.execute("""
+                UPDATE organization_assessment_assignments
+                SET status='revoked', revoked_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                WHERE id=%s AND organization_id=%s
+            """, (scenario.assignment, scenario.organization))
         return _controlled_as(messages, job)
 
     job = _process(scenario, failed, provider=revoke_during_response)
