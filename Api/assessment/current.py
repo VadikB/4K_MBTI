@@ -5,7 +5,7 @@ from Api.assessment_assignment_cancellation import ASSIGNMENT_CANCELLATION_BLOCK
 
 
 _FACTS_SQL = """
-SELECT a.assessment_id, a.assignment_id, a.status, a.position, a.profile_id,
+SELECT a.assessment_id, a.assignment_id, a.program_definition_id, a.status, a.position, a.profile_id,
        a.started_at, a.closed_at, a.close_reason, a.continue_requested, a.elapsed_seconds,
        a.elapsed_offset_seconds, a.plan_checksum, a.plan_json->'timing' AS timing,
        assignment.organization_id, assignment.recipient_user_id, assignment.assignment_ref,
@@ -101,6 +101,8 @@ def _project(row):
         "assignment_id": int(row["assignment_id"]),
         "assessment_id": str(row["assessment_id"]) if known else None,
         "runtime_kind": "assessment",
+        "program_definition_id": row["program_definition_id"],
+        "program_version": row["program_version"],
         "status": status,
         "progress": progress,
         "start_accepted": known and bool(row["started_at"] or row["continue_requested"] or row["position"]),

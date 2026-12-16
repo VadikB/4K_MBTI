@@ -27,6 +27,7 @@ from Api import assessment_assignment_operations
 from Api.m5_situation_review_policy import ReviewMode
 from Api.admin_assignment_projection import ADMIN_ASSIGNMENT_STAGES_SQL
 from Api.assessment import current as current_assessment
+from Api.assessment.assignment import supports_program
 from Api.assessment_processing_status import (
     PARTICIPANT_MESSAGES, failure_stage, read_interim_failed_turn_id, read_processing_status,
 )
@@ -704,6 +705,7 @@ def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessm
     progress = item["progress"] or {}
     return ParticipantAssessmentCard(
         assessment_id=item["assessment_id"], assignment_id=item["assignment_id"], runtime_kind="assessment",
+        program_definition_id=item["program_definition_id"], program_version=item["program_version"],
         title=item["title"], organization_name=item["organization_name"], status=status, journey_state=status,
         status_label=label, description=description, action=action, button_label=button,
         total_cases=progress.get("planned"), planned_total=progress.get("planned"),
@@ -1200,6 +1202,7 @@ def _project_admin_current_assessment(row: dict) -> dict:
     return {
         "code": code, "label": label, "status": status, "runtime_kind": row["runtime_kind"],
         "assessment_id": row["assessment_id"], "assignment_id": row["assignment_id"],
+        "program_definition_id": row["program_definition_id"], "program_version": row["program_version"],
         "action": "check_preparation" if failed else None,
         "description": description,
         "can_cancel": row["can_cancel"], "progress": row["progress"],
@@ -1439,6 +1442,12 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 }
             )
 
+        for organization_id in org_ids:
+            program = assessment_programs.current_connection(
+                connection, organization_id=organization_id)
+            if program:
+                programs_by_org[organization_id] = program
+
         stage_rows = [
             *connection.execute(ADMIN_ASSIGNMENT_STAGES_SQL, (org_ids,)).fetchall(),
             *current_assessment.admin_rows(connection, org_ids),
@@ -1455,13 +1464,18 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 "assignment_revoked_at": row.get("revoked_at"),
                 "cycle_id": str(row["cycle_id"]) if row.get("cycle_id") else None,
                 "cycle_status": row.get("cycle_status"),
-                **({"assessment_id": row["assessment_id"], "assessment_status": row["status"]}
+                **({"assessment_id": row["assessment_id"], "assessment_status": row["status"],
+                    "program_definition_id": row["program_definition_id"], "program_version": row["program_version"]}
                    if modern else {}),
             })
+            program = programs_by_org.get(member_key[0])
             if modern:
-                _remember_newest_assessment_stage(
-                    assessment_stages, member_key, str(row["assignment_ref"]), _project_admin_current_assessment(row),
-                )
+                if program and program["program_definition_id"] == row["program_definition_id"]:
+                    _remember_newest_assessment_stage(
+                        assessment_stages, member_key, str(row["assignment_ref"]), _project_admin_current_assessment(row),
+                    )
+                continue
+            if program and program["assignment_ref"] == row["assignment_ref"] and supports_program(program):
                 continue
             row['failed_turn_id'] = read_interim_failed_turn_id(connection, row)
             if row.get('cycle_status') in {'collection_closed','calculation_pending','calculated','failed'}:
@@ -1658,11 +1672,6 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
         for row in batch_rows:
             latest_batch_by_org[int(row["organization_id"])] = str(row["batch_id"])
 
-        for organization_id in org_ids:
-            program = assessment_programs.current_connection(
-                connection, organization_id=organization_id)
-            if program:
-                programs_by_org[organization_id] = program
 
     return AdminOrganizationsResponse(
         title="Организации",
@@ -4907,13 +4916,19 @@ def assign_organization_assessment(
             ).fetchone()
             if row is None:
                 row = connection.execute(
-                    """SELECT id FROM organization_assessment_assignments
-                       WHERE organization_id=%s AND recipient_user_id=%s AND assignment_ref=%s
-                         AND status='active' AND revoked_at IS NULL""",
+                    """SELECT assignment.id, pinned.program_definition_id
+                       FROM organization_assessment_assignments assignment
+                       LEFT JOIN assessments pinned ON pinned.assignment_id=assignment.id
+                       WHERE assignment.organization_id=%s AND assignment.recipient_user_id=%s
+                         AND assignment.assignment_ref=%s AND assignment.status='active'
+                         AND assignment.revoked_at IS NULL FOR UPDATE OF assignment""",
                     (organization_id, user_id, assignment_ref),
                 ).fetchone()
                 if row is None:
                     raise HTTPException(409, detail='ASSIGNMENT_STATE_STALE')
+                if (row["program_definition_id"] is not None
+                        and row["program_definition_id"] != program_binding["program_definition_id"]):
+                    raise HTTPException(409, detail="ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN")
                 if payload.situation_review_mode is not None and (
                     assessment_assignment_operations.situation_review_mode(connection, assignment_id=int(row["id"]))
                     != payload.situation_review_mode
@@ -5922,6 +5937,7 @@ def list_admin_organization_questionnaire_revisions(organization_id: int, reques
                ORDER BY revision.created_at DESC,revision.id DESC LIMIT 100""",
             (organization_id,),
         ).fetchall()
+        program = assessment_programs.current_connection(connection, organization_id=organization_id)
         latest = {}
         for row in rows:
             key = str(row["assignment_ref"])
@@ -5937,7 +5953,7 @@ def list_admin_organization_questionnaire_revisions(organization_id: int, reques
                         dict(row), confirmed_row=dict(confirmed) if confirmed is not None else None,
                     ),
                     "readiness": questionnaire_sources.admin_assignment_readiness(
-                        connection, organization_id=organization_id, assignment_ref=key,
+                        connection, organization_id=organization_id, assignment_ref=key, program=program,
                     ),
                 }
         return {"items": list(latest.values())}
@@ -5952,7 +5968,7 @@ def preview_admin_organization_questionnaire(
     with get_connection() as connection:
         _require_organization_admin(connection, user, organization_id)
         try:
-            assessment_programs.validate_questionnaire_assignment(
+            program = assessment_programs.validate_questionnaire_assignment(
                 connection, organization_id=organization_id,
                 assignment_ref=payload.assignment_ref,
             )
@@ -5986,7 +6002,7 @@ def preview_admin_organization_questionnaire(
                 ),
                 "expected_organization_name": (result.get("validation_json") or {}).get("expected_organization_name"),
                 "readiness": questionnaire_sources.admin_assignment_readiness(
-                    connection, organization_id=organization_id, assignment_ref=payload.assignment_ref,
+                    connection, organization_id=organization_id, assignment_ref=payload.assignment_ref, program=program,
                 ),
             }
         except ValueError as exc:
@@ -6054,7 +6070,7 @@ def confirm_admin_organization_questionnaire(
             try:
                 confirmed["readiness"] = questionnaire_sources.admin_assignment_readiness(
                     connection, organization_id=organization_id,
-                    assignment_ref=str(result["assignment_ref"]),
+                    assignment_ref=str(result["assignment_ref"]), program=program,
                 )
             except Exception:
                 # Confirmation was committed. A supplementary read cannot undo it.

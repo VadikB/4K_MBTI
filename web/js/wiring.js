@@ -2183,11 +2183,12 @@ if (adminOrganizationsList) {
       const participantName = button.dataset.participantName || value;
       const assessmentRef = button.dataset.assessmentRef || 'выбранная оценка';
       const assessmentLabel = button.dataset.assessmentLabel || 'выбранная оценка';
+      const programDefinitionId = Number(button.dataset.assessmentProgramId || 0);
       if (!assignmentId) return;
       confirmAdminMemberCancellation(returnControl, participantName, assessmentLabel, () => {
         button.disabled = true;
         withScreen(loadAdminOrganizations, (module) => module.cancelAdminOrganizationAssessment(
-          organizationId, assignmentId, assessmentRef,
+          organizationId, assignmentId, assessmentRef, programDefinitionId,
         ));
       });
       return;

@@ -18,8 +18,9 @@ import uvicorn
 
 from Api import auth_service, routes
 from Api.config import settings
+from Api.m5_case_runtime import checksum
 from Api.assessment import routes as assessment_routes, storage
-from tests.assessment_assignment_fixtures import isolated_release_db
+from tests.assessment_assignment_fixtures import isolated_release_db, publish_cabinet_program_successor
 from tests.integration.test_assessment_assignment_db import _controlled_as
 from tests.integration.test_assessment_recovery_db import _fail, _work, recovery_scenario
 from tests.integration.test_assessment_runtime_db import drain
@@ -28,7 +29,7 @@ from tests.integration.test_assessment_runtime_db import drain
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def build(scenario, *, cabinet=False):
+def build(scenario, *, versions=None):
     app = FastAPI()
     app.include_router(routes.router)
     app.include_router(assessment_routes.router)
@@ -39,7 +40,7 @@ def build(scenario, *, cabinet=False):
     @app.get('/', response_class=HTMLResponse)
     def index():
         html = (ROOT / 'web/index.html').read_text(encoding='utf-8')
-        if cabinet:
+        if versions:
             return html
         # The draft harness calls the real source entry point in a synthetic session.
         return re.sub(r'<script\b[^>]*>.*?</script>', '', html, flags=re.S | re.I)
@@ -54,17 +55,19 @@ def build(scenario, *, cabinet=False):
 
     @app.get('/__u02/cabinet')
     def cabinet_scope():
-        if not cabinet:
+        if not versions:
             return {}
         with scenario.connect() as connection:
             person = connection.execute('SELECT email FROM users WHERE id=%s', (scenario.participant,)).fetchone()
         return {'assessment_id': scenario.identity, 'assignment_id': scenario.assignment, 'owner_id': scenario.participant,
-                'organization_id': scenario.organization, 'email': person['email']}
+                'organization_id': scenario.organization, 'email': person['email'],
+                'versions': [{key: version[key] for key in ('id', 'name', 'version', 'assignment_ref')}
+                             for version in versions]}
 
     @app.get('/__u02/session')
-    def session(response: Response, actor: Literal['owner', 'other-admin'] = 'owner'):
+    def session(response: Response, actor: Literal['owner', 'other-admin', 'platform'] = 'owner'):
         key = routes.SESSION_COOKIE_NAME
-        account = scenario.owner if actor == 'owner' else scenario.admin
+        account = {'owner': scenario.owner, 'other-admin': scenario.admin, 'platform': scenario.platform}[actor]
         response.set_cookie(key, account.cookies[key], httponly=True, samesite='strict')
         return {'assessment_id': scenario.identity, 'owner_id': scenario.participant,
                 'situation_id': scenario.current['situation_id'] if scenario.current else None}
@@ -94,7 +97,7 @@ def build(scenario, *, cabinet=False):
             row = storage.assessment(connection, scenario.identity, lock=False)
             member = connection.execute('''SELECT role, is_participant FROM organization_memberships
                 WHERE organization_id=%s AND user_id=%s''', (scenario.organization, scenario.participant)).fetchone()
-            positions = connection.execute('''SELECT situation_id,position,case_id,state,presented_at,closed_at,close_reason
+            positions = connection.execute('''SELECT situation_id,position,case_id,state,presented_at,closed_at,close_reason,final_json,final_checksum
                 FROM assessment_situations WHERE assessment_id=%s ORDER BY position''', (scenario.identity,)).fetchall()
             first_id = positions[0]['situation_id'] if positions else None
             first = connection.execute('''SELECT state,revision,draft_json,close_reason FROM assessment_situations
@@ -105,9 +108,20 @@ def build(scenario, *, cabinet=False):
                 WHERE assessment_id=%s ORDER BY created_at,id''', (scenario.identity,)).fetchall()
             receipts = connection.execute('''SELECT request_id,work_id,failure_version FROM assessment_recovery_receipts
                 WHERE assessment_id=%s ORDER BY created_at''', (scenario.identity,)).fetchall()
-            if cabinet:
+            if versions:
+                for position in positions:
+                    final = position.pop('final_json')
+                    if final is None:
+                        continue
+                    assert checksum(final) == position['final_checksum']
+                    submissions = [item for item in final['history']
+                                   if item['kind'] == 'turn' and item['author'] == 'participant'
+                                   and (item['payload'] or {}).get('submission') is True]
+                    position['submission_checksum'] = checksum(submissions)
+                    position['submission_count'] = len(submissions)
                 return storage.encoded({
                     'assessment_id': row['assessment_id'], 'assignment_id': row['assignment_id'], 'state': row['status'],
+                    'program_definition_id': row['program_definition_id'], 'plan_checksum': row['plan_checksum'],
                     'position': row['position'], 'positions': positions, 'started_at': row['started_at'],
                     'actions': actions, 'receipts': receipts,
                     'work': connection.execute('''SELECT kind,state,count(*) AS count FROM assessment_work
@@ -149,7 +163,7 @@ def main():
                 with connect() as connection:
                     connection.execute("""INSERT INTO auth_password_credentials (user_id,email,password_hash,password_salt)
                         SELECT id,email,%s,%s FROM users WHERE id=%s""", (password_hash, salt, scenario.participant))
-            server = build(scenario, cabinet=program is not None)
+            server = build(scenario, versions=publish_cabinet_program_successor(scenario) if program else None)
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.bind(('127.0.0.1', 0))
                 port = listener.getsockname()[1]

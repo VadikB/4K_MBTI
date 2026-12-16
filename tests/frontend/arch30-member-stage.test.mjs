@@ -26,7 +26,7 @@ test('ADM-STATUS-01 shows one current participant stage and keeps secondary sign
     'Готовится отчёт',
     'Отчёт готов',
   ]) assert.match(routes, new RegExp(label));
-  assert.match(organizations, /assessment_stages\?\.\[selectedAssessmentRef\]/);
+  assert.match(organizations, /assessmentStageForProgram\(item, selectedAssessmentRef, selectedProgram\)/);
   assert.match(routes, /from Api\.admin_assignment_projection import ADMIN_ASSIGNMENT_STAGES_SQL/);
   assert.match(routes, /connection\.execute\(\s*ADMIN_ASSIGNMENT_STAGES_SQL,/);
   assert.match(assignmentProjection, /job\.personalized_profile_id=profile\.id/);

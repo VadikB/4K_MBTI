@@ -496,6 +496,7 @@ def main():
             state['path_admin'] = scope
             if args.action == 'visual-states':
                 state['cabinet_assignments'] = cabinet['assignments']
+                state['cabinet_program_id'] = cabinet['program_id']
             args.state.write_text(json.dumps(state, default=str))
             # Short-lived synthetic session goes via private child stdout only;
             # caller never writes it into evidence or browser trace.
@@ -531,7 +532,7 @@ def main():
                         JOIN assessment_program_definitions p ON p.id=%s
                         JOIN product_cycle_preparation_operations job
                           ON job.user_id=a.recipient_user_id AND job.request_json->>'assignment_id'=a.id::text
-                        WHERE a.id=%s""", (uuid4(), Jsonb(plan), checksum(plan), state['path_admin']['program'],
+                        WHERE a.id=%s""", (uuid4(), Jsonb(plan), checksum(plan), state['cabinet_program_id'],
                                            assignment_id))
                     assert inserted.rowcount == 1
                 c.commit()

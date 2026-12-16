@@ -1,5 +1,6 @@
 """Synthetic publication/assignment inputs, independent of any Case executor."""
 import json
+from copy import deepcopy
 from pathlib import Path
 from contextlib import contextmanager
 from uuid import uuid4
@@ -12,6 +13,7 @@ from Api import assessment_contexts, assessment_programs, database
 from Api.assessment_methodology_publication import publish_m2_qa_configuration
 from Api.assessment_role_profiles import publish_base_roles
 from Api.m5_catalog_integrity import publish_catalog
+from Api.m5_case_runtime import checksum
 from Api.m5_storage import import_package
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from Api.schema_bootstrap import bootstrap_base
@@ -22,6 +24,29 @@ from scripts.release_specialist_pilot import RELEASE_DIR, ROOT, load_release, re
 def payload(response, expected=200):
     assert response.status_code == expected, response.text
     return response.json()
+
+def publish_cabinet_program_successor(scenario):
+    with scenario.connect() as connection:
+        initial = connection.execute("""SELECT p.* FROM assessments a
+            JOIN assessment_program_definitions p ON p.id=a.program_definition_id
+            WHERE a.assessment_id=%s""", (scenario.identity,)).fetchone()
+        roles = connection.execute("""SELECT role_profile_version_id FROM assessment_program_allowed_roles
+            WHERE program_definition_id=%s ORDER BY display_order""", (initial["id"],)).fetchall()
+        version = initial["version"] + ".903"
+        sources = deepcopy(initial["source_refs_json"])
+        if snapshot := sources.get("pilot_plan_admission"):
+            # The synthetic successor needs its own review checksum and version.
+            review = snapshot["review"]
+            review["payload"]["release_program"]["version"] = version
+            review["proposal_payload_checksum"] = checksum(review["payload"])
+            snapshot.pop("snapshot_checksum")
+            snapshot["snapshot_checksum"] = checksum(snapshot)
+        alternate = assessment_programs.publish_definition(
+            connection, program={**initial, "version": version, "source_refs_json": sources},
+            role_ids=[role["role_profile_version_id"] for role in roles], publisher_user_id=scenario.operator,
+        )
+    return initial, alternate
+
 
 @contextmanager
 def isolated_release_db(test_database_url, monkeypatch):

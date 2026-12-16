@@ -549,9 +549,14 @@ _ASSIGNED_PARTICIPANTS_SQL = """
 """
 
 
-def admin_assignment_readiness(connection, *, organization_id: int, assignment_ref: str) -> dict:
+def admin_assignment_readiness(connection, *, organization_id: int, assignment_ref: str,
+                               program: dict | None = None) -> dict:
     """Admin-safe explanation of server-owned gates for one assessment preparation."""
     normalized_ref = str(assignment_ref or "").strip()
+    from Api.assessment.assignment import supports_program
+
+    selected = program if program and program["assignment_ref"] == normalized_ref else None
+    program_id = selected["program_definition_id"] if selected else None
     early = assignment_readiness(
         connection, organization_id=organization_id, assignment_ref=normalized_ref,
     )
@@ -573,10 +578,25 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
         early_state = "data_missing"
         early_message = "Для выбранной оценки ещё нет подтверждённых сведений. Заполните данные организации или загрузите анкету."
 
-    participant_params = (organization_id, normalized_ref, normalized_ref)
-    participant_rows = connection.execute(
-        _ASSIGNED_PARTICIPANTS_SQL + " ORDER BY u.id", participant_params,
-    ).fetchall()
+    if selected and supports_program(selected):
+        participant_rows = connection.execute("""SELECT a.owner_user_id AS user_id, assignment.id AS assignment_id, binding.questionnaire_revision_id
+            FROM assessments a
+            JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+            JOIN organizations organization ON organization.id=assignment.organization_id AND organization.is_active
+            JOIN organization_memberships member ON member.organization_id=assignment.organization_id
+                AND member.user_id=assignment.recipient_user_id
+            LEFT JOIN LATERAL (
+                SELECT b.questionnaire_revision_id FROM organization_assessment_source_bindings b
+                WHERE b.assignment_id=assignment.id ORDER BY b.id DESC LIMIT 1
+            ) binding ON TRUE
+            WHERE assignment.organization_id=%s AND assignment.assignment_ref=%s
+              AND assignment.status='active' AND assignment.revoked_at IS NULL
+              AND a.owner_user_id=assignment.recipient_user_id AND a.program_definition_id=%s
+            ORDER BY a.owner_user_id""", (organization_id, normalized_ref, program_id)).fetchall()
+    else:
+        participant_rows = connection.execute(
+            _ASSIGNED_PARTICIPANTS_SQL + " ORDER BY u.id", (organization_id, normalized_ref, normalized_ref),
+        ).fetchall()
     total_roles = len(participant_rows)
     ready_roles = 0
     reason_counts: dict[str, int] = {}
@@ -589,12 +609,16 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
     managed = assignment_sources.schema_available(connection)
     for row in participant_rows:
         user_id = int(row["user_id"])
-        binding = assignment_sources.participant_binding(
-            connection, user_id=user_id, organization_id=organization_id,
-            assignment_ref=normalized_ref,
-        ) if managed else None
+        binding = row if row.get("assignment_id") is not None else (
+            assignment_sources.participant_binding(
+                connection, user_id=user_id, organization_id=organization_id, assignment_ref=normalized_ref,
+            ) if managed else None
+        )
         projection = for_assignment(connection, organization_id=organization_id, user_id=user_id,
                                     assignment_id=binding["assignment_id"]) if binding else None
+        if projection and program_id is not None and projection["program_definition_id"] != program_id:
+            total_roles -= 1
+            continue
         if projection:
             status = projection["status"]
             assessment_states[status] = assessment_states.get(status, 0) + 1
@@ -669,6 +693,8 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
         "status": overall,
         "assessment_states": assessment_states,
         "assignment_ref": normalized_ref,
+        "program_definition_id": program_id,
+        "program_version": selected["program_version"] if selected else None,
         "early": {"status": early_state, "message": early_message, "missing": list(early.get("missing") or [])},
         "context": {"status": context_state, "message": context_message},
         "roles": {

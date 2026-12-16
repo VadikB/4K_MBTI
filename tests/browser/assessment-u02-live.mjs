@@ -611,10 +611,16 @@ const cabinetPrograms = new Map([
 
 async function cabinets(browser, base, { program, role, planned }) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
+  const management = await browser.newContext({ serviceWorkers: 'block' });
+  const platform = await browser.newContext({ serviceWorkers: 'block' });
   context.setDefaultTimeout(15000);
+  management.setDefaultTimeout(15000);
   try {
     const target = await json(await context.request.get(base + '/__u02/cabinet'));
-    const { assessment_id: assessmentId, assignment_id: assignmentId, owner_id: ownerId } = target;
+    const { assessment_id: assessmentId, assignment_id: assignmentId, owner_id: ownerId,
+      organization_id: organizationId, versions: [initial, alternate] } = target;
+    expect(alternate).toMatchObject({ name: initial.name, assignment_ref: initial.assignment_ref });
+    const adminUrl = base + '/users/admin/organizations/' + organizationId;
     const url = base + '/users/assessment/' + assessmentId + '/runtime';
     const control = async name => json(await context.request.post(base + '/__u02/control/' + name));
     const facts = async () => json(await context.request.get(base + '/__u02/evidence'));
@@ -700,7 +706,7 @@ async function cabinets(browser, base, { program, role, planned }) {
       expect(snapshot.dashboard.current_assessments).toHaveLength(1);
       expect(snapshot.dashboard.current_assessments[0]).toMatchObject({
         assessment_id: assessmentId, assignment_id: assignmentId, runtime_kind: 'assessment',
-        status: 'between', action: 'resume_assessment', completed_cases: completed, total_cases: planned,
+        program_definition_id: initial.id, program_version: initial.version, status: 'between', action: 'resume_assessment', completed_cases: completed, total_cases: planned,
         presented_cases: completed, closed_cases: completed, elapsed_seconds: between.elapsed_seconds,
       });
       expect(Date.parse(snapshot.dashboard.current_assessments[0].calendar_deadline)).toBe(Date.parse(between.calendar_deadline));
@@ -729,6 +735,80 @@ async function cabinets(browser, base, { program, role, planned }) {
         can_cancel: false, progress: { completed, planned, presented: completed, closed: completed } });
       await myCabinet();
     }
+    await json(await management.request.get(base + '/__u02/session?actor=other-admin'));
+    await json(await platform.request.get(base + '/__u02/session?actor=platform'));
+    const adminPage = await management.newPage();
+    const adminOrganization = adminPage.locator('[data-organization-id="' + organizationId + '"]');
+    const adminRow = adminOrganization.locator('[data-member-user-id="' + ownerId + '"]');
+    const adminCardButton = adminRow.locator('[data-action="open-member-card"]');
+    const adminList = async () => {
+      const orgs = await json(await management.request.get(base + '/users/admin/organizations'));
+      const organization = orgs.items.find(item => item.id === organizationId);
+      return { program: organization.assessment_program,
+        member: organization.members.find(item => item.user_id === ownerId) };
+    };
+    const readReadiness = async () => {
+      const questionnaire = await json(await management.request.get(adminUrl + '/questionnaire'));
+      return questionnaire.items.find(item => item.assignment_ref === initial.assignment_ref).readiness;
+    };
+    const openPeople = async () => {
+      await adminOrganization.getByRole('button', { name: 'Участники оценки', exact: true }).click();
+      await expect(adminRow).toBeVisible();
+    };
+    await adminPage.goto(base);
+    await openPeople();
+    await expect(adminRow).toContainText('Завершено ' + completed + ' из ' + planned);
+    await expect(adminCardButton).toHaveAttribute('data-assignment-id', String(assignmentId));
+    const original = await adminList();
+    const originalStage = original.member.assessment_stages[initial.assignment_ref];
+    expect(originalStage).toMatchObject({
+      program_definition_id: initial.id, program_version: initial.version, assessment_id: assessmentId,
+      assignment_id: assignmentId, status: 'between',
+    });
+    const initialReadiness = await readReadiness();
+    expect(initialReadiness).toMatchObject({
+      program_definition_id: initial.id, program_version: initial.version,
+      roles: { total: 1, ready: 1 }, assessment_states: { between: 1 },
+    });
+    const changed = await json(await platform.request.put(adminUrl + '/assessment-program', {
+      data: { program_definition_id: alternate.id, operation_id: 'adm03-browser-switch-version' },
+    }));
+    expect(changed.connection).toMatchObject({
+      program_definition_id: alternate.id, program_version: alternate.version,
+    });
+    await adminPage.reload();
+    await openPeople();
+    await expect(adminRow.locator('.admin-organization-current-stage')).toHaveText('Оценка не назначена');
+    await expect(adminRow).not.toContainText('Завершено ' + completed + ' из ' + planned);
+    await expect(adminCardButton).toHaveAttribute('data-assignment-id', '');
+    await expect(adminCardButton).toHaveAttribute('data-assessment-program-id', String(alternate.id));
+    await expect(adminRow.locator('[data-action="open-member-assignment"], [data-action="cancel-member-assignment"], ' +
+      '[data-action="check-member-preparation"]')).toHaveCount(0);
+    await adminCardButton.click();
+    const alternateCard = adminPage.locator('dialog.org-admin-member-card');
+    await expect(alternateCard).toContainText('Оценка не назначена');
+    await expect(alternateCard.locator('[data-card-cancel-assignment]:visible, [data-card-check]:visible')).toHaveCount(0);
+    await adminPage.keyboard.press('Escape');
+    await adminOrganization.getByRole('button', { name: 'Анкета', exact: true }).click();
+    await expect(adminOrganization.locator('[data-admin-view="questionnaire"]')).toContainText(
+      'Для выбранной оценки ещё нет назначенных участников.',
+    );
+    const connected = await adminList();
+    const alternateReadiness = await readReadiness();
+    expect(connected.program.program_definition_id).toBe(alternate.id);
+    expect(connected.member.assessment_stages[alternate.assignment_ref]).toBeUndefined();
+    expect(connected.member.assessment_assignments).toContain(initial.assignment_ref);
+    expect(alternateReadiness).toMatchObject({
+      program_definition_id: alternate.id, program_version: alternate.version, roles: { total: 0, ready: 0 },
+    });
+    expect(alternateReadiness.assessment_states).toEqual({});
+    await check();
+    const submittedBefore = before.positions.slice(0, completed);
+    for (const situation of submittedBefore) {
+      expect(situation.final_checksum).toMatch(/^[a-f0-9]{64}$/);
+      expect(situation.submission_checksum).toMatch(/^[a-f0-9]{64}$/);
+      expect(situation.submission_count).toBeGreaterThan(0);
+    }
     const loggedOut = page.waitForResponse(response => response.url().endsWith('/users/session/logout'));
     await page.locator('#dashboard-panel [data-header-user-menu]').hover();
     await page.locator('#dashboard-restart-button').click();
@@ -743,7 +823,9 @@ async function cabinets(browser, base, { program, role, planned }) {
     await page.reload();
     await json(await reloadGet);
     await expect(panel.getByRole('button', { name: 'Открыть ситуацию' })).toBeVisible();
-    expect(await facts()).toEqual(before);
+    const reloaded = await facts();
+    expect(reloaded).toEqual(before);
+    expect(reloaded.program_definition_id).toBe(initial.id);
     expect(requests.filter(kind => kind === 'prepare')).toHaveLength(1);
     expect(requests).not.toContain('finish');
     const countNext = requests.filter(kind => kind === 'next').length;
@@ -759,7 +841,8 @@ async function cabinets(browser, base, { program, role, planned }) {
     expect(after.elapsed_seconds).toBe(between.elapsed_seconds);
     const opened = await facts();
     expect(opened.legacy).toEqual({ cycles: 0, sessions: 0 });
-    expect(opened.positions.slice(0, completed)).toEqual(before.positions.slice(0, completed));
+    expect(opened.program_definition_id).toBe(initial.id);
+    expect(opened.positions.slice(0, completed)).toEqual(submittedBefore);
     await panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
     await expect(card).toBeVisible();
     await control('expire');
@@ -774,9 +857,12 @@ async function cabinets(browser, base, { program, role, planned }) {
     const m8 = await json(await context.request.get(base + '/users/assessment/m8/cycles/' + assessmentId + '/status'));
     expect(m8).toMatchObject({ assessment_id: assessmentId, collection_status: 'collection_closed' });
     return { assessment_id: assessmentId, assignment_id: assignmentId, program, planned, completed,
-      between: before, opened, commands: requests, collection: ended.state };
+      versions: { initial, alternate, initial_stage: originalStage,
+        initial_readiness: initialReadiness, alternate_readiness: alternateReadiness,
+        alternate_stage: connected.member.assessment_stages[alternate.assignment_ref] ?? null },
+      between: before, reloaded, opened, commands: requests, collection: ended.state };
   } finally {
-    await context.close();
+    await Promise.all([platform.close(), management.close(), context.close()]);
   }
 }
 
