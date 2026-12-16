@@ -99,6 +99,31 @@ def _participant_actions(c, row, situation, at, timing, research_on):
     return allowed, message, target, pending
 
 
+def _draft_view(situation):
+    draft = situation['draft_json']
+    # До У02 версия могла сбрасываться при принятии ответа.
+    if draft.get('version', 0) < situation['revision']:
+        return {**draft, 'version': situation['revision']}
+    return draft
+
+
+def _draft_after_answer(situation, request, text, recipients):
+    previous = _draft_view(situation)
+    version = previous.get('version', 0)
+    edit_id = request.get('draft_edit_id')
+    stored_edit_id = previous.get('edit_id')
+    if edit_id is not None and stored_edit_id is not None:
+        # PUT с этой правкой мог сохраниться до доставки его ответа браузеру.
+        same_edit = str(edit_id) == stored_edit_id
+    elif request.get('draft_version') is not None:
+        same_edit = request['draft_version'] == version
+    else:
+        same_edit = edit_id is None and stored_edit_id is None
+    consumed = same_edit and text.strip() and text == previous.get('text') and recipients == previous.get('recipients')
+    updated = {} if consumed else previous
+    return {**updated, 'version': version + 1}
+
+
 def project(c,row,at):
     timing=clock_state(c,row,at)
     research_on=research.enabled(row)
@@ -116,7 +141,7 @@ def project(c,row,at):
                  'default_recipients':body.get('default_recipients',[]),
                  'materials':visible_items(c,situation,'participant') if presented else {},
                  'history':visible_history(c,situation,'participant') if presented else [],
-                 'draft':situation['draft_json'] if presented else {}}
+                 'draft':_draft_view(situation) if presented else {}}
     allowed,message,target,pending=_participant_actions(c,row,situation,at,timing,research_on)
     from Api.assessment import incidents
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
@@ -310,17 +335,23 @@ def advance(c,row,situation,at):
     if next_position==len(row['plan_json']['route']):close_collection(c,row,at,'route_completed')
 
 
-def command(c,identity,owner,request_id,request,*,at=None):
+def _lock_participant_assessment(c, identity, owner):
     from Api.assessment import recovery
 
-    kind=request['kind']
-    if kind=='retry':
-        return recovery.retry(c,identity,owner,request_id,request,at=at)
     recovery.lock_purge(c)
-    assignment = recovery.assignment_scope(c,identity,owner=owner,lock=True)
+    assignment = recovery.assignment_scope(c, identity, owner=owner, lock=True)
     if not recovery.active_assignment(assignment):
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
-    row=db.assessment(c,identity,owner=owner)
+    return db.assessment(c, identity, owner=owner)
+
+
+def command(c,identity,owner,request_id,request,*,at=None):
+    kind=request['kind']
+    if kind=='retry':
+        from Api.assessment import recovery
+
+        return recovery.retry(c,identity,owner,request_id,request,at=at)
+    row=_lock_participant_assessment(c,identity,owner)
     if db.recovery_receipt(c,identity,'participant',owner,request_id):
         raise ValueError('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
     saved=db.receipt(c,row,request_id,request)
@@ -361,10 +392,11 @@ def command(c,identity,owner,request_id,request,*,at=None):
             turn_id=request.get('turn_id') or str(uuid4())
             db.event(c,situation['situation_id'],'turn',at,author='participant',recipients=recipients,
                      text=text,payload={'request_id':request_id,'submission':kind=='submit'},identity=UUID(turn_id))
-        c.execute("UPDATE assessment_situations SET revision=revision+1,draft_json=CASE WHEN %s THEN '{}'::jsonb ELSE draft_json END WHERE situation_id=%s",
-                  (bool(text),situation['situation_id']))
+        updated_draft = _draft_after_answer(situation, request, text, recipients)
+        c.execute('UPDATE assessment_situations SET revision=revision+1,draft_json=%s::jsonb WHERE situation_id=%s',
+                  (db.dump(updated_draft),situation['situation_id']))
         situation['revision']+=1
-        if text:situation['draft_json']={}
+        situation['draft_json']=updated_draft
         from Api.assessment.compiled_dialogue import submission_needs_dialogue
         if kind=='submit' and not (text.strip() and submission_needs_dialogue(c,situation,recipients)):
             close_case(c,row,situation,at,'explicit_submission')
@@ -395,16 +427,21 @@ def command(c,identity,owner,request_id,request,*,at=None):
 
 
 def draft(c,identity,owner,situation_id,*,value=None,at=None):
-    row=db.assessment(c,identity,owner=owner);at=at or db.now(c);expire(c,row,at)
+    row=_lock_participant_assessment(c,identity,owner);at=at or db.now(c);expire(c,row,at)
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
     situation=db.current(c,row)
     require(situation is not None and str(situation['situation_id'])==str(situation_id),'ASSESSMENT_CASE_NOT_CURRENT')
+    previous=_draft_view(situation)
     if value is not None:
         require(row['status']=='active' and situation['state']=='active','ASSESSMENT_COLLECTION_CLOSED')
-        previous=situation['draft_json'];version=previous.get('version',0)
+        expected_revision=value.get('expected_revision')
+        require(expected_revision is None or expected_revision==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
+        version=previous.get('version',0)
         require(value['expected_version']==version,'DRAFT_VERSION_CONFLICT')
         saved={'version':version+1,'text':value['text'],'recipients':value['recipients']}
+        if value.get('edit_id') is not None:
+            saved['edit_id']=str(value['edit_id'])
         c.execute('UPDATE assessment_situations SET draft_json=%s::jsonb WHERE situation_id=%s',
                   (db.dump(saved),situation['situation_id']))
         return saved
-    return situation['draft_json']
+    return previous

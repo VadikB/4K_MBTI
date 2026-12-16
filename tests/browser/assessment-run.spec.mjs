@@ -69,13 +69,16 @@ for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and 
     if (pathname === '/users/version') return json(route, { version: '2.2.1' });
     if (pathname === `/users/assessment/${identity}/runtime` || pathname.endsWith('/runtime/prepare')) return json(route, view());
     if (pathname.endsWith(`/${situation}/draft`)) {
-      const value = request.postDataJSON(); expect(value.expected_version).toBe(draft.version);
-      draft = { ...value, version: draft.version + 1 }; delete draft.expected_version;
+      const { expected_version, expected_revision, ...value } = request.postDataJSON();
+      expect(expected_version).toBe(draft.version);
+      expect(expected_revision).toBe(revision);
+      draft = { ...value, version: draft.version + 1 };
       return json(route, draft);
     }
     if (pathname.endsWith('/runtime/commands')) {
       const value = request.postDataJSON(); commands.push(value);
       expect(value.kind).toBe('submit'); expect(value.text).toBe('Частичный итог'); expect(value.recipients).toEqual(['C1']);
+      expect(value.draft_version).toBe(draft.version); expect(value.draft_edit_id).toBe(draft.edit_id);
       expect(value.expected_revision).toBe(revision); revision += 1; submitted = true;
       return json(route, view());
     }
@@ -144,7 +147,7 @@ test('Исследовательское назначение: самостоя�
     if (pathname.endsWith('/draft')) {
       const value = request.postDataJSON();
       expect(value.expected_version).toBe(draft.version);
-      draft = {version:draft.version+1, text:value.text, recipients:value.recipients};
+      draft = {version:draft.version+1, text:value.text, recipients:value.recipients, edit_id:value.edit_id};
       return json(route,draft);
     }
     if (pathname.endsWith('/runtime/commands')) {
@@ -188,6 +191,7 @@ test('S02 сохраняет запрос участника при тайм-а�
   const pendingPost = Promise.withResolvers();
   const closeFirst = Promise.withResolvers();
   const commands = [];
+  const receipts = [];
   let actionState = 'failed';
   let submitted = false;
   let draftWrites = 0;
@@ -204,11 +208,17 @@ test('S02 сохраняет запрос участника при тайм-а�
   });
   await page.route('**/users/**', async (route) => {
     const request = route.request();
-    const pathname = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const { pathname } = url;
     if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard: {} });
     if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard: {} });
     if (pathname === '/users/8/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
     if (pathname.endsWith('/runtime') || pathname.endsWith('/runtime/prepare')) return json(route, view());
+    if (pathname.endsWith('/runtime/receipt')) {
+      const request_id = url.searchParams.get('request_id');
+      receipts.push(request_id);
+      return json(route, { request_id, accepted: false });
+    }
     if (pathname.endsWith('/draft')) {
       draftWrites += 1;
       return json(route, draft);
@@ -242,8 +252,8 @@ test('S02 сохраняет запрос участника при тайм-а�
     await retry.click();
     await pendingPost.promise;
     await page.clock.fastForward(30_050);
-    await expect(panel.getByRole('status')).toContainText('Повторите действие для проверки сохранённого запроса.');
-    await retry.click();
+    await expect.poll(() => receipts).toEqual([commands[0].request_id]);
+    await panel.getByRole('button', { name: 'Проверить отправку', exact: true }).click();
     await expect(panel.getByRole('status')).toContainText('Условия повтора изменились.');
   } finally {
     closeFirst.resolve();
@@ -254,6 +264,7 @@ test('S02 сохраняет запрос участника при тайм-а�
   expect(commands).toHaveLength(2);
   expectRetry(commands[0], failedTurn, 0);
   expect(commands[1]).toEqual(commands[0]);
+  expect(receipts).toEqual([commands[0].request_id, commands[0].request_id]);
   expect(draftWrites).toBe(0);
   actionState = null;
   await panel.getByRole('button', { name: 'Проверить состояние' }).click();
@@ -268,7 +279,8 @@ const preparingMessage = 'Готовим материалы первой сит�
 
 function participantView({ position = 0, attempt = null, background = false, presented = true,
   state = 'active', situationState = state, closeReason = null, revision = 2,
-  actions = ordinaryActions, message = null, target = null, savedTurn = Boolean(attempt) } = {}) {
+  actions = ordinaryActions, message = null, target = null, savedTurn = Boolean(attempt),
+  draft = { version: 1, text: draftText, recipients: ['C1'] }, history } = {}) {
   return {
     assessment_id: identity, assignment_id: 1, position, state, planned_total: 2,
     remaining_seconds: closeReason === 'time_budget' ? 0 : 6600,
@@ -285,28 +297,44 @@ function participantView({ position = 0, attempt = null, background = false, pre
       actors: presented ? [{ id: 'C1', name: 'Коллега', active: true }] : [],
       default_recipients: presented ? ['C1'] : [],
       materials: presented ? { P00: `Синтетический материал ${position + 1}` } : {},
-      draft: presented ? { version: 1, text: draftText, recipients: ['C1'] } : {},
-      history: presented && savedTurn ? [{
+      draft: presented ? draft : {},
+      history: history ?? (presented && savedTurn ? [{
         id: 'saved-turn', kind: 'turn', author: 'participant', recipients: ['C1'], text: savedTurnText,
-      }] : [],
+      }] : []),
     },
   };
 }
 
-async function openParticipant(page, initial, onCommand = () => {}) {
+async function openMockRun(page, handleRuntime) {
   const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
-  let view = initial;
-  let nextRead;
-  const commands = [];
   const runtimePath = `/users/assessment/${identity}/runtime`;
   await page.route('**/users/**', async (route) => {
     const request = route.request();
-    const pathname = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const { pathname } = url;
     if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard: {} });
     if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard: {} });
     if (pathname === '/users/8/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
-    if (pathname === `${runtimePath}/prepare`) return json(route, view);
-    if (pathname === runtimePath && request.method() === 'GET') {
+    if (pathname === runtimePath || pathname.startsWith(`${runtimePath}/`)) {
+      return handleRuntime(route, pathname.slice(runtimePath.length), url.searchParams);
+    }
+    return json(route, {}, 404);
+  });
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+  const panel = page.locator('#assessment-run-panel');
+  const refresh = panel.getByRole('button', { name: 'Проверить состояние', exact: true });
+  await expect(refresh).toBeVisible();
+  return { panel, refresh };
+}
+
+async function openParticipant(page, initial, onCommand = () => {}) {
+  let view = initial;
+  let nextRead;
+  const commands = [];
+  const { panel, refresh } = await openMockRun(page, async (route, suffix) => {
+    const request = route.request();
+    if (suffix === '/prepare') return json(route, view);
+    if (suffix === '' && request.method() === 'GET') {
       if (!nextRead) return json(route, view);
       const { started, release, sent, snapshot } = nextRead;
       nextRead = null;
@@ -319,22 +347,18 @@ async function openParticipant(page, initial, onCommand = () => {}) {
       }
       return;
     }
-    if (pathname === `${runtimePath}/commands` && request.method() === 'POST') {
+    if (suffix === '/commands' && request.method() === 'POST') {
       const command = request.postDataJSON();
       commands.push(command);
       view = onCommand(command) ?? view;
       return json(route, { accepted: true, request_id: command.request_id });
     }
-    if (pathname.endsWith('/draft') && request.method() === 'PUT') {
-      const { text, recipients, expected_version } = request.postDataJSON();
-      return json(route, { text, recipients, version: expected_version + 1 });
+    if (suffix.endsWith('/draft') && request.method() === 'PUT') {
+      const { text, recipients, expected_version, edit_id } = request.postDataJSON();
+      return json(route, { text, recipients, version: expected_version + 1, edit_id });
     }
     return json(route, {}, 404);
   });
-  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
-  const panel = page.locator('#assessment-run-panel');
-  const refresh = panel.getByRole('button', { name: 'Проверить состояние', exact: true });
-  await expect(refresh).toBeVisible();
   return {
     panel, commands, refresh,
     setView(newView) { view = newView; },
@@ -495,3 +519,381 @@ for (const closeReason of ['time_budget', 'calendar_deadline', 'assignment_revok
     expect(commands).toEqual([]);
   });
 }
+
+const firstAnswer = 'Уточните допустимый срок исполнения.';
+const newerAnswer = 'Добавлю оценку срока после проверки.';
+const deadline = '2027-01-03T10:00:00Z';
+const emptyDraft = { version: 0 };
+
+function controlsRuntime(initial = participantView({ revision: 0, draft: emptyDraft })) {
+  const receipts = new Map();
+  const requests = { commands: [], receipts: [], drafts: [], reads: [] };
+  const backend = {
+    view: structuredClone({ ...initial, calendar_deadline: deadline }),
+    requests,
+    accept(command) {
+      const current = backend.view.current_situation;
+      const draft = current.draft;
+      const matchesDraft = (draft.edit_id ? draft.edit_id === command.draft_edit_id : draft.version === command.draft_version)
+        && draft.text === command.text && JSON.stringify(draft.recipients) === JSON.stringify(command.recipients);
+      const history = [...current.history, {
+        id: command.turn_id, kind: 'turn', author: 'participant', text: command.text, recipients: command.recipients,
+      }];
+      receipts.set(command.request_id, { request_id: command.request_id, accepted: true, kind: command.kind });
+      backend.view = { ...backend.view, pending_action: { id: failedTurn.action_id, state: 'pending' },
+        allowed_actions: ['finish'], status_message: pendingMessage,
+        current_situation: { ...current, revision: current.revision + 1, history,
+          draft: { ...(matchesDraft ? emptyDraft : draft), version: draft.version + 1 } } };
+      return { accepted: true, action_id: failedTurn.action_id, state: 'pending' };
+    },
+    saveDraft(value) {
+      const current = backend.view.current_situation;
+      if (value.expected_revision !== current.revision || value.expected_version !== current.draft.version) return null;
+      current.draft = { text: value.text, recipients: value.recipients, edit_id: value.edit_id, version: current.draft.version + 1 };
+      return current.draft;
+    },
+    read: (route) => json(route, backend.view),
+    submit: (route, command) => json(route, backend.accept(command)),
+    draft: (route, value) => {
+      const saved = backend.saveDraft(value);
+      return saved ? json(route, saved) : json(route, { detail: 'DRAFT_VERSION_CONFLICT' }, 409);
+    },
+    handle(route, suffix, query) {
+      const request = route.request();
+      if (suffix === '/prepare' && request.method() === 'POST') return json(route, backend.view);
+      if (suffix === '' && request.method() === 'GET') {
+        requests.reads.push(null);
+        return backend.read(route);
+      }
+      if (suffix === '/receipt' && request.method() === 'GET') {
+        const request_id = query.get('request_id');
+        requests.receipts.push(request_id);
+        return json(route, receipts.get(request_id) ?? { request_id, accepted: false });
+      }
+      if (suffix === '/commands' && request.method() === 'POST') {
+        const command = request.postDataJSON();
+        requests.commands.push({ command, body: request.postData() });
+        return backend.submit(route, command);
+      }
+      if (suffix.endsWith('/draft') && request.method() === 'PUT') {
+        const value = request.postDataJSON();
+        requests.drafts.push(value);
+        return backend.draft(route, value);
+      }
+      return json(route, {}, 404);
+    },
+  };
+  return backend;
+}
+
+async function openControls(page, backend) {
+  const { panel, refresh } = await openMockRun(page, backend.handle);
+  return {
+    panel, refresh, button: (kind) => panel.locator(`[data-command="${kind}"]`),
+    editor: panel.getByRole('textbox', { name: 'Ваш ответ' }),
+    history: panel.locator('[data-assessment-role="own"] p'),
+    verify: panel.getByRole('button', { name: 'Проверить отправку', exact: true }),
+  };
+}
+
+function expectDraftScope(command, draft, revision) {
+  expect(command).toMatchObject({ situation_id: situation, expected_position: 0, expected_revision: revision,
+    draft_version: draft.version, draft_edit_id: draft.edit_id, text: draft.text });
+}
+
+for (const kind of ['turn', 'submit']) {
+  for (const committed of [false, true]) {
+    test(`U02 обрыв ${kind} ${committed ? 'после' : 'до'} commit проверяет исходную квитанцию`, async ({ page }) => {
+      const backend = controlsRuntime();
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      backend.submit = async (route, command) => {
+        if (backend.requests.commands.length > 1) return json(route, backend.accept(command));
+        if (committed) backend.accept(command);
+        entered.resolve();
+        await release.promise;
+        return route.abort('connectionreset');
+      };
+      const ui = await openControls(page, backend);
+      await ui.editor.fill(firstAnswer);
+      await expect.poll(() => backend.view.current_situation.draft.text).toBe(firstAnswer);
+      const sentDraft = structuredClone(backend.view.current_situation.draft);
+      try {
+        await ui.button(kind).click();
+        await entered.promise;
+        await ui.editor.fill(newerAnswer);
+      } finally {
+        release.resolve();
+      }
+      const [first] = backend.requests.commands;
+      expectDraftScope(first.command, sentDraft, 0);
+      await expect.poll(() => backend.requests.receipts).toEqual([first.command.request_id]);
+
+      if (committed) {
+        await expect(ui.history).toHaveText([firstAnswer]);
+        await expect(ui.verify).toHaveCount(0);
+        expect(backend.requests.commands).toHaveLength(1);
+      } else {
+        await expect(ui.verify).toBeEnabled();
+        expect(backend.requests.commands).toHaveLength(1);
+        await ui.verify.click();
+        await expect(ui.history).toHaveText([firstAnswer]);
+        expect(backend.requests.receipts).toEqual([first.command.request_id, first.command.request_id]);
+        expect(backend.requests.commands).toEqual([first, first]);
+      }
+      await expect(ui.editor).toHaveValue(newerAnswer);
+      await expect.poll(() => backend.view.current_situation.draft.text).toBe(newerAnswer);
+      await expect(ui.button('turn')).toBeDisabled();
+      await expect(ui.button('submit')).toBeDisabled();
+      await expect(ui.panel.getByRole('status')).toContainText(pendingMessage);
+    });
+  }
+
+  test(`U02 финальный 409 ${kind} перечитывает состояние и разрешает точный retry`, async ({ page }) => {
+    // Exclude the periodic poll as the reason the blocked state appears after the conflict.
+    await page.addInitScript(() => {
+      const interval = window.setInterval;
+      window.setInterval = (callback, delay, ...args) => interval(callback, delay === 3000 ? 60000 : delay, ...args);
+    });
+    const backend = controlsRuntime();
+    backend.submit = (route, command) => {
+      const current = backend.view.current_situation;
+      if (command.kind === kind) {
+        backend.view = { ...backend.view, allowed_actions: ['retry', 'finish'], retry_target: failedTurn,
+          status_message: savedTurnMessage, pending_action: { id: failedTurn.action_id, state: 'failed' },
+          current_situation: { ...current, revision: 1, history: [{
+            id: 'existing-turn', kind: 'turn', author: 'participant', text: firstAnswer, recipients: ['C1'],
+          }] } };
+        return json(route, { detail: 'ASSESSMENT_ACTION_PENDING' }, 409);
+      }
+      backend.view = { ...backend.view, allowed_actions: ordinaryActions, retry_target: null,
+        status_message: null, pending_action: null };
+      return json(route, { recovery_receipt: { request_id: command.request_id, ...failedTurn, status: 'queued' } });
+    };
+    const ui = await openControls(page, backend);
+    await ui.editor.fill(newerAnswer);
+    await ui.button(kind).click();
+    await expect(ui.button('retry')).toBeEnabled();
+    await expect(ui.editor).toHaveValue(newerAnswer);
+    await expect(ui.history).toHaveText([firstAnswer]);
+    expect(backend.requests.reads.length).toBeGreaterThan(0);
+    expect(backend.requests.receipts).toEqual([]);
+    expect(backend.requests.commands.map(({ command }) => command.kind)).toEqual([kind]);
+
+    await ui.button('retry').click();
+    await expect(ui.button('turn')).toBeEnabled();
+    await expect(ui.button('retry')).toHaveCount(0);
+    await expect(ui.editor).toHaveValue(newerAnswer);
+    await expect(ui.history).toHaveText([firstAnswer]);
+    const [{ command: rejected }, { command: retry }] = backend.requests.commands;
+    expectRetry(retry, failedTurn, 0);
+    expect(retry.expected_revision).toBe(1);
+    expect(retry.request_id).not.toBe(rejected.request_id);
+    expect(backend.requests.commands).toHaveLength(2);
+  });
+}
+
+test('U02 двойной клик принимает один ответ и очищает только его текст', async ({ page }) => {
+  const backend = controlsRuntime();
+  const release = Promise.withResolvers();
+  backend.submit = async (route, command) => {
+    await release.promise;
+    return json(route, backend.accept(command));
+  };
+  const ui = await openControls(page, backend);
+  await ui.editor.fill(firstAnswer);
+  try {
+    await ui.button('turn').dblclick();
+    await expect.poll(() => backend.requests.commands).toHaveLength(1);
+  } finally {
+    release.resolve();
+  }
+  await expect(ui.history).toHaveText([firstAnswer]);
+  await expect(ui.editor).toHaveValue('');
+  await expect(ui.button('submit')).toBeDisabled();
+  await expect(ui.panel.getByRole('status')).toContainText(pendingMessage);
+  expect(backend.requests.commands).toHaveLength(1);
+  expect(backend.requests.receipts).toEqual([]);
+});
+
+test('U02 после отказа PUT читает состояние, сохраняет новую правку и отправляет retry', async ({ page }) => {
+  const initial = participantView({ revision: 1, draft: emptyDraft, attempt: 'failed', target: failedTurn,
+    actions: ['retry', 'finish'], message: savedTurnMessage });
+  const backend = controlsRuntime(initial);
+  const save = backend.draft;
+  backend.draft = (route, value) => backend.requests.drafts.length === 1
+    ? json(route, { detail: 'SYNTHETIC_DRAFT_FAILURE' }, 503) : save(route, value);
+  backend.submit = (route, command) => {
+    backend.view = { ...backend.view, allowed_actions: ordinaryActions, retry_target: null,
+      status_message: null, pending_action: null };
+    return json(route, { recovery_receipt: { request_id: command.request_id, ...failedTurn, status: 'queued' } });
+  };
+  const ui = await openControls(page, backend);
+  const putFailed = page.waitForResponse(response => response.request().method() === 'PUT' && response.status() === 503);
+  await ui.editor.fill(firstAnswer);
+  await putFailed;
+  backend.view.remaining_seconds = 6400;
+  await ui.refresh.click();
+  await expect(ui.panel.locator('[data-timer]')).toContainText('107 мин.');
+  await expect(ui.editor).toHaveValue(firstAnswer);
+  await ui.button('retry').click();
+  await expect(ui.button('turn')).toBeEnabled();
+  await expect(ui.editor).toHaveValue(firstAnswer);
+
+  await ui.editor.fill(newerAnswer);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(newerAnswer);
+  const [failedDraft, savedDraft] = backend.requests.drafts;
+  expect(failedDraft).toMatchObject({ text: firstAnswer, expected_revision: 1, expected_version: 0, edit_id: expect.any(String) });
+  expect(savedDraft).toMatchObject({ text: newerAnswer, expected_revision: 1, expected_version: 0, edit_id: expect.any(String) });
+  expect(savedDraft.edit_id).not.toBe(failedDraft.edit_id);
+  await expect(ui.editor).toHaveValue(newerAnswer);
+  await expect(ui.history).toHaveText([savedTurnText]);
+  expect(backend.requests.commands).toHaveLength(1);
+  expectRetry(backend.requests.commands[0].command, failedTurn, 0);
+});
+
+test('U02 запоздалый GET не возвращает принятый текст и не стирает позднюю правку', async ({ page }) => {
+  const backend = controlsRuntime();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  let holdNextRead = false;
+  backend.read = async (route) => {
+    if (!holdNextRead) return json(route, backend.view);
+    holdNextRead = false;
+    const old = structuredClone(backend.view);
+    entered.resolve();
+    try {
+      await release.promise;
+      await json(route, old);
+    } finally {
+      sent.resolve();
+    }
+  };
+  const ui = await openControls(page, backend);
+  await ui.editor.fill(firstAnswer);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(firstAnswer);
+  try {
+    holdNextRead = true;
+    await ui.refresh.click();
+    await entered.promise;
+    await ui.button('turn').click();
+    await expect(ui.history).toHaveText([firstAnswer]);
+    await expect(ui.editor).toHaveValue('');
+    await ui.editor.fill(newerAnswer);
+  } finally {
+    release.resolve();
+  }
+  await sent.promise;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(ui.history).toHaveText([firstAnswer]);
+  await expect(ui.editor).toHaveValue(newerAnswer);
+  await expect(ui.button('submit')).toBeDisabled();
+  expect(backend.requests.commands).toHaveLength(1);
+});
+
+test('U02 запоздалый PUT сохраняет новую правку с её собственным edit_id', async ({ page }) => {
+  const backend = controlsRuntime();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const put = backend.draft;
+  backend.draft = async (route, value) => {
+    if (backend.requests.drafts.length > 1) return put(route, value);
+    const saved = backend.saveDraft(value);
+    entered.resolve();
+    await release.promise;
+    return json(route, saved);
+  };
+  const ui = await openControls(page, backend);
+  try {
+    await ui.editor.fill(firstAnswer);
+    await entered.promise;
+    await ui.editor.fill(newerAnswer);
+    await expect(ui.editor).toHaveValue(newerAnswer);
+  } finally {
+    release.resolve();
+  }
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(newerAnswer);
+  await expect(ui.editor).toHaveValue(newerAnswer);
+  const [old, latest] = backend.requests.drafts;
+  expect(old).toMatchObject({ expected_revision: 0, expected_version: 0, text: firstAnswer, edit_id: expect.any(String) });
+  expect(latest).toMatchObject({ expected_revision: 0, expected_version: 1, text: newerAnswer, edit_id: expect.any(String) });
+  expect(latest.edit_id).not.toBe(old.edit_id);
+});
+
+test('U02 новый отказ получает новый ключ повтора без нового хода', async ({ page }) => {
+  const initial = participantView({ revision: 1, draft: emptyDraft, attempt: 'failed',
+    target: failedTurn, actions: ['retry', 'finish'], message: savedTurnMessage });
+  const newFailure = { ...failedTurn, failure_version: failedTurn.failure_version + 1 };
+  const backend = controlsRuntime(initial);
+  backend.submit = (route, command) => {
+    if (backend.requests.commands.length === 1) {
+      backend.view = { ...backend.view, retry_target: newFailure, remaining_seconds: 6400 };
+      return json(route, { detail: 'ASSESSMENT_RECOVERY_SCOPE_CONFLICT', runtime: backend.view }, 409);
+    }
+    backend.view = { ...backend.view, allowed_actions: ordinaryActions, retry_target: null,
+      status_message: null, pending_action: null };
+    return json(route, { recovery_receipt: { request_id: command.request_id, ...newFailure, status: 'queued' } });
+  };
+  const ui = await openControls(page, backend);
+  const timer = ui.panel.locator('[data-timer]');
+  const visibleDeadline = (await timer.innerText()).split('Срок: ')[1];
+  expect(visibleDeadline).toBeTruthy();
+  await ui.button('retry').click();
+  await expect(timer).toContainText('107 мин.');
+  await ui.button('retry').click();
+  await expect(ui.button('turn')).toBeEnabled();
+  await expect(ui.history).toHaveText([savedTurnText]);
+  const [{ command: rejected }, { command: next }] = backend.requests.commands;
+  expectRetry(rejected, failedTurn, 0);
+  expectRetry(next, newFailure, 0);
+  expect(next.request_id).not.toBe(rejected.request_id);
+  await expect(timer).toContainText(`Срок: ${visibleDeadline}`);
+  expect(backend.requests.commands).toHaveLength(2);
+  expect(backend.requests.receipts).toEqual([]);
+});
+
+test('U02 две вкладки сохраняют отклонённую правку и одну принятую реплику', async ({ page, context }) => {
+  const backend = controlsRuntime();
+  const old = structuredClone(backend.view);
+  const otherPage = await context.newPage();
+  backend.read = (route) => json(route, route.request().frame().page() === otherPage
+    && backend.requests.commands.length < 2 ? old : backend.view);
+  backend.submit = (route, command) => backend.requests.commands.length === 1
+    ? json(route, backend.accept(command)) : json(route, { detail: 'ASSESSMENT_ACTION_PENDING' }, 409);
+  const first = await openControls(page, backend);
+  const second = await openControls(otherPage, backend);
+  await first.editor.fill(firstAnswer);
+  await first.button('turn').click();
+  await expect(first.history).toHaveText([firstAnswer]);
+
+  await second.editor.fill(newerAnswer);
+  await second.button('submit').click();
+  await expect(second.history).toHaveText([firstAnswer]);
+  await expect(second.editor).toHaveValue(newerAnswer);
+  await expect(second.button('submit')).toBeDisabled();
+  expect(backend.requests.commands).toHaveLength(2);
+  const [{ command: accepted }, { command: rejected }] = backend.requests.commands;
+  expect(rejected.expected_revision).toBe(accepted.expected_revision);
+  expect(rejected.request_id).not.toBe(accepted.request_id);
+  expect(backend.requests.receipts).toEqual([]);
+});
+
+test('U02 штатный опрос отражает внешнее восстановление и истечение времени', async ({ page }) => {
+  const initial = participantView({ revision: 1, draft: emptyDraft, attempt: 'failed',
+    target: failedTurn, actions: ['retry', 'finish'], message: savedTurnMessage });
+  const backend = controlsRuntime(initial);
+  const ui = await openControls(page, backend);
+  await expect(ui.button('retry')).toBeEnabled();
+  backend.view = { ...backend.view, remaining_seconds: 6358, allowed_actions: ordinaryActions,
+    retry_target: null, pending_action: null, status_message: null };
+  await expect(ui.panel.locator('[data-timer]')).toContainText('106 мин.', { timeout: 8000 });
+  await expect(ui.history).toHaveText([savedTurnText]);
+  await expect(ui.button('retry')).toHaveCount(0);
+  backend.view = { ...backend.view, state: 'collection_closed', close_reason: 'time_budget',
+    remaining_seconds: 0, allowed_actions: [], waiting_for_result: true };
+  await expect(ui.panel.getByRole('heading', { name: 'Ответы сохранены' })).toBeVisible({ timeout: 8000 });
+  await expect(ui.editor).toHaveCount(0);
+  expect(backend.requests.commands).toEqual([]);
+  expect(backend.requests.receipts).toEqual([]);
+});
