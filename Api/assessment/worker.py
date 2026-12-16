@@ -7,7 +7,7 @@ from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
 from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, research, substantive_review
-from Api.assessment.recovery import active_assignment, assignment_scope, lock_purge
+from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -19,6 +19,10 @@ from Api.m5_case_runtime import checksum
 logger=logging.getLogger(__name__)
 KINDS=('prepare','review','dialogue','character','m6_indicator','report')
 MAX_ATTEMPTS=3
+
+
+class UnprovenDialogueWork(ValueError):
+    pass
 
 
 def context(c,job):
@@ -37,6 +41,8 @@ def context(c,job):
         return None
     source=situation['input_json'];kind=job['kind'];payload=job['payload']
     require(checksum(source)==situation['input_checksum'],'AS_INPUT_CHECKSUM_MISMATCH')
+    if kind in {'dialogue','character'} and not accepted_work(c,row,situation,job,action_state='pending'):
+        raise UnprovenDialogueWork(addressing.COMMAND_CODE)
     if kind=='prepare':
         return messages(source,'generation',previous_error=payload.get('repair'),
                         content_patch=payload.get('content_patch'))
@@ -66,16 +72,19 @@ def context(c,job):
                 'fragments':{} if e['kind']=='reveal' else 'exact_actual_transferred_text_only'} for e in body['events']]}
         return messages(source,'dialogue',candidate=situation['generated_json'],
             history=db.history(c,situation['situation_id']),action={**payload,'execution_constraints':constraints},previous_error=payload.get('repair'))
-    actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
     if compiled_as.enabled(source):
+        actor_id = payload['actor']
+        role = source['as_structure']['roles'][actor_id]
+        actor = {'id': actor_id, 'name': role['name'], 'role': role['name']}
         history, items = compiled_dialogue.character_context(c,situation,payload)
-        reply = payload['replies'][actor['id']]
-        return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
+        reply = payload['replies'][actor_id]
+        return messages(source,'character',actor=actor,
                         history=history,visible_items=items,
                         action={'recipients':payload['recipients'],'reply_rule':reply['rule'],
                                 'allowed_material_refs':list(items),
                                 'allowed_visible_turn_refs':[entry['id'] for entry in history]},
                         previous_error=payload.get('repair'))
+    actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
         history=runtime.visible_history(c,situation,actor['id']),visible_items=runtime.visible_items(c,situation,actor['id']),action={'recipients':payload['recipients']},previous_error=payload.get('repair'))
 
@@ -258,16 +267,24 @@ def process(connect,job,provider,*,at=None):
         from Api.assessment import m6
         m6.process(connect,job,provider)
         return
+    preflight_error = None
     with connect() as c:
         try:
             request = context(c,job)
         except PermissionError:
             return
-    response=None;error=None
+        except UnprovenDialogueWork as exc:
+            request = None
+            preflight_error = str(exc)
+    response=None;error=preflight_error
     provider_error = None
     payload = job['payload']
-    reply = payload.get('replies', {}).get(payload.get('actor'), {})
-    if request is not None and job['kind']=='character' and (reply.get('mode')=='forward' or reply.get('delivery_status_rule')):
+    reply = None
+    if request is not None and job['kind'] == 'character':
+        replies = payload.get('replies')
+        if isinstance(replies, dict):
+            reply = replies.get(payload.get('actor'))
+    if isinstance(reply, dict) and (reply.get('mode')=='forward' or reply.get('delivery_status_rule')):
         response={'content':'{}','execution':'server_delivery_status' if reply.get('delivery_status_rule')
                   else 'server_forward_acknowledgement'}
         request=[]
@@ -335,7 +352,7 @@ def process(connect,job,provider,*,at=None):
             except Exception as exc:
                 retry_priority=3 if error is not None or job['kind'] in {'dialogue','character'} or isinstance(exc,json.JSONDecodeError) else 2
                 error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
-                terminal=job['attempt']>=job['payload'].get('max_attempts',MAX_ATTEMPTS)
+                terminal=preflight_error is not None or job['attempt']>=job['payload'].get('max_attempts',MAX_ATTEMPTS)
                 next_payload, delayed = job['payload'], False
                 feedback = None
                 if catalog_review or addressed_review:

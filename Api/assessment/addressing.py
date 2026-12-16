@@ -1,6 +1,7 @@
 """Формальные ограничения доставки из закреплённого источника сценария."""
 
 CODE = 'AS_MATERIAL_RECIPIENT_FORBIDDEN'
+COMMAND_CODE = 'ASSESSMENT_AUDIENCE_INVALID'
 
 
 class AddressingError(ValueError):
@@ -8,6 +9,57 @@ class AddressingError(ValueError):
         super().__init__(CODE)
         self.details = {'event_id': event_id, 'material_id': material_id, 'recipient': recipient,
                         'allowed_recipients': sorted(expected), 'field': field}
+
+
+def participant_actors(source, body):
+    structure = source.get('as_structure')
+    if structure is not None:
+        return [{'id': key, 'name': role['name'], 'active': True} for key, role in structure['roles'].items()]
+    return [{key: actor[key] for key in ('id', 'name', 'active')} for actor in body.get('actors', []) if actor['active']]
+
+
+def _participant_addressing(source, body):
+    structure = source.get('as_structure')
+    if structure is not None:
+        return [*structure['roles'], 'participant'], structure['default']
+    actors = [actor['id'] for actor in body['actors'] if actor['active']]
+    return [*actors, 'participant'], body['default_recipients']
+
+
+def _within(recipients, allowed):
+    return isinstance(recipients, list) and all(isinstance(item, str) and item in allowed for item in recipients)
+
+
+def recipient_options(source, body):
+    allowed, default = _participant_addressing(source, body) if body else ([], [])
+    if not _within(default, allowed) or len(default) != len(set(default)):
+        default = []
+    return {kind: {'allowed': list(allowed), 'default': list(default)} for kind in ('turn', 'submit')}
+
+
+def command_recipients(source, body, request):
+    allowed, default = _participant_addressing(source, body)
+    recipients = request.get('recipients', default)
+    if not _within(recipients, allowed) or len(recipients) != len(set(recipients)):
+        raise ValueError(COMMAND_CODE)
+    return recipients
+
+
+def accepted_recipients(source, body, request, recipients):
+    allowed, default = _participant_addressing(source, body)
+    if not _within(recipients, allowed):
+        return False
+    if 'recipients' in request:
+        return recipients == request['recipients']
+    # Older accepted commands used the default in the immutable admitted body.
+    return recipients in (default, body.get('default_recipients'))
+
+
+def event_actors(source, rule, recipients):
+    roles = source['as_structure']['roles']
+    fixed_delivery = rule['mode'] == 'delivery' and not rule.get('addressed')
+    return [actor for actor in rule['actors'] if actor == 'participant' or
+            (actor in roles and (actor in recipients or (fixed_delivery and actor == 'FACILITATOR')))]
 
 
 def compile_policy(scenario):
