@@ -147,3 +147,80 @@ test('Исследовательское назначение: самостоя�
   await expect(panel.getByRole('link',{name:'Скачать разбор (HTML и JSON)'})).toHaveAttribute('href',`/users/assessment/${identity}/research-export`);
   expect(commands).toEqual(['start','turn','retry','submit','next','finish']);
 });
+
+test('S02 сохраняет запрос участника при тайм-ауте и обновляет состояние после конфликта', async ({ page }) => {
+  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
+  const draft = { version: 1, text: 'Черновик следующего хода', recipients: ['C1'] };
+  const pendingPost = Promise.withResolvers();
+  const closeFirst = Promise.withResolvers();
+  const commands = [];
+  let actionState = 'failed';
+  let submitted = false;
+  let draftWrites = 0;
+  const view = () => ({
+    assessment_id: identity, assignment_id: 1, state: submitted ? 'collection_closed' : 'active', position: 0,
+    planned_total: 1, remaining_seconds: 6600, waiting_for_result: submitted,
+    pending_action: actionState ? { state: actionState } : null,
+    current_situation: { situation_id: situation, position: 0, state: submitted ? 'closed' : 'active', revision: 1,
+      scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{ id: 'C1', name: 'Коллега', active: true }],
+      default_recipients: ['C1'], materials: {}, history: [], draft },
+  });
+  await page.route('**/users/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard: {} });
+    if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard: {} });
+    if (pathname === '/users/8/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
+    if (pathname.endsWith('/runtime') || pathname.endsWith('/runtime/prepare')) return json(route, view());
+    if (pathname.endsWith('/draft')) {
+      draftWrites += 1;
+      return json(route, draft);
+    }
+    if (pathname.endsWith('/runtime/commands')) {
+      const command = request.postDataJSON();
+      commands.push(command);
+      if (commands.length === 1) {
+        pendingPost.resolve();
+        await closeFirst.promise;
+        await route.abort().catch(() => {});
+        return;
+      }
+      if (commands.length === 2) {
+        actionState = 'pending';
+        return json(route, { detail: 'ASSESSMENT_NOT_RETRYABLE', runtime: view() }, 409);
+      }
+      expect(command.kind).toBe('submit');
+      submitted = true;
+      return json(route, view());
+    }
+    return json(route, {}, 404);
+  });
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+  const panel = page.locator('#assessment-run-panel');
+  const retry = panel.getByRole('button', { name: 'Повторить обработку сохранённого шага' });
+  const submit = panel.getByRole('button', { name: 'Сдать итог ситуации' });
+  await expect(retry).toBeEnabled();
+  await page.clock.install();
+  try {
+    await retry.click();
+    await pendingPost.promise;
+    await page.clock.fastForward(30_050);
+    await expect(panel.getByRole('status')).toContainText('Повторите действие для проверки сохранённого запроса.');
+    await retry.click();
+    await expect(panel.getByRole('status')).toContainText('Условия повтора изменились.');
+  } finally {
+    closeFirst.resolve();
+  }
+  await expect(retry).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  await expect(panel.getByRole('textbox', { name: 'Ваш ответ' })).toHaveValue(draft.text);
+  expect(commands).toHaveLength(2);
+  expect(commands[0].kind).toBe('retry');
+  expect(commands[1]).toEqual(commands[0]);
+  expect(draftWrites).toBe(0);
+  actionState = null;
+  await panel.getByRole('button', { name: 'Проверить состояние' }).click();
+  await submit.click();
+  await expect(panel.getByRole('heading', { name: 'Ответы сохранены' })).toBeVisible();
+  expect(commands[2].request_id).not.toBe(commands[0].request_id);
+});

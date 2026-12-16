@@ -46,7 +46,7 @@ def test_two_failure_cards_show_specific_causes_and_keep_diagnosis_in_superadmin
     monkeypatch.setattr(worker.dispatcher, 'notify', lambda: None)
     open_first(assigned)
     with connect() as connection:
-        command(connection, identity, owner, 'synthetic-turn', {
+        accepted = command(connection, identity, owner, 'synthetic-turn', {
             'kind': 'turn', 'text': 'Сохранённая синтетическая реплика', 'expected_revision': 0,
             'recipients': ['participant'],
         }, at=T)
@@ -93,7 +93,14 @@ def test_two_failure_cards_show_specific_causes_and_keep_diagnosis_in_superadmin
             detail = response.json()
             assert detail['diagnosis'] == diagnosis and detail['history'][0]['diagnosis'] == diagnosis
             assert code in detail['handoff_text'] and item['reference'] in detail['handoff_text']
-            assert not detail.get('operator_actions')
+            action, = detail['operator_actions']
+            assert action['path'] == f"/users/assessment/{identity}/work/{diagnosis['work_id']}/retry"
+            assert action['target'] == {
+                'problem_reference': item['reference'], 'work_id': diagnosis['work_id'],
+                'situation_id': detail['situation_id'],
+                'action_id': accepted['action_id'] if code == _DIALOGUE_CODE else None,
+                'failure_version': 3,
+            }
 
         assert 'сохранён' in by_code[_DIALOGUE_CODE]['diagnosis']['saved'].lower()
         assert 'персонаж' in by_code[_DIALOGUE_CODE]['diagnosis']['reason'].lower()

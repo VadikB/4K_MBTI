@@ -1,14 +1,17 @@
 """HTTP-адаптер единого Assessment. Владение определяется только сессией."""
+import logging
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from Api import database
-from Api.assessment import runtime, storage as db, incidents, problems
+from Api.assessment import runtime, storage as db, incidents, problems, recovery
+from Api.org_access import has_superadmin_access
 from Api.assessment.validation import require
 
 router=APIRouter(prefix='/users/assessment')
+logger = logging.getLogger(__name__)
 
 class Command(BaseModel):
     request_id: str=Field(min_length=1,max_length=160)
@@ -19,6 +22,18 @@ class Command(BaseModel):
     turn_id: UUID | None=None
     text: str=Field(default='',max_length=100000)
     recipients: list[str] | None=Field(default=None,max_length=100)
+    work_id: UUID | None=None
+    action_id: UUID | None=None
+    failure_version: int | None=Field(default=None,gt=0,strict=True)
+
+
+class OperatorRetry(BaseModel):
+    problem_reference: str=Field(pattern=r'^P4K-[0-9A-F]{24}$')
+    request_id: str=Field(min_length=1,max_length=160)
+    work_id: UUID
+    situation_id: UUID
+    action_id: UUID | None=None
+    failure_version: int=Field(gt=0,strict=True)
 
 class Draft(BaseModel):
     expected_version: int=Field(ge=0)
@@ -122,8 +137,52 @@ def prepare(assessment_id:UUID,request:Request):return invoke(request,assessment
 
 @router.post('/{assessment_id}/runtime/commands')
 def command(assessment_id:UUID,payload:Command,request:Request):
-    value=payload.model_dump(mode='json',exclude={'request_id'},exclude_none=True)
+    if payload.kind == 'retry':
+        value = payload.model_dump(mode='json', exclude={'request_id'}, exclude_none=True)
+        return invoke_recovery(request, assessment_id, payload.request_id, value)
+    value=payload.model_dump(mode='json',exclude={'request_id','work_id','action_id','failure_version'},exclude_none=True)
     return invoke(request,assessment_id,runtime.command,payload.request_id,value)
+
+
+def invoke_recovery(request, assessment_id, request_id, value, *, problem_reference=None, path_work_id=None):
+    user = owner(request)
+    try:
+        with database.get_connection() as c:
+            with c.transaction():
+                if problem_reference is not None:
+                    from Api.routes import ADMIN_EMAIL
+
+                    recovery.lock_purge(c)
+                    if (str(user.email or '').strip().lower() != ADMIN_EMAIL.lower()
+                            and not has_superadmin_access(c, user)):
+                        raise HTTPException(403, detail='Superadmin access required')
+                result = recovery.retry(c, assessment_id, int(user.id), request_id, value,
+                                        problem_reference=problem_reference, path_work_id=path_work_id)
+    except recovery.Conflict as exc:
+        return JSONResponse(status_code=409, content={'detail': str(exc), **exc.state})
+    except PermissionError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        if str(exc) != 'ASSESSMENT_PLAN_NOT_READY_OR_CHANGED':
+            raise
+        raise HTTPException(409, detail=str(exc)) from exc
+
+    from Api.assessment.worker import dispatcher
+
+    try:
+        dispatcher.notify()
+    except Exception:
+        # Квитанция подтверждает запись в очереди. Воркер также опрашивает её сам.
+        logger.exception('Assessment recovery dispatcher notification failed')
+        dispatcher.wake.set()
+    return result
+
+
+@router.post('/{assessment_id}/work/{work_id}/retry')
+def retry_work(assessment_id: UUID, work_id: UUID, payload: OperatorRetry, request: Request):
+    value = payload.model_dump(mode='json', exclude={'request_id', 'problem_reference'}, exclude_none=True)
+    return invoke_recovery(request, assessment_id, payload.request_id, value,
+                           problem_reference=payload.problem_reference, path_work_id=work_id)
 
 @router.put('/{assessment_id}/runtime/{situation_id}/draft')
 def draft(assessment_id:UUID,situation_id:UUID,payload:Draft,request:Request):

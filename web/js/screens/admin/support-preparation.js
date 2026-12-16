@@ -1,4 +1,4 @@
-import { fetchWithDeadline, readApiResponse } from '../../api.js';
+import { createOperationId, fetchWithDeadline, readApiResponse } from '../../api.js';
 import { escapeHtml } from '../../utils/format.js';
 import { bindReportPdf } from '../../utils/report-download.js';
 import { invitationLinkMessage } from './invitation-presentation.js';
@@ -7,6 +7,10 @@ const preparationReference = /^P4K-[A-F0-9]{24}$/;
 const invitationReference = /^INV-[1-9][0-9]{0,18}$/;
 const uuidPattern = '[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}';
 const reportReference = new RegExp('^(?:RPT-)?(' + uuidPattern + ')$', 'i');
+const recoveryId = new RegExp('^' + uuidPattern.toLowerCase() + '$');
+const existingRetryPath = new RegExp('^/users/assessment/' + uuidPattern +
+  '/(?:report|total|m6/' + uuidPattern + ')/retry$', 'i');
+const recoveryStates = new Set(['queued', 'running', 'restored', 'failed_again', 'obsolete', 'unavailable']);
 const httpReference = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const positiveInteger = /^[1-9][0-9]*$/;
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
@@ -127,9 +131,10 @@ function definitions(rows) {
     '<div><dt>' + escapeHtml(label) + '</dt><dd>' + escapeHtml(value) + '</dd></div>').join('') + '</dl>';
 }
 
-function button(label, action, primary = false) {
+function button(label, action, primary = false, descriptionId = '') {
   return '<button type="button" data-support-action="' + action + '" class="support-button' +
-    (primary ? ' support-primary' : '') + '">' + label + '</button>';
+    (primary ? ' support-primary' : '') + '"' +
+    (descriptionId ? ' aria-describedby="' + descriptionId + '"' : '') + '>' + label + '</button>';
 }
 
 const versionLabel = (ref) => typeof ref === 'object'
@@ -242,7 +247,34 @@ function contextCaseSections(model) {
   ]) + '</section><section class="support-card"><h2>История находки</h2>' + definitions(timeline) + '</section>';
 }
 
-function assessmentAlarmSections(model) {
+function assessmentRetryAction(model, action) {
+  if (action?.method !== 'POST' || typeof action.path !== 'string' || typeof action.label !== 'string') return null;
+  if (existingRetryPath.test(action.path)) return { path: action.path, label: action.label };
+  if (model.kind !== 'assessment_case' || !action.target) return null;
+
+  const { problem_reference, work_id, situation_id, action_id = null, failure_version } = action.target;
+  const isId = (value) => typeof value === 'string' && recoveryId.test(value);
+  if (!isId(model.assessment_id) || !isId(work_id) || !isId(situation_id) || (action_id !== null && !isId(action_id)) ||
+      !preparationReference.test(problem_reference) || problem_reference !== model.reference || situation_id !== model.situation_id ||
+      !Number.isSafeInteger(failure_version) || failure_version <= 0 ||
+      action.path !== `/users/assessment/${model.assessment_id}/work/${work_id}/retry`) return null;
+
+  return {
+    path: action.path, label: action.label,
+    target: { problem_reference, work_id, situation_id, action_id, failure_version },
+    warning: typeof action.warning === 'string' ? action.warning : '',
+  };
+}
+
+function confirmsAssessmentRetry(receipt, assessmentId, request) {
+  return receipt?.status === 'queued' && receipt.assessment_id === assessmentId &&
+    receipt.request_id === request.request_id && receipt.work_id === request.work_id &&
+    receipt.situation_id === request.situation_id && receipt.action_id === request.action_id &&
+    receipt.failure_version === request.failure_version && typeof receipt.queued_at === 'string' &&
+    Number.isFinite(Date.parse(receipt.queued_at));
+}
+
+function assessmentAlarmSections(model, recovery) {
   const diagnosis = model.diagnosis || {};
   const attempt = attemptLabel(diagnosis.attempts);
   const workScope = workScopeLabels[diagnosis.work_scope];
@@ -267,6 +299,7 @@ function assessmentAlarmSections(model) {
     ...(model.situation_id ? [['AS', model.situation_id]] : []),
     ['Этап', model.stage_label || 'Этап не подтверждён'],
     ['Причина', diagnosis.reason || model.summary || 'Причину установить не удалось'],
+    ...(typeof recovery?.reason === 'string' && recovery.reason ? [['Сведения о восстановлении', recovery.reason]] : []),
     ...(diagnosis.consequence ? [['Последствие', diagnosis.consequence]] : []),
     ...(diagnosis.saved ? [['Что сохранилось', diagnosis.saved]] : []),
     ...(diagnosis.error_code ? [['Внутренний код', diagnosis.error_code]] : []),
@@ -285,19 +318,27 @@ function alarmHtml(model, queueUrl, handoffUrl, stale) {
   const versionNames = { program: 'Программа', battery: 'Батарея', rules: 'Правила', model: 'Модель', catalog: 'Каталог' };
   const route = model.kind === 'route';
   const assessment = model.kind === 'assessment_case';
+  const recovery = assessment && recoveryStates.has(model.recovery?.state) && typeof model.recovery.label === 'string'
+    ? model.recovery : null;
+  const actions = stale || !Array.isArray(model.operator_actions) ? [] : model.operator_actions.flatMap((item, index) => {
+    const action = assessmentRetryAction(model, item);
+    return action ? [{ ...action, id: 'assessment-retry-' + index }] : [];
+  });
   return '<a class="support-link" href="' + escapeHtml(queueUrl) + '">← К проблемам</a>' +
     '<header class="support-heading"><div><div class="support-muted">Организация ' + numberLabel(model.organization_id) +
     '</div><h1 id="platform-problems-title" tabindex="-1">' + escapeHtml(problemTitle(model)) + '</h1>' +
-    '<p>' + escapeHtml(model.outcome_label) + '</p></div>' +
-    (model.active === false ? '' : model.kind === 'assessment_case'
+    '<p>' + escapeHtml(recovery?.label || model.outcome_label) + '</p></div>' +
+    (recovery || model.active === false ? '' : assessment
       ? '<span class="support-badge ' + (model.outcome === 'recovering' ? 'is-pending">Обработка возобновлена' : 'is-error">Требуется внимание') + '</span>'
       : statusBadge('alarm')) + '</header>' +
     '<div class="support-actions"><a class="support-button support-primary" href="' + escapeHtml(handoffUrl) +
     '">Подготовить передачу</a>' + button('Проверить состояние', 'check') +
-    (stale ? '' : (model.operator_actions || []).map((action, index) =>
-      button(escapeHtml(action.label), 'assessment-retry-' + index)).join('')) + '</div>' +
+    actions.map((action) => button(escapeHtml(action.label), action.id, false,
+      action.warning ? action.id + '-warning' : '')).join('') + '</div>' +
+    actions.filter((action) => action.warning).map((action) =>
+      '<p class="support-notice" id="' + action.id + '-warning">' + escapeHtml(action.warning) + '</p>').join('') +
     '<p class="support-notice" data-support-feedback role="status"></p>' +
-    '<div class="support-grid">' + (model.kind === 'assessment_case' ? assessmentAlarmSections(model)
+    '<div class="support-grid">' + (assessment ? assessmentAlarmSections(model, recovery)
       : route ? alarmRouteSections(model.coverage) : model.kind === 'context_case'
       ? contextCaseSections(model) : alarmDeficitSections(model)) +
     '<section class="support-card"><h2>Сведения для поиска</h2>' + definitions([
@@ -569,6 +610,7 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent, sign
   let pending = false;
   let readFailure = null;
   let recoveryRequest = null;
+  let assessmentRecoveryRequest = null;
   let recovering = false;
 
   const packet = () => model.handoff_text + (invitationCase && readFailure?.code
@@ -695,21 +737,42 @@ export function mountPreparationProblems(root, { isCurrent, isRouteCurrent, sign
   };
 
   const retryAssessment = async (control, index) => {
-    if (pending || recovering || stale) return;
-    const action = model?.operator_actions?.[index];
-    const retryPath = new RegExp('^/users/assessment/' + uuidPattern +
-      '/(?:report|total|m6/' + uuidPattern + ')/retry$', 'i');
-    if (action?.method !== 'POST' || !retryPath.test(action.path)) return;
+    if (!active() || pending || recovering || stale) return;
+    const action = assessmentRetryAction(model, model?.operator_actions?.[index]);
+    if (!action) return;
+
+    const assessmentId = model.assessment_id;
+    let request = null;
+    if (action.target) {
+      const signature = JSON.stringify([assessmentId, action.target]);
+      if (assessmentRecoveryRequest?.signature !== signature) {
+        assessmentRecoveryRequest = { signature, body: { ...action.target, request_id: createOperationId() } };
+      }
+      request = assessmentRecoveryRequest.body;
+    }
+    const send = async () => {
+      const response = await fetchWithDeadline(action.path, { method: 'POST', credentials: 'same-origin', signal,
+        ...(request ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) } : {}),
+      }, 10000);
+      const result = await readApiResponse(response, 'Не удалось подтвердить повтор.');
+      if (request && !confirmsAssessmentRetry(result?.recovery_receipt, assessmentId, request)) {
+        throw new Error('Квитанция повтора не подтверждена.');
+      }
+    };
+
     recovering = true;
-    control.disabled = true;
+    control.setAttribute('aria-disabled', 'true');
     feedback('Отправляем запрос на повтор…');
     let message = 'Повтор поставлен в очередь.';
     try {
-      await readApiResponse(await fetchWithDeadline(action.path,
-        { method: 'POST', credentials: 'same-origin', signal }, 10000), 'Не удалось подтвердить повтор.');
+      await send().catch((error) => {
+        if (!request || !active() || (error.status && !error.outcomeUnknown)) throw error;
+        feedback('Проверяем квитанцию повтора…');
+        return send();
+      });
     } catch (error) {
       message = error.status === 409 ? 'Состояние работы изменилось. Карточка обновлена.'
-        : 'Не удалось подтвердить повтор. Карточка проверена заново.';
+        : 'Не удалось подтвердить повтор. Проверяем состояние карточки.';
     } finally {
       recovering = false;
     }

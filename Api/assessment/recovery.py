@@ -1,0 +1,375 @@
+"""Адресный повтор существующей работы Assessment."""
+
+from uuid import UUID
+
+from Api.assessment import incidents, passport, storage as db
+from Api.m5_case_runtime import checksum
+
+
+_LABELS = {
+    'prepare': 'Повторить подготовку',
+    'review': 'Повторить рецензирование',
+    'dialogue': 'Повторить обработку хода',
+    'character': 'Повторить ответ персонажа',
+}
+_STATUSES = {
+    'queued': 'Повтор поставлен',
+    'running': 'Выполняется',
+    'restored': 'Восстановлено',
+    'failed_again': 'Новый отказ',
+    'obsolete': 'Утратило актуальность',
+    'unavailable': 'Повтор недоступен',
+}
+_REASONS = {
+    'ASSESSMENT_NOT_RETRYABLE': 'Для этой ситуации нет однозначной незавершённой работы.',
+    'ASSESSMENT_COLLECTION_CLOSED': 'Сбор материала завершён или истекло его время.',
+    'ASSESSMENT_ASSIGNMENT_INACTIVE': 'Назначение отозвано или не действует.',
+    'ASSESSMENT_RECOVERY_SCOPE_CONFLICT': 'Цель повтора изменилась. Проверьте актуальную карточку.',
+    'ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT': 'Этот ключ уже привязан к другому запросу.',
+    'ASSESSMENT_RECOVERY_SOURCE_MISSING': 'Сохранённое основание исходной операции недоступно.',
+    'ASSESSMENT_RECOVERY_SNAPSHOT_UNAVAILABLE': 'Закреплённый комплект недоступен или несовместим.',
+}
+
+
+class Conflict(ValueError):
+    def __init__(self, code, **state):
+        super().__init__(code)
+        self.state = state
+
+
+def lock_purge(c):
+    # Полное удаление организации берёт этот же lock в исключительном режиме.
+    c.execute('SELECT pg_advisory_xact_lock_shared(%s)', (8_044_001,))
+
+
+def assignment_scope(c, identity, *, owner=None, lock=False):
+    return c.execute('''SELECT aa.id,aa.organization_id,aa.status,aa.revoked_at
+        FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
+        WHERE a.assessment_id=%s AND (%s::bigint IS NULL
+            OR a.owner_user_id=%s AND aa.status='active' AND aa.revoked_at IS NULL)'''
+        + (' FOR SHARE OF aa' if lock else ''), (identity, owner, owner)).fetchone()
+
+
+def _uuid(value):
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
+
+def _situation(c, row, work):
+    return c.execute('''SELECT * FROM assessment_situations
+        WHERE situation_id=%s AND assessment_id=%s''',
+        (work['situation_id'], row['assessment_id'])).fetchone()
+
+
+def _work(c, identity, work_id, *, lock=False):
+    return c.execute('SELECT * FROM assessment_work WHERE assessment_id=%s AND id=%s'
+                     + (' FOR UPDATE' if lock else ''), (identity, work_id)).fetchone()
+
+
+def _active_scope(c, row, assignment, at):
+    from Api.assessment import runtime
+
+    if not active_assignment(assignment):
+        return 'ASSESSMENT_ASSIGNMENT_INACTIVE'
+    if row['status'] == 'collection_closed' or runtime.clock_state(c, row, at)['expired_at'] is not None:
+        return 'ASSESSMENT_COLLECTION_CLOSED'
+    return None
+
+
+def active_assignment(assignment):
+    return bool(assignment and assignment['status'] == 'active' and assignment['revoked_at'] is None)
+
+
+def _snapshot_valid(row, situation):
+    source = situation['input_json']
+    if not isinstance(source, dict) or checksum(source) != situation['input_checksum']:
+        return False
+    try:
+        plan = row['plan_json']
+        position = situation['position']
+        entry = plan['route'][position]
+        package = source['prompts']
+        ref = package['ref']
+        frozen = plan.get('as_prompt_package')
+        return (source['operation_id'] == str(situation['situation_id'])
+                and source['position'] == position
+                and source['case'] == entry['case']
+                and source['profile_ref'] == {key: plan['profile'][key] for key in ('id', 'checksum')}
+                and source['program'] == plan['program']
+                and source['catalog'] == plan['catalog']
+                and (ref['version'] not in passport.COMPILED_VERSIONS
+                     or source.get('as_structure') == entry.get('as_structure') is not None)
+                and (not frozen or ref == frozen)
+                and package == passport.prompts(ref['version']))
+    except (KeyError, IndexError, TypeError, ValueError, OSError):
+        return False
+
+
+def _accepted_turn(c, row, situation, work):
+    action = c.execute('''SELECT * FROM assessment_actions
+        WHERE id=%s AND assessment_id=%s AND situation_id=%s''',
+        (work['action_id'], row['assessment_id'], situation['situation_id'])).fetchone()
+    if (not action or not isinstance(action['request_json'], dict) or action['state'] != 'failed'
+            or action['request_json'].get('kind') not in {'turn', 'submit'}):
+        return False
+    turn = c.execute('''SELECT h.sequence_no,h.text,h.recipients FROM assessment_history h
+        JOIN assessment_clock_intervals i ON i.assessment_id=%s AND i.situation_id=h.situation_id
+            AND i.operation_id=%s AND i.kind='blocking' AND i.ended_at IS NULL
+        WHERE h.situation_id=%s AND h.kind='turn' AND h.author='participant'
+            AND h.payload->>'request_id'=%s AND h.text<>'' ''',
+        (row['assessment_id'], action['id'], situation['situation_id'], action['request_id'])).fetchall()
+    if len(turn) != 1 or turn[0]['text'] != action['request_json'].get('text'):
+        return False
+    turn = turn[0]
+    payload = work['payload']
+    if work['kind'] == 'dialogue' and payload.get('phase') in {'after_participant', 'after_submission'}:
+        phase = 'after_submission' if action['request_json']['kind'] == 'submit' else 'after_participant'
+        return (payload['phase'] == phase and payload.get('text') == turn['text']
+                and payload.get('recipients') == turn['recipients'])
+    if payload.get('trigger_sequence') != turn['sequence_no']:
+        return False
+    if work['kind'] == 'character':
+        actor = payload.get('actor')
+        if 'replies' in payload:
+            from Api.assessment.compiled_dialogue import _audience
+
+            if not isinstance(payload['replies'], dict):
+                return False
+            reply = payload['replies'].get(actor)
+            if not isinstance(reply, dict):
+                return False
+            rules = situation['input_json'].get('as_structure', {}).get('events', {})
+            rule = rules.get(reply.get('rule')) or {}
+            authorized = (actor in {*turn['recipients'], 'FACILITATOR'} and actor in rule.get('actors', [])
+                          and reply.get('mode') == rule.get('mode')
+                          and payload.get('original_recipients') == turn['recipients']
+                          and reply.get('audience') == payload.get('recipients')
+                          == _audience(rule, {'recipients': turn['recipients']}))
+        else:
+            authorized = (actor in turn['recipients'] and payload.get('recipients')
+                          == list(dict.fromkeys(['participant', *turn['recipients']])))
+        return (authorized
+                and not c.execute('''SELECT 1 FROM assessment_history WHERE situation_id=%s
+                    AND kind='turn' AND author=%s AND payload->>'action_id'=%s''',
+                    (situation['situation_id'], actor, str(action['id']))).fetchone())
+    return (payload.get('phase') == 'after_responses'
+            and payload.get('recipients') in (turn['recipients'], list(dict.fromkeys(['participant', *turn['recipients']]))))
+
+
+def _eligibility(c, row, assignment, situation, work, at):
+    stopped = _active_scope(c, row, assignment, at)
+    if stopped:
+        return stopped
+    if (not situation or situation['state'] in {'closed', 'cancelled'} or situation['position'] < row['position']
+            or work['state'] != 'failed' or work['attempt'] < 1):
+        return 'ASSESSMENT_NOT_RETRYABLE'
+    if not isinstance(work['payload'], dict) or not isinstance(situation['input_json'], dict):
+        return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
+    if not _snapshot_valid(row, situation):
+        return 'ASSESSMENT_RECOVERY_SNAPSHOT_UNAVAILABLE'
+    if work['kind'] in {'prepare', 'review'}:
+        if (situation['state'] != 'failed' or situation['presented_at'] is not None or work['action_id'] is not None
+                or c.execute('''SELECT 1 FROM assessment_work WHERE situation_id=%s
+                    AND kind IN ('prepare','review') AND state IN ('queued','running')''',
+                    (situation['situation_id'],)).fetchone()):
+            return 'ASSESSMENT_NOT_RETRYABLE'
+        if (type(work['payload'].get('generation')) is not int or work['payload']['generation'] < 1
+                or (work['kind'] == 'review' and not work['payload'].get('candidate'))):
+            return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
+    elif situation['state'] != 'active' or situation['position'] != row['position'] or not _accepted_turn(c, row, situation, work):
+        return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
+    elif (not situation['generated_json'] or
+          checksum(situation['generated_json']) != situation['generated_checksum']):
+        return 'ASSESSMENT_RECOVERY_SNAPSHOT_UNAVAILABLE'
+    elif c.execute('''SELECT 1 FROM assessment_work WHERE assessment_id=%s AND action_id=%s
+        AND state IN ('queued','running')''', (row['assessment_id'], work['action_id'])).fetchone():
+        return 'ASSESSMENT_NOT_RETRYABLE'
+    return None
+
+
+def _matches(scope, row, work):
+    return (scope.get('incident_version') and scope.get('phase') == work['kind']
+            and scope.get('assessment_id') == str(row['assessment_id'])
+            and scope.get('assignment_id') == row['assignment_id']
+            and scope.get('organization_id') == row['organization_id']
+            and scope.get('situation_id') == str(work['situation_id'])
+            and scope.get('finding', {}).get('evidence', {}).get('operation') == str(work['id']))
+
+
+def _target(work):
+    return db.encoded({'work_id': work['id'], 'situation_id': work['situation_id'],
+                       'action_id': work['action_id'], 'failure_version': work['attempt']})
+
+
+def _status(state, reason=None):
+    value = {'state': state, 'label': _STATUSES[state]}
+    if reason:
+        value['reason'] = reason
+    return value
+
+
+def _live_status(c, work, receipt, *, scope=None):
+    if work['state'] == 'queued':
+        delayed = c.execute('''SELECT 1 FROM preparation_observations WHERE source='assessment_incident'
+            AND stage='queue' AND scope_json->>'assessment_id'=%s AND scope_json->>'outcome'='failed'
+            AND scope_json->'finding'->'evidence'->>'operation'=%s''',
+            (str(work['assessment_id']), str(work['id']))).fetchone()
+        return _status('queued', 'Очередь задерживает обработку.' if delayed else None)
+    if work['state'] == 'running':
+        late = work['lease_until'] is not None and work['lease_until'] <= db.now(c)
+        return _status('running', 'Срок обработки истёк, очередь проверяет работу.' if late else None)
+    if work['state'] == 'completed' and receipt and work['attempt'] > receipt['failure_version']:
+        return _status('restored')
+    if work['state'] == 'failed' and receipt and work['attempt'] > receipt['failure_version']:
+        history = incidents.diagnose(c, scope, detail=True)['history'] if scope else []
+        latest = next((event['diagnosis'] for event in reversed(history) if event['outcome'] == 'failed'), {})
+        reason = latest.get('reason') if scope and scope.get('outcome') == 'failed' else None
+        return _status('failed_again', reason)
+    if work['state'] in {'completed', 'cancelled'}:
+        return _status('obsolete')
+    return None
+
+
+def operator_projection(c, scope, reference):
+    kind = scope.get('phase')
+    if kind not in _LABELS:
+        return {}
+    work_id = _uuid(scope.get('finding', {}).get('evidence', {}).get('operation'))
+    identity = _uuid(scope.get('assessment_id'))
+    work = _work(c, identity, work_id) if identity and work_id else None
+    if not work:
+        return {'recovery': _status('unavailable', _REASONS['ASSESSMENT_RECOVERY_SOURCE_MISSING'])}
+    try:
+        row = db.assessment(c, identity, lock=False)
+    except (PermissionError, ValueError):
+        return {'recovery': _status('unavailable', _REASONS['ASSESSMENT_RECOVERY_SNAPSHOT_UNAVAILABLE'])}
+    if not _matches(scope, row, work):
+        return {'recovery': _status('unavailable', _REASONS['ASSESSMENT_RECOVERY_SOURCE_MISSING'])}
+    situation = _situation(c, row, work)
+    assignment = assignment_scope(c, identity)
+    at = db.now(c)
+    latest = db.latest_recovery_receipt(c, work_id)
+    state = _live_status(c, work, latest, scope=scope)
+    if state and state['state'] == 'restored':
+        return {'recovery': state}
+    stopped = _active_scope(c, row, assignment, at)
+    if stopped or (situation and situation['state'] in {'closed', 'cancelled'}):
+        return {'recovery': _status('obsolete', _REASONS.get(stopped))}
+    if state and state['state'] != 'failed_again':
+        return {'recovery': state}
+    unavailable = _eligibility(c, row, assignment, situation, work, at)
+    if unavailable or scope.get('outcome') != 'failed':
+        reason = _REASONS[unavailable or 'ASSESSMENT_NOT_RETRYABLE']
+        if state:
+            return {'recovery': _status(state['state'], ' '.join(filter(None, (state.get('reason'), reason))))}
+        return {'recovery': _status('unavailable', reason)}
+    action = {
+        'method': 'POST', 'path': f'/users/assessment/{identity}/work/{work_id}/retry', 'label': _LABELS[kind],
+        'target': {'problem_reference': reference, **_target(work)},
+    }
+    warnings = []
+    last_failure = next((event for event in reversed(scope.get('history') or [])
+                         if isinstance(event, dict) and event.get('outcome') == 'failed'), {})
+    if (last_failure.get('diagnostic') or {}).get('http_status') in (401, 403):
+        warnings.append('Последняя попытка получила отказ в доступе у поставщика. Проверьте доступ перед повтором.')
+    if work['action_id']:
+        warnings.append('После успешной обработки текущей операции время может продолжить расходоваться.')
+    elif situation['position'] == row['position'] and row['continue_requested']:
+        warnings.append('После успешного допуска будет выполнен уже запрошенный переход.')
+    if warnings:
+        action['warning'] = ' '.join(warnings)
+    return {'operator_actions': [action], **({'recovery': state} if state else {})}
+
+
+def retry(c, identity, actor_id, request_id, request, *, problem_reference=None, path_work_id=None, at=None):
+    """Проверить и поставить повтор в транзакции вызывающего адаптера."""
+    from Api.assessment import problems, runtime
+
+    operator = problem_reference is not None
+    actor_kind = 'operator' if operator else 'participant'
+    lock_purge(c)
+    assignment = assignment_scope(c, identity, owner=None if operator else actor_id, lock=True)
+    if assignment is None:
+        raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
+    row = db.assessment(c, identity, owner=None if operator else actor_id)
+    at = at or db.now(c)
+
+    def conflict(code, card=None):
+        if operator:
+            view = operator_projection(c, card['scope_json'], problem_reference) if card else {}
+            raise Conflict(code, recovery=view.get('recovery') or _status('unavailable', _REASONS.get(code)))
+        raise Conflict(code, runtime=runtime.project(c, row, at))
+
+    def result(receipt):
+        projection = {} if operator else runtime.project(c, row, at)
+        return {**projection, 'recovery_receipt': receipt}
+
+    fingerprint = checksum(db.encoded([problem_reference, path_work_id, request]))
+    previous = db.recovery_receipt(c, identity, actor_kind, actor_id, request_id)
+    if previous:
+        if previous['request_fingerprint'] != fingerprint:
+            conflict('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
+        return result(previous['receipt_json'])
+    if not operator:
+        try:
+            legacy = db.receipt(c, row, request_id, request)
+        except ValueError:
+            conflict('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
+        if legacy:
+            return legacy['result_json'] or {'action_id': str(legacy['id']), 'state': legacy['state'], 'accepted': True}
+
+    stopped = _active_scope(c, row, assignment, at)
+    if stopped:
+        conflict(stopped)
+    card = None
+    if operator:
+        card = problems.read(c, problem_reference)
+        work = _work(c, identity, path_work_id or _uuid(request.get('work_id')), lock=True)
+        if not card or not work or work['kind'] not in _LABELS or not _matches(card['scope_json'], row, work):
+            conflict('ASSESSMENT_RECOVERY_SCOPE_CONFLICT')
+        if card['scope_json'].get('outcome') != 'failed':
+            conflict('ASSESSMENT_NOT_RETRYABLE', card)
+        situation = _situation(c, row, work)
+        required_fields = _target(work)
+    else:
+        situation = db.current(c, row)
+        if not situation or request.get('expected_position') != row['position']:
+            conflict('ASSESSMENT_POSITION_CONFLICT')
+        if ('situation_id' in request and str(request['situation_id']) != str(situation['situation_id'])):
+            conflict('ASSESSMENT_SITUATION_SCOPE_CONFLICT')
+        if 'expected_revision' in request and request['expected_revision'] != situation['revision']:
+            conflict('ASSESSMENT_REVISION_CONFLICT')
+        candidates = c.execute('''SELECT * FROM assessment_work WHERE assessment_id=%s AND situation_id=%s
+            AND kind=ANY(%s) AND state='failed' ORDER BY id FOR UPDATE''',
+            (identity, situation['situation_id'], list(_LABELS))).fetchall()
+        if len(candidates) != 1:
+            conflict('ASSESSMENT_NOT_RETRYABLE')
+        work = candidates[0]
+        explicit = {'work_id', 'action_id', 'failure_version'}.intersection(request)
+        required_fields = _target(work) if explicit else {}
+    if any(db.encoded(request.get(key)) != value for key, value in required_fields.items()):
+        conflict('ASSESSMENT_RECOVERY_SCOPE_CONFLICT', card)
+    unavailable = _eligibility(c, row, assignment, situation, work, at)
+    if unavailable:
+        conflict(unavailable, card)
+    latest = db.latest_recovery_receipt(c, work['id'])
+    if latest and latest['failure_version'] >= work['attempt']:
+        conflict('ASSESSMENT_NOT_RETRYABLE', card)
+
+    target = _target(work)
+    receipt = {'request_id': request_id, 'assessment_id': str(identity), **target, 'queued_at': at.isoformat(),
+               'status': 'queued'}
+    db.save_recovery_receipt(c, assessment_id=identity, work_id=work['id'], failure_version=work['attempt'],
+                             organization_id=row['organization_id'], actor_kind=actor_kind, actor_user_id=actor_id,
+                             request_id=request_id, request_fingerprint=fingerprint, receipt=receipt, at=at)
+    c.execute('''UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,attempt_token=NULL,
+        payload=(payload-ARRAY['review_repair','review_repair_attempt_token','review_transport_retried'])||%s::jsonb
+        WHERE id=%s''', (db.dump({'max_attempts': work['attempt'] + 3}), work['id']))
+    if work['kind'] in {'prepare', 'review'}:
+        c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s", (work['situation_id'],))
+    elif work['action_id']:
+        c.execute("UPDATE assessment_actions SET state='pending' WHERE id=%s", (work['action_id'],))
+    incidents.work_state(c, work, 'recovering', situation=situation, at=at)
+    return result(receipt)
