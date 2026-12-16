@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 from typing import Literal
 
 from fastapi import FastAPI, Response
@@ -49,9 +50,10 @@ def build(scenario):
         return {'ready': True}
 
     @app.get('/__u02/session')
-    def session(response: Response):
+    def session(response: Response, actor: Literal['owner', 'other-admin'] = 'owner'):
         key = routes.SESSION_COOKIE_NAME
-        response.set_cookie(key, scenario.owner.cookies[key], httponly=True, samesite='strict')
+        account = scenario.owner if actor == 'owner' else scenario.admin
+        response.set_cookie(key, account.cookies[key], httponly=True, samesite='strict')
         return {'assessment_id': scenario.identity, 'owner_id': scenario.participant,
                 'situation_id': scenario.current['situation_id']}
 
@@ -76,6 +78,8 @@ def build(scenario):
     def evidence():
         with scenario.connect() as connection:
             row = storage.assessment(connection, scenario.identity, lock=False)
+            member = connection.execute('''SELECT role, is_participant FROM organization_memberships
+                WHERE organization_id=%s AND user_id=%s''', (scenario.organization, scenario.participant)).fetchone()
             first = connection.execute('''SELECT state,revision,draft_json,close_reason FROM assessment_situations
                 WHERE situation_id=%s''', (scenario.current['situation_id'],)).fetchone()
             turns = [entry for entry in storage.history(connection, scenario.current['situation_id'])
@@ -86,12 +90,17 @@ def build(scenario):
                 WHERE assessment_id=%s ORDER BY created_at''', (scenario.identity,)).fetchall()
             return storage.encoded({'state': row['status'], 'position': row['position'], 'started_at': row['started_at'],
                                     'elapsed_seconds': row['elapsed_seconds'], 'first': first, 'turns': turns,
-                                    'actions': actions, 'receipts': receipts})
+                                    'actions': actions, 'receipts': receipts,
+                                    'owner': {'role': member['role'], 'is_participant': member['is_participant'],
+                                              'owns_assessment': row['owner_user_id'] == scenario.participant}})
 
     return server
 
 
 def main():
+    actor = sys.argv[1] if len(sys.argv) > 1 else 'member'
+    if actor not in ('member', 'admin'):
+        raise RuntimeError('Expected a synthetic member or admin owner')
     dsn = os.environ['TEST_DATABASE_URL']
     target = conninfo_to_dict(dsn)
     if (target.get('host') not in ('127.0.0.1', 'localhost')
@@ -99,7 +108,9 @@ def main():
             or target.get('dbname') == os.getenv('DB_NAME')):
         raise RuntimeError('A separate loopback test/pytest database is required')
     with pytest.MonkeyPatch.context() as monkeypatch:
-        with isolated_release_db(dsn, monkeypatch) as connect, recovery_scenario(connect, monkeypatch) as scenario:
+        with isolated_release_db(dsn, monkeypatch) as connect, recovery_scenario(
+            connect, monkeypatch, owner_role=actor,
+        ) as scenario:
             server = build(scenario)
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.bind(('127.0.0.1', 0))

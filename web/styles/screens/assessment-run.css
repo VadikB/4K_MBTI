@@ -26,3 +26,29 @@
   .assessment-run-panel { margin-block: 16px; }
   .assessment-run-panel button { display: block; width: 100%; margin: 8px 0; }
 }
+
+.assessment-draft-conflict,
+.assessment-pending-command {
+  margin-block: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.assessment-draft-variants {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+.assessment-draft-variants > div {
+  padding: 12px;
+  background: var(--bg-soft);
+  border-radius: var(--radius-lg);
+}
+.assessment-draft-variants h3, .assessment-pending-command h3 { margin: 0; }
+.assessment-draft-variants [data-draft-text], .assessment-pending-command [data-pending-text] {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.assessment-draft-variants dt, .assessment-pending-command dt { font-weight: var(--fw-semibold); }
+.assessment-draft-variants dd, .assessment-pending-command dd { margin: 0 0 8px; }
