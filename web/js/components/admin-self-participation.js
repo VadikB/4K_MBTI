@@ -4,7 +4,7 @@ import { state } from '../state.js';
 
 let renderGeneration = 0;
 
-export const mountAdminSelfParticipation = async (panel) => {
+export const mountAdminSelfParticipation = async (panel, { organizationId } = {}) => {
   const { id, email } = state.pendingUser;
   const epoch = state.identityEpoch;
   const session = getSessionGeneration();
@@ -67,13 +67,14 @@ export const mountAdminSelfParticipation = async (panel) => {
         showAction('Перейти к участникам и назначению', () => openParticipants(organization));
       }
     };
-    if (organizations.length === 1) select.value = String(organizations[0].id);
+    const selection = organizations.find((organization) => Number(organization.id) === Number(organizationId));
+    if (selection || organizations.length === 1) select.value = String((selection || organizations[0]).id);
     select.onchange = showSelection;
     showSelection();
   } catch (error) {
     if (!current()) return;
     description.textContent = '';
     feedback.textContent = error.message || 'Не удалось загрузить организации.';
-    showAction('Повторить', () => void mountAdminSelfParticipation(panel));
+    showAction('Повторить', () => void mountAdminSelfParticipation(panel, { organizationId }));
   }
 };

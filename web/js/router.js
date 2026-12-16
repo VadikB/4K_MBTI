@@ -81,7 +81,7 @@ export const openAuthComplete = () => {
   window.history.replaceState({ screen: 'auth-complete' }, '', '/?screen=auth-complete');
 };
 
-export const openAcquaintanceWaiting = (readiness = {}) => {
+export const openAcquaintanceWaiting = (readiness = {}, { organizationId } = {}) => {
   hideAllPanels();
   const assignmentMissing = readiness.status === 'waiting_for_assignment';
   if (assignmentMissing && state.canAdmin && !state.adminDashboard?.is_superadmin) {
@@ -90,7 +90,7 @@ export const openAcquaintanceWaiting = (readiness = {}) => {
     state.activeArea = 'assessment';
     persistAssessmentContext();
     adminAssessmentEmptyPanel?.classList.remove('hidden');
-    if (adminAssessmentEmptyPanel) void mountAdminSelfParticipation(adminAssessmentEmptyPanel);
+    if (adminAssessmentEmptyPanel) void mountAdminSelfParticipation(adminAssessmentEmptyPanel, { organizationId });
     window.history.replaceState({ screen: 'admin-assessment-empty' }, '', '/?screen=admin-assessment-empty');
     return;
   }

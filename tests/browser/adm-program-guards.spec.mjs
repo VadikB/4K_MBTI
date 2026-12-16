@@ -111,24 +111,26 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   };
   let user = { id: 18, email: 'synthetic-admin@example.test', full_name: selfEnrollment ? null : 'Синтетический администратор' };
   const dashboard = { is_superadmin: superadmin, metrics: [], insights: [], activity_series: [], competency_average: [] };
-  const listing = () => {
-    const result = { is_superadmin: superadmin,
-    assessment_programs: [11, 12].map((id) => ({ id, name: `Синтетическая программа ${id}`, version: `synthetic-${id}` })),
-    items: [{ id: 3, code: 'synthetic-owned', name: 'Синтетическая организация', is_active: true,
+  const organization = (id, name) => {
+    const enrolled = id === (state.selfEnrolledOrganizationId || 3) ? state.selfEnrolled : null;
+    return { id, code: id === 3 ? 'synthetic-owned' : 'synthetic-owned-4', name, is_active: true,
       domains: [], admins: [{ user_id: user.id, email: user.email, full_name: user.full_name,
-        is_participant: selfMembershipUnknown ? null : !selfEnrollment || Boolean(state.selfEnrolled),
-        participant_full_name: state.selfEnrolled?.full_name,
-        participant_position: state.selfEnrolled?.raw_position }, ...state.addedAdmins],
+        is_participant: selfMembershipUnknown ? null : !selfEnrollment || Boolean(enrolled),
+        participant_full_name: enrolled?.full_name,
+        participant_position: enrolled?.raw_position }, ...state.addedAdmins],
       members: [{ user_id: 28, email: 'synthetic-member@example.test', full_name: 'Синтетический участник',
         role_description: 'Синтетическая должность', role: 'member',
         assessment_assignments: memberStage ? ['pilot-11'] : [],
         assessment_stages: memberStage ? { 'pilot-11': memberStage } : {} },
-        ...(state.selfEnrolled ? [state.selfEnrolled] : []), ...additionalMembers],
+        ...(enrolled ? [enrolled] : []), ...additionalMembers],
       members_count: 1 + additionalMembers.length, reports_count: 0,
-      ...(state.unknown ? {} : { assessment_program: fixtureConnection() }) }] };
-    if (selfEnrollment) result.items.push({ ...result.items[0], id: 4, name: 'Вторая организация' });
-    return result;
+      ...(state.unknown ? {} : { assessment_program: fixtureConnection() }) };
   };
+  const listing = () => ({ is_superadmin: superadmin,
+    assessment_programs: [11, 12].map((id) => ({ id, name: `Синтетическая программа ${id}`, version: `synthetic-${id}` })),
+    items: [organization(3, 'Синтетическая организация'),
+      ...(selfEnrollment ? [organization(4, 'Вторая организация')] : [])],
+  });
   await page.route('**/users/**', async (route) => {
     const request = route.request(), pathname = new URL(request.url()).pathname;
     let body;
@@ -139,6 +141,9 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       user, is_admin: true, admin_dashboard: dashboard });
     if (pathname === '/users/' + user.id + '/session-bootstrap') return json(route, {
       user, is_admin: true, dashboard: {}, admin_dashboard: dashboard });
+    if (selfEnrollment && pathname === '/users/' + user.id + '/journey-state') return json(route, {
+      next_action: 'wait_for_acquaintance_data', acquaintance: { readiness: { status: 'waiting_for_assignment' } },
+    });
     if (pathname === '/users/session/logout') return json(route, { ok: true });
     if (selfEnrollment && pathname === '/users/auth/email/request-link') return json(route, { auth_mode: 'password' });
     if (selfEnrollment && pathname === '/users/auth/email/password-login') {
@@ -159,7 +164,8 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       await state.importGate;
       return json(route, { organizations: responseListing, imported_count: 1, skipped_count: 0 });
     }
-    if (pathname === '/users/admin/organizations/3/members' && request.method() === 'POST') {
+    const memberOrganization = pathname.match(/^\/users\/admin\/organizations\/([34])\/members$/);
+    if (memberOrganization && request.method() === 'POST') {
       if (selfEnrollment && body.email === user.email) {
         if (state.selfPostGate) await state.selfPostGate;
         if (state.selfPostStatus === 422) return json(route, { detail: 'Укажите должность участника.' }, 422);
@@ -168,6 +174,7 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
           return route.abort();
         }
         const details = body.missing_details || body;
+        state.selfEnrolledOrganizationId = Number(memberOrganization[1]);
         state.selfEnrolled = { user_id: user.id, email: user.email, full_name: details.full_name,
           raw_position: details.role_description, role: 'admin', has_password: true };
         if (state.selfLoseResponse) return route.abort();
@@ -296,8 +303,8 @@ async function filledSelfForm(page) {
   return form;
 }
 
-const selfPosts = (state) => state.requests.filter(({ method, path }) =>
-  method === 'POST' && path === '/users/admin/organizations/3/members');
+const selfPosts = (state, organizationId = 3) => state.requests.filter(({ method, path }) =>
+  method === 'POST' && path === '/users/admin/organizations/' + organizationId + '/members');
 
 test('PATH05 422 after switching tabs preserves values and unlocks the current form', async ({ page }) => {
   const state = await fixture(page, { superadmin: false, saved: [revision('pilot-11')], selfEnrollment: true });
@@ -444,6 +451,88 @@ test('PATH05 v2 confirmed membership preserves a newer unsent explicit draft', a
   const ordinary = card(page).locator('form[data-action="add-member"]');
   await expect(ordinary.getByLabel('Email')).toHaveValue('other-draft@example.test');
   await expect(ordinary.getByRole('button', { name: 'Добавить себя в участники' })).toHaveCount(0);
+});
+
+test('PATH05 R9 an imported collection preserves newer self-participation values', async ({ page }) => {
+  const state = await fixture(page, { superadmin: false, saved: [revision('pilot-11')], selfEnrollment: true });
+  const form = await filledSelfForm(page);
+  state.selfLoseResponse = true;
+  state.collectionStatus = 503;
+  await card(page).getByRole('button', { name: 'С обращениями', exact: true }).click();
+  await form.getByRole('button', { name: 'Добавить себя', exact: true }).click();
+  await expect(form.locator('[data-operation-status]')).toContainText('Не удалось подтвердить добавление');
+  await form.getByLabel('ФИО').fill('Локальное имя после отправки');
+  await form.getByLabel('Должность').fill('Локальная должность после отправки');
+
+  await card(page).getByText('Импорт списка', { exact: true }).click();
+  const imported = card(page).locator('form[data-action="import-members"]');
+  await imported.locator('input[type="file"]').setInputFiles({
+    name: 'synthetic-other.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Email,ФИО,Должность\nother@example.test,Другой участник,Инженер\n'),
+  });
+  const reads = state.collectionReads;
+  const importResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/users/admin/organizations/3/members/import');
+  await imported.getByRole('button', { name: 'Загрузить', exact: true }).click();
+  expect((await importResponse).status()).toBe(200);
+  await expect(imported.getByRole('status')).toContainText('Импортировано: 1');
+  await expect(form.getByLabel('ФИО')).toHaveValue('Локальное имя после отправки');
+  await expect(form.getByLabel('Должность')).toHaveValue('Локальная должность после отправки');
+  await expect(form.locator('[data-operation-status]')).toHaveText(
+    'Вы добавлены в участники. Изменения, внесённые после отправки, не сохранены.');
+  await expect(form.getByRole('button', { name: 'Проверить добавление' })).toHaveCount(0);
+  await expect(form.getByRole('button', { name: 'Добавить себя', exact: true })).toHaveCount(0);
+  await expect(card(page).locator('[data-member-user-id="18"]')).toContainText('Александра Соколова');
+  await view(page, 'Данные организации');
+  await view(page, 'Участники оценки');
+  await expect(form.getByLabel('Должность')).toHaveValue('Локальная должность после отправки');
+  expect(state.collectionReads).toBe(reads);
+  expect(selfPosts(state)).toHaveLength(1);
+  await form.getByRole('button', { name: 'Закрыть черновик' }).click();
+  await expect(card(page).locator('form[data-action="add-member"]').getByLabel('Email')).toHaveValue('other-draft@example.test');
+});
+
+test('PATH05 R4 return from My Assessment restores the pending operation and selected organization', async ({ page }) => {
+  const state = await fixture(page, { superadmin: false, saved: [revision('pilot-11')], selfEnrollment: true });
+  await page.locator('#admin-organization-select').selectOption('4');
+  const scope = page.locator('[data-organization-id="4"]');
+  await scope.getByRole('button', { name: 'Добавить себя в участники' }).click();
+  const form = scope.locator('form[data-action="add-self-participant"]');
+  await form.getByLabel('ФИО').fill('Отправленное ФИО');
+  await form.getByLabel('Должность').fill('Отправленная должность');
+  state.selfPostStalls = Promise.resolve();
+  state.collectionStatus = 503;
+  await form.getByRole('button', { name: 'Добавить себя', exact: true }).click();
+  await expect(form.getByRole('button', { name: 'Проверить добавление' })).toBeEnabled();
+  await form.getByLabel('ФИО').fill('Локальное ФИО перед переходом');
+  await form.getByLabel('Должность').fill('Локальная должность перед переходом');
+
+  state.collectionStatus = 200;
+  await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+  const empty = page.locator('#admin-assessment-empty-panel');
+  const selection = empty.getByRole('combobox', { name: 'Выберите организацию' });
+  await expect(selection).toBeVisible();
+  const chosenOnEntry = await selection.inputValue();
+  await selection.selectOption('4');
+  state.collectionStatus = 503;
+  await empty.getByRole('button', { name: 'Перейти к участникам и назначению' }).click();
+  await expect(form.getByLabel('ФИО')).toHaveValue('Локальное ФИО перед переходом');
+  await expect(form.getByLabel('Должность')).toHaveValue('Локальная должность перед переходом');
+  expect(chosenOnEntry).toBe('4');
+
+  const [submitted] = selfPosts(state, 4);
+  state.selfEnrolledOrganizationId = 4;
+  state.selfEnrolled = { user_id: 18, email: submitted.body.email, full_name: submitted.body.missing_details.full_name,
+    raw_position: submitted.body.missing_details.role_description, role: 'admin', has_password: true };
+  state.collectionStatus = 200;
+  const reads = state.collectionReads;
+  await form.getByRole('button', { name: 'Проверить добавление' }).click();
+  await expect.poll(() => state.collectionReads).toBe(reads + 1);
+  await expect(form.locator('[data-operation-status]')).toContainText('Изменения, внесённые после отправки, не сохранены');
+  await expect(form.getByLabel('ФИО')).toHaveValue('Локальное ФИО перед переходом');
+  await expect(scope.locator('[data-member-user-id="18"]')).toContainText('Отправленное ФИО');
+  expect(selfPosts(state, 4)).toHaveLength(1);
+  expect(selfPosts(state, 3)).toHaveLength(0);
 });
 
 for (const scope of ['organization', 'account']) {

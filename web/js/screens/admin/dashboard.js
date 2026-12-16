@@ -83,8 +83,8 @@ export const openAdminAssessmentDashboard = async () => {
   if (!state.pendingUser?.id) {
     return;
   }
-  const { captureAdminOrganizationsDraft } = await import('./organizations.js');
-  captureAdminOrganizationsDraft();
+  const { saveAdminOrganizationsNavigation } = await import('./organizations.js');
+  saveAdminOrganizationsNavigation();
   const response = await fetch('/users/' + state.pendingUser.id + '/session-bootstrap', { credentials: 'same-origin' });
   const bootstrap = await readApiResponse(response, 'Не удалось открыть собственную оценку.');
   if (!bootstrap.is_admin || bootstrap.admin_dashboard?.is_superadmin) {
@@ -104,7 +104,8 @@ export const openAdminAssessmentDashboard = async () => {
   persistAssessmentContext();
   if (journey?.next_action === 'wait_for_acquaintance_data') {
     const { openAcquaintanceWaiting } = await import('../../router.js');
-    openAcquaintanceWaiting(journey.acquaintance?.readiness);
+    const { organizationId } = saveAdminOrganizationsNavigation();
+    openAcquaintanceWaiting(journey.acquaintance?.readiness, { organizationId });
     return;
   }
   if (journey?.next_action === 'show_onboarding') {

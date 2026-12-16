@@ -68,9 +68,8 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
       const organizationChoice = empty.getByRole('combobox', { name: 'Выберите организацию' });
       await expect(organizationChoice).toBeVisible();
-      await expect(organizationChoice).toHaveValue('');
-      await expect(openParticipants).toBeHidden();
-      await organizationChoice.selectOption(String(organization.id));
+      await expect(organizationChoice).toHaveValue(String(organization.id));
+      await expect(openParticipants).toBeVisible();
       await expect(empty).toContainText('Чтобы пройти оценку, сначала добавьте себя в участники своей организации, затем назначьте себе оценку');
       await page.unroute(organizationsUrl);
       await openParticipants.click();
