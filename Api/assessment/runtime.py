@@ -119,8 +119,12 @@ def _draft_after_answer(situation, request, text, recipients):
         same_edit = request['draft_version'] == version
     else:
         same_edit = edit_id is None and stored_edit_id is None
-    consumed = same_edit and text.strip() and text == previous.get('text') and recipients == previous.get('recipients')
-    updated = {} if consumed else previous
+    choices = previous.get('recipient_choices', {})
+    saved_recipients = choices.get(request.get('kind'), previous.get('recipients'))
+    consumed = same_edit and text.strip() and text == previous.get('text') and recipients == saved_recipients
+    updated = previous
+    if consumed:
+        updated = {'recipient_choices': choices} if choices else {}
     return {**updated, 'version': version + 1}
 
 
@@ -132,13 +136,14 @@ def project(c,row,at):
     if situation:
         presented=situation['presented_at'] is not None
         body=(situation['generated_json'] or {}).get('body',{}) if presented else {}
+        options = addressing.recipient_options(situation['input_json'], body)
         current={'situation_id':str(situation['situation_id']),'position':situation['position'],
                  'case_id':situation['case_id'],'case_version':situation['case_version'],
                  'state':situation['state'],'revision':situation['revision'],
                  'close_reason':situation['close_reason'],'admission_status':None if research_on else (situation['admission_json'] or {}).get('status'),
                  'scene':body.get('scene'),'assignment':body.get('assignment'),
-                 'actors':[{k:a[k] for k in ('id','name','active')} for a in body.get('actors',[])],
-                 'default_recipients':body.get('default_recipients',[]),
+                 'actors':addressing.participant_actors(situation['input_json'], body) if body else [],
+                 'default_recipients':options['turn']['default'], 'recipient_options':options,
                  'materials':visible_items(c,situation,'participant') if presented else {},
                  'history':visible_history(c,situation,'participant') if presented else [],
                  'draft':_draft_view(situation) if presented else {}}
@@ -225,10 +230,22 @@ def open_case(c,row,situation,at):
         (uuid4(),row['assessment_id'],situation['situation_id'],at))
     body=situation['generated_json']['body']
     db.event(c,situation['situation_id'],'opened',at,payload={'position':situation['position']})
-    deliver(c,situation,body['opening']['items'],body['opening']['recipients'],at)
-    for actor in body['actors']:
-        deliver(c,situation,actor['initial_items'],[actor['id']],at)
-    for turn in body['initial_turns']:
+    source = situation['input_json']
+    structure = source.get('as_structure')
+    if structure is None:
+        opening = body['opening']
+        holdings = [(actor['id'], actor['initial_items']) for actor in body['actors']]
+        opening_turns = body['initial_turns']
+    else:
+        opening = {'items':source['spec']['body']['opening']['order'], 'recipients':['participant']}
+        holdings = [(key, role['known']) for key, role in structure['roles'].items()]
+        generated_items = situation['generated_json']['items']
+        opening_turns = [{'author': slot['actor'], 'recipients': ['participant'], 'refs': [slot['material']],
+                          'text': generated_items[slot['material']]} for slot in structure['openings']]
+    deliver(c,situation,opening['items'],opening['recipients'],at)
+    for actor, materials in holdings:
+        deliver(c,situation,materials,[actor],at)
+    for turn in opening_turns:
         db.event(c,situation['situation_id'],'turn',at,author=turn['author'],recipients=turn['recipients'],
                  text=turn['text'],payload={'refs':turn['refs'],'initial':True})
     next_position=row['position']+1
@@ -364,6 +381,13 @@ def command(c,identity,owner,request_id,request,*,at=None):
     situation=db.current(c,row)
     if kind not in {'finish','skip'}:
         require(not pending_turn(c,row,situation),'ASSESSMENT_ACTION_PENDING')
+    if kind in {'turn','submit'}:
+        require(row['status']=='active' and situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
+        require(str(request.get('situation_id'))==str(situation['situation_id']),'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
+        require(request.get('expected_revision')==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
+        recipients = addressing.command_recipients(situation['input_json'], situation['generated_json']['body'], request)
+        text=request.get('text','')
+        require(isinstance(text,str) and (bool(text.strip()) or kind=='submit'),'ASSESSMENT_TEXT_REQUIRED')
     action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:
         error = _transition_error(row,situation)
@@ -379,15 +403,6 @@ def command(c,identity,owner,request_id,request,*,at=None):
             c.execute("UPDATE assessments SET status='waiting',continue_requested=TRUE WHERE assessment_id=%s",(row['assessment_id'],))
             row.update(status='waiting',continue_requested=True)
     elif kind in {'turn','submit'}:
-        require(row['status']=='active' and situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
-        require(str(request.get('situation_id'))==str(situation['situation_id']),'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
-        require(request.get('expected_revision')==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
-        body=situation['generated_json']['body']
-        recipients=request['recipients'] if 'recipients' in request else body['default_recipients']
-        allowed={'participant'}|{a['id'] for a in body['actors']}
-        require(isinstance(recipients,list) and set(recipients)<=allowed,'ASSESSMENT_AUDIENCE_INVALID')
-        text=request.get('text','')
-        require(isinstance(text,str) and (bool(text.strip()) or kind=='submit'),'ASSESSMENT_TEXT_REQUIRED')
         if text:
             turn_id=request.get('turn_id') or str(uuid4())
             db.event(c,situation['situation_id'],'turn',at,author='participant',recipients=recipients,
@@ -439,6 +454,8 @@ def draft(c,identity,owner,situation_id,*,value=None,at=None):
         version=previous.get('version',0)
         require(value['expected_version']==version,'DRAFT_VERSION_CONFLICT')
         saved={'version':version+1,'text':value['text'],'recipients':value['recipients']}
+        if 'recipient_choices' in value:
+            saved['recipient_choices'] = value['recipient_choices']
         if value.get('edit_id') is not None:
             saved['edit_id']=str(value['edit_id'])
         c.execute('UPDATE assessment_situations SET draft_json=%s::jsonb WHERE situation_id=%s',
