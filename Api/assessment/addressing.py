@@ -15,14 +15,15 @@ def participant_actors(source, body):
     structure = source.get('as_structure')
     if structure is not None:
         return [{'id': key, 'name': role['name'], 'active': True} for key, role in structure['roles'].items()]
-    return [{key: actor[key] for key in ('id', 'name', 'active')} for actor in body.get('actors', []) if actor['active']]
+    return [{key: actor[key] for key in ('id', 'name', 'active')} for actor in body.get('actors', [])]
 
 
 def _participant_addressing(source, body):
     structure = source.get('as_structure')
     if structure is not None:
         return [*structure['roles'], 'participant'], structure['default']
-    actors = [actor['id'] for actor in body['actors'] if actor['active']]
+    # В прежнем допуске письменные адресаты сохранялись в теле отдельно от их права отвечать.
+    actors = [actor['id'] for actor in body['actors']]
     return [*actors, 'participant'], body['default_recipients']
 
 
@@ -60,6 +61,10 @@ def event_actors(source, rule, recipients):
     fixed_delivery = rule['mode'] == 'delivery' and not rule.get('addressed')
     return [actor for actor in rule['actors'] if actor == 'participant' or
             (actor in roles and (actor in recipients or (fixed_delivery and actor == 'FACILITATOR')))]
+
+
+def legacy_responders(body, recipients):
+    return [actor['id'] for actor in body['actors'] if actor['active'] and actor['id'] in recipients]
 
 
 def compile_policy(scenario):

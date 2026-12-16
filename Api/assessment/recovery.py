@@ -146,9 +146,9 @@ def accepted_work(c, row, situation, work, *, action_state):
 
             authorized = valid_character_route(source, payload, turn['recipients'])
         else:
+            responders = addressing.legacy_responders(body, turn['recipients'])
             authorized = (isinstance(payload.get('remaining'), list)
-                          and all(actor != 'participant' and actor in turn['recipients']
-                                  for actor in [payload.get('actor'), *payload['remaining']])
+                          and all(actor in responders for actor in [payload.get('actor'), *payload['remaining']])
                           and payload.get('recipients') == list(dict.fromkeys(['participant', *turn['recipients']])))
         return (authorized
                 and not c.execute('''SELECT 1 FROM assessment_history WHERE situation_id=%s

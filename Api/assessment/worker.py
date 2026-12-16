@@ -65,8 +65,8 @@ def context(c,job):
         constraints={'participant_id':'participant',
             'recipient_ids':['participant',*[a['id'] for a in body['actors']]],
             'respondent_ids_already_completed':payload.get('responded',[]),
-            'eligible_respondent_ids':[a['id'] for a in body['actors'] if a['active']
-                and a['id'] in payload.get('recipients',[]) and a['id'] not in payload.get('responded',[])],
+            'eligible_respondent_ids':[actor for actor in addressing.legacy_responders(body,payload.get('recipients',[]))
+                if actor not in payload.get('responded',[])],
             'event_bindings':[{'id':e['id'],'kind':e['kind'],'actor':e['actor'],
                 'audience':e['audience'],'recipients':e['recipients'],'items':e['items'],
                 'fragments':{} if e['kind']=='reveal' else 'exact_actual_transferred_text_only'} for e in body['events']]}
@@ -102,9 +102,9 @@ def director(c,row,situation,job,value,at):
     if value['intent']!='continue':
         facts=evidence(history,value['basis'])
         if value['intent'] in {'submit','clarify'}:require(any(x['author']=='participant' and x['kind']=='turn' for x in facts),'AS_PARTICIPANT_INTENT_REQUIRED')
-    actors={a['id']:a for a in body['actors']}
     require(isinstance(value['respondents'],list) and len(set(value['respondents']))==len(value['respondents']),'AS_RESPONDENTS_INVALID')
-    require(all(x in actors and actors[x]['active'] and x in payload.get('recipients',[]) for x in value['respondents']),'AS_UNADDRESSED_RESPONSE')
+    eligible = addressing.legacy_responders(body, payload.get('recipients',[]))
+    require(all(actor in eligible for actor in value['respondents']),'AS_UNADDRESSED_RESPONSE')
     applied=list(situation['runtime_json'].get('events',[]))
     require(isinstance(value['events'],list),'AS_EVENTS_INVALID')
     for event in value['events']:
