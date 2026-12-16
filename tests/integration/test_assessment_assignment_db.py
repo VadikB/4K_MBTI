@@ -9,12 +9,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from Api import auth_service, database, routes, specialist_publication
+from Api import auth_service, database, routes, specialist_publication, support_preparation
 from Api.assessment import assignment as assessment_assignment
 from Api.assessment import compiled_as, m6, m6_input, passport, report, results, runtime, total, worker
 from Api.assessment import routes as assessment_routes
 from Api import web_session_service as sessions
 from Api.config import settings
+from Api.llm.contracts import LlmGatewayError
 from Api.m5_case_runtime import checksum
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from Api.m5_specialist_passport_catalog import CATALOG_PATH, load_catalog
@@ -89,10 +90,190 @@ def _controlled_m6(messages, job):
     return response
 
 
+def _case_for_work(connect, job):
+    with connect() as connection:
+        return connection.execute("""SELECT case_id,presented_at FROM assessment_situations
+            WHERE situation_id=%s""", (job['situation_id'],)).fetchone()
+
+
+def _review_attempts(connection, identity, case_id):
+    return connection.execute("""SELECT w.id,w.payload,w.state,a.disposition,a.error_code,a.messages_json
+        FROM assessment_llm_attempts a
+        JOIN assessment_work w ON w.id=a.work_id
+        JOIN assessment_situations s ON s.situation_id=w.situation_id
+        WHERE w.assessment_id=%s AND w.kind='review' AND s.case_id=%s
+        ORDER BY (w.payload->>'generation')::int,a.created_at,a.id""", (identity, case_id)).fetchall()
+
+
+def _addressed_review_provider(connect, case_id):
+    def provider(messages, job):
+        if job['kind'] not in {'prepare', 'review'}:
+            return _controlled_as(messages, job)
+        situation = _case_for_work(connect, job)
+        if situation['case_id'] != case_id:
+            return _controlled_as(messages, job)
+        assert situation['presented_at'] is None
+
+        payload = json.loads(messages[0]['content'])
+        generation = job['payload']['generation']
+        if job['kind'] == 'prepare':
+            if generation == 1:
+                return _controlled_as(messages, job)
+            assert generation == 2
+            assert payload['response_schema']['properties']['materials']['required'] == ['P00']
+            retained = payload['retained_content_for_consistency']['materials']
+            assert 'P00' not in retained and retained
+            content = {'materials': {'P00': 'Исправленная синтетическая вводная'}}
+        else:
+            ids = [question['id'] for question in payload['questions']]
+            content = {'answers': [{'id': key, 'result': 'clear'} for key in ids]}
+            if generation == 1:
+                material = next(answer for answer in content['answers'] if answer['id'] == 'materials')
+                material.update(result='conflict', refs=['A-P00', 'P-P00'], reason='Требование к вводной нарушено')
+                if job['attempt'] == 1:
+                    assert len(ids) == 6
+                    context = next(answer for answer in content['answers'] if answer['id'] == 'professional_context')
+                    context.update(result='conflict', refs=['A-P00', '/Сценарий/Материалы/0/Условия подготовки'],
+                                   reason='Нужно проверить адрес источника')
+                else:
+                    assert job['attempt'] == 2 and ids == ['professional_context', 'materials']
+                    feedback = json.loads(messages[-1]['content'].rsplit('\n', 1)[1])
+                    context = next(issue for issue in feedback['issues'] if issue['id'] == 'professional_context')
+                    assert context['field'] == 'refs' and 'A-P00' in context['allowed_refs']
+                    assert '/Сценарий/Материалы/0/Условия подготовки' not in context['allowed_refs']
+            else:
+                assert generation == 2 and job['attempt'] == 1 and len(ids) == 6
+                assert payload['sources']['A-P00']['value'] == 'Исправленная синтетическая вводная'
+        return {'content': json.dumps(content, ensure_ascii=False), 'provider': {'controlled': True},
+                'sent': {'messages': messages}}
+
+    return provider
+
+
+def _verify_addressed_review_readback(connection, identity, case_id):
+    first, confirmation, revised = _review_attempts(connection, identity, case_id)
+    assert [row['disposition'] for row in (first, confirmation, revised)] == ['rejected', 'applied', 'applied']
+    assert first['id'] == confirmation['id'] != revised['id']
+    old_candidate = first['payload']['candidate']
+    revised_candidate = revised['payload']['candidate']
+    assert revised_candidate['items'] == {**old_candidate['items'], 'P00': 'Исправленная синтетическая вводная'}
+    request = json.loads(first['messages_json'][0]['content'])
+    material = next(question for question in request['questions'] if question['id'] == 'materials')
+    assert {'P-P00', 'A-P00'} <= set(material['allowed_refs'])
+
+
+def _reject_changed_review_snapshot(release_db, identity, now):
+    def claim_next(kind):
+        with release_db() as connection:
+            waiting = connection.execute("""SELECT w.id FROM assessment_work w
+                JOIN assessment_situations s ON s.situation_id=w.situation_id
+                WHERE w.assessment_id=%s AND w.kind=%s AND w.state='queued' AND s.case_id='CASE.SPEC.02'""",
+                                         (identity, kind)).fetchone()
+            return worker.claim(connection, waiting['id'], at=now)
+
+    def omit_question(messages, job):
+        response = _controlled_as(messages, job)
+        body = json.loads(response['content'])
+        body['answers'] = [item for item in body['answers'] if item['id'] != 'materials']
+        return {**response, 'content': json.dumps(body)}
+
+    worker.process(release_db, claim_next('prepare'), _controlled_as, at=now)
+    review = claim_next('review')
+    worker.process(release_db, review, omit_question, at=now)
+    with release_db() as connection:
+        retry = connection.execute("SELECT payload FROM assessment_work WHERE id=%s", (review['id'],)).fetchone()
+        feedback = retry['payload']['review_repair']
+        assert feedback['question_ids'] == ['materials'] and len(feedback['accepted']) == 5
+        connection.execute("""UPDATE assessment_work SET payload=jsonb_set(payload,'{review_repair,snapshot}',
+            to_jsonb(%s::text)) WHERE id=%s""", ('f' * 64, review['id']))
+
+    provider_calls = []
+
+    def unexpected_provider(messages, job):
+        provider_calls.append(job['id'])
+        return _controlled_as(messages, job)
+
+    worker.process(release_db, claim_next('review'), unexpected_provider, at=now)
+    assert provider_calls == []
+
+
+def _verify_blocked_addressed_review(release_db, identity, participant, client, superadmin, monkeypatch, failure):
+    now = datetime.now(timezone.utc)
+    protected = 'SYNTHETIC_PROTECTED_REVIEW_ANSWER'
+    old_claim = []
+    worker.dispatcher.stop()
+    monkeypatch.setattr(worker.dispatcher, 'notify', lambda: None)
+
+    def provider(messages, job):
+        if job['kind'] != 'review' or _case_for_work(release_db, job)['case_id'] != 'CASE.SPEC.02':
+            return _controlled_as(messages, job)
+        if job['attempt'] == 1:
+            old_claim.append(job)
+            raise LlmGatewayError('Синтетический временный сбой', sent={'messages': messages},
+                                  provider={'transport_attempts': [{'outcome': 'http_error', 'status': 503}]})
+        payload = json.loads(messages[0]['content'])
+        questions = payload['questions']
+        assert len(questions) == (6 if job['attempt'] == 2 else 0)
+        answers = [{'id': question['id'], 'result': 'clear'} for question in questions]
+        answers.append({'id': protected, 'result': 'clear'})
+        return {'content': json.dumps({'answers': answers}), 'provider': {'controlled': True},
+                'sent': {'messages': messages}}
+
+    with release_db() as connection:
+        runtime.prepare(connection, identity, participant, at=now)
+    drain(release_db, provider=provider, at=now)
+    with release_db() as connection:
+        first = command(connection, identity, participant, 'a02-start', {'kind': 'start'}, at=now)
+        assert first['current_situation']['case_id'] == 'CASE.SPEC.01'
+        command(connection, identity, participant, 'a02-first-submit', {
+            'kind': 'submit', 'expected_revision': first['current_situation']['revision'],
+            'recipients': ['participant'], 'text': 'Синтетический итог предварительной ситуации.',
+        }, at=now)
+    if failure == 'snapshot':
+        _reject_changed_review_snapshot(release_db, identity, now)
+        expected_codes = ['AS_REVIEW_SUBSTANTIVE_RESPONSE_INVALID', 'AS_REVIEW_SUBSTANTIVE_SNAPSHOT_MISMATCH']
+    else:
+        drain(release_db, provider=provider, at=now)
+        drain(release_db, provider=provider, at=now + timedelta(seconds=3))
+        expected_codes = ['AS_REVIEW_PROVIDER_TEMPORARY', 'AS_REVIEW_SUBSTANTIVE_RESPONSE_INVALID',
+                          'AS_REVIEW_SUBSTANTIVE_RESPONSE_INVALID']
+
+    def failed_case(connection):
+        return connection.execute("""SELECT state,presented_at,generated_json,admission_json
+            FROM assessment_situations WHERE assessment_id=%s AND case_id='CASE.SPEC.02'""",
+                                  (identity,)).fetchone()
+
+    with release_db() as connection:
+        failed = failed_case(connection)
+        assert failed == {'state': 'failed', 'presented_at': None, 'generated_json': None, 'admission_json': None}
+        attempts = _review_attempts(connection, identity, 'CASE.SPEC.02')
+        assert [row['error_code'] for row in attempts] == expected_codes
+        assert all(row['state'] == 'failed' and row['disposition'] == 'rejected' for row in attempts)
+        active = support_preparation.list_failures(connection)
+        card, = [item for item in active['items'] if item['case_id'] == 'CASE.SPEC.02'
+                 and item['diagnosis']['error_code'] == expected_codes[-1]]
+        assert (card['position_number'], card['route_length']) == (2, 9)
+
+    if old_claim:
+        (stale_claim,) = old_claim
+        worker.process(release_db, stale_claim, _controlled_as, at=now + timedelta(seconds=4))
+        with release_db() as connection:
+            assert failed_case(connection) == failed
+            assert _review_attempts(connection, identity, 'CASE.SPEC.02') == attempts
+    detail_path = f"/users/admin/support/preparation/{card['reference']}"
+    assert client.get(detail_path).status_code == 403
+    detail = superadmin.get(detail_path)
+    assert detail.status_code == 200 and detail.headers['Cache-Control'] == 'no-store'
+    assert detail.json()['diagnosis']['error_code'] == expected_codes[-1]
+    assert protected not in detail.text
+
+
 def _run_controlled_assessment(release_db, identity, participant, plan, *, recovery=False, monkeypatch):
     """Complete an ordinary assignment through the worker, total and PDF."""
     now = datetime.now(timezone.utc)
     is_specialist = plan['program']['code'] == 'specialist_pilot'
+    review_case = 'CASE.SPEC.02' if is_specialist else 'CASE.STUD.03'
+    provider = _addressed_review_provider(release_db, review_case)
     worker.dispatcher.stop()
     monkeypatch.setattr(worker.dispatcher, 'notify', lambda: None)
     with release_db() as connection:
@@ -100,7 +281,7 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
 
     frozen_ids = []
     for position, entry in enumerate(plan['route']):
-        drain(release_db, provider=_controlled_as, at=now)
+        drain(release_db, provider=provider, at=now)
         step = 'start' if position == 0 else 'next'
         with release_db() as connection:
             state = command(connection, identity, participant, f'a01-{step}-{position}', {'kind': step}, at=now)
@@ -118,7 +299,7 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
                     'kind': 'turn', 'expected_revision': situation['revision'],
                     'recipients': ['customer'], 'text': 'Прошу уточнить условия поручения.',
                 }, at=now)
-        drain(release_db, provider=_controlled_as, at=now)
+        drain(release_db, provider=provider, at=now)
         with release_db() as connection:
             current = runtime.read(connection, identity, participant, at=now)
             assert not current['pending_action']
@@ -176,14 +357,7 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
                    and not pair['input_json'].get('test_research') for pair in pair_rows)
         assert connection.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n'] == 0
         assert connection.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n'] == 0
-        if is_specialist:
-            review, = connection.execute("""SELECT a.messages_json FROM assessment_llm_attempts a
-                JOIN assessment_work w ON w.id=a.work_id
-                JOIN assessment_situations s ON s.situation_id=w.situation_id
-                WHERE w.assessment_id=%s AND w.kind='review' AND s.case_id='CASE.SPEC.02'""", (identity,)).fetchone().values()
-            review_request = json.loads(review[0]['content'])
-            assert {'P-P00', 'A-P00'} <= review_request['sources'].keys()
-            assert any({'P-P00', 'A-P00'} <= set(question['allowed_refs']) for question in review_request['questions'])
+        _verify_addressed_review_readback(connection, identity, review_case)
 
 
 def _verify_missing_mechanism(release_db, monkeypatch, tmp_path, client, identity, prepare_path, module):
@@ -249,8 +423,10 @@ def _verify_profile_problem(release_db, monkeypatch, owner_client, admin, supera
     assert detail['outcome']=='resolved' and not detail['active']
 
 
-@pytest.mark.parametrize("legacy_flags", [False, True])
-def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monkeypatch, tmp_path, legacy_flags):
+@pytest.mark.parametrize(("legacy_flags", "review_failure"), [(False, None), (True, "response"), (True, "snapshot")],
+                         ids=["False", "True", "review-snapshot"])
+def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monkeypatch, tmp_path, legacy_flags,
+                                                              review_failure):
     _set_legacy_flags(monkeypatch, legacy_flags)
     monkeypatch.setattr(settings, "superadmin_emails_raw", LOCAL_SUPERADMIN_EMAIL)
     with release_db() as connection:
@@ -351,6 +527,9 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
             "idempotency_key": "v23-cycle", "selected_skills": ["K1", "K2", "K3", "K4"],
         })
         assert legacy.status_code == 404, legacy.text
+        if review_failure:
+            _verify_blocked_addressed_review(release_db, planned['assessment_id'], participant, client,
+                                             superadmin, monkeypatch, review_failure)
     if not legacy_flags:
         _verify_research_creation_blocked(release_db, planned, organization, participant)
         _run_controlled_assessment(release_db, planned['assessment_id'], participant, saved_plan,
