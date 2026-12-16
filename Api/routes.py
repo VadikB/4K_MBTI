@@ -15,7 +15,7 @@ import psycopg
 from pathlib import Path
 from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response as FastAPIResponse
@@ -91,6 +91,7 @@ from Api.org_access import (
     has_superadmin_access,
     is_platform_protected_account,
     normalize_org_code,
+    record_organization_admin_grant,
 )
 from Api.organization_invitation_service import (
     OrganizationInvitationError,
@@ -726,6 +727,14 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
             button_label=button, completed_cases=completed_cases,
             total_cases=total_cases, **progress, calendar_deadline=deadline))
 
+    from Api.assessment import research
+    research_entry = research.closed_owner_entry(connection, int(user.id))
+    if research_entry:
+        completed_assessments.append(ParticipantAssessmentCard(
+            cycle_id=research_entry['assessment_id'], title='Specialist 2.3 · исследовательская оценка',
+            status='closed', status_label='Ответы сохранены', closed_at=research_entry['closed_at'],
+            description='Доступен сохранённый разбор ответов и решений М6.',
+            action='download_research_export', button_label='Скачать разбор (HTML и JSON)'))
     completed_assessments.sort(
         key=lambda card: (
             card.closed_at.timestamp() if card.closed_at is not None else 0,
@@ -762,16 +771,6 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                 organization_name=early.get('organization_name'), status=status, journey_state=status,
                 status_label=label, description=description, action=action, button_label=button))
 
-    from Api.assessment import research
-    research_entry = research.owner_entry(connection, int(user.id))
-    if research_entry:
-        identity = research_entry['assessment_id']
-        closed = research_entry['status'] == 'collection_closed'
-        current_assessments.insert(0, ParticipantAssessmentCard(
-            cycle_id=identity, title='Specialist 2.3 · исследовательская оценка',
-            status='closed' if closed else 'ready', status_label='Ответы сохранены' if closed else 'Доступно',
-            description='После завершения здесь доступен разбор ответов и решений М6.',
-            action='open_research', button_label='Открыть разбор' if closed else 'Открыть назначение'))
     report_rows = m8_results.list_owned_reports(connection, user.id)
     latest_cycle = dict(cycle_rows[0]) if cycle_rows else None
     completed_cases = int(latest_cycle['completed_cases'] or 0) if latest_cycle else 0
@@ -1541,7 +1540,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
         is_superadmin=bool(scope is None or scope.is_superadmin),
         physical_purge_available=_physical_organization_purge_available(),
         purge_preview_available=bool(scope is None or scope.can_admin),
-        assessment_programs=assessment_programs.list_published(connection)
+        assessment_programs=assessment_programs.list_assignable(connection)
             if scope is None or scope.is_superadmin else [],
         items=[
             AdminOrganizationItem(
@@ -1818,11 +1817,12 @@ def _execute_membership_write(
     expose_existing_organization: bool,
     query: str,
     params: tuple,
-) -> None:
+) -> psycopg.Cursor | None:
     connection.execute("SAVEPOINT organization_membership_write")
     try:
-        connection.execute(query, params)
+        write = connection.execute(query, params)
         connection.execute("RELEASE SAVEPOINT organization_membership_write")
+        return write
     except psycopg.errors.UniqueViolation:
         connection.execute("ROLLBACK TO SAVEPOINT organization_membership_write")
         connection.execute("RELEASE SAVEPOINT organization_membership_write")
@@ -1834,6 +1834,7 @@ def _execute_membership_write(
         )
         if membership is None or membership.get("organization_id") is None:
             raise
+        return None
 
 
 def _attach_user_to_organization(
@@ -3382,8 +3383,6 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
     user = _require_matching_session_user(request, user_id)
     with get_connection() as connection:
         onboarding = get_or_create_onboarding_state(connection, user_id)
-        from Api.assessment import research
-        research_entry = research.owner_entry(connection, int(user.id))
         acquaintance_state = acquaintance.read_state(connection, user_id=user.id)
         early = acquaintance_state['readiness']
         assignment_scope = early.get('assignment_ref') if early.get('questionnaire_revision_id') is not None else None
@@ -3439,9 +3438,7 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
         elif report and report['status'] == 'ready':
             assessment_status = 'report_ready'
             report_status = 'ready'
-    if research_entry:
-        next_action = 'show_dashboard'
-    elif cycle and cycle['status'] == 'prepared' and canonical_assignment:
+    if cycle and cycle['status'] == 'prepared' and canonical_assignment:
         next_action = 'show_onboarding'
     elif cycle:
         next_action = determine_cycle_next_action(
@@ -3843,14 +3840,13 @@ def read_admin_organization_history(organization_id: int, request: Request) -> d
             LEFT JOIN users actor ON actor.id=c.connected_by_user_id
             WHERE c.organization_id=%s
             UNION ALL
-            SELECT 'administrator_added', m.admitted_at, m.id,
+            SELECT 'administrator_added', grant_event.occurred_at, grant_event.id,
                    COALESCE(NULLIF(target.full_name, ''), 'ID ' || target.id::text),
                    COALESCE(NULLIF(actor.full_name, ''), 'ID ' || actor.id::text)
-            FROM organization_memberships m
-            JOIN users target ON target.id=m.user_id
-            LEFT JOIN users actor ON actor.id=m.admitted_by_user_id
-            WHERE m.organization_id=%s AND m.role='admin' AND NOT m.is_participant
-              AND m.admission_source='admin_add' AND m.admitted_at=m.created_at
+            FROM organization_admin_grants grant_event
+            JOIN users target ON target.id=grant_event.user_id
+            LEFT JOIN users actor ON actor.id=grant_event.granted_by_user_id
+            WHERE grant_event.organization_id=%s
             ORDER BY occurred_at DESC, kind, source_id DESC
             """,
             (organization_id, organization_id, organization_id),
@@ -4619,7 +4615,7 @@ def get_organization_assessment_source_options(organization_id: int, request: Re
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     with get_connection() as connection:
         _require_organization_admin(connection, user, organization_id)
-        return assessment_assignment_sources.options(connection, organization_id=organization_id)
+        return assessment_programs.assignment_options(connection, organization_id=organization_id)
 
 
 @router.post(
@@ -4638,7 +4634,8 @@ def assign_organization_assessment(
     command = assessment_assignment_operations.command_request(assignment_ref=assignment_ref,
         user_ids=recipient_ids, role_profile_version_id=payload.role_profile_version_id,
         assessment_configuration_id=payload.assessment_configuration_id,
-        situation_review_mode=payload.situation_review_mode)
+        situation_review_mode=payload.situation_review_mode,
+        program_definition_id=payload.program_definition_id)
     fingerprint = assessment_assignment_operations.fingerprint(command, legacy=True)
     results: list[AssessmentAssignmentResultItem] = []
     with get_connection() as connection:
@@ -4669,27 +4666,12 @@ def assign_organization_assessment(
             connection.commit()
             return AssessmentAssignmentBatchResponse(**saved)
         connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
-        readiness = questionnaire_sources.assignment_readiness(
-            connection, organization_id=organization_id, assignment_ref=assignment_ref,
-        )
-        if readiness["status"] != "ready":
-            raise HTTPException(
-                status_code=409,
-                detail="ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED",
-            )
         try:
-            try:
-                program_binding = assessment_programs.resolve(
-                    connection, organization_id=organization_id, assignment_ref=assignment_ref,
-                    role_profile_version_id=payload.role_profile_version_id,
-                )
-            except ValueError as program_error:
-                if str(program_error) != 'PROGRAM_NOT_CONNECTED':
-                    raise
-                # Compatibility for organizations admitted before ProgramDefinition.
-                # New connections are created only through assessment_programs.connect().
-                program_binding = assessment_assignment_sources.resolve_pilot_binding(
-                    connection, organization_id=organization_id, assignment_ref=assignment_ref)
+            program_binding = assessment_programs.resolve(
+                connection, organization_id=organization_id, assignment_ref=assignment_ref,
+                role_profile_version_id=payload.role_profile_version_id,
+                program_definition_id=payload.program_definition_id,
+            )
         except ValueError as exc:
             error_code = str(exc)
             logger.warning(
@@ -4708,6 +4690,7 @@ def assign_organization_assessment(
                 "PROGRAM_CATALOG_NOT_AVAILABLE",
                 "PROGRAM_CATALOG_VERSION_MISMATCH",
                 "PROGRAM_CATALOG_SCOPE_MISMATCH",
+                "PROGRAM_SOURCE_SELECTION_STALE",
             }
             raise HTTPException(status_code=409, detail=(
                 error_code if error_code in public_codes else "PROGRAM_CONFIGURATION_NOT_AVAILABLE"
@@ -4720,6 +4703,11 @@ def assign_organization_assessment(
                 status_code=409,
                 detail="PROGRAM_SOURCE_SELECTION_STALE",
             )
+        readiness = questionnaire_sources.assignment_readiness(
+            connection, organization_id=organization_id, assignment_ref=assignment_ref,
+        )
+        if readiness["status"] != "ready":
+            raise HTTPException(409, detail="ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED")
         if program_binding.get('role_code') == 'student' and (
             (readiness.get('briefing') or {}).get(questionnaire_sources.STUDENT_QUESTIONNAIRE_REF)
             != questionnaire_sources.student_participant_context_ref()
@@ -4814,6 +4802,7 @@ def read_organization_assessment_assignment_operation(
     role_profile_version_id: int | None = None,
     assessment_configuration_id: int | None = None,
     situation_review_mode: ReviewMode | None = None,
+    program_definition_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> AssessmentAssignmentBatchResponse:
     """Confirm the exact committed assignment command, never a coincidental stale assignment."""
     current_user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
@@ -4826,7 +4815,8 @@ def read_organization_assessment_assignment_operation(
     command = assessment_assignment_operations.command_request(assignment_ref=assignment_ref,
         user_ids=recipients, role_profile_version_id=role_profile_version_id,
         assessment_configuration_id=assessment_configuration_id,
-        situation_review_mode=situation_review_mode)
+        situation_review_mode=situation_review_mode,
+        program_definition_id=program_definition_id)
     with get_connection() as connection:
         _require_organization_admin(connection, current_user, organization_id)
         try:
@@ -5320,7 +5310,8 @@ def add_admin_organization_admin(organization_id: int, payload: AdminOrganizatio
                WHERE user_id=%s AND organization_id=%s""",
             (user_id, organization_id),
         )
-        _execute_membership_write(
+        actor_user_id = int(user.id)
+        grant = _execute_membership_write(
             connection,
             email=normalized_email,
             organization_id=organization_id,
@@ -5334,8 +5325,12 @@ def add_admin_organization_admin(organization_id: int, payload: AdminOrganizatio
             SET role = 'admin', updated_at = NOW()
             WHERE organization_memberships.role IS DISTINCT FROM 'admin'
             """,
-            params=(organization_id, user_id, int(user.id)),
+            params=(organization_id, user_id, actor_user_id),
         )
+        if grant is not None and grant.rowcount == 1:
+            record_organization_admin_grant(
+                connection, organization_id=organization_id, user_id=user_id, granted_by_user_id=actor_user_id,
+            )
         connection.commit()
         return _build_admin_organizations(connection)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from Api.assessment import clock, research, storage as db
+from Api.assessment import clock, storage as db
 from Api.assessment import addressing
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
@@ -64,7 +64,7 @@ def _transition_error(row, situation):
     return None
 
 
-def _participant_actions(c, row, situation, at, timing, research_on):
+def _participant_actions(c, row, situation, at, timing):
     from Api.assessment import recovery
 
     if row['status'] == 'collection_closed' or timing['expired_at'] is not None:
@@ -94,8 +94,6 @@ def _participant_actions(c, row, situation, at, timing, research_on):
         message = 'Готовим материалы ситуации.'
     if target:
         allowed.append('retry')
-    if research_on and (failed_preparation or pending and pending['state'] == 'failed'):
-        allowed.append('skip')
     return allowed, message, target, pending
 
 
@@ -130,7 +128,6 @@ def _draft_after_answer(situation, request, text, recipients):
 
 def project(c,row,at):
     timing=clock_state(c,row,at)
-    research_on=research.enabled(row)
     situation=db.current(c,row)
     current=None
     if situation:
@@ -140,18 +137,17 @@ def project(c,row,at):
         current={'situation_id':str(situation['situation_id']),'position':situation['position'],
                  'case_id':situation['case_id'],'case_version':situation['case_version'],
                  'state':situation['state'],'revision':situation['revision'],
-                 'close_reason':situation['close_reason'],'admission_status':None if research_on else (situation['admission_json'] or {}).get('status'),
+                 'close_reason':situation['close_reason'],'admission_status':(situation['admission_json'] or {}).get('status'),
                  'scene':body.get('scene'),'assignment':body.get('assignment'),
                  'actors':addressing.participant_actors(situation['input_json'], body) if body else [],
                  'default_recipients':options['turn']['default'], 'recipient_options':options,
                  'materials':visible_items(c,situation,'participant') if presented else {},
                  'history':visible_history(c,situation,'participant') if presented else [],
                  'draft':_draft_view(situation) if presented else {}}
-    allowed,message,target,pending=_participant_actions(c,row,situation,at,timing,research_on)
+    allowed,message,target,pending=_participant_actions(c,row,situation,at,timing)
     from Api.assessment import incidents
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
-        'problems':[] if research_on else incidents.list_active(c,assessment_id=row['assessment_id']),
-        **({'research':True} if research_on else {}),
+        'problems':incidents.list_active(c,assessment_id=row['assessment_id']),
         'state':row['status'],'position':row['position'],'planned_total':len(row['plan_json']['route']),
         'elapsed_seconds':timing['elapsed_seconds'],'remaining_seconds':timing['remaining_seconds'],
         'calendar_deadline':timing['deadline'],'close_reason':row['close_reason'],
@@ -278,30 +274,11 @@ def close_case(c,row,situation,at,reason):
     return final
 
 
-def skip_case(c,row,situation,at,reason):
-    key=situation['situation_id']
-    db.event(c,key,'skipped',at,payload={'reason':reason})
-    c.execute("""UPDATE assessment_clock_intervals SET ended_at=%s
-        WHERE situation_id=%s AND ended_at IS NULL""", (at,key))
-    c.execute("""UPDATE assessment_work SET state='cancelled',finished_at=%s
-        WHERE situation_id=%s AND state IN ('queued','running','failed')""", (at,key))
-    c.execute("""UPDATE assessment_actions SET state='completed',result_json=%s::jsonb
-        WHERE situation_id=%s AND state IN ('pending','failed')""",
-        (db.dump({'accepted':True,'state':'skipped'}),key))
-    c.execute("""UPDATE assessment_situations SET state='cancelled',close_reason=%s
-        WHERE situation_id=%s""", (reason,key))
-    from Api.assessment import problems
-    problems.finish_admission(c,row,situation,at,outcome='superseded')
-
-
 def close_collection(c,row,at,reason):
     if row['status']=='collection_closed':return
     current=db.current(c,row)
     if current and current['presented_at'] and current['state'] not in {'closed','cancelled'}:
-        if research.marked(row):
-            skip_case(c,row,current,at,'research_not_submitted')
-        else:
-            close_case(c,row,current,at,reason)
+        close_case(c,row,current,at,reason)
     c.execute("""UPDATE assessment_work SET state='cancelled',finished_at=%s
         WHERE assessment_id=%s AND kind NOT IN ('m6','m6_indicator') AND state IN ('queued','running','failed')""",(at,row['assessment_id']))
     c.execute("""UPDATE assessment_situations SET state='cancelled' WHERE assessment_id=%s
@@ -372,14 +349,15 @@ def command(c,identity,owner,request_id,request,*,at=None):
     if db.recovery_receipt(c,identity,'participant',owner,request_id):
         raise ValueError('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
     saved=db.receipt(c,row,request_id,request)
-    at=at or db.now(c)
     if saved:
         return saved['result_json'] or {'action_id':str(saved['id']),'state':saved['state'],'accepted':True}
+    require(kind != 'skip', 'ASSESSMENT_SKIP_UNAVAILABLE')
+    at=at or db.now(c)
     expire(c,row,at)
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
     require(request.get('expected_position')==row['position'],'ASSESSMENT_POSITION_CONFLICT')
     situation=db.current(c,row)
-    if kind not in {'finish','skip'}:
+    if kind != 'finish':
         require(not pending_turn(c,row,situation),'ASSESSMENT_ACTION_PENDING')
     if kind in {'turn','submit'}:
         require(row['status']=='active' and situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
@@ -425,14 +403,6 @@ def command(c,identity,owner,request_id,request,*,at=None):
             return {'action_id':str(action_id),'state':'pending','accepted':True}
     elif kind=='finish':
         close_collection(c,row,at,'participant_finished')
-    elif kind=='skip':
-        require(research.enabled(row) and situation is not None,'ASSESSMENT_SKIP_UNAVAILABLE')
-        require(str(request.get('situation_id'))==str(situation['situation_id']),'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
-        failed=c.execute("SELECT 1 FROM assessment_actions WHERE situation_id=%s AND state='failed'",
-                         (situation['situation_id'],)).fetchone()
-        require(situation['state']=='failed' or failed,'ASSESSMENT_SKIP_UNAVAILABLE')
-        skip_case(c,row,situation,at,'research_participant_skipped')
-        advance(c,row,situation,at)
     else:
         raise ValueError('ASSESSMENT_COMMAND_UNKNOWN')
     db.finish_action(c,action_id,{})

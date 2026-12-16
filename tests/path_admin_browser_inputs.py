@@ -138,7 +138,8 @@ def seed_cabinet(scope, *, visual_states=False):
     }
     if visual_states:
         names.update(stale='Устаревшее состояние подготовки', first_failed='Сбой до старта',
-                     unknown_failure='Сбой без сведений об этапе', processing_failed='Сбой обработки результата')
+                     unknown_failure='Сбой без сведений об этапе', processing_failed='Сбой обработки результата',
+                     assessment_failed='Карточка подготовки Assessment')
     members = {'assign': scope['member'], 'unknown': scope['second']}
     invitations = {}
     with get_connection() as c:
@@ -178,7 +179,7 @@ def seed_cabinet(scope, *, visual_states=False):
             continue
         profile_id = confirm_participant_profile({**scope, 'member': member_id})
         with get_connection() as c:
-            if key in {'running', 'stale', 'first_failed', 'unknown_failure'}:
+            if key in {'running', 'stale', 'first_failed', 'unknown_failure', 'assessment_failed'}:
                 status = 'running' if key in {'running', 'stale'} else 'failed'
                 operation = 'cabinet-' + uuid4().hex
                 request = {'kind': 'assessment', 'organization_id': scope['org'], 'assignment_ref': scope['ref'],
@@ -200,6 +201,15 @@ def seed_cabinet(scope, *, visual_states=False):
                 if key == 'first_failed':
                     _, cycle = seed_cabinet_cycle(c, scope, member_id, assignment_id, profile_id, 'prepared')
                     seed_preparation_plan(c, member_id, cycle, planned=8)
+                if visual_states and key in {'running', 'assessment_failed'}:
+                    # The cabinet checks eligibility even if the preparation summary predates start.
+                    plan = {'schema_version': 1}
+                    c.execute("""INSERT INTO assessments
+                        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
+                         catalog_version_id,profile_id,plan_json,plan_checksum,status)
+                        SELECT %s,%s,%s,id,definition_checksum,catalog_version_id,%s,%s,%s,'planned'
+                        FROM assessment_program_definitions WHERE id=%s""",
+                        (uuid4(), assignment_id, member_id, profile_id, Jsonb(plan), checksum(plan), scope['program']))
             else:
                 cycle_status = {'failed': 'paused', 'active': 'active', 'profile_ready': 'prepared',
                                 'processing_failed': 'calculation_pending'}.get(key, 'calculated')
@@ -448,7 +458,7 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *, newer_unpublis
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['prepare', 'cabinet', 'visual-states', 'readback', 'appeals-reentry',
-                                           'cabinet-state', 'cabinet-race-start', 'participants',
+                                           'cabinet-state', 'cabinet-race-start', 'cabinet-assessment-start', 'participants',
                                            'prepare-participant-appeal', 'serve-participants'])
     parser.add_argument('--state', required=True, type=Path)
     parser.add_argument('--internal', action='store_true')
@@ -511,6 +521,13 @@ def main():
                     WHERE assignment_id=%s AND status='prepared' AND started_at IS NULL""",
                     (state['cabinet_assignments']['first_failed'],))
                 assert changed.rowcount == 1
+                c.commit()
+        elif args.action == 'cabinet-assessment-start':
+            assignments = [state['cabinet_assignments'][key] for key in ('running', 'assessment_failed')]
+            with get_connection() as c:
+                changed = c.execute("""UPDATE assessments SET status='active', started_at=NOW()
+                    WHERE assignment_id=ANY(%s) AND status='planned'""", (assignments,))
+                assert changed.rowcount == len(assignments)
                 c.commit()
         elif args.action == 'cabinet-state':
             saved = snapshot()

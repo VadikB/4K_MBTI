@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, research, substantive_review
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, substantive_review
 from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
@@ -78,11 +78,23 @@ def context(c,job):
         actor = {'id': actor_id, 'name': role['name'], 'role': role['name']}
         history, items = compiled_dialogue.character_context(c,situation,payload)
         reply = payload['replies'][actor_id]
+        action = {'recipients': payload['recipients'], 'reply_rule': reply['rule'],
+                  'allowed_material_refs': list(items),
+                  'allowed_visible_turn_refs': [entry['id'] for entry in history]}
+        if reply.get('trial'):
+            trigger = next((entry for entry in history if entry['author'] == 'participant'
+                            and entry['sequence_no'] == payload.get('trigger_sequence')), None)
+            trial = m6_observation.trial_fact(reply['trial'], trigger)
+            if trial:
+                action['observation_turn_ref'] = trial['turn_id']
+        if reply['mode'] == 'transfer_reply':
+            transfer = compiled_dialogue.received_information(c, situation, job)
+            if transfer:
+                action['received_information'] = {'turn_ref': transfer['payload']['trigger_turn_id'],
+                                                  'text': transfer['text']}
         return messages(source,'character',actor=actor,
                         history=history,visible_items=items,
-                        action={'recipients':payload['recipients'],'reply_rule':reply['rule'],
-                                'allowed_material_refs':list(items),
-                                'allowed_visible_turn_refs':[entry['id'] for entry in history]},
+                        action=action,
                         previous_error=payload.get('repair'))
     actor=next(a for a in situation['generated_json']['body']['actors'] if a['id']==payload['actor'])
     return messages(source,'character',actor={k:actor[k] for k in ('id','name','role')},
@@ -190,21 +202,7 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
         addressed_review = substantive_review.enabled(source)
         catalog_review = as_review.uses_catalog(source)
         if addressed_review:
-            try:
-                result = substantive_review.evaluate(source,candidate,value,payload.get('review_repair'))
-            except substantive_review.IncompleteReview as exc:
-                feedback = exc.details
-                issues = feedback['issues']
-                if (not research.enabled(row) or payload['generation'] != 1 or len(issues) != 1
-                        or issues[0]['id'] != 'materials' or issues[0]['code'] != 'verify_conflict'
-                        or any(a['result'] != 'clear' for a in feedback['accepted'].values())):
-                    raise
-                issue = issues[0]
-                result = substantive_review.evaluate(source,candidate,
-                    {'answers':[{'id':'materials','result':'conflict','refs':issue['refs'],'reason':issue['reason']}]},
-                    feedback)
-            if research.enabled(row):
-                result = research.advisory(result)
+            result = substantive_review.evaluate(source,candidate,value,payload.get('review_repair'))
         elif catalog_review:
             result = as_review.evaluate(source,candidate,value,previous_review)
         else:
@@ -268,6 +266,7 @@ def process(connect,job,provider,*,at=None):
         m6.process(connect,job,provider)
         return
     preflight_error = None
+    context_error = None
     with connect() as c:
         try:
             request = context(c,job)
@@ -276,7 +275,11 @@ def process(connect,job,provider,*,at=None):
         except UnprovenDialogueWork as exc:
             request = None
             preflight_error = str(exc)
-    response=None;error=preflight_error
+        except substantive_review.SnapshotMismatch as exc:
+            request = None
+            context_error = exc
+    response = {} if context_error else None
+    error = preflight_error
     provider_error = None
     payload = job['payload']
     reply = None
@@ -317,10 +320,14 @@ def process(connect,job,provider,*,at=None):
         if live:
             addressed_review = job['kind']=='review' and substantive_review.enabled(situation['input_json'])
             catalog_review = job['kind']=='review' and as_review.uses_catalog(situation['input_json'])
+            if addressed_review and not isinstance(response, dict):
+                response = {}
             try:
                 with c.transaction():
+                    if context_error:
+                        raise context_error
                     if error:raise ValueError(error)
-                    content = response['content']
+                    content = response.get('content') if addressed_review else response['content']
                     if (catalog_review or addressed_review) and not isinstance(content, str):
                         raise json.JSONDecodeError('Expected JSON content', '', 0)
                     if job['kind']=='prepare' and compiled_as.enabled(situation['input_json']):
@@ -362,8 +369,12 @@ def process(connect,job,provider,*,at=None):
                             'AS_REVIEW_PROVIDER_TEMPORARY' if failure_kind == 'transport' else 'AS_REVIEW_PROVIDER_FAILED')}
                     else:
                         failure = json.JSONDecodeError('Incomplete provider response', '', 0) if failure_kind else exc
-                        review_feedback = substantive_review.feedback if addressed_review else as_review.feedback
-                        feedback = review_feedback(failure, response.get('content'))
+                        if addressed_review:
+                            feedback = substantive_review.feedback(failure, response.get('content'),
+                                                                   source=situation['input_json'],
+                                                                   candidate=job['payload']['candidate'])
+                        else:
+                            feedback = as_review.feedback(failure, response.get('content'))
                     if feedback:
                         error = feedback['code']
                         response = {**response, 'review_feedback': feedback}
@@ -489,24 +500,13 @@ class Dispatcher:
         with database.get_connection() as c:
             if job['kind']=='m6_indicator':
                 from Api.assessment.m6 import pair
-                pair_row=pair(c,job)
-                source=pair_row['input_json']
+                source=pair(c,job)['input_json']
             else:
                 source=c.execute('SELECT input_json FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()['input_json']
         contract=source['provider']
         gateway=DeepSeekGateway(base_url=contract['endpoint'].removesuffix('/chat/completions'),model=contract['model'])
-        options = {}
-        if job['kind']=='m6_indicator' and source.get('test_research'):
-            from functools import partial
-            from Api.assessment import m6_input, m6_research_audit
-            with database.get_connection() as c:
-                assessment = db.assessment(c, job['assessment_id'], lock=False)
-                final = c.execute("SELECT final_json FROM assessment_situations WHERE situation_id=%s AND assessment_id=%s",
-                                  (job['situation_id'], job['assessment_id'])).fetchone()['final_json']
-                criterion = m6_input.resolve_criteria(c, assessment)[pair_row['indicator_id']]
-            options['inspect_request'] = partial(m6_research_audit.inspect_serialized, final=final, criterion=criterion)
         result=gateway.chat_with_trace(request,**source['request_parameters'],transport_attempts_limit=1,
-                                       routing_key=str(job['id']),**options)
+                                        routing_key=str(job['id']))
         sent=result.sent
         if not (sent.get('provider')==contract['provider'] and sent.get('endpoint')==contract['endpoint'] and sent.get('model')==contract['model'] and sent.get('parameters')==source['request_parameters']):
             from Api.llm.contracts import LlmGatewayError

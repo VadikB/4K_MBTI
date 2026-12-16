@@ -178,6 +178,16 @@ def ensure_configured_organizations(connection) -> None:
             )
 
 
+def record_organization_admin_grant(
+    connection, *, organization_id: int, user_id: int, granted_by_user_id: int | None,
+) -> None:
+    connection.execute(
+        """INSERT INTO organization_admin_grants (organization_id, user_id, granted_by_user_id)
+           VALUES (%s, %s, %s)""",
+        (organization_id, user_id, granted_by_user_id),
+    )
+
+
 def assign_user_organization_from_email(connection, *, user_id: int, email: str | None) -> None:
     normalized_email = normalize_email_for_access(email)
     if not normalized_email:
@@ -216,7 +226,7 @@ def assign_user_organization_from_email(connection, *, user_id: int, email: str 
         if suppressed:
             return
         organization_id = int(org_row["id"])
-        connection.execute(
+        created = connection.execute(
             """
             INSERT INTO organization_memberships (
                 organization_id, user_id, role, is_participant, admission_source, admitted_at
@@ -226,7 +236,7 @@ def assign_user_organization_from_email(connection, *, user_id: int, email: str 
             """,
             (organization_id, user_id),
         )
-        connection.execute(
+        promoted = connection.execute(
             """
             UPDATE organization_memberships
             SET role = 'admin', updated_at = NOW()
@@ -234,6 +244,10 @@ def assign_user_organization_from_email(connection, *, user_id: int, email: str 
             """,
             (organization_id, user_id),
         )
+        if created.rowcount == 1 or promoted.rowcount == 1:
+            record_organization_admin_grant(
+                connection, organization_id=organization_id, user_id=user_id, granted_by_user_id=None,
+            )
         return
 
 

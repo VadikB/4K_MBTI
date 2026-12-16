@@ -64,17 +64,21 @@ def latest(c, identity):
 
 def freeze_report_dependencies():
     from Api.m8_report_package import PACKAGE as report, load_package
-    from Api.m8_descriptive_report import PACKAGE as description
+    from Api.m8_descriptive_report import PACKAGE as description, WIRE_PACKAGE, load_wire_package
     load_package(report)
-    paths = {'report':report,'description':description,'source_set':ROOT/'docs/methodology/source-sets/2026-10-01'}
+    _, wire_ref = load_wire_package()
+    paths = {'report':report,'description':description,'wire':WIRE_PACKAGE,
+             'source_set':ROOT/'docs/methodology/source-sets/2026-10-01'}
     files = [p for name,directory in paths.items() for p in
              ([directory/'manifest.json'] if name=='source_set' else sorted(directory.rglob('*'))) if p.is_file()]
-    return {'paths':{k:str(v.relative_to(ROOT)) for k,v in paths.items()},
+    return {'wire_contract':wire_ref,'paths':{k:str(v.relative_to(ROOT)) for k,v in paths.items()},
         'sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
 
 
-def report_packages(c, identity):
-    result=latest(c,identity)
+def report_packages(c, identity, *, result=None):
+    if result is None:
+        result = latest(c, identity)
+    require(result['assessment_id'] == str(identity), 'ASSESSMENT_REPORT_RESULT_MISMATCH')
     frozen=result['results']['report_dependencies']
     for path,digest in frozen['sha256'].items():
         file=ROOT/path
@@ -82,6 +86,31 @@ def report_packages(c, identity):
                 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
     paths={k:ROOT/v for k,v in frozen['paths'].items()}
     return result,paths['report'],paths['description'],paths['source_set']
+
+
+def report_wire_package(result, description_path):
+    from Api.m8_descriptive_report import load_package, load_wire_package
+
+    payload = result['results']
+    require(payload.get('results_version') == 'assessment-results/1.0.0', 'ASSESSMENT_REPORT_CONTRACT_UNSUPPORTED')
+    dependencies = payload['report_dependencies']
+    pinned_ref = dependencies.get('wire_contract')
+    wire_path = dependencies['paths'].get('wire')
+    version = load_package(description_path)['manifest']['version']
+    if pinned_ref is None and wire_path is None:
+        # Results registered before the separate wire pin carry the description
+        # version in their frozen, verified description package.
+        if version == '1.1.0':
+            return None
+        require(version == '1.2.0', 'ASSESSMENT_REPORT_CONTRACT_UNSUPPORTED')
+        return load_wire_package()
+    require(version == '1.2.0' and pinned_ref is not None and wire_path is not None,
+            'ASSESSMENT_REPORT_CONTRACT_UNSUPPORTED')
+    directory = (ROOT / wire_path).resolve()
+    require(directory.is_relative_to(ROOT), 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
+    files, wire_ref = load_wire_package(directory)
+    require(wire_ref == pinned_ref, 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
+    return files, wire_ref
 
 
 def resolve_basis(c, result):

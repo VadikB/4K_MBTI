@@ -48,18 +48,19 @@ export const registerUnauthorizedResponseHandler = (handler) => {
   unauthorizedResponseHandler = typeof handler === 'function' ? handler : null;
 };
 
-const notifyUnauthorizedResponse = (requestGeneration) => {
-  if (!unauthorizedResponseHandler || !isCurrentGeneration(requestGeneration)) {
+const notifyUnauthorizedResponse = (requestGeneration, isCurrent) => {
+  if (!unauthorizedResponseHandler || !isCurrentGeneration(requestGeneration) || isCurrent?.() === false) {
     return;
   }
-  if (unauthorizedRecovery?.generation === requestGeneration) {
+  if (unauthorizedRecovery?.generation === requestGeneration && unauthorizedRecovery.isCurrent?.() !== false) {
     return;
   }
   const recovery = {
     generation: requestGeneration,
+    isCurrent,
     promise: Promise.resolve()
     .then(() => {
-      if (isCurrentGeneration(requestGeneration)) {
+      if (isCurrentGeneration(requestGeneration) && isCurrent?.() !== false) {
         return unauthorizedResponseHandler();
       }
     })
@@ -156,7 +157,7 @@ const errorCodeFrom = (data) => {
 
 const appendRequestId = (message, requestId) => requestId ? `${message} Код обращения: ${requestId}.` : message;
 
-export const readApiResponse = async (response, fallbackMessage, { recoverUnauthorized = true } = {}) => {
+export const readApiResponse = async (response, fallbackMessage, { recoverUnauthorized = true, isCurrent } = {}) => {
   const requestGeneration = responseGenerations.get(response) ?? sessionGeneration;
   const rawText = await response.text();
   let data = null;
@@ -169,13 +170,13 @@ export const readApiResponse = async (response, fallbackMessage, { recoverUnauth
     }
   }
 
-  if (!isCurrentGeneration(requestGeneration)) {
+  if (!isCurrentGeneration(requestGeneration) || isCurrent?.() === false) {
     throw new StaleApiResponseError();
   }
 
   if (!response.ok) {
     if (response.status === 401 && recoverUnauthorized) {
-      notifyUnauthorizedResponse(requestGeneration);
+      notifyUnauthorizedResponse(requestGeneration, isCurrent);
     }
     const requestId = String(response.headers.get('x-request-id') || data?.request_id || data?.reference_id || '').trim() || null;
     const code = errorCodeFrom(data);

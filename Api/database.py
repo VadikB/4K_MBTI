@@ -3907,6 +3907,46 @@ def ensure_organization_membership_participation_column(connection) -> None:
     )
 
 
+def ensure_organization_admin_grant_history_schema(connection) -> None:
+    """Add the grant history and copy the legacy grants with surviving provenance."""
+    connection.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        ("organization-admin-grant-history-schema",),
+    )
+    connection.execute(
+        """
+        DO $$
+        BEGIN
+            IF to_regclass('organization_admin_grants') IS NOT NULL THEN
+                RETURN;
+            END IF;
+
+            CREATE TABLE organization_admin_grants (
+                id BIGSERIAL PRIMARY KEY,
+                organization_id BIGINT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                granted_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+                occurred_at TIMESTAMP NOT NULL DEFAULT clock_timestamp()
+            );
+            CREATE INDEX idx_organization_admin_grants_history
+                ON organization_admin_grants(organization_id, occurred_at DESC, id DESC);
+
+            -- An old participant could be promoted and then lose participation.
+            -- Only copy unchanged memberships and retain their original source IDs.
+            INSERT INTO organization_admin_grants (id, organization_id, user_id, granted_by_user_id, occurred_at)
+            SELECT id, organization_id, user_id, admitted_by_user_id, admitted_at
+            FROM organization_memberships
+            WHERE role='admin' AND NOT is_participant AND admission_source='admin_add'
+              AND admitted_at=created_at AND updated_at=created_at AND admitted_by_user_id IS NOT NULL;
+
+            PERFORM setval(pg_get_serial_sequence('organization_admin_grants', 'id'),
+                           COALESCE(MAX(id), 1), COUNT(*) > 0)
+            FROM organization_admin_grants;
+        END $$;
+        """
+    )
+
+
 def ensure_core_schema() -> None:
     with get_connection() as connection:
         connection.execute(
@@ -4805,6 +4845,7 @@ def ensure_core_schema() -> None:
         connection.execute("ALTER TABLE organization_memberships ADD COLUMN IF NOT EXISTS admitted_at TIMESTAMP")
         ensure_organization_membership_participation_column(connection)
         ensure_organization_membership_admission_source_constraint(connection)
+        ensure_organization_admin_grant_history_schema(connection)
         connection.execute(
             """
             DO $$

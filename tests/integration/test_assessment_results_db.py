@@ -5,6 +5,7 @@ from Api import m8_results
 from Api.assessment import results,storage as db,m6,runtime
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import release_db
+from tests.assessment_report_fixture import ControlledReportGateway
 from tests.integration.test_assessment_m6_db import assessed,close_current,fanout,pairs
 from tests.integration.test_assessment_runtime_db import T
 
@@ -66,7 +67,6 @@ def test_customer_registry_keeps_closed_assessment_waiting_for_real_m6(assessed)
 def test_total_waits_for_last_m6_then_reuses_registered_revision_and_existing_report(assessed,monkeypatch):
     from Api.assessment import total,worker,report
     from datetime import datetime,timezone
-    import json
     connect,identity,owner,_,_=assessed
     close_current(assessed);fanout(connect)
     with connect() as c:
@@ -85,23 +85,14 @@ def test_total_waits_for_last_m6_then_reuses_registered_revision_and_existing_re
         attempt_count=c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']
         job_row=c.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()
         job=worker.claim(c,job_row['id'],at=datetime.now(timezone.utc))
-    class Gateway:
-        enabled=True
-        def chat(self,messages,**kwargs):
-            body=json.loads(messages[1]['content'])
-            if 'candidate' in body:
-                return json.dumps({kind+'_decisions':[{'index':n,'decision':'supported','reason_code':'CONTROLLED'}
-                    for n,_ in enumerate(body['candidate'][plural])] for kind,plural in [('claim','claims'),('summary','summary')]})
-            basis=next(x for x in body['bases'] if x['fragments'])
-            return json.dumps({'summary':[], 'claims':[{'kind':'quote','skill_ids':[basis['skill_id']],
-                'basis_refs':[basis['ref']],'text':basis['fragments'][0]['quote'],'limitations':[],'context_refs':[]}]},ensure_ascii=False)
-    report.process(connect,job,gateway=Gateway())
+    report.process(connect,job,gateway=ControlledReportGateway())
     with connect() as c:
         state=c.execute('SELECT state,error_code FROM assessment_work WHERE id=%s',(job['id'],)).fetchone()
         assert state['state']=='completed',state
         saved_report=results.latest_report(c,identity)
         assert saved_report['results_revision_id']==saved['revision_id']
         assert saved_report['c67']['descriptive']['status']=='ready'
+        assert saved_report['c67']['descriptive']['wire']==saved['results']['report_dependencies']['wire_contract']
         assert results.status(c,identity)['report_status']=='ready'
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==attempt_count
         assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
@@ -138,6 +129,158 @@ def test_total_waits_for_last_m6_then_reuses_registered_revision_and_existing_re
         admin_url=f"/users/admin/m8-access/reports/{saved_report['id']}"
         assert client.get(admin_url).status_code==200
         assert client.get(admin_url+'/pdf').content.startswith(b'%PDF')
+
+
+def test_report_claim_and_contract_are_bound_to_the_exact_saved_revision(assessed):
+    from copy import deepcopy
+    from datetime import datetime, timezone
+    from Api.assessment import total, worker
+
+    connect, identity, owner, _, _ = assessed
+    close_current(assessed)
+    fanout(connect)
+    pairs(connect)
+    with connect() as connection:
+        runtime.close_collection(connection, db.assessment(connection, identity), T, 'participant_finish')
+        saved = total.register(connection, identity)
+        work = connection.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()
+        claim = worker.claim(connection, work['id'], at=datetime.now(timezone.utc))
+        later = deepcopy(saved['results'])
+        for revision_no in (2, 3):
+            revision_id = uuid4()
+            later['result_ref']['id'] = str(revision_id)
+            if revision_no == 2:
+                wrong_revision = str(revision_id)
+            else:
+                artifact = next(iter(later['report_dependencies']['sha256']))
+                later['report_dependencies']['sha256'][artifact] = '0' * 64
+            connection.execute('''INSERT INTO m8_result_revisions
+                (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+                VALUES(%s,%s,%s,%s,%s::jsonb,%s,'m8-contract-test',%s)''',
+                (revision_id,saved['id'],revision_no,later['composition_checksum'],db.dump(later),checksum(later),owner))
+
+    class NoGatewayCall:
+        enabled = True
+
+        def chat(self, *_args, **_kwargs):
+            pytest.fail('A mismatched or expired claim cannot reach the gateway')
+
+    arguments = dict(results_revision_id=saved['revision_id'], audience='assessee',
+                     key=f"assessment-report:{saved['revision_id']}", target_profile=None,
+                     created_by=owner, connection_factory=connect, expected_assessment_id=identity,
+                     claim_work_id=claim['id'], claim_work_token=claim['attempt_token'], gateway=NoGatewayCall())
+    for changed, error in (
+        ({'expected_assessment_id': uuid4()}, 'ASSESSMENT_REPORT_RESULT_MISMATCH'),
+        ({'results_revision_id': wrong_revision}, 'ASSESSMENT_REPORT_CLAIM_LOST'),
+        ({'claim_work_token': uuid4()}, 'ASSESSMENT_REPORT_CLAIM_LOST'),
+    ):
+        with pytest.raises(ValueError, match=error):
+            m8_results.create_report_detached(**(arguments | changed))
+
+    class LeaseExpiresDuringGeneration(ControlledReportGateway):
+        def chat(self, messages, **kwargs):
+            with connect() as connection:
+                connection.execute("UPDATE assessment_work SET lease_until=clock_timestamp() WHERE id=%s",
+                                   (claim['id'],))
+            return super().chat(messages, **kwargs)
+
+    with pytest.raises(ValueError, match='ASSESSMENT_REPORT_CLAIM_LOST'):
+        m8_results.create_report_detached(**(arguments | {'gateway': LeaseExpiresDuringGeneration()}))
+    with pytest.raises(ValueError, match='ASSESSMENT_REPORT_CLAIM_LOST'):
+        m8_results.create_report_detached(**arguments)
+    with connect() as connection:
+        assert connection.execute('SELECT count(*) AS n FROM m8_reports').fetchone()['n'] == 0
+        connection.execute("UPDATE assessment_work SET state='queued' WHERE id=%s", (claim['id'],))
+        claim = worker.claim(connection, claim['id'], at=datetime.now(timezone.utc))
+    published = m8_results.create_report_detached(**(arguments | {
+        'claim_work_token': claim['attempt_token'], 'gateway': ControlledReportGateway(),
+    }))
+    assert published['results_revision_id'] == saved['revision_id']
+    assert published['c67']['descriptive']['wire'] == saved['results']['report_dependencies']['wire_contract']
+    assert m8_results.create_report_detached(**arguments)['id'] == published['id']
+    with connect() as connection:
+        assert connection.execute('SELECT count(*) AS n FROM m8_reports').fetchone()['n'] == 1
+
+
+def test_program_and_successor_as_labels_keep_the_same_report_wire(assessed, monkeypatch):
+    from copy import deepcopy
+    from datetime import datetime, timezone
+    from Api.assessment import report, total, worker
+    from scripts.student_pilot_test_bundle import load_test_release, publish_test_release
+
+    connect, source_id, owner, publisher, _ = assessed
+    close_current(assessed)
+    fanout(connect)
+    pairs(connect)
+    with connect() as connection:
+        source = db.assessment(connection, source_id)
+        runtime.close_collection(connection, source, T, 'participant_finish')
+        saved = total.register(connection, source_id)
+        fixture_basis = results.resolve_basis(connection, saved)
+        published = publish_test_release(connection, load_test_release(), publisher=publisher, principal='a05-m8')
+        programs = connection.execute('''SELECT id,code,version,name,assignment_ref,catalog_version_id,definition_checksum
+            FROM assessment_program_definitions WHERE id IN (%s,%s)''',
+            (source['program_definition_id'], published['program_id'])).fetchall()
+        assert {(program['code'],program['version']) for program in programs} == {
+            ('specialist_pilot','2.3'), ('student_pilot','1.0'),
+        }
+
+    # The successor package is a fixture at the M8 input boundary. Both variants
+    # get the same already verified M6 evidence, so only the frozen AS label varies.
+    def controlled_basis(connection, result):
+        assert results.read(connection, result['revision_id']) == result
+        return {**fixture_basis, 'cycle_id':result['assessment_id'], 'assessment_id':result['assessment_id'],
+                'results_revision_id':result['revision_id'], 'results_checksum':checksum(result['results'])}
+
+    monkeypatch.setattr(results, 'resolve_basis', controlled_basis)
+    for program in programs:
+        wire_refs = []
+        for label in ('2.7.1', '2.7.2'):
+            assessment_id, result_id, revision_id = uuid4(), uuid4(), uuid4()
+            plan = deepcopy(source['plan_json'])
+            plan['program'] = {'id':program['id'], 'code':program['code'], 'version':program['version'],
+                               'checksum':program['definition_checksum']}
+            plan['as_prompt_package'] = {'id':'assessment-case','version':label}
+            payload = deepcopy(saved['results'])
+            payload.update(assessment_id=str(assessment_id), plan=plan, plan_checksum=checksum(plan),
+                           display_snapshot={'program_name':program['name']})
+            payload['result_ref'].update(id=str(revision_id), assessment_id=str(assessment_id))
+            with connect() as connection:
+                assignment_id = connection.execute('''INSERT INTO organization_assessment_assignments
+                    (organization_id,recipient_user_id,assignment_ref,operation_id,request_fingerprint)
+                    VALUES(%s,%s,%s,%s,%s) RETURNING id''',
+                    (source['organization_id'],owner,f"{program['assignment_ref']}-m8-fixture-{label}",
+                     str(assessment_id),str(assessment_id))
+                    ).fetchone()['id']
+                connection.execute('''INSERT INTO assessments(assessment_id,assignment_id,owner_user_id,
+                    program_definition_id,program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'collection_closed')''',
+                    (assessment_id,assignment_id,owner,program['id'],program['definition_checksum'],
+                     program['catalog_version_id'],source['profile_id'],db.dump(plan),checksum(plan)))
+                connection.execute('INSERT INTO m8_results(id,assessment_id) VALUES(%s,%s)', (result_id,assessment_id))
+                connection.execute('''INSERT INTO m8_result_revisions
+                    (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+                    VALUES(%s,%s,1,%s,%s::jsonb,%s,'m8-successor-as-fixture',%s)''',
+                    (revision_id,result_id,payload['composition_checksum'],db.dump(payload),checksum(payload),owner))
+                row = db.assessment(connection, assessment_id)
+                queued = db.enqueue(connection, row, kind='report', key=f'report:{revision_id}',
+                                    payload={'results_revision_id':str(revision_id)})
+                claim = worker.claim(connection, queued['id'], at=datetime.now(timezone.utc))
+            report.process(connect, claim, gateway=ControlledReportGateway())
+            with connect() as connection:
+                state = connection.execute('SELECT state,error_code FROM assessment_work WHERE id=%s',
+                                           (claim['id'],)).fetchone()
+                assert state['state'] == 'completed', state
+                actual = results.latest_report(connection, assessment_id)
+                assert actual['assessment_id'] == str(assessment_id)
+                assert actual['results_revision_id'] == str(revision_id)
+                assert actual['c67']['template_version'] == 'm8-basic-report/1.5.0'
+                descriptive = actual['c67']['descriptive']
+                assert descriptive['status'] == 'ready'
+                assert descriptive['semantic_validation']['status'] == 'accepted'
+                wire_refs.append(descriptive['wire'])
+                assert results.read(connection, revision_id)['results'] == payload
+        assert wire_refs == [saved['results']['report_dependencies']['wire_contract']] * 2
 
 
 def test_total_last_pending_pair_blocks_revision_and_dispatcher_registers_after_acceptance(assessed):

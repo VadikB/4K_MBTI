@@ -31,7 +31,7 @@ state = json.loads(Path(os.environ['STAND_STATE']).read_text())
 with owned(state):
     pass
 
-from Api import assessment_assignment_sources
+from Api import assessment_assignment_sources, assessment_programs
 from Api.config import settings
 from Api.database import close_connection_pool, get_connection
 from Api.routes import SESSION_COOKIE_NAME
@@ -198,7 +198,9 @@ def main(base):
     with get_connection() as connection:
         users = {row['email']: row['id'] for row in connection.execute('SELECT id,email FROM users').fetchall()}
         org = connection.execute("SELECT id FROM organizations WHERE code='e102_synthetic'").fetchone()['id']
-        config = connection.execute("SELECT id FROM assessment_configurations WHERE code='e102_controlled_catalog'").fetchone()['id']
+        config = connection.execute("""SELECT id,catalog_version_id,methodology_version_id,
+            scenario_version_id,prompt_bundle_checksum FROM assessment_configurations
+            WHERE code='e102_controlled_catalog'""").fetchone()
         role = connection.execute('''SELECT v.id FROM assessment_role_profile_versions v
             JOIN assessment_role_profiles r ON r.id=v.role_profile_id
             WHERE r.code='specialist_expert' AND v.status='published' ''').fetchone()['id']
@@ -206,7 +208,8 @@ def main(base):
             JOIN assessment_role_profiles r ON r.id=v.role_profile_id WHERE r.code='student' ''').fetchone()['id']
     member_id = users['participant@example.test']
     admin_id = users['other@example.test']
-    superadmin = Client(base, web_session_service.create_session(users['superadmin@example.test']))
+    publisher = users['superadmin@example.test']
+    superadmin = Client(base, web_session_service.create_session(publisher))
     member = Client(base)
     admin = Client(base)
     org_path = f'/users/admin/organizations/{org}'
@@ -227,19 +230,27 @@ def main(base):
             VALUES('Synthetic detached','detached-control@example.test') RETURNING id''').fetchone()['id']
         connection.commit()
     ref = 'remarks-participation-synthetic'
+    with get_connection() as connection:
+        program = assessment_programs.publish_definition(
+            connection,
+            program={'code': ref, 'version': '1', 'name': 'Synthetic participation checks',
+                'assignment_ref': ref, 'mode': 'dialogue', 'assessment_configuration_id': config['id'],
+                'catalog_version_id': config['catalog_version_id'],
+                'source_refs_json': {key: config[key] for key in (
+                    'methodology_version_id', 'scenario_version_id', 'prompt_bundle_checksum')}},
+            role_ids=[role], publisher_user_id=publisher,
+        )
+        connection.commit()
+    connected = superadmin.request('PUT', org_path + '/assessment-program', payload={
+        'program_definition_id': program['id'], 'operation_id': 'remarks-connect-program'})['connection']
+    assert connected['program_definition_id'] == program['id']
     preview = superadmin.request('POST', org_path + '/questionnaire/preview', expected=201, payload={
         'assignment_ref': ref, 'idempotency_key': 'remarks-questionnaire-synthetic', 'channel': 'csv',
         'csv_text': (ROOT / 'assessment_definitions/questionnaires/corporate/0.1/example.synthetic.csv').read_text()})
     superadmin.request('POST', org_path + f"/questionnaire/{preview['id']}/confirm", payload={'recipients': ['participant']})
-    with get_connection() as connection:
-        connection.execute('''INSERT INTO organization_assessment_pilot_bindings
-            (organization_id,assignment_ref,binding_version,assessment_configuration_id,
-             role_profile_version_id,configured_by_user_id)
-            VALUES(%s,%s,'specialist-pilot/1',%s,%s,%s)''',
-            (org, ref, config, role, users['superadmin@example.test']))
-        connection.commit()
     assigned = superadmin.request('POST', org_path + '/assessment-assignments', payload={
-        'user_ids': [member_id, admin_id], 'assignment_ref': ref, 'operation_id': 'remarks-initial-assign'})
+        'user_ids': [member_id, admin_id], 'assignment_ref': ref, 'operation_id': 'remarks-initial-assign',
+        'program_definition_id': program['id']})
     assert len(assigned['items']) == 2 and all(item['status'] == 'assigned' for item in assigned['items'])
     frozen = snapshot()
     for client, email, user_id in [(member, 'participant@example.test', member_id),

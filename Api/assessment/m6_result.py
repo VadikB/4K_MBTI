@@ -36,6 +36,22 @@ def validate(value, source):
     history = {h['id']: h for h in source['as']['recording']['history']}
     refs = result.opportunity.history_ids
     require(len(refs) == len(set(refs)) and all(ref in history for ref in refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
+    conditional = source.get('observation', {}).get('conditional')
+    if conditional:
+        status = conditional['status']
+        candidates = conditional['candidate_history_ids']
+        if result.outcome == 'level' and (status != 'evidence_available' or not set(refs).intersection(candidates)):
+            raise ResponseIssue('M6_CONDITIONAL_OPPORTUNITY_NOT_ESTABLISHED', ['opportunity', 'history_ids'],
+                                'reassess availability from the linked facts before choosing any level',
+                                allowed_refs=candidates)
+        if result.outcome == 'no_opportunity':
+            if status in {'unresolved', 'interrupted'}:
+                raise ResponseIssue('M6_CONDITIONAL_OPPORTUNITY_UNRESOLVED', ['opportunity', 'status'],
+                                    'distinguish incomplete evidence from an established absent opportunity')
+            boundary = source['observation']['boundary_history_id']
+            if status == 'absent' and boundary not in refs:
+                raise ResponseIssue('M6_CONDITIONAL_OPPORTUNITY_NOT_ESTABLISHED', ['opportunity', 'history_ids'],
+                                    'reference the boundary of the closed episode', allowed_refs=[boundary])
     if source.get('schema_version') == 2 and result.outcome in {'level', 'no_opportunity'}:
         require(not source['as']['recording']['opening_delivery']['unconfirmed_material_ids'],
                 'M6_OPENING_DELIVERY_UNCONFIRMED')

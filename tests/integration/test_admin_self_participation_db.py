@@ -106,7 +106,7 @@ def test_self_participation_preserves_account_and_admin_admission(release_db, mo
             "user_ids": [admin], "assignment_ref": "path05", "operation_id": "path05-unready-org",
         })
         assert blocked.status_code == 409
-        assert blocked.json()["detail"] == "ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED"
+        assert blocked.json()["detail"] == "PROGRAM_NOT_CONNECTED"
         assert snapshot(admin) == {**after, "membership": [after_membership]}
 
         promoted = payload(platform.post(url + "/admins", json={"email": COLLEAGUE}))
@@ -318,8 +318,14 @@ def test_concurrent_configured_grant_preserves_membership_and_account(
     release_first = Event()
     first = {}
 
+    def grants(connection):
+        return connection.execute(
+            "SELECT * FROM organization_admin_grants WHERE organization_id=%s AND user_id=%s", (org, target),
+        ).fetchall()
+
     def hold_first(connection, *, role):
         first["pid"] = connection.info.backend_pid
+        first["grants"] = grants(connection)
         first["membership"] = connection.execute(
             "SELECT * FROM organization_memberships WHERE organization_id=%s AND user_id=%s",
             (org, target),
@@ -402,8 +408,24 @@ def test_concurrent_configured_grant_preserves_membership_and_account(
     assert account[0]["id"] == target
     assert account[2][0]["is_verified"] is True
     with release_db() as connection:
+        (grant,) = grants(connection)
+        assert grant["granted_by_user_id"] is None
+        assert first["grants"] == ([grant] if grant_first else [])
         org_access.assign_user_organization_from_email(connection, user_id=target, email=COLLEAGUE)
+        assert grants(connection) == [grant]
+        operator_id = connection.execute(
+            "SELECT id FROM users WHERE email=%s", (LOCAL_SUPERADMIN_EMAIL,),
+        ).fetchone()["id"]
     assert read_own(release_db, target) == (membership, *account)
+    with TestClient(http.app) as operator:
+        token = web_session_service.web_session_service.create_session(operator_id)
+        operator.cookies.set(routes.SESSION_COOKIE_NAME, token)
+        history = payload(operator.get(url + "/history"))
+    assert history["organization_id"] == org
+    (event,) = [row for row in history["events"] if row["kind"] == "administrator_added"]
+    assert (event["source_id"], event["occurred_at"], event["subject"], event["actor"]) == (
+        grant["id"], grant["occurred_at"].isoformat(), account[0]["full_name"], None,
+    )
 
 
 @pytest.mark.parametrize(("gate", "expected"), [("paused", 401), ("revoked", 403)])

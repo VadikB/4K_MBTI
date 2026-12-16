@@ -26,7 +26,7 @@ def program_db(test_database_url):
         connection.execute("""CREATE TABLE m5_catalogs(
             id BIGINT PRIMARY KEY,status TEXT,usage_scope TEXT,organization_id BIGINT)""")
         connection.execute("""CREATE TABLE assessment_role_profiles(
-            id BIGINT PRIMARY KEY,code TEXT,scope TEXT DEFAULT 'base')""")
+            id BIGINT PRIMARY KEY,code TEXT,scope TEXT DEFAULT 'base',organization_id BIGINT)""")
         connection.execute("""CREATE TABLE assessment_role_profile_versions(
             id BIGINT PRIMARY KEY,role_profile_id BIGINT REFERENCES assessment_role_profiles(id),
             version TEXT,status TEXT,methodology_version TEXT,definition_json JSONB,published_at TIMESTAMP)""")
