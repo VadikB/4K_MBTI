@@ -45,6 +45,60 @@ def visible_history(c,situation,recipient):
             if x['kind'] in {'turn','material'} and (recipient in x['recipients'] or x['author']==recipient)]
 
 
+def pending_turn(c, row, situation):
+    if not situation or situation['state'] != 'active':
+        return None
+    return c.execute('''SELECT id,state FROM assessment_actions
+        WHERE assessment_id=%s AND situation_id=%s AND state IN ('pending','failed')
+            AND request_json->>'kind' IN ('turn','submit')
+        ORDER BY created_at DESC,id DESC LIMIT 1''',
+        (row['assessment_id'], situation['situation_id'])).fetchone()
+
+
+def _transition_error(row, situation):
+    if row['status'] not in {'ready', 'between', 'preparing'} or row['continue_requested']:
+        return 'ASSESSMENT_START_STATE_INVALID'
+    if situation and situation['state'] not in {'ready', 'preparing'}:
+        if row['status'] != 'between' or situation['state'] != 'failed':
+            return 'ASSESSMENT_CASE_PREPARATION_FAILED'
+    return None
+
+
+def _participant_actions(c, row, situation, at, timing, research_on):
+    from Api.assessment import recovery
+
+    if row['status'] == 'collection_closed' or timing['expired_at'] is not None:
+        return [], '', None, None
+
+    allowed = ['finish']
+    message = ''
+    target = None
+    pending = pending_turn(c, row, situation)
+    preparation = situation and recovery.participant_preparation(row, situation)
+    if pending:
+        if pending['state'] == 'failed':
+            message = 'Ответ сохранён. Обработка не завершилась.'
+            target = recovery.participant_target(c, row, situation, pending, at)
+        else:
+            message = 'Ответ сохранён. Ожидаем обработки.'
+    elif row['status'] == 'active' and situation and situation['state'] == 'active':
+        allowed.extend(('turn', 'submit'))
+    elif not _transition_error(row, situation):
+        allowed.append('start' if row['position'] == 0 else 'next')
+
+    failed_preparation = situation and situation['state'] == 'failed'
+    if preparation and failed_preparation:
+        message = 'Материалы ситуации пока не удалось подготовить.'
+        target = recovery.participant_target(c, row, situation, pending, at)
+    elif preparation and situation['state'] == 'preparing':
+        message = 'Готовим материалы ситуации.'
+    if target:
+        allowed.append('retry')
+    if research_on and (failed_preparation or pending and pending['state'] == 'failed'):
+        allowed.append('skip')
+    return allowed, message, target, pending
+
+
 def project(c,row,at):
     timing=clock_state(c,row,at)
     research_on=research.enabled(row)
@@ -63,8 +117,7 @@ def project(c,row,at):
                  'materials':visible_items(c,situation,'participant') if presented else {},
                  'history':visible_history(c,situation,'participant') if presented else [],
                  'draft':situation['draft_json'] if presented else {}}
-    pending=c.execute("""SELECT id,state FROM assessment_actions WHERE assessment_id=%s AND state IN ('pending','failed')
-        ORDER BY created_at DESC LIMIT 1""",(row['assessment_id'],)).fetchone()
+    allowed,message,target,pending=_participant_actions(c,row,situation,at,timing,research_on)
     from Api.assessment import incidents
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
         'problems':[] if research_on else incidents.list_active(c,assessment_id=row['assessment_id']),
@@ -73,6 +126,7 @@ def project(c,row,at):
         'elapsed_seconds':timing['elapsed_seconds'],'remaining_seconds':timing['remaining_seconds'],
         'calendar_deadline':timing['deadline'],'close_reason':row['close_reason'],
         'current_situation':current,'pending_action':dict(pending) if pending else None,
+        'allowed_actions':allowed,'status_message':message,'retry_target':target,
         'waiting_for_result':row['status']=='collection_closed'})
 
 
@@ -262,6 +316,10 @@ def command(c,identity,owner,request_id,request,*,at=None):
     kind=request['kind']
     if kind=='retry':
         return recovery.retry(c,identity,owner,request_id,request,at=at)
+    recovery.lock_purge(c)
+    assignment = recovery.assignment_scope(c,identity,owner=owner,lock=True)
+    if not recovery.active_assignment(assignment):
+        raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
     row=db.assessment(c,identity,owner=owner)
     if db.recovery_receipt(c,identity,'participant',owner,request_id):
         raise ValueError('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
@@ -273,20 +331,24 @@ def command(c,identity,owner,request_id,request,*,at=None):
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
     require(request.get('expected_position')==row['position'],'ASSESSMENT_POSITION_CONFLICT')
     situation=db.current(c,row)
-    pending=c.execute("SELECT 1 FROM assessment_actions WHERE assessment_id=%s AND state IN ('pending','failed')",
-                       (row['assessment_id'],)).fetchone()
-    require(not pending or kind in {'finish','skip'},'ASSESSMENT_ACTION_PENDING')
+    if kind not in {'finish','skip'}:
+        require(not pending_turn(c,row,situation),'ASSESSMENT_ACTION_PENDING')
     action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:
-        require(row['status'] in {'ready','between','waiting','preparing'},'ASSESSMENT_START_STATE_INVALID')
+        error = _transition_error(row,situation)
+        require(error is None,error)
+        if request.get('situation_id') is not None:
+            require(situation and str(request['situation_id'])==str(situation['situation_id']),
+                'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
+        if request.get('expected_revision') is not None:
+            require(situation and request['expected_revision']==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
         if situation is None:situation=prepare_position(c,row,row['position'],at)
         if situation['state']=='ready':open_case(c,row,situation,at)
         else:
-            require(situation['state']=='preparing','ASSESSMENT_CASE_PREPARATION_FAILED')
             c.execute("UPDATE assessments SET status='waiting',continue_requested=TRUE WHERE assessment_id=%s",(row['assessment_id'],))
             row.update(status='waiting',continue_requested=True)
     elif kind in {'turn','submit'}:
-        require(situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
+        require(row['status']=='active' and situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
         require(str(request.get('situation_id'))==str(situation['situation_id']),'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
         require(request.get('expected_revision')==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
         body=situation['generated_json']['body']

@@ -12,6 +12,7 @@ _LABELS = {
     'dialogue': 'Повторить обработку хода',
     'character': 'Повторить ответ персонажа',
 }
+_PREPARATION_KINDS = ('prepare', 'review')
 _STATUSES = {
     'queued': 'Повтор поставлен',
     'running': 'Выполняется',
@@ -169,7 +170,7 @@ def _eligibility(c, row, assignment, situation, work, at):
         return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
     if not _snapshot_valid(row, situation):
         return 'ASSESSMENT_RECOVERY_SNAPSHOT_UNAVAILABLE'
-    if work['kind'] in {'prepare', 'review'}:
+    if work['kind'] in _PREPARATION_KINDS:
         if (situation['state'] != 'failed' or situation['presented_at'] is not None or work['action_id'] is not None
                 or c.execute('''SELECT 1 FROM assessment_work WHERE situation_id=%s
                     AND kind IN ('prepare','review') AND state IN ('queued','running')''',
@@ -186,6 +187,43 @@ def _eligibility(c, row, assignment, situation, work, at):
     elif c.execute('''SELECT 1 FROM assessment_work WHERE assessment_id=%s AND action_id=%s
         AND state IN ('queued','running')''', (row['assessment_id'], work['action_id'])).fetchone():
         return 'ASSESSMENT_NOT_RETRYABLE'
+    return None
+
+
+def participant_preparation(row, situation):
+    return situation['presented_at'] is None and (row['position'] == 0 or row['continue_requested'])
+
+
+def _participant_work(c, row, situation, pending, *, lock=False):
+    if pending and pending['state'] == 'failed':
+        kinds, action_id = ('dialogue', 'character'), pending['id']
+    elif situation['state'] == 'failed' and participant_preparation(row, situation):
+        kinds, action_id = _PREPARATION_KINDS, None
+    else:
+        return None
+    candidates = c.execute('''SELECT * FROM assessment_work WHERE assessment_id=%s AND situation_id=%s
+        AND kind=ANY(%s) AND state='failed' AND action_id IS NOT DISTINCT FROM %s::uuid ORDER BY id LIMIT 2'''
+        + (' FOR UPDATE' if lock else ''),
+        (row['assessment_id'], situation['situation_id'], list(kinds), action_id)).fetchall()
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _retry_error(c, row, assignment, situation, work, at):
+    unavailable = _eligibility(c, row, assignment, situation, work, at)
+    if unavailable:
+        return unavailable
+    latest = db.latest_recovery_receipt(c, work['id'])
+    if latest and latest['failure_version'] >= work['attempt']:
+        return 'ASSESSMENT_NOT_RETRYABLE'
+    return None
+
+
+def participant_target(c, row, situation, pending, at):
+    work = _participant_work(c, row, situation, pending)
+    if work:
+        assignment = assignment_scope(c, row['assessment_id'])
+        if not _retry_error(c, row, assignment, situation, work, at):
+            return _target(work)
     return None
 
 
@@ -341,22 +379,16 @@ def retry(c, identity, actor_id, request_id, request, *, problem_reference=None,
             conflict('ASSESSMENT_SITUATION_SCOPE_CONFLICT')
         if 'expected_revision' in request and request['expected_revision'] != situation['revision']:
             conflict('ASSESSMENT_REVISION_CONFLICT')
-        candidates = c.execute('''SELECT * FROM assessment_work WHERE assessment_id=%s AND situation_id=%s
-            AND kind=ANY(%s) AND state='failed' ORDER BY id FOR UPDATE''',
-            (identity, situation['situation_id'], list(_LABELS))).fetchall()
-        if len(candidates) != 1:
+        work = _participant_work(c, row, situation, runtime.pending_turn(c, row, situation), lock=True)
+        if work is None:
             conflict('ASSESSMENT_NOT_RETRYABLE')
-        work = candidates[0]
         explicit = {'work_id', 'action_id', 'failure_version'}.intersection(request)
         required_fields = _target(work) if explicit else {}
     if any(db.encoded(request.get(key)) != value for key, value in required_fields.items()):
         conflict('ASSESSMENT_RECOVERY_SCOPE_CONFLICT', card)
-    unavailable = _eligibility(c, row, assignment, situation, work, at)
+    unavailable = _retry_error(c, row, assignment, situation, work, at)
     if unavailable:
         conflict(unavailable, card)
-    latest = db.latest_recovery_receipt(c, work['id'])
-    if latest and latest['failure_version'] >= work['attempt']:
-        conflict('ASSESSMENT_NOT_RETRYABLE', card)
 
     target = _target(work)
     receipt = {'request_id': request_id, 'assessment_id': str(identity), **target, 'queued_at': at.isoformat(),
@@ -367,7 +399,7 @@ def retry(c, identity, actor_id, request_id, request, *, problem_reference=None,
     c.execute('''UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,attempt_token=NULL,
         payload=(payload-ARRAY['review_repair','review_repair_attempt_token','review_transport_retried'])||%s::jsonb
         WHERE id=%s''', (db.dump({'max_attempts': work['attempt'] + 3}), work['id']))
-    if work['kind'] in {'prepare', 'review'}:
+    if work['kind'] in _PREPARATION_KINDS:
         c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s", (work['situation_id'],))
     elif work['action_id']:
         c.execute("UPDATE assessment_actions SET state='pending' WHERE id=%s", (work['action_id'],))
