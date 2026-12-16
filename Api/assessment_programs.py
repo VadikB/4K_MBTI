@@ -269,7 +269,7 @@ def allows_new_assignment(program: dict) -> bool:
     """Keep earlier editions of the current programs out of new issuance."""
     from Api.assessment.assignment import supports_program
 
-    return program['assignment_ref'] not in {'specialist-pilot', 'student-pilot'} or supports_program(program)
+    return program.get('assignment_ref') not in {'specialist-pilot', 'student-pilot'} or supports_program(program)
 
 
 def list_assignable(connection) -> list[dict]:
@@ -398,7 +398,8 @@ def public_program(value: dict | None) -> dict | None:
     """Program choice/connection APIs expose a ref, not hidden plan conditions."""
     if value is None:
         return None
-    value = {**value, 'available_for_new_assignments': allows_new_assignment(value)}
+    if not allows_new_assignment(value):
+        value = {**value, 'available_for_new_assignments': False}
     sources = dict(value.get('source_refs_json') or {})
     snapshot = sources.get('pilot_plan_admission')
     if not isinstance(snapshot, dict):
