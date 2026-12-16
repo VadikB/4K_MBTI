@@ -1882,45 +1882,6 @@ const renderOrganizationBatchProgress = (organizationId) => {
   );
 };
 
-const activeBatchPolls = new Set();
-
-const pollOrganizationPreparationBatch = async (organizationId, batchId) => {
-  if (activeBatchPolls.has(batchId)) return;
-  activeBatchPolls.add(batchId);
-  try {
-  for (let attempt = 0; attempt < 1800; attempt += 1) {
-    const response = await fetch(
-      '/users/admin/organizations/' + organizationId + '/prepare-assessments/' + encodeURIComponent(batchId),
-      { credentials: 'same-origin' },
-    );
-    const batch = await readApiResponse(response, 'Не удалось получить прогресс массовой подготовки.');
-    state.adminOrganizationPreparationBatches = {
-      ...(state.adminOrganizationPreparationBatches || {}),
-      [organizationId]: batch,
-    };
-    renderAdminOrganizations();
-    if (batch.status === 'completed' || batch.status === 'failed') {
-      const nextBatches = { ...(state.adminOrganizationPreparationBatches || {}) };
-      delete nextBatches[organizationId];
-      state.adminOrganizationPreparationBatches = nextBatches;
-      await loadAdminOrganizations();
-      setStatus(
-        batch.failed_participants
-          ? 'Массовая подготовка завершена. Есть участники с ошибками.'
-          : 'Кейсы для участников организации подготовлены.',
-        batch.failed_participants ? 'error' : 'success',
-      );
-      return;
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, 2000));
-  }
-  } finally {
-    activeBatchPolls.delete(batchId);
-  }
-};
-
-
-
 export const importAdminOrganizationMembers = async (organizationId, source, form) => {
   const picker = form?.querySelector('[data-choose-member-file]');
   const status = form?.querySelector('[data-member-import-status]');

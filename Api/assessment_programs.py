@@ -293,9 +293,10 @@ def current_connection(connection, *, organization_id: int) -> dict | None:
            FROM assessment_program_allowed_roles ar
            JOIN assessment_role_profile_versions rv ON rv.id=ar.role_profile_version_id
            JOIN assessment_role_profiles r ON r.id=rv.role_profile_id
-           WHERE ar.program_definition_id=%s
+           WHERE ar.program_definition_id=%s AND rv.status='published'
+             AND (r.scope='base' OR (r.scope='organization' AND r.organization_id=%s))
            ORDER BY ar.display_order,rv.id""",
-        (result['program_definition_id'],),
+        (result['program_definition_id'],organization_id),
     ).fetchall()]
     result['role_capabilities'] = _base_role_capabilities(
         connection,
@@ -425,8 +426,10 @@ def resolve(connection, *, organization_id: int, assignment_ref: str,
         FROM assessment_program_allowed_roles ar
         JOIN assessment_role_profile_versions rv ON rv.id=ar.role_profile_version_id
         JOIN assessment_role_profiles r ON r.id=rv.role_profile_id
-        WHERE ar.program_definition_id=%s ORDER BY ar.display_order,ar.role_profile_version_id""",
-        (program['program_definition_id'],)).fetchall()
+        WHERE ar.program_definition_id=%s AND rv.status='published'
+          AND (r.scope='base' OR (r.scope='organization' AND r.organization_id=%s))
+        ORDER BY ar.display_order,ar.role_profile_version_id""",
+        (program['program_definition_id'],organization_id)).fetchall()
     selected = [row for row in roles if role_profile_version_id is None
         or int(row['role_profile_version_id']) == role_profile_version_id]
     if role_profile_version_id is None and len(roles) != 1:
