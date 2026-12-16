@@ -18,8 +18,15 @@ export async function openAssessmentRun(identity) {
   installAssessmentClipboardPolicy(panel,{enabled:ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED,isActive:()=>state.currentScreen==='assessment-run' && !panel.classList.contains('hidden')});
   panel.classList.remove('hidden');
   window.history.replaceState({ screen: 'assessment-run' }, '', '/?screen=assessment-run&assessment_id=' + encodeURIComponent(identity));
-  let model; let saving = Promise.resolve(); let pending = null; let pendingRetry = null;
-  let busy = false; let draftVersion = 0; let inputCase = null; let readSequence = 0; let appliedRead = 0;
+  let model;
+  let editor = null;
+  let saving = Promise.resolve();
+  let pending = null;
+  let busy = false;
+  let notice = '';
+  let draftNotice = '';
+  let readSequence = 0;
+  let appliedRead = 0;
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
   const url = '/users/assessment/' + encodeURIComponent(identity) + '/runtime';
   const api = async (suffix = '', options = {}) => {
@@ -34,6 +41,17 @@ export async function openAssessmentRun(identity) {
   const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
     (kind !== 'retry' || Boolean(model.retry_target &&
       model.retry_target.situation_id === model.current_situation?.situation_id));
+  const canSend = (kind) => allowed(kind) && !busy && (!pending || pending.request.kind === kind);
+  const syncControls = () => {
+    if (!current()) return;
+    for (const button of panel.querySelectorAll('[data-command]')) button.disabled = !canSend(button.dataset.command);
+    const receiptButton = panel.querySelector('[data-receipt]');
+    if (receiptButton) {
+      receiptButton.classList.toggle('hidden', !pending);
+      receiptButton.disabled = busy;
+    }
+    feedback([notice, model?.status_message || draftNotice].filter(Boolean).join(' '));
+  };
   const timer = () => {
     panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' +
       (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
@@ -41,12 +59,9 @@ export async function openAssessmentRun(identity) {
   const render = () => {
     if (!current()) return;
     const as = model.current_situation;
-    const key = as?.situation_id;
-    const hasComposer = key === inputCase && Boolean(panel.querySelector('textarea'));
-    const text = hasComposer ? panel.querySelector('textarea').value : as?.draft?.text;
-    const selected = hasComposer ? [...panel.querySelectorAll('input[type=checkbox]:checked')].map((x) => x.value) : as?.draft?.recipients;
-    inputCase = key; draftVersion = as?.draft?.version || 0;
     const active = model.state === 'active' && as?.state === 'active';
+    if (active) syncEditor(as);
+    else editor = null;
     const opening = model.position === 0 ? 'start' : 'next';
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
       (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' +
@@ -54,8 +69,8 @@ export async function openAssessmentRun(identity) {
         active ? '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
           '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
           '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>' +
-          '<label>Ваш ответ<textarea rows="6" maxlength="100000">' + escape(text || '') + '</textarea></label><fieldset><legend>Адресаты</legend>' +
-          [...as.actors, { id: 'participant', name: 'Письменный итог' }].map((a) => '<label><input type="checkbox" value="' + escape(a.id) + '" ' + ((Array.isArray(selected) ? selected : as.default_recipients).includes(a.id) ? 'checked' : '') + '>' + escape(a.name) + '</label>').join('') + '</fieldset>' +
+          '<label>Ваш ответ<textarea rows="6" maxlength="100000">' + escape(editor.text) + '</textarea></label><fieldset><legend>Адресаты</legend>' +
+          [...as.actors, { id: 'participant', name: 'Письменный итог' }].map((a) => '<label><input type="checkbox" value="' + escape(a.id) + '" ' + (editor.recipients.includes(a.id) ? 'checked' : '') + '>' + escape(a.name) + '</label>').join('') + '</fieldset>' +
           '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>' +
           '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
@@ -64,9 +79,10 @@ export async function openAssessmentRun(identity) {
       (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
       (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
       (allowed('skip') ? '<button data-command="skip">Пропустить ситуацию и перейти дальше</button>' : '') +
+      '<button class="ghost-button hidden" data-receipt>Проверить отправку</button>' +
       '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
     timer();
-    feedback(model.status_message || '');
+    syncControls();
     panel.querySelector('[data-home]').onclick = async () => {
       const { loadDashboard } = await import('../screen-loaders.js');
       const { openDashboard } = await loadDashboard();
@@ -78,6 +94,7 @@ export async function openAssessmentRun(identity) {
       if (current()) openProcessing({ cycleId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
     });
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
+    panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt(true)); };
     panel.querySelectorAll('[data-command]').forEach((button) => { button.onclick = () => { void command(button.dataset.command); }; });
     panel.querySelector('textarea')?.addEventListener('input', save);
     panel.querySelectorAll('input[type=checkbox]').forEach((x) => x.addEventListener('change', save));
@@ -86,10 +103,13 @@ export async function openAssessmentRun(identity) {
     value.research, value.state, value.position, value.pending_action,
     value.allowed_actions, value.status_message, value.retry_target,
     value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
+    value.current_situation?.draft?.version,
     value.current_situation?.history.map((x) => x.id), value.current_situation?.materials,
   ]);
   const showUnavailable = (error) => {
     if (!current() || !model || ![401, 403, 404].includes(error.status)) return false;
+    pending = null;
+    notice = '';
     model = { ...model, state: 'unavailable', current_situation: null, pending_action: null,
       waiting_for_result: false, allowed_actions: [], retry_target: null, status_message: 'Оценка недоступна.' };
     render();
@@ -106,6 +126,10 @@ export async function openAssessmentRun(identity) {
           (model.waiting_for_result && !next.waiting_for_result) ||
           (!next.waiting_for_result && next.position === model.position && before &&
             (after?.situation_id !== before.situation_id || after.revision < before.revision)))) return;
+      if (before && after?.situation_id === before.situation_id && after.revision === before.revision &&
+          (after.draft?.version ?? 0) < (before.draft?.version ?? 0)) {
+        after.draft = before.draft;
+      }
       appliedRead = reading;
       const changed = !model || contentKey(next) !== contentKey(model);
       model = next;
@@ -122,66 +146,158 @@ export async function openAssessmentRun(identity) {
   };
   const refresh = async () => {
     if (busy || !current()) return;
-    try {
-      await saving.catch(() => {});
-      if (!busy && current()) await readModel();
-    }
+    try { await readModel(); }
     catch (error) { feedback(error.message); }
   };
   const readInput = () => ({ text: panel.querySelector('textarea')?.value || '', recipients: [...panel.querySelectorAll('input[type=checkbox]:checked')].map((x) => x.value) });
-  const save = () => {
-    const value = readInput(); const as = model.current_situation;
+  const queueDraft = (draft) => {
+    const revision = draft.revision;
+    const value = { text: draft.text, recipients: draft.recipients, edit_id: draft.editId, expected_revision: revision };
+    const sameScope = () => current() && editor === draft && draft.revision === revision;
     saving = saving.then(async () => {
-      const saved = await api('/' + as.situation_id + '/draft', { method: 'PUT', body: JSON.stringify({ ...value, expected_version: draftVersion }) });
-      draftVersion = saved.version; if (model.current_situation?.situation_id === as.situation_id) model.current_situation.draft = saved;
-    }).catch((error) => { feedback('Черновик не сохранён: ' + error.message); throw error; });
-    saving.catch(() => {});
+      if (!sameScope() || !draft.dirty || draft.editId !== value.edit_id) return;
+      try {
+        const saved = await api('/' + draft.situationId + '/draft', {
+          method: 'PUT', body: JSON.stringify({ ...value, expected_version: draft.version }),
+        });
+        if (!sameScope() || draft.confirmedRevision === revision || saved.version < draft.version) return;
+        draft.version = saved.version;
+        model.current_situation.draft = saved;
+        if (draft.editId === value.edit_id) {
+          draft.dirty = false;
+          draftNotice = '';
+          syncControls();
+        }
+      } catch (error) {
+        if (!sameScope() || draft.editId !== value.edit_id) return;
+        if (showUnavailable(error)) return;
+        draftNotice = 'Черновик пока не сохранён.';
+        syncControls();
+        if (error.status === 409) void refresh();
+      }
+    });
   };
-  const command = async (kind) => {
-    if (busy || !current() || !allowed(kind)) return;
-    if (kind === 'skip' && !window.confirm('Пропустить эту ситуацию? Введённое сохранится, но ситуация не будет считаться сданной.')) return;
-    if (kind === 'finish' && !window.confirm('Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.')) return;
-    const retry = kind === 'retry';
-    if (!retry && pending && pending.kind !== kind) { feedback('Сначала повторите предыдущее действие для проверки сохранённого запроса.'); return; }
+  const syncEditor = (as) => {
+    const stored = as.draft ?? {};
+    const value = { text: stored.text ?? '', recipients: stored.recipients ?? as.default_recipients, editId: stored.edit_id ?? null };
+    const version = stored.version ?? 0;
+    if (editor?.situationId !== as.situation_id) {
+      editor = { ...value, situationId: as.situation_id, revision: as.revision, version, dirty: false, confirmedRevision: null };
+      draftNotice = '';
+      return;
+    }
+    const revisionChanged = editor.revision !== as.revision;
+    editor.revision = as.revision;
+    const waitingForReceipt = pending?.request.situation_id === as.situation_id && Boolean(pending.request.text);
+    if (!editor.dirty && !waitingForReceipt && editor.confirmedRevision !== as.revision && version >= editor.version) {
+      Object.assign(editor, value, { confirmedRevision: null });
+    }
+    editor.version = Math.max(editor.version, version);
+    if (revisionChanged && editor.dirty) queueDraft(editor);
+  };
+  const save = () => {
+    if (!editor) return;
+    Object.assign(editor, readInput(), { editId: crypto.randomUUID(), dirty: true });
+    queueDraft(editor);
+  };
+  const accepted = async (sent) => {
+    pending = null;
+    notice = '';
+    const { request } = sent;
+    if (request.text && editor && editor === sent.editor && editor.editId === sent.editId && editor.text === request.text) {
+      Object.assign(editor, { text: '', editId: null, dirty: false, confirmedRevision: request.expected_revision });
+      draftNotice = '';
+      render();
+    }
+    await readModel();
+  };
+  const conflictMessage = (kind, code) => {
+    if (code === 'ASSESSMENT_COLLECTION_CLOSED') return 'Сбор ответов завершён.';
+    if (kind === 'retry') return 'Условия повтора изменились.';
+    if (code === 'ASSESSMENT_ACTION_PENDING') return 'Предыдущая команда уже принята.';
+    if (code === 'ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT') return 'Этот ключ уже связан с другой командой.';
+    return 'Команда отклонена. Проверьте текущее состояние.';
+  };
+  const rejected = async (sent, error) => {
+    pending = null;
+    if (showUnavailable(error)) return;
+    if (sent.request.text && editor && editor === sent.editor) editor.dirty = true;
+    if (error.status === 409) {
+      notice = conflictMessage(sent.request.kind, error.code);
+      await readModel();
+    } else {
+      notice = 'Не удалось выполнить команду.';
+    }
+  };
+  const deliver = async (sent, checkAfterUncertain) => {
+    try {
+      await api('/commands', { method: 'POST', body: sent.body });
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408 && !error.outcomeUnknown) {
+        await rejected(sent, error);
+      } else {
+        notice = 'Отправка пока не подтверждена.';
+        if (checkAfterUncertain) await verifyReceipt(false);
+      }
+      return;
+    }
+    await accepted(sent);
+  };
+  const verifyReceipt = async (allowDelivery) => {
+    const sent = pending;
+    if (!sent) return;
+    const id = sent.request.request_id;
+    const receipt = await api('/receipt?request_id=' + encodeURIComponent(id), { cache: 'no-store' });
+    if (receipt.request_id !== id || typeof receipt.accepted !== 'boolean') throw new Error('Не удалось проверить отправку.');
+    if (receipt.accepted) {
+      if (receipt.kind && receipt.kind !== sent.request.kind) throw new Error('Не удалось проверить отправку.');
+      await accepted(sent);
+    } else if (allowDelivery) {
+      await deliver(sent, false);
+    } else {
+      await readModel();
+    }
+  };
+  const runExclusive = async (operation) => {
+    if (busy || !current()) return;
     busy = true;
     appliedRead = ++readSequence;
+    syncControls();
     try {
-      if (!retry) await saving;
-      const coordinates = { kind, expected_position: model.position, situation_id: model.current_situation?.situation_id,
-        expected_revision: model.current_situation?.revision };
-      let request;
-      if (retry) {
-        const target = model.retry_target;
-        const scope = { ...coordinates, work_id: target.work_id, action_id: target.action_id,
-          failure_version: target.failure_version };
-        if (!pendingRetry || Object.entries(scope).some(([key, value]) => pendingRetry[key] !== value)) {
-          pendingRetry = { request_id: crypto.randomUUID(), ...scope };
-        }
-        request = pendingRetry;
-      } else {
-        if (!pending) pending = { request_id: crypto.randomUUID(), ...coordinates, turn_id: crypto.randomUUID(), ...readInput() };
-        request = pending;
-      }
-      let retryConflict = false;
-      try {
-        await api('/commands', { method: 'POST', body: JSON.stringify(request) });
-      } catch (error) {
-        if (!retry || error.status !== 409) throw error;
-        retryConflict = true;
-      }
-      if (retry) pendingRetry = null;
-      else pending = null;
-      await readModel();
-      if (retryConflict) {
-        const status = panel.querySelector('[role=status]')?.textContent;
-        feedback('Условия повтора изменились. ' + (status || 'Состояние оценки обновлено.'));
-      }
+      await operation();
     } catch (error) {
-      if (!showUnavailable(error)) {
-        feedback(error.message + ((retry ? pendingRetry : pending) ? ' Повторите действие для проверки сохранённого запроса.' : ''));
-      }
+      if (!showUnavailable(error)) notice = pending ? 'Не удалось проверить отправку.' : 'Не удалось обновить состояние оценки.';
+    } finally {
+      busy = false;
+      syncControls();
     }
-    finally { busy = false; }
+  };
+  const command = async (kind) => {
+    if (!current() || !canSend(kind)) return;
+    if (pending) {
+      await runExclusive(() => verifyReceipt(true));
+      return;
+    }
+    if (kind === 'skip' && !window.confirm('Пропустить эту ситуацию? Введённое сохранится, но ситуация не будет считаться сданной.')) return;
+    if (kind === 'finish' && !window.confirm('Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.')) return;
+    const as = model.current_situation;
+    const request = { request_id: crypto.randomUUID(), kind, expected_position: model.position,
+      situation_id: as?.situation_id, expected_revision: as?.revision };
+    if (kind === 'retry') {
+      const { work_id, action_id, failure_version } = model.retry_target;
+      Object.assign(request, { work_id, action_id, failure_version });
+    } else if (kind === 'turn' || kind === 'submit') {
+      const input = readInput();
+      if (input.text !== editor.text || input.recipients.length !== editor.recipients.length ||
+          input.recipients.some((id) => !editor.recipients.includes(id))) {
+        Object.assign(editor, input, { editId: crypto.randomUUID(), dirty: true });
+      }
+      Object.assign(request, input, { turn_id: crypto.randomUUID(), draft_version: editor.version });
+      if (editor.editId) request.draft_edit_id = editor.editId;
+    }
+    pending = { request, body: JSON.stringify(request), editor, editId: editor?.editId };
+    notice = 'Отправляем команду.';
+    await runExclusive(() => deliver(pending, true));
   };
   panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
   try { model = await api('/prepare', { method: 'POST' }); render(); }

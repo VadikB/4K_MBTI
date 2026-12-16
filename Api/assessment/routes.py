@@ -2,7 +2,7 @@
 import logging
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from Api import database
@@ -25,6 +25,8 @@ class Command(BaseModel):
     work_id: UUID | None=None
     action_id: UUID | None=None
     failure_version: int | None=Field(default=None,gt=0,strict=True)
+    draft_version: int | None=Field(default=None,ge=0,strict=True)
+    draft_edit_id: UUID | None=None
 
 
 class OperatorRetry(BaseModel):
@@ -37,6 +39,8 @@ class OperatorRetry(BaseModel):
 
 class Draft(BaseModel):
     expected_version: int=Field(ge=0)
+    expected_revision: int | None=Field(default=None,ge=0,strict=True)
+    edit_id: UUID | None=None
     text: str=Field(max_length=100000)
     recipients: list[str]=Field(default_factory=list,max_length=100)
 
@@ -135,12 +139,27 @@ def list_owned_problems(assessment_id:UUID,request:Request):
 @router.post('/{assessment_id}/runtime/prepare')
 def prepare(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.prepare)
 
+
+@router.get('/{assessment_id}/runtime/receipt')
+def read_receipt(assessment_id: UUID, request: Request, request_id: str = Query(min_length=1, max_length=160)):
+    user = owner(request)
+    headers = {'Cache-Control': 'no-store'}
+    with database.get_connection() as c:
+        receipt = db.participant_receipt(c, assessment_id, int(user.id), request_id)
+    if receipt is None:
+        raise HTTPException(404, detail='ASSESSMENT_NOT_AVAILABLE', headers=headers)
+    return JSONResponse({'request_id': request_id, **receipt}, headers=headers)
+
+
 @router.post('/{assessment_id}/runtime/commands')
 def command(assessment_id:UUID,payload:Command,request:Request):
     if payload.kind == 'retry':
-        value = payload.model_dump(mode='json', exclude={'request_id'}, exclude_none=True)
+        value = payload.model_dump(mode='json', exclude={'request_id','draft_version','draft_edit_id'}, exclude_none=True)
         return invoke_recovery(request, assessment_id, payload.request_id, value)
-    value=payload.model_dump(mode='json',exclude={'request_id','work_id','action_id','failure_version'},exclude_none=True)
+    excluded = {'request_id','work_id','action_id','failure_version'}
+    if payload.kind not in {'turn','submit'}:
+        excluded.update(('draft_version','draft_edit_id'))
+    value=payload.model_dump(mode='json',exclude=excluded,exclude_none=True)
     return invoke(request,assessment_id,runtime.command,payload.request_id,value)
 
 
@@ -186,7 +205,7 @@ def retry_work(assessment_id: UUID, work_id: UUID, payload: OperatorRetry, reque
 
 @router.put('/{assessment_id}/runtime/{situation_id}/draft')
 def draft(assessment_id:UUID,situation_id:UUID,payload:Draft,request:Request):
-    return invoke(request,assessment_id,runtime.draft,situation_id,value=payload.model_dump())
+    return invoke(request,assessment_id,runtime.draft,situation_id,value=payload.model_dump(mode='json',exclude_none=True))
 
 @router.post('/{assessment_id}/runtime/{situation_id}/problems',status_code=201)
 def register_problem(assessment_id:UUID,situation_id:UUID,payload:Problem,request:Request):
