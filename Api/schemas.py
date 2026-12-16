@@ -264,6 +264,7 @@ class AssessmentAssignmentRequest(BaseModel):
     user_ids: list[int] = Field(min_length=1, max_length=500)
     assignment_ref: str = Field(min_length=1, max_length=200)
     operation_id: str = Field(min_length=8, max_length=200)
+    program_definition_id: int | None = Field(default=None, gt=0)
     assessment_configuration_id: int | None = Field(default=None, gt=0)
     role_profile_version_id: int | None = Field(default=None, gt=0)
     situation_review_mode: ReviewMode | None = None

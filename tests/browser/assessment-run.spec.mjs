@@ -126,7 +126,7 @@ for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and 
 });
 
 
-test('Исследовательское назначение: самостоятельный старт, сбой и выгрузка', async ({page}) => {
+test('Прежняя отметка research не меняет старт, повтор и завершение', async ({page}) => {
   const user = {id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant'};
   let status = 'planned'; let revision = 0; let position = 0;
   let draft = {version: 0, text: '', recipients: ['C1']};
@@ -174,7 +174,7 @@ test('Исследовательское назначение: самостоя�
   });
   await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
   const panel = page.locator('#assessment-run-panel');
-  await panel.getByRole('button',{name:'Начать оценку',exact:true}).click();
+  await panel.getByRole('button',{name:'Открыть ситуацию',exact:true}).click();
   await expect(panel.getByText('Показанный абзац')).toBeVisible();
   await panel.locator('textarea').fill('Синтетический черновик');
   await expect.poll(() => draft.text).toBe('Синтетический черновик');
@@ -182,7 +182,7 @@ test('Исследовательское назначение: самостоя�
   await expect(panel.locator('textarea')).toHaveValue('Синтетический черновик');
   await panel.getByRole('button',{name:'Отправить',exact:true}).click();
   await expect(panel.getByRole('status')).toContainText('Таймер ответов остановлен');
-  await expect(panel.getByRole('button',{name:'Пропустить ситуацию и перейти дальше'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:'Пропустить ситуацию и перейти дальше'})).toHaveCount(0);
   await panel.getByRole('button',{name:'Повторить обработку сохранённого шага'}).click();
   await expect(panel.getByRole('button',{name:'Сдать итог ситуации'})).toBeEnabled();
   await panel.getByRole('button',{name:'Сдать итог ситуации'}).click();
@@ -191,8 +191,40 @@ test('Исследовательское назначение: самостоя�
   await expect(panel.getByRole('heading',{name:'Ситуация 2'})).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
   await panel.getByRole('button',{name:'Завершить оценку с сохранёнными ответами'}).click();
-  await expect(panel.getByRole('link',{name:'Скачать разбор (HTML и JSON)'})).toHaveAttribute('href',`/users/assessment/${identity}/research-export`);
+  await expect(panel.getByRole('button',{name:'Перейти к результату'})).toBeVisible();
+  await expect(panel.getByRole('link',{name:'Скачать разбор (HTML и JSON)'})).toHaveCount(0);
   expect(commands).toEqual(['start','turn','retry','submit','next','finish']);
+});
+
+test('Закрытый research скачивается из истории без запуска Assessment', async ({page}) => {
+  const user = {id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant'};
+  const dashboard = {current_assessments: [], completed_assessments: [{
+    cycle_id: identity, title: 'Specialist 2.3 · исследовательская оценка',
+    status: 'closed', status_label: 'Ответы сохранены', closed_at: '2026-12-15T12:00:00Z',
+    action: 'download_research_export', button_label: 'Скачать разбор (HTML и JSON)',
+  }]};
+  const runtimeRequests = [];
+  await page.route('**/users/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/users/session/restore') return json(route,{authenticated:true,user,is_admin:false,dashboard});
+    if (pathname === '/users/8/session-bootstrap') return json(route,{user,is_admin:false,dashboard});
+    if (pathname === '/users/8/journey-state') return json(route,{next_action:'show_dashboard',profile:{status:'complete'}});
+    if (pathname === `/users/assessment/${identity}/research-export`) {
+      expect(request.method()).toBe('GET');
+      return route.fulfill({status:200, headers:{
+        'content-type':'application/zip',
+        'content-disposition':'attachment; filename="assessment-research.zip"',
+      }, body:'synthetic archive'});
+    }
+    if (pathname.includes('/runtime')) runtimeRequests.push(pathname);
+    return json(route,{},404);
+  });
+  await page.goto(`${base}/?screen=dashboard`);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button',{name:'Скачать разбор (HTML и JSON)'}).click();
+  expect((await download).suggestedFilename()).toBe('assessment-research.zip');
+  expect(runtimeRequests).toEqual([]);
 });
 
 test('S02 сохраняет запрос участника при тайм-ауте и обновляет состояние после конфликта', async ({ page }) => {

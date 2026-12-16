@@ -1117,8 +1117,8 @@ def test_addressed_substantive_review_repairs_only_confirmed_material(assigned):
         assert final['presented_at'] is None
 
 
-@pytest.mark.parametrize('assigned',['research-spec04'],indirect=True)
-def test_research_admits_first_materials_revision_without_showing_review(assigned):
+@pytest.mark.parametrize('assigned',['addressed-spec04','research-spec04'],indirect=True)
+def test_frozen_research_marker_does_not_change_review_or_skip_contract(assigned):
     connect,identity,owner,_=assigned
     with connect() as c:
         sid=runtime.prepare(c,identity,owner,at=T)['current_situation']['situation_id']
@@ -1135,18 +1135,32 @@ def test_research_admits_first_materials_revision_without_showing_review(assigne
                 result='conflict',refs=['A-M06','P-M06'],reason='Замечание к содержанию материала')
         return {'content':json.dumps(value,ensure_ascii=False),'provider':{'controlled':True},'sent':{'messages':request}}
 
-    assert drain(connect,provider=provider)==2
+    for kind in ('prepare', 'review'):
+        with connect() as c:
+            row = c.execute("""SELECT id FROM assessment_work
+                WHERE assessment_id=%s AND kind=%s AND state='queued'""", (identity, kind)).fetchone()
+            job = worker.claim(c, row['id'], at=T)
+        worker.process(connect, job, provider, at=T)
+
     with connect() as c:
-        final=db.current(c,db.assessment(c,identity))
-        assert final['state']=='ready' and final['admission_json']['standard_admitted'] is False
-        assert final['generated_json']['items']['M06']=='Текст M06'
+        row = db.assessment(c, identity)
+        final = db.current(c, row)
+        assert final['state'] == 'preparing'
+        assert not (final['admission_json'] or {}).get('admitted')
         assert final['presented_at'] is None
-        started=command(c,identity,owner,'research-start',{'kind':'start'},at=T)
-        assert not started['problems']
-        assert started['current_situation']['admission_status'] is None
-        assert started['current_situation']['materials']['M06']=='Текст M06'
-        runtime.draft(c,identity,owner,sid,value={'expected_version':0,'text':'Личный черновик','recipients':['participant']},at=T)
-        assert runtime.read(c,identity,owner,at=T)['current_situation']['draft']['text']=='Личный черновик'
-        with pytest.raises(ValueError,match='ASSESSMENT_SKIP_UNAVAILABLE'):
-            with c.transaction():
-                command(c,identity,owner,'skip-available',{'kind':'skip','situation_id':sid},at=T)
+        assert c.execute("""SELECT state FROM assessment_work
+            WHERE id=%s""", (job['id'],)).fetchone()['state'] == 'queued'
+        view = runtime.read(c, identity, owner, at=T)
+        assert 'research' not in view and 'skip' not in view['allowed_actions']
+        assert view['current_situation']['materials'] == {}
+        assert view['current_situation']['admission_status'] == (final['admission_json'] or {}).get('status')
+
+        request = {'kind': 'skip', 'expected_position': row['position'], 'situation_id': sid}
+        with pytest.raises(ValueError, match='ASSESSMENT_SKIP_UNAVAILABLE'):
+            runtime.command(c, identity, owner, 'new-skip', request, at=T)
+        assert db.receipt(c, row, 'new-skip', request) is None
+        past_id = db.new_action(c, row, 'previous-skip', request, situation_id=sid)
+        past_result = {'accepted': True, 'state': 'skipped'}
+        db.finish_action(c, past_id, past_result)
+        assert runtime.command(c, identity, owner, 'previous-skip', request, at=T) == past_result
+        assert db.current(c, row)['state'] == 'preparing'

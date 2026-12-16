@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, research, substantive_review
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, substantive_review
 from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
@@ -202,21 +202,7 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
         addressed_review = substantive_review.enabled(source)
         catalog_review = as_review.uses_catalog(source)
         if addressed_review:
-            try:
-                result = substantive_review.evaluate(source,candidate,value,payload.get('review_repair'))
-            except substantive_review.IncompleteReview as exc:
-                feedback = exc.details
-                issues = feedback['issues']
-                if (not research.enabled(row) or payload['generation'] != 1 or len(issues) != 1
-                        or issues[0].get('id') != 'materials' or issues[0]['code'] != 'verify_conflict'
-                        or any(a['result'] != 'clear' for a in feedback['accepted'].values())):
-                    raise
-                issue = issues[0]
-                result = substantive_review.evaluate(source,candidate,
-                    {'answers':[{'id':'materials','result':'conflict','refs':issue['refs'],'reason':issue['reason']}]},
-                    feedback)
-            if research.enabled(row):
-                result = research.advisory(result)
+            result = substantive_review.evaluate(source,candidate,value,payload.get('review_repair'))
         elif catalog_review:
             result = as_review.evaluate(source,candidate,value,previous_review)
         else:
@@ -514,24 +500,13 @@ class Dispatcher:
         with database.get_connection() as c:
             if job['kind']=='m6_indicator':
                 from Api.assessment.m6 import pair
-                pair_row=pair(c,job)
-                source=pair_row['input_json']
+                source=pair(c,job)['input_json']
             else:
                 source=c.execute('SELECT input_json FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()['input_json']
         contract=source['provider']
         gateway=DeepSeekGateway(base_url=contract['endpoint'].removesuffix('/chat/completions'),model=contract['model'])
-        options = {}
-        if job['kind']=='m6_indicator' and source.get('test_research'):
-            from functools import partial
-            from Api.assessment import m6_input, m6_research_audit
-            with database.get_connection() as c:
-                assessment = db.assessment(c, job['assessment_id'], lock=False)
-                final = c.execute("SELECT final_json FROM assessment_situations WHERE situation_id=%s AND assessment_id=%s",
-                                  (job['situation_id'], job['assessment_id'])).fetchone()['final_json']
-                criterion = m6_input.resolve_criteria(c, assessment)[pair_row['indicator_id']]
-            options['inspect_request'] = partial(m6_research_audit.inspect_serialized, final=final, criterion=criterion)
         result=gateway.chat_with_trace(request,**source['request_parameters'],transport_attempts_limit=1,
-                                       routing_key=str(job['id']),**options)
+                                        routing_key=str(job['id']))
         sent=result.sent
         if not (sent.get('provider')==contract['provider'] and sent.get('endpoint')==contract['endpoint'] and sent.get('model')==contract['model'] and sent.get('parameters')==source['request_parameters']):
             from Api.llm.contracts import LlmGatewayError

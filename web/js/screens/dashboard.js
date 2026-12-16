@@ -8,7 +8,7 @@ import {
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
 import { initAppHeader } from '../components/app-header.js';
-import { openAssessmentRun, openAssignedAssessment } from './assessment-run.js';
+import { openAssignedAssessment } from './assessment-run.js';
 import { readApiResponse } from '../api.js';
 import { readParticipantAppeals, renderParticipantAppeals } from '../components/participant-appeals.js';
 import { assessmentMetadata, formatAssessmentDate } from '../dashboard-presentation.js';
@@ -113,8 +113,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const performCardAction = async (card, _event) => {
-  if (card.action === 'open_research' && card.cycle_id) {
-    await openAssessmentRun(card.cycle_id);
+  if (card.action === 'download_research_export' && card.cycle_id) {
+    window.location.assign('/users/assessment/' + encodeURIComponent(card.cycle_id) + '/research-export');
     return;
   }
   if (card.cycle_id) {

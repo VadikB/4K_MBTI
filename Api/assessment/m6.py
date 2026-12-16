@@ -4,7 +4,7 @@ from json import JSONDecodeError
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import m6_input, m6_result, m6_retry, problems
+from Api.assessment import m6_input, m6_result, m6_retry, problems, research
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -71,11 +71,12 @@ def fanout(c,row,root):
 
 
 def fanout_pending(c):
+    # Keep the original schedule for work queued under a frozen research plan.
     candidates = c.execute("""SELECT w.id,w.assessment_id FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE w.kind='m6' AND w.state='queued'
-          AND (a.plan_json->>'test_research' IS NULL OR a.status='collection_closed')
-        ORDER BY w.created_at,w.id LIMIT 50""").fetchall()
+          AND (a.plan_json->>'test_research' IS DISTINCT FROM %s OR a.status='collection_closed')
+        ORDER BY w.created_at,w.id LIMIT 50""", (research.ASSIGNMENT_REF,)).fetchall()
     for candidate in candidates:
         row = db.assessment(c,candidate['assessment_id'])
         root = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(candidate['id'],)).fetchone()

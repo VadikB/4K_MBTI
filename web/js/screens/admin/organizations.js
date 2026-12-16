@@ -270,6 +270,8 @@ const organizationProgramState = (organizationId) => {
   if (!program) return { status: 'absent', assessmentRef: '', message: state.adminOrganizations?.is_superadmin
     ? 'Программа оценки не подключена. Подключите опубликованную программу.'
     : 'Программа оценки не подключена. Обратитесь к суперадминистратору.' };
+  if (program.available_for_new_assignments === false) return { status: 'unavailable', assessmentRef, program,
+    message: 'Подключённая программа больше не принимает новые назначения.' };
   return { status: 'confirmed', assessmentRef, program, message: '' };
 };
 const requireOrganizationProgramScope = (organizationId, assessmentRef) => {
@@ -1585,8 +1587,9 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     return false;
   }
   const requestKey = assessmentKey(organizationId, assessment);
+  const programId = Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0);
   const operationKey = requestKey + ':' + selected.slice().sort((left, right) => left - right).join(',') +
-    ':role:' + String(Number(roleProfileVersionId) || 'auto');
+    ':role:' + String(Number(roleProfileVersionId) || 'auto') + ':program:' + String(programId);
   const operationId = assignmentOperationIds.get(operationKey) || createOperationId();
   assignmentOperationIds.set(operationKey, operationId);
   if (assignmentSourceRequests.has(requestKey)) return false;
@@ -1597,7 +1600,6 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
   const screen = state.currentScreen;
   const selectedOrganization = Number(selectedOrganizationId);
   const viewGeneration = assignmentViewGeneration;
-  const programId = Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0);
   const isCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
     state.currentScreen === screen && Number(selectedOrganizationId) === selectedOrganization &&
     selectedOrganization === Number(organizationId) && assignmentViewGeneration === viewGeneration &&
@@ -1608,6 +1610,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     const response = await fetch('/users/admin/organizations/' + organizationId + '/assessment-assignments', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_ids: selected, assignment_ref: assessment, operation_id: operationId,
+        ...(programId ? { program_definition_id: programId } : {}),
         ...(roleProfileVersionId ? { role_profile_version_id: Number(roleProfileVersionId) } : {}) }),
     });
     const result = await readApiResponse(response, 'Не удалось назначить оценку.');
@@ -1645,6 +1648,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     if (isUnknown) {
       try {
         const query = new URLSearchParams({ assignment_ref: assessment, user_ids: selected.join(','),
+          ...(programId ? { program_definition_id: String(programId) } : {}),
           ...(roleProfileVersionId ? { role_profile_version_id: String(roleProfileVersionId) } : {}) });
         const readbackUrl = '/users/admin/organizations/' + organizationId + '/assessment-assignments/operations/' +
           encodeURIComponent(operationId) + '?' + query.toString();
@@ -1877,45 +1881,6 @@ const renderOrganizationBatchProgress = (organizationId) => {
     '</small></div>'
   );
 };
-
-const activeBatchPolls = new Set();
-
-const pollOrganizationPreparationBatch = async (organizationId, batchId) => {
-  if (activeBatchPolls.has(batchId)) return;
-  activeBatchPolls.add(batchId);
-  try {
-  for (let attempt = 0; attempt < 1800; attempt += 1) {
-    const response = await fetch(
-      '/users/admin/organizations/' + organizationId + '/prepare-assessments/' + encodeURIComponent(batchId),
-      { credentials: 'same-origin' },
-    );
-    const batch = await readApiResponse(response, 'Не удалось получить прогресс массовой подготовки.');
-    state.adminOrganizationPreparationBatches = {
-      ...(state.adminOrganizationPreparationBatches || {}),
-      [organizationId]: batch,
-    };
-    renderAdminOrganizations();
-    if (batch.status === 'completed' || batch.status === 'failed') {
-      const nextBatches = { ...(state.adminOrganizationPreparationBatches || {}) };
-      delete nextBatches[organizationId];
-      state.adminOrganizationPreparationBatches = nextBatches;
-      await loadAdminOrganizations();
-      setStatus(
-        batch.failed_participants
-          ? 'Массовая подготовка завершена. Есть участники с ошибками.'
-          : 'Кейсы для участников организации подготовлены.',
-        batch.failed_participants ? 'error' : 'success',
-      );
-      return;
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, 2000));
-  }
-  } finally {
-    activeBatchPolls.delete(batchId);
-  }
-};
-
-
 
 export const importAdminOrganizationMembers = async (organizationId, source, form) => {
   const picker = form?.querySelector('[data-choose-member-file]');
