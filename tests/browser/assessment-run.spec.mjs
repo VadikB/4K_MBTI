@@ -33,6 +33,13 @@ const savedTurnMessage = 'Синтетический ответ сохранён
 const backgroundMessage = 'Синтетическая подготовка второй ситуации остановлена.';
 const pendingMessage = 'Ответ сохранён. Ожидаем ответ собеседников.';
 const ordinaryActions = ['turn', 'submit', 'finish'];
+const c1RecipientOptions = {
+  turn: { allowed: ['C1', 'participant'], default: ['C1'] },
+  submit: { allowed: ['C1', 'participant'], default: ['C1'] },
+};
+const emptyRecipientOptions = {
+  turn: { allowed: [], default: [] }, submit: { allowed: [], default: [] },
+};
 
 function expectRetry(command, target, position) {
   expect(command).toMatchObject({
@@ -57,7 +64,8 @@ for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and 
     pending_action: null, allowed_actions: submitted ? [] : ordinaryActions, status_message: null, retry_target: null,
     current_situation: { situation_id: situation, position: 0, case_id: 'CASE.SPEC.03', case_version: 'v0.7', state: submitted ? 'closed' : 'active',
       revision, scene: 'Синтетическая сцена', assignment: 'Рабочее поручение', actors: [{ id: 'C1', name: 'Коллега', active: true }],
-      default_recipients: ['C1'], materials: { P00: 'Вводная', M01: 'Исходный материал' }, history: [], draft } });
+      default_recipients: ['C1'], recipient_options: c1RecipientOptions,
+      materials: { P00: 'Вводная', M01: 'Исходный материал' }, history: [], draft } });
   await page.route('**/users/**', async (route) => {
     const request = route.request(); const pathname = new URL(request.url()).pathname;
     if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard: {} });
@@ -136,7 +144,8 @@ test('Исследовательское назначение: самостоя�
       status_message: failed ? 'Введённые ответы сохранены. Таймер ответов остановлен.' : null,
       current_situation: {situation_id: position ? nextSituation : situation, position, state: status === 'active' ? 'active' : 'ready', revision,
         scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{id:'C1',name:'Коллега',active:true}],
-        default_recipients: ['C1'], materials: { M03: 'Показанный абзац' }, history: [], draft} };
+        default_recipients: ['C1'], recipient_options: c1RecipientOptions,
+        materials: { M03: 'Показанный абзац' }, history: [], draft} };
   };
   await page.route('**/users/**', async (route) => {
     const request = route.request(); const pathname = new URL(request.url()).pathname;
@@ -147,7 +156,8 @@ test('Исследовательское назначение: самостоя�
     if (pathname.endsWith('/draft')) {
       const value = request.postDataJSON();
       expect(value.expected_version).toBe(draft.version);
-      draft = {version:draft.version+1, text:value.text, recipients:value.recipients, edit_id:value.edit_id};
+      const { text, recipients, recipient_choices, edit_id } = value;
+      draft = {version:draft.version+1, text, recipients, recipient_choices, edit_id};
       return json(route,draft);
     }
     if (pathname.endsWith('/runtime/commands')) {
@@ -204,7 +214,7 @@ test('S02 сохраняет запрос участника при тайм-а�
     retry_target: actionState === 'failed' ? failedTurn : null,
     current_situation: { situation_id: situation, position: 0, state: submitted ? 'closed' : 'active', revision: 1,
       scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{ id: 'C1', name: 'Коллега', active: true }],
-      default_recipients: ['C1'], materials: {}, history: [], draft },
+      default_recipients: ['C1'], recipient_options: c1RecipientOptions, materials: {}, history: [], draft },
   });
   await page.route('**/users/**', async (route) => {
     const request = route.request();
@@ -280,7 +290,8 @@ const preparingMessage = 'Готовим материалы первой сит�
 function participantView({ position = 0, attempt = null, background = false, presented = true,
   state = 'active', situationState = state, closeReason = null, revision = 2,
   actions = ordinaryActions, message = null, target = null, savedTurn = Boolean(attempt),
-  draft = { version: 1, text: draftText, recipients: ['C1'] }, history } = {}) {
+  draft = { version: 1, text: draftText, recipients: ['C1'] }, history, caseId,
+  actors = [{ id: 'C1', name: 'Коллега', active: true }], recipientOptions = c1RecipientOptions } = {}) {
   return {
     assessment_id: identity, assignment_id: 1, position, state, planned_total: 2,
     remaining_seconds: closeReason === 'time_budget' ? 0 : 6600,
@@ -290,12 +301,13 @@ function participantView({ position = 0, attempt = null, background = false, pre
     problems: background ? [{ stage: 'review', position_number: 2,
       message: backgroundMessage, allowed_actions: ['retry_saved_step'] }] : [],
     current_situation: {
-      situation_id: position ? nextSituation : situation, position, state: situationState, revision,
+      situation_id: position ? nextSituation : situation, position, state: situationState, revision, case_id: caseId,
       admission_status: presented || situationState === 'ready' ? 'admitted' : null,
       scene: presented ? `Синтетическая сцена ${position + 1}` : null,
       assignment: presented ? 'Рабочее поручение' : null,
-      actors: presented ? [{ id: 'C1', name: 'Коллега', active: true }] : [],
-      default_recipients: presented ? ['C1'] : [],
+      actors: presented ? actors : [],
+      default_recipients: presented ? recipientOptions.turn.default : [],
+      recipient_options: presented ? recipientOptions : emptyRecipientOptions,
       materials: presented ? { P00: `Синтетический материал ${position + 1}` } : {},
       draft: presented ? draft : {},
       history: history ?? (presented && savedTurn ? [{
@@ -354,8 +366,8 @@ async function openParticipant(page, initial, onCommand = () => {}) {
       return json(route, { accepted: true, request_id: command.request_id });
     }
     if (suffix.endsWith('/draft') && request.method() === 'PUT') {
-      const { text, recipients, expected_version, edit_id } = request.postDataJSON();
-      return json(route, { text, recipients, version: expected_version + 1, edit_id });
+      const { text, recipients, recipient_choices, expected_version, edit_id } = request.postDataJSON();
+      return json(route, { text, recipients, recipient_choices, version: expected_version + 1, edit_id });
     }
     return json(route, {}, 404);
   });
@@ -534,8 +546,9 @@ function controlsRuntime(initial = participantView({ revision: 0, draft: emptyDr
     accept(command) {
       const current = backend.view.current_situation;
       const draft = current.draft;
+      const savedAudience = draft.recipient_choices?.[command.kind] ?? draft.recipients;
       const matchesDraft = (draft.edit_id ? draft.edit_id === command.draft_edit_id : draft.version === command.draft_version)
-        && draft.text === command.text && JSON.stringify(draft.recipients) === JSON.stringify(command.recipients);
+        && draft.text === command.text && JSON.stringify(savedAudience) === JSON.stringify(command.recipients);
       const history = [...current.history, {
         id: command.turn_id, kind: 'turn', author: 'participant', text: command.text, recipients: command.recipients,
       }];
@@ -549,7 +562,8 @@ function controlsRuntime(initial = participantView({ revision: 0, draft: emptyDr
     saveDraft(value) {
       const current = backend.view.current_situation;
       if (value.expected_revision !== current.revision || value.expected_version !== current.draft.version) return null;
-      current.draft = { text: value.text, recipients: value.recipients, edit_id: value.edit_id, version: current.draft.version + 1 };
+      const { text, recipients, recipient_choices, edit_id } = value;
+      current.draft = { text, recipients, recipient_choices, edit_id, version: current.draft.version + 1 };
       return current.draft;
     },
     read: (route) => json(route, backend.view),
@@ -590,6 +604,7 @@ async function openControls(page, backend) {
   const { panel, refresh } = await openMockRun(page, backend.handle);
   return {
     panel, refresh, button: (kind) => panel.locator(`[data-command="${kind}"]`),
+    audience: (kind) => panel.locator(`[data-audience="${kind}"]`),
     editor: panel.getByRole('textbox', { name: 'Ваш ответ' }),
     history: panel.locator('[data-assessment-role="own"] p'),
     verify: panel.getByRole('button', { name: 'Проверить отправку', exact: true }),
@@ -897,3 +912,221 @@ test('U02 штатный опрос отражает внешнее восста
   expect(backend.requests.commands).toEqual([]);
   expect(backend.requests.receipts).toEqual([]);
 });
+
+const specialistCustomer = { id: 'customer', name: 'Заказчик', active: true };
+const passiveAuthor = { id: 'draft_author', name: 'Автор черновика', active: true };
+const specialistRecipients = {
+  turn: { allowed: ['customer', 'participant'], default: ['customer'] },
+  submit: { allowed: ['customer', 'participant'], default: ['participant'] },
+};
+
+function specialistView({ draft = emptyDraft, ...values } = {}) {
+  return participantView({ caseId: 'CASE.SPEC.01', revision: 0, actors: [specialistCustomer, passiveAuthor],
+    recipientOptions: specialistRecipients, draft, ...values });
+}
+
+async function expectAudience(ui, kind, allowed, checked) {
+  const fieldset = ui.audience(kind);
+  await expect(fieldset.getByText(kind === 'turn' ? 'Адресаты хода' : 'Получатели итога', { exact: true })).toBeVisible();
+  const values = (selector) => fieldset.locator(selector).evaluateAll(inputs => inputs.map(input => input.value).sort());
+  await expect.poll(() => values('input[type=checkbox]')).toEqual([...allowed].sort());
+  await expect.poll(() => values('input[type=checkbox]:checked')).toEqual([...checked].sort());
+}
+
+for (const kind of ['turn', 'submit']) {
+  test(`U03 SPEC.01 сохраняет разные адреса после reload и отправляет точный ${kind}`, async ({ page }) => {
+    const backend = controlsRuntime(specialistView());
+    const ui = await openControls(page, backend);
+    await expectAudience(ui, 'turn', ['customer', 'participant'], ['customer']);
+    await expectAudience(ui, 'submit', ['customer', 'participant'], ['participant']);
+    await expect(ui.audience('turn').getByRole('checkbox', { name: 'Себе', exact: true })).toBeEnabled();
+    await expect(ui.audience('submit').getByRole('checkbox', { name: 'Письменный итог', exact: true })).toBeChecked();
+    await expect(ui.panel.locator('input[value="draft_author"]')).toHaveCount(0);
+
+    const written = ui.audience('submit').getByRole('checkbox', { name: 'Письменный итог', exact: true });
+    await written.uncheck();
+    await written.check();
+    await ui.editor.fill(firstAnswer);
+    await expect.poll(() => backend.view.current_situation.draft).toMatchObject({
+      text: firstAnswer, recipient_choices: { turn: ['customer'], submit: ['participant'] },
+    });
+    await page.reload();
+    await expect(ui.editor).toHaveValue(firstAnswer);
+    await expectAudience(ui, 'turn', ['customer', 'participant'], ['customer']);
+    await expectAudience(ui, 'submit', ['customer', 'participant'], ['participant']);
+
+    await ui.button(kind).click();
+    await expect(ui.history).toHaveText([firstAnswer]);
+    expect(backend.requests.commands).toHaveLength(1);
+    expect(backend.requests.commands[0].command).toMatchObject({ kind, situation_id: situation, text: firstAnswer,
+      recipients: kind === 'turn' ? ['customer'] : ['participant'] });
+  });
+}
+
+for (const recipients of [['draft_author'], ['customer', 'draft_author'], ['outsider']]) {
+  test(`U03 требует явного выбора для прежнего черновика ${recipients.join('+')}`, async ({ page }) => {
+    const selection = recipients.length > 1
+      ? { recipient_choices: { turn: recipients, submit: ['participant'] } }
+      : { recipients };
+    const backend = controlsRuntime(specialistView({ draft: { version: 4, text: firstAnswer, ...selection } }));
+    const ui = await openControls(page, backend);
+    const customer = ui.audience('turn').getByRole('checkbox', { name: 'Заказчик', exact: true });
+    await expect(ui.editor).toHaveValue(firstAnswer);
+    await expect(ui.button('turn')).toBeDisabled();
+    await expect(ui.audience('turn').getByText('Прежний список недоступен. Выберите получателей заново.')).toBeVisible();
+    await expect(ui.panel.locator('input[value="draft_author"], input[value="outsider"]')).toHaveCount(0);
+    if (recipients.length === 1) await expect(customer).not.toBeChecked();
+    expect(backend.requests.drafts).toEqual([]);
+    expect(backend.requests.commands).toEqual([]);
+
+    if (recipients.includes('outsider')) {
+      await ui.audience('turn').getByRole('button', { name: 'Очистить прежний выбор', exact: true }).click();
+      await expect(customer).not.toBeChecked();
+      await expect(ui.editor).toHaveValue(firstAnswer);
+      expect(backend.requests.commands).toEqual([]);
+    }
+    if (await customer.isChecked()) await customer.uncheck();
+    await customer.check();
+    await expect(ui.button('turn')).toBeEnabled();
+    await ui.button('turn').click();
+    await expect(ui.history).toHaveText([firstAnswer]);
+    expect(backend.requests.commands).toHaveLength(1);
+    expect(backend.requests.commands[0].command).toMatchObject({ kind: 'turn', text: firstAnswer, recipients: ['customer'] });
+  });
+}
+
+const groupActors = [
+  { id: 'C1', name: 'Первый собеседник', active: true },
+  { id: 'C2', name: 'Второй собеседник', active: true },
+  { id: 'C3', name: 'Третий собеседник', active: true },
+];
+const groupOptions = {
+  turn: { allowed: ['C1', 'C2', 'C3'], default: ['C1'] },
+  submit: { allowed: ['participant', 'C3'], default: ['participant'] },
+};
+
+test('U03 смена AS восстанавливает только права и умолчания новой ситуации', async ({ page }) => {
+  const previous = participantView({ revision: 0, caseId: 'CASE.SPEC.03', draft: emptyDraft,
+    actors: groupActors, recipientOptions: groupOptions });
+  const backend = controlsRuntime(previous);
+  const ui = await openControls(page, backend);
+  await ui.audience('turn').getByRole('checkbox', { name: 'Первый собеседник', exact: true }).uncheck();
+  await ui.audience('turn').getByRole('checkbox', { name: 'Второй собеседник', exact: true }).check();
+  await ui.audience('submit').getByRole('checkbox', { name: 'Третий собеседник', exact: true }).check();
+  await ui.editor.fill(firstAnswer);
+  await expectAudience(ui, 'turn', ['C1', 'C2', 'C3'], ['C2']);
+  await expectAudience(ui, 'submit', ['C3', 'participant'], ['C3', 'participant']);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(firstAnswer);
+
+  backend.view = participantView({ position: 1, revision: 0, caseId: 'CASE.SPEC.06', draft: emptyDraft,
+    actors: groupActors, recipientOptions: {
+      turn: { allowed: ['C2', 'C3'], default: ['C3'] }, submit: { allowed: ['C3', 'participant'], default: ['participant'] },
+    } });
+  await ui.refresh.click();
+  await expect(ui.panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+  await expect(ui.editor).toHaveValue('');
+  await expectAudience(ui, 'turn', ['C2', 'C3'], ['C3']);
+  await expectAudience(ui, 'submit', ['C3', 'participant'], ['participant']);
+  expect(backend.requests.commands).toEqual([]);
+});
+
+for (const [caseId, rowId] of [['CASE.SPEC.02', 'facilitator'], ['CASE.SPEC.07', 'facilitator'], ['CASE.STUD.02', 'FACILITATOR']]) {
+  test(`U03 ${caseId} сохраняет точный идентификатор ведущего`, async ({ page }) => {
+    const backend = controlsRuntime(participantView({ revision: 0, caseId, draft: emptyDraft,
+      actors: [{ id: rowId, name: 'Ведущий', active: true }], recipientOptions: {
+        turn: { allowed: [rowId], default: [rowId] }, submit: { allowed: ['participant'], default: ['participant'] },
+      } }));
+    const ui = await openControls(page, backend);
+    await expectAudience(ui, 'turn', [rowId], [rowId]);
+    await expectAudience(ui, 'submit', ['participant'], ['participant']);
+    await ui.editor.fill(firstAnswer);
+    await ui.button('turn').click();
+    await expect(ui.history).toHaveText([firstAnswer]);
+    expect(backend.requests.commands).toHaveLength(1);
+    expect(backend.requests.commands[0].command.recipients).toEqual([rowId]);
+  });
+}
+
+test('U03 индивидуальный и групповой ход отправляют только выбранных собеседников', async ({ page }) => {
+  const backend = controlsRuntime(participantView({ revision: 0, caseId: 'CASE.SPEC.03', draft: emptyDraft,
+    actors: groupActors, recipientOptions: groupOptions }));
+  const ui = await openControls(page, backend);
+  await expectAudience(ui, 'turn', ['C1', 'C2', 'C3'], ['C1']);
+  await ui.editor.fill(firstAnswer);
+  await ui.button('turn').click();
+  await expect(ui.history).toHaveText([firstAnswer]);
+  backend.view = { ...backend.view, allowed_actions: ordinaryActions, status_message: null, pending_action: null };
+  await ui.refresh.click();
+  await expect(ui.button('turn')).toBeEnabled();
+
+  await ui.audience('turn').getByRole('checkbox', { name: 'Первый собеседник', exact: true }).uncheck();
+  await ui.audience('turn').getByRole('checkbox', { name: 'Второй собеседник', exact: true }).check();
+  await ui.audience('turn').getByRole('checkbox', { name: 'Третий собеседник', exact: true }).check();
+  await ui.editor.fill(newerAnswer);
+  await ui.button('turn').click();
+  await expect(ui.history).toHaveText([firstAnswer, newerAnswer]);
+  expect(backend.requests.commands.map(({ command }) => [...command.recipients].sort())).toEqual([['C1'], ['C2', 'C3']]);
+});
+
+test('U03 серверный отказ оставляет текст и требует выбора после смены прав на той же AS', async ({ page }) => {
+  const backend = controlsRuntime(specialistView());
+  backend.submit = (route, command) => {
+    if (backend.requests.commands.length > 1) return json(route, backend.accept(command));
+    backend.view.current_situation.recipient_options = {
+      ...specialistRecipients, turn: { allowed: ['participant'], default: ['participant'] },
+    };
+    return json(route, { detail: 'ASSESSMENT_AUDIENCE_INVALID' }, 409);
+  };
+  const ui = await openControls(page, backend);
+  await ui.editor.fill(firstAnswer);
+  await ui.button('turn').click();
+  const self = ui.audience('turn').getByRole('checkbox', { name: 'Себе', exact: true });
+  await expect(ui.audience('turn').getByRole('checkbox', { name: 'Заказчик', exact: true })).toHaveCount(0);
+  await expect(self).not.toBeChecked();
+  await expect(ui.editor).toHaveValue(firstAnswer);
+  await expect(ui.button('turn')).toBeDisabled();
+  await expect(ui.panel.getByRole('status')).toContainText(/адресат|выберите|получател/i);
+  expect(backend.requests.commands).toHaveLength(1);
+
+  await self.check();
+  await ui.button('turn').click();
+  await expect(ui.history).toHaveText([firstAnswer]);
+  const [{ command: rejected }, { command: accepted }] = backend.requests.commands;
+  expect(rejected.recipients).toEqual(['customer']);
+  expect(accepted.recipients).toEqual(['participant']);
+  expect(accepted.request_id).not.toBe(rejected.request_id);
+});
+
+for (const accepted of [true, false]) {
+  test(`U03 после смены AS ${accepted ? 'чтение квитанции' : 'точная доставка'} сохраняет исходную адресацию`, async ({ page }) => {
+    const backend = controlsRuntime(specialistView());
+    backend.submit = (route, command) => {
+      if (backend.requests.commands.length > 1) return json(route, { detail: 'ASSESSMENT_POSITION_CONFLICT' }, 409);
+      if (accepted) backend.accept(command);
+      backend.view = participantView({ position: 1, revision: 0, caseId: 'CASE.SPEC.03', draft: emptyDraft,
+        actors: groupActors, recipientOptions: groupOptions });
+      return route.abort('connectionreset');
+    };
+    const ui = await openControls(page, backend);
+    await ui.editor.fill(firstAnswer);
+    await ui.button('turn').click();
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+    await expectAudience(ui, 'turn', ['C1', 'C2', 'C3'], ['C1']);
+    const [original] = backend.requests.commands;
+    expect(original.command).toMatchObject({ expected_position: 0, expected_revision: 0, situation_id: situation,
+      recipients: ['customer'], text: firstAnswer });
+    expect(backend.requests.receipts).toEqual([original.command.request_id]);
+    expect(backend.requests.commands).toHaveLength(1);
+
+    if (accepted) {
+      await expect(ui.verify).toHaveCount(0);
+    } else {
+      await ui.verify.click();
+      await expect(ui.verify).toHaveCount(0);
+      expect(backend.requests.receipts).toEqual([original.command.request_id, original.command.request_id]);
+      expect(backend.requests.commands).toEqual([original, original]);
+    }
+    await expect(ui.editor).toHaveValue('');
+    await expect(ui.history).toHaveCount(0);
+  });
+}

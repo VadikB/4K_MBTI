@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from Api.assessment import incidents, passport, storage as db
+from Api.assessment import addressing, incidents, passport, storage as db
 from Api.m5_case_runtime import checksum
 
 
@@ -108,12 +108,15 @@ def _snapshot_valid(row, situation):
         return False
 
 
-def _accepted_turn(c, row, situation, work):
+def accepted_work(c, row, situation, work, *, action_state):
     action = c.execute('''SELECT * FROM assessment_actions
         WHERE id=%s AND assessment_id=%s AND situation_id=%s''',
         (work['action_id'], row['assessment_id'], situation['situation_id'])).fetchone()
-    if (not action or not isinstance(action['request_json'], dict) or action['state'] != 'failed'
-            or action['request_json'].get('kind') not in {'turn', 'submit'}):
+    if not action or action['state'] != action_state:
+        return False
+    request = action['request_json']
+    if (not isinstance(request, dict) or request.get('kind') not in {'turn', 'submit'}
+            or checksum(db.encoded(request)) != action['request_checksum']):
         return False
     turn = c.execute('''SELECT h.sequence_no,h.text,h.recipients FROM assessment_history h
         JOIN assessment_clock_intervals i ON i.assessment_id=%s AND i.situation_id=h.situation_id
@@ -121,40 +124,38 @@ def _accepted_turn(c, row, situation, work):
         WHERE h.situation_id=%s AND h.kind='turn' AND h.author='participant'
             AND h.payload->>'request_id'=%s AND h.text<>'' ''',
         (row['assessment_id'], action['id'], situation['situation_id'], action['request_id'])).fetchall()
-    if len(turn) != 1 or turn[0]['text'] != action['request_json'].get('text'):
+    if len(turn) != 1 or turn[0]['text'] != request.get('text'):
         return False
     turn = turn[0]
     payload = work['payload']
+    source = situation['input_json']
+    body = (situation['generated_json'] or {}).get('body')
+    if (not isinstance(payload, dict) or not body
+            or not addressing.accepted_recipients(source, body, request, turn['recipients'])):
+        return False
     if work['kind'] == 'dialogue' and payload.get('phase') in {'after_participant', 'after_submission'}:
-        phase = 'after_submission' if action['request_json']['kind'] == 'submit' else 'after_participant'
+        phase = 'after_submission' if request['kind'] == 'submit' else 'after_participant'
         return (payload['phase'] == phase and payload.get('text') == turn['text']
                 and payload.get('recipients') == turn['recipients'])
-    if payload.get('trigger_sequence') != turn['sequence_no']:
+    if request['kind'] != 'turn' or payload.get('trigger_sequence') != turn['sequence_no']:
         return False
+    compiled = 'as_structure' in source
     if work['kind'] == 'character':
-        actor = payload.get('actor')
-        if 'replies' in payload:
-            from Api.assessment.compiled_dialogue import _audience
+        if compiled:
+            from Api.assessment.compiled_dialogue import valid_character_route
 
-            if not isinstance(payload['replies'], dict):
-                return False
-            reply = payload['replies'].get(actor)
-            if not isinstance(reply, dict):
-                return False
-            rules = situation['input_json'].get('as_structure', {}).get('events', {})
-            rule = rules.get(reply.get('rule')) or {}
-            authorized = (actor in {*turn['recipients'], 'FACILITATOR'} and actor in rule.get('actors', [])
-                          and reply.get('mode') == rule.get('mode')
-                          and payload.get('original_recipients') == turn['recipients']
-                          and reply.get('audience') == payload.get('recipients')
-                          == _audience(rule, {'recipients': turn['recipients']}))
+            authorized = valid_character_route(source, payload, turn['recipients'])
         else:
-            authorized = (actor in turn['recipients'] and payload.get('recipients')
-                          == list(dict.fromkeys(['participant', *turn['recipients']])))
+            responders = addressing.legacy_responders(body, turn['recipients'])
+            authorized = (isinstance(payload.get('remaining'), list)
+                          and all(actor in responders for actor in [payload.get('actor'), *payload['remaining']])
+                          and payload.get('recipients') == list(dict.fromkeys(['participant', *turn['recipients']])))
         return (authorized
                 and not c.execute('''SELECT 1 FROM assessment_history WHERE situation_id=%s
-                    AND kind='turn' AND author=%s AND payload->>'action_id'=%s''',
-                    (situation['situation_id'], actor, str(action['id']))).fetchone())
+                    AND kind='turn' AND author=ANY(%s) AND payload->>'action_id'=%s''',
+                    (situation['situation_id'], [payload['actor'], *payload['remaining']], str(action['id']))).fetchone())
+    if compiled:
+        return payload.get('phase') == 'after_responses' and payload.get('recipients') == turn['recipients']
     return (payload.get('phase') == 'after_responses'
             and payload.get('recipients') in (turn['recipients'], list(dict.fromkeys(['participant', *turn['recipients']]))))
 
@@ -179,7 +180,8 @@ def _eligibility(c, row, assignment, situation, work, at):
         if (type(work['payload'].get('generation')) is not int or work['payload']['generation'] < 1
                 or (work['kind'] == 'review' and not work['payload'].get('candidate'))):
             return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
-    elif situation['state'] != 'active' or situation['position'] != row['position'] or not _accepted_turn(c, row, situation, work):
+    elif (situation['state'] != 'active' or situation['position'] != row['position']
+          or not accepted_work(c, row, situation, work, action_state='failed')):
         return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
     elif (not situation['generated_json'] or
           checksum(situation['generated_json']) != situation['generated_checksum']):

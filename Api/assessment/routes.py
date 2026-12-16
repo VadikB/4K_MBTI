@@ -37,12 +37,18 @@ class OperatorRetry(BaseModel):
     action_id: UUID | None=None
     failure_version: int=Field(gt=0,strict=True)
 
+class RecipientChoices(BaseModel):
+    turn: list[str] = Field(max_length=100)
+    submit: list[str] = Field(max_length=100)
+
+
 class Draft(BaseModel):
     expected_version: int=Field(ge=0)
     expected_revision: int | None=Field(default=None,ge=0,strict=True)
     edit_id: UUID | None=None
     text: str=Field(max_length=100000)
     recipients: list[str]=Field(default_factory=list,max_length=100)
+    recipient_choices: RecipientChoices | None=None
 
 class Problem(BaseModel):
     cause_key: str=Field(min_length=1,max_length=160)
