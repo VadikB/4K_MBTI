@@ -116,6 +116,9 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
     elif kind=='dialogue':
         if compiled_as.enabled(source):
             payload.update(action=action)
+            if any(rule.get('action_fields') for rule in (action or {}).get('allowed_actions', {}).values()):
+                payload['instruction'] += (' Для правила с action_fields используй дополнительные поля '
+                                           'внутри действия по описанию этого правила.')
         else:
             payload.update(passport=source['passport'],situation=candidate,history=history,action=action)
     else:
