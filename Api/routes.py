@@ -1754,6 +1754,10 @@ def _lock_membership_by_email(connection, *, email: str) -> dict | None:
     """Serialize membership changes for one normalized account and return its current scope."""
     normalized_email = normalize_email(email)
     _lock_member_email(connection, normalized_email)
+    return _membership_by_email(connection, normalized_email)
+
+
+def _membership_by_email(connection, email: str) -> dict | None:
     row = connection.execute(
         """
         SELECT u.id AS user_id, membership.organization_id, membership.role,
@@ -1764,7 +1768,7 @@ def _lock_membership_by_email(connection, *, email: str) -> dict | None:
         WHERE LOWER(u.email) = %s
         LIMIT 1
         """,
-        (normalized_email,),
+        (email,),
     ).fetchone()
     return dict(row) if row is not None else None
 
@@ -1845,9 +1849,8 @@ def _attach_user_to_organization(
     expose_existing_organization: bool = False,
     expected_admin_user_id: int | None = None,
 ) -> int:
-    # Match administrator grants: email before organization, then lock the
-    # account before its membership. This also serializes accounts not yet created.
-    membership = _lock_membership_by_email(connection, email=email)
+    email = normalize_email(email)
+    _lock_member_email(connection, email)
     org_row = connection.execute(
         "SELECT id FROM organizations WHERE id = %s AND is_active = TRUE FOR SHARE",
         (organization_id,),
@@ -1856,6 +1859,9 @@ def _attach_user_to_organization(
         if expected_admin_user_id is not None:
             raise HTTPException(status_code=409, detail="ORGANIZATION_ACCESS_PAUSED")
         raise HTTPException(status_code=404, detail="Active organization not found")
+    # Configured grants use the organization lock without the email lock.
+    # Read the membership after both locks are held before deciding what to write.
+    membership = _membership_by_email(connection, email)
     _reject_platform_protected_account(
         connection,
         email=email,

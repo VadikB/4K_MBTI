@@ -39,12 +39,11 @@ export const mountAdminSelfParticipation = async (panel) => {
       description.textContent = 'Для вашей учётной записи нет доступной организации.';
       return;
     }
-    const openParticipants = (organization, selfParticipation) => {
+    const openParticipants = (organization) => {
       if (!current()) return;
       action.disabled = true;
       void openAdminOrganizationsScreen({
         navigation: { ownerId: String(id), organizationId: organization.id, view: 'people' },
-        openSelfParticipation: selfParticipation,
       }).catch(() => {
         if (!current()) return;
         feedback.textContent = 'Не удалось открыть список участников.';
@@ -61,12 +60,11 @@ export const mountAdminSelfParticipation = async (panel) => {
       if (!organization) {
         description.textContent = 'Выберите организацию, в которой хотите пройти оценку.';
         action.classList.add('hidden');
-      } else if (memberStatus(organization)) {
-        description.textContent = 'Вы можете назначить себе оценку в разделе «Участники оценки» после подготовки необходимых сведений.';
-        showAction('Перейти к участникам и назначению', () => openParticipants(organization, false));
       } else {
-        description.textContent = 'Чтобы назначить себе оценку, сначала добавьте себя в участники выбранной организации';
-        showAction('Добавить себя в участники', () => openParticipants(organization, true));
+        description.textContent = memberStatus(organization)
+          ? 'Вы можете назначить себе оценку в разделе «Участники оценки» после подготовки необходимых сведений.'
+          : 'Чтобы пройти оценку, сначала добавьте себя в участники своей организации, затем назначьте себе оценку';
+        showAction('Перейти к участникам и назначению', () => openParticipants(organization));
       }
     };
     if (organizations.length === 1) select.value = String(organizations[0].id);

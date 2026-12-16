@@ -59,7 +59,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
         ] } });
       });
       const empty = page.locator('#admin-assessment-empty-panel');
-      const addSelf = empty.getByRole('button', { name: 'Добавить себя в участники', exact: true });
+      const openParticipants = empty.getByRole('button', { name: 'Перейти к участникам и назначению', exact: true });
       const addUrl = organizationsUrl + '/' + organization.id + '/members';
       let additions = 0;
       page.on('request', (request) => {
@@ -69,13 +69,17 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       const organizationChoice = empty.getByRole('combobox', { name: 'Выберите организацию' });
       await expect(organizationChoice).toBeVisible();
       await expect(organizationChoice).toHaveValue('');
-      await expect(addSelf).toBeHidden();
+      await expect(openParticipants).toBeHidden();
       await organizationChoice.selectOption(String(organization.id));
-      await expect(empty).toContainText('сначала добавьте себя в участники выбранной организации');
+      await expect(empty).toContainText('Чтобы пройти оценку, сначала добавьте себя в участники своей организации, затем назначьте себе оценку');
       await page.unroute(organizationsUrl);
-      await addSelf.click();
+      await openParticipants.click();
       const target = page.locator('[data-organization-id="' + organization.id + '"]');
       const selfForm = target.locator('form[data-action="add-self-participant"]');
+      await expect(selfForm).toHaveCount(0);
+      const addSelf = target.getByRole('button', { name: 'Добавить себя в участники', exact: true });
+      await addSelf.focus();
+      await addSelf.press('Enter');
       await expect(selfForm.getByLabel('Email')).toHaveValue('admin@example.test');
       await expect(selfForm.getByLabel('ФИО')).toHaveValue('Синтетический admin');
       await expect(selfForm.getByLabel('Email')).not.toBeEditable();
@@ -132,14 +136,16 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       expect(additions).toBe(1);
       await expect(normalForm.getByRole('status')).toContainText('Вы добавлены в участники');
       await expect(normalForm.getByLabel('Email')).toHaveValue('draft@example.test');
-      await expect(target.locator('[data-member-user-id="' + ownAdmin.user_id + '"]')).toBeVisible();
+      const ownRow = target.locator('[data-member-user-id="' + ownAdmin.user_id + '"]');
+      await expect(ownRow).toBeVisible();
+      await expect(ownRow.locator('[data-action="open-member-card"]')).toBeFocused();
       await expect(target.locator('form[data-action="assign-member-assessment"]')).toHaveCount(0);
 
       await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
       await expect(empty.getByRole('button', { name: 'Перейти к участникам и назначению' })).toBeVisible();
-      await expect(addSelf).toBeHidden();
       await empty.getByRole('button', { name: 'Перейти к участникам и назначению' }).click();
       await expect(target).toBeVisible();
+      await expect(addSelf).toHaveCount(0);
     });
     await page.goto(base + '/?screen=admin');
     await expect(page.locator('#admin-panel')).toBeVisible();

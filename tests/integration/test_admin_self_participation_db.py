@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from Api import auth_service, routes, web_session_service
+from Api import auth_service, org_access, routes, web_session_service
 from Api.config import settings
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from tests.assessment_assignment_fixtures import payload, release_db
@@ -215,7 +215,10 @@ def test_legacy_add_self_and_concurrent_retry_preserve_admission(own_membership,
 
 
 @pytest.mark.parametrize("channel", ["form", "csv"])
-def test_concurrent_self_and_colleague_admission_preserve_admin_access(own_membership, release_db, monkeypatch, channel):
+@pytest.mark.parametrize("self_first", [True, False], ids=["self-first", "colleague-first"])
+def test_concurrent_self_and_colleague_admission_preserve_admin_access(
+    own_membership, release_db, monkeypatch, channel, self_first,
+):
     http, url, org, admin = own_membership
     set_known_details(release_db, admin)
     with release_db() as connection:
@@ -224,9 +227,9 @@ def test_concurrent_self_and_colleague_admission_preserve_admin_access(own_membe
             (organization_id,user_id,role,is_participant,admission_source)
             VALUES (%s,%s,'admin',FALSE,'admin_add')""", (org, colleague))
     before = read_own(release_db, admin)
-    self_before_user = Event()
+    first_before_user = Event()
     proceed = Event()
-    self_pid = []
+    first_pid = []
 
     class GateBeforeUserLock:
         def __init__(self, connection):
@@ -236,9 +239,10 @@ def test_concurrent_self_and_colleague_admission_preserve_admin_access(own_membe
             return getattr(self.connection, name)
 
         def execute(self, query, *args, **kwargs):
-            if isinstance(query, str) and "FOR UPDATE OF u" in query and args[0] == (admin, EMAIL):
-                self_pid.append(self.connection.info.backend_pid)
-                self_before_user.set()
+            if (not first_before_user.is_set() and isinstance(query, str) and
+                    "FOR UPDATE OF u" in query and args[0] == (admin, EMAIL)):
+                first_pid.append(self.connection.info.backend_pid)
+                first_before_user.set()
                 assert proceed.wait(10)
             return self.connection.execute(query, *args, **kwargs)
 
@@ -256,30 +260,35 @@ def test_concurrent_self_and_colleague_admission_preserve_admin_access(own_membe
     )
     with TestClient(http.app, raise_server_exceptions=False) as colleague_http, ThreadPoolExecutor(2) as pool:
         colleague_http.cookies.set(routes.SESSION_COOKIE_NAME, web_session_service.web_session_service.create_session(colleague))
-        own = pool.submit(http.post, url + "/members", json=self_command)
+        commands = [(http, "/members", self_command), (colleague_http, endpoint, command)]
+        if not self_first:
+            commands.reverse()
+        (first, first_path, first_body), (second, second_path, second_body) = commands
+        pending_first = pool.submit(first.post, url + first_path, json=first_body)
         try:
-            assert self_before_user.wait(10)
-            other = pool.submit(colleague_http.post, url + endpoint, json=command)
-            # Old code waits here on the membership row. Fixed code waits at
-            # the email lock, before taking either of the account's row locks.
+            assert first_before_user.wait(10)
+            pending_second = pool.submit(second.post, url + second_path, json=second_body)
+            # The contender waits at the email lock, before taking account or membership locks.
             with release_db() as connection:
                 deadline = monotonic() + 8
+                waiting = None
                 while monotonic() < deadline:
                     connection.execute("SELECT pg_stat_clear_snapshot()")
                     waiting = connection.execute("""
                         SELECT wait_event, query FROM pg_stat_activity
                         WHERE %s=ANY(pg_blocking_pids(pid))
-                    """, (self_pid[0],)).fetchone()
+                    """, (first_pid[0],)).fetchone()
                     if waiting:
                         break
-                    if other.done():
-                        response = other.result()
+                    if pending_second.done():
+                        response = pending_second.result()
                         pytest.fail(f"the competing request finished before contention: {response.status_code} {response.text}")
                     sleep(.02)
                 assert waiting, "the second request must actually contend with the first"
         finally:
             proceed.set()
-        added, imported = own.result(15), other.result(15)
+        first_response, second_response = pending_first.result(15), pending_second.result(15)
+    added, imported = (first_response, second_response) if self_first else (second_response, first_response)
     assert added.status_code == imported.status_code == 200, (added.text, imported.text)
     assert waiting["wait_event"] == "advisory" and "pg_advisory_xact_lock" in waiting["query"]
     if channel == "csv":
@@ -290,6 +299,126 @@ def test_concurrent_self_and_colleague_admission_preserve_admin_access(own_membe
     with release_db() as connection:
         assert connection.execute("SELECT count(*) AS n FROM organization_memberships WHERE user_id=%s",
                                   (admin,)).fetchone()["n"] == 1
+
+
+@pytest.mark.parametrize("grant_first", [True, False], ids=["configured-grant-first", "ordinary-add-first"])
+def test_concurrent_configured_grant_preserves_membership_and_account(
+    own_membership, release_db, monkeypatch, grant_first,
+):
+    http, url, org, actor = own_membership
+    with release_db() as connection:
+        target = routes._ensure_org_admin_user(connection, email=COLLEAGUE)
+        connection.execute("UPDATE user_identities SET is_verified=TRUE, verified_at=NOW() WHERE user_id=%s", (target,))
+    set_known_details(release_db, target)
+    before = read_own(release_db, target)
+    assert before[0] is None
+    monkeypatch.setattr(settings, "org_admin_emails_raw", f"path05:{COLLEAGUE}")
+
+    ready = Event()
+    release_first = Event()
+    first = {}
+
+    def hold_first(connection, *, role):
+        first["pid"] = connection.info.backend_pid
+        first["membership"] = connection.execute(
+            "SELECT * FROM organization_memberships WHERE organization_id=%s AND user_id=%s",
+            (org, target),
+        ).fetchone()
+        assert first["membership"]["role"] == role
+        ready.set()
+        assert release_first.wait(12)
+
+    def grant():
+        with release_db() as connection:
+            connection.execute("SET LOCAL statement_timeout = '15s'")
+            org_access.assign_user_organization_from_email(connection, user_id=target, email=COLLEAGUE)
+            if grant_first:
+                hold_first(connection, role="admin")
+
+    class GateAfterOrdinaryWrite:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def execute(self, query, *args, **kwargs):
+            result = self.connection.execute(query, *args, **kwargs)
+            if not grant_first and query == "RELEASE SAVEPOINT org_member_profile":
+                first["account"] = (
+                    self.connection.execute("SELECT * FROM users WHERE id=%s", (target,)).fetchone(),
+                    self.connection.execute("SELECT * FROM user_role_profiles WHERE user_id=%s", (target,)).fetchall(),
+                    self.connection.execute("SELECT * FROM user_identities WHERE user_id=%s", (target,)).fetchall(),
+                )
+                hold_first(self.connection, role="member")
+            return result
+
+    @contextmanager
+    def gated_connection():
+        with release_db() as connection:
+            connection.execute("SET LOCAL statement_timeout = '15s'")
+            yield GateAfterOrdinaryWrite(connection)
+
+    monkeypatch.setattr(routes, "get_connection", gated_connection)
+    command = {"email": COLLEAGUE, "full_name": "Другое ФИО", "role_description": "Другая должность",
+               "job_instructions": "Другая инструкция"}
+    with ThreadPoolExecutor(2) as pool:
+        if grant_first:
+            grant_request = pool.submit(grant)
+        else:
+            add_request = pool.submit(http.post, url + "/members", json=command)
+        try:
+            assert ready.wait(12)
+            if grant_first:
+                add_request = pool.submit(http.post, url + "/members", json=command)
+            else:
+                grant_request = pool.submit(grant)
+            # Observe the second transaction waiting for the first one's organization lock.
+            with release_db() as connection:
+                deadline = monotonic() + 8
+                waiting = None
+                while monotonic() < deadline:
+                    connection.execute("SELECT pg_stat_clear_snapshot()")
+                    waiting = connection.execute("""
+                        SELECT query FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))
+                    """, (first["pid"],)).fetchone()
+                    if waiting:
+                        break
+                    sleep(.02)
+                assert waiting and "FROM organizations WHERE" in waiting["query"]
+        finally:
+            release_first.set()
+        grant_request.result(15)
+        assert add_request.result(15).status_code == 200
+
+    admission = first["membership"]
+    membership, *account = read_own(release_db, target)
+    assert membership == {**admission, "role": "admin", "is_participant": True,
+                          "updated_at": membership["updated_at"]}
+    assert admission["admission_source"] == ("configured_admin" if grant_first else "admin_add")
+    assert admission["admitted_by_user_id"] == (None if grant_first else actor)
+    assert admission["admitted_at"] == admission["created_at"]
+    assert tuple(account) == (before[1:] if grant_first else first["account"])
+    assert account[0]["id"] == target
+    assert account[2][0]["is_verified"] is True
+    with release_db() as connection:
+        org_access.assign_user_organization_from_email(connection, user_id=target, email=COLLEAGUE)
+    assert read_own(release_db, target) == (membership, *account)
+
+
+@pytest.mark.parametrize(("gate", "expected"), [("paused", 401), ("revoked", 403)])
+def test_self_participation_requires_active_admin_membership(own_membership, release_db, gate, expected):
+    http, url, org, admin = own_membership
+    set_known_details(release_db, admin)
+    with release_db() as connection:
+        if gate == "paused":
+            connection.execute("UPDATE organizations SET is_active=FALSE WHERE id=%s", (org,))
+        else:
+            connection.execute("UPDATE organization_memberships SET role='member' WHERE user_id=%s", (admin,))
+    before = read_own(release_db, admin)
+    assert http.post(url + "/members", json={"email": EMAIL, "self_participation": True}).status_code == expected
+    assert read_own(release_db, admin) == before
+
 
 def test_missing_position_does_not_replace_an_existing_profile(own_membership, release_db):
     http, url, _, admin = own_membership
