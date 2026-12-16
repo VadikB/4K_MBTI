@@ -2,7 +2,7 @@
 from difflib import SequenceMatcher
 from Api.assessment.text_span import extract
 
-from Api.assessment import runtime, storage as db
+from Api.assessment import addressing, runtime, storage as db
 from Api.assessment.validation import evidence, require
 
 
@@ -38,6 +38,34 @@ def submission_needs_dialogue(c, situation, recipients):
 
 def _audience(rule, payload):
     return list(dict.fromkeys(['participant', *payload['recipients']])) if rule.get('addressed') else ['participant']
+
+
+def valid_character_route(source, payload, recipients):
+    remaining = payload.get('remaining')
+    responded = payload.get('responded')
+    replies = payload.get('replies')
+    if not isinstance(remaining, list) or not isinstance(responded, list) or not isinstance(replies, dict):
+        return False
+    actors = [payload.get('actor'), *remaining]
+    if (not all(isinstance(actor, str) for actor in [*actors, *responded])
+            or len(actors) != len(set(actors)) or set(actors).intersection(responded)
+            or payload.get('original_recipients') != recipients):
+        return False
+    rules = source['as_structure']['events']
+    for actor in actors:
+        reply = replies.get(actor)
+        if not isinstance(reply, dict) or not isinstance(reply.get('rule'), str):
+            return False
+        rule = rules.get(reply['rule'])
+        if (not rule or rule['mode'] not in {'reply', 'forward', 'transfer_reply'}
+                or actor == 'participant' or actor not in addressing.event_actors(source, rule, recipients)
+                or reply.get('mode') != rule['mode']
+                or reply.get('audience') != _audience(rule, {'recipients': recipients})):
+            return False
+        receipt_rule = rule.get('delivery_status_rule') if structured_transfers(source) else None
+        if reply.get('delivery_status_rule') != receipt_rule:
+            return False
+    return payload.get('recipients') == replies[actors[0]]['audience']
 
 
 def _history_ids(history, actor, mode, action):
@@ -152,7 +180,7 @@ def context(source, situation, history, payload):
             continue
         if rule['mode']=='close' or (rule['mode']=='delivery' and set(rule['materials']) <= sent):
             continue
-        if not set(rule['actors']).intersection({*payload['recipients'], 'participant', 'FACILITATOR'}):
+        if not addressing.event_actors(source, rule, payload['recipients']):
             continue
         available[key] = {'rule': rule_texts[key], 'mode': rule['mode'], 'condition': rule.get('condition'),
                           'after_any': rule.get('after_any', [])}
@@ -334,7 +362,7 @@ def apply(c, row, situation, job, value, at, finish):
             continue
         if rule.get('after_any') and not set(rule['after_any']).intersection(applied):
             continue
-        actors = [actor for actor in rule['actors'] if actor in {*payload['recipients'], 'participant', 'FACILITATOR'}]
+        actors = addressing.event_actors(situation['input_json'], rule, payload['recipients'])
         if mode=='delivery':
             if value['intent']!='continue' or key in applied or not actors:
                 continue
