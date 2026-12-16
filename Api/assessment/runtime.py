@@ -257,7 +257,14 @@ def advance(c,row,situation,at):
 
 
 def command(c,identity,owner,request_id,request,*,at=None):
+    from Api.assessment import recovery
+
+    kind=request['kind']
+    if kind=='retry':
+        return recovery.retry(c,identity,owner,request_id,request,at=at)
     row=db.assessment(c,identity,owner=owner)
+    if db.recovery_receipt(c,identity,'participant',owner,request_id):
+        raise ValueError('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
     saved=db.receipt(c,row,request_id,request)
     at=at or db.now(c)
     if saved:
@@ -266,10 +273,9 @@ def command(c,identity,owner,request_id,request,*,at=None):
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
     require(request.get('expected_position')==row['position'],'ASSESSMENT_POSITION_CONFLICT')
     situation=db.current(c,row)
-    kind=request['kind']
     pending=c.execute("SELECT 1 FROM assessment_actions WHERE assessment_id=%s AND state IN ('pending','failed')",
                        (row['assessment_id'],)).fetchone()
-    require(not pending or kind in {'retry','finish','skip'},'ASSESSMENT_ACTION_PENDING')
+    require(not pending or kind in {'finish','skip'},'ASSESSMENT_ACTION_PENDING')
     action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:
         require(row['status'] in {'ready','between','waiting','preparing'},'ASSESSMENT_START_STATE_INVALID')
@@ -318,24 +324,6 @@ def command(c,identity,owner,request_id,request,*,at=None):
         require(situation['state']=='failed' or failed,'ASSESSMENT_SKIP_UNAVAILABLE')
         skip_case(c,row,situation,at,'research_participant_skipped')
         advance(c,row,situation,at)
-    elif kind=='retry':
-        require(situation is not None,'ASSESSMENT_CASE_NOT_FOUND')
-        failed=c.execute("""SELECT * FROM assessment_work WHERE assessment_id=%s AND state='failed'
-            AND kind NOT IN ('m6','m6_indicator') AND (NOT %s OR situation_id=%s)
-            ORDER BY (situation_id=%s) DESC NULLS LAST,created_at LIMIT 1""", (row['assessment_id'],research.enabled(row),
-              situation['situation_id'],situation['situation_id'])).fetchone()
-        require(failed is not None,'ASSESSMENT_NOT_RETRYABLE')
-        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
-            payload=(payload-ARRAY['review_repair','review_repair_attempt_token','review_transport_retried'])||%s::jsonb WHERE id=%s""",
-                  (db.dump({'max_attempts':failed['attempt']+3}),failed['id']))
-        from Api.assessment import incidents
-        incidents.work_state(c,failed,'recovering',situation=situation,at=at)
-        if situation['state']=='failed':
-            c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s",(situation['situation_id'],))
-            c.execute("UPDATE assessments SET status='preparing' WHERE assessment_id=%s",(row['assessment_id'],))
-            row['status']='preparing'
-        if failed['action_id']:
-            c.execute("UPDATE assessment_actions SET state='pending' WHERE id=%s",(failed['action_id'],))
     else:
         raise ValueError('ASSESSMENT_COMMAND_UNKNOWN')
     db.finish_action(c,action_id,{})

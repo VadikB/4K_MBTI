@@ -111,8 +111,19 @@ export async function openAssessmentRun(identity) {
       await saving;
       if (!pending) pending = { request_id: crypto.randomUUID(), kind, expected_position: model.position, situation_id: model.current_situation?.situation_id, expected_revision: model.current_situation?.revision,
         turn_id: crypto.randomUUID(), ...readInput() };
-      await api('/commands', { method: 'POST', body: JSON.stringify(pending) }); pending = null;
+      let retryConflict = false;
+      try {
+        await api('/commands', { method: 'POST', body: JSON.stringify(pending) });
+      } catch (error) {
+        if (kind !== 'retry' || error.status !== 409) throw error;
+        retryConflict = true;
+      }
+      pending = null;
       model = await api(); render();
+      if (retryConflict) {
+        const status = panel.querySelector('[role=status]')?.textContent;
+        feedback('Условия повтора изменились. ' + (status || 'Состояние оценки обновлено.'));
+      }
     } catch (error) { feedback(error.message + (pending ? ' Повторите действие для проверки сохранённого запроса.' : '')); }
     finally { busy = false; }
   };

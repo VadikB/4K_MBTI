@@ -65,6 +65,19 @@ def ensure_schema(c):
         attempt INTEGER NOT NULL DEFAULT 0,attempt_token UUID,lease_until TIMESTAMPTZ,
         error_code TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),finished_at TIMESTAMPTZ)""")
     c.execute("CREATE INDEX IF NOT EXISTS assessment_work_pending ON assessment_work(priority,created_at) WHERE state='queued'")
+    c.execute("""CREATE TABLE IF NOT EXISTS assessment_recovery_receipts (
+        organization_id BIGINT NOT NULL REFERENCES organizations(id),
+        assessment_id UUID NOT NULL REFERENCES assessments(assessment_id),
+        work_id UUID NOT NULL REFERENCES assessment_work(id),
+        failure_version INTEGER NOT NULL CHECK(failure_version > 0),
+        actor_kind TEXT NOT NULL CHECK(actor_kind IN ('operator','participant')),
+        actor_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+        request_id TEXT NOT NULL CHECK(length(request_id) BETWEEN 1 AND 160),
+        request_fingerprint TEXT NOT NULL CHECK(request_fingerprint ~ '^[0-9a-f]{64}$'),
+        receipt_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY(work_id,failure_version),
+        UNIQUE(assessment_id,actor_kind,actor_user_id,request_id))""")
     c.execute("""CREATE TABLE IF NOT EXISTS assessment_llm_attempts (
         id UUID PRIMARY KEY,work_id UUID NOT NULL REFERENCES assessment_work(id),attempt_token UUID NOT NULL,
         messages_json JSONB NOT NULL,response_json JSONB,error_code TEXT,disposition TEXT NOT NULL,
@@ -130,8 +143,12 @@ def assessment(c, identity, *, owner=None, lock=True):
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
     if row['plan_json'] is None or checksum(row['plan_json']) != row['plan_checksum']:
         raise ValueError('ASSESSMENT_PLAN_NOT_READY_OR_CHANGED')
+    assignment=c.execute('SELECT organization_id FROM organization_assessment_assignments WHERE id=%s',
+                         (row['assignment_id'],)).fetchone()
+    if assignment is None:
+        raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
     result=dict(row)
-    result['organization_id']=c.execute('SELECT organization_id FROM organization_assessment_assignments WHERE id=%s',(row['assignment_id'],)).fetchone()['organization_id']
+    result['organization_id']=assignment['organization_id']
     return result
 
 
@@ -186,3 +203,31 @@ def new_action(c, row, request_id, request, *, situation_id=None, state='pending
 def finish_action(c, action_id, result):
     c.execute("UPDATE assessment_actions SET state='completed',result_json=%s::jsonb WHERE id=%s",
               (dump(result),action_id))
+
+
+def recovery_receipt(c, assessment_id, actor_kind, actor_user_id, request_id):
+    return c.execute("""SELECT * FROM assessment_recovery_receipts
+        WHERE assessment_id=%s AND actor_kind=%s AND actor_user_id=%s AND request_id=%s""",
+        (assessment_id, actor_kind, actor_user_id, request_id)).fetchone()
+
+
+def save_recovery_receipt(c, *, assessment_id, work_id, failure_version, organization_id,
+                          actor_kind, actor_user_id, request_id, request_fingerprint, receipt, at):
+    saved = c.execute("""INSERT INTO assessment_recovery_receipts
+            (organization_id,assessment_id,work_id,failure_version,actor_kind,actor_user_id,
+             request_id,request_fingerprint,receipt_json,created_at)
+        SELECT assignment.organization_id,work.assessment_id,work.id,%s,%s,%s,%s,%s,%s::jsonb,%s
+        FROM assessment_work work
+        JOIN assessments assessment ON assessment.assessment_id=work.assessment_id
+        JOIN organization_assessment_assignments assignment ON assignment.id=assessment.assignment_id
+        WHERE work.id=%s AND work.assessment_id=%s AND assignment.organization_id=%s AND work.attempt=%s
+        RETURNING *""", (failure_version, actor_kind, actor_user_id, request_id, request_fingerprint,
+                          dump(receipt), at, work_id, assessment_id, organization_id, failure_version)).fetchone()
+    if saved is None:
+        raise ValueError('ASSESSMENT_RECOVERY_RECEIPT_SCOPE_CHANGED')
+    return saved
+
+
+def latest_recovery_receipt(c, work_id):
+    return c.execute("""SELECT * FROM assessment_recovery_receipts WHERE work_id=%s
+        ORDER BY failure_version DESC LIMIT 1""", (work_id,)).fetchone()

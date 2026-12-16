@@ -450,6 +450,155 @@ test('S01 показывает позиции, причину и историю 
   expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n')).toBe(packet);
 });
 
+const recoveryAssessment = '349922ba-831b-4b93-91fe-86f7160bbd4e';
+const recoveryTarget = {
+  problem_reference: reference,
+  work_id: 'ea68450f-7c47-4a80-a32c-c4979bedc50a',
+  situation_id: '012e7529-2673-473e-ab0b-0c7d093d3ed4',
+  action_id: '452c9cdf-b254-4aa3-96db-60408765e259',
+  failure_version: 3,
+};
+const workRetryPath = `/users/assessment/${recoveryAssessment}/work/${recoveryTarget.work_id}/retry`;
+const workRetryLabel = 'Повторить обработку хода';
+const workRetry = { method: 'POST', path: workRetryPath, label: workRetryLabel, target: recoveryTarget };
+const firstReason = 'Ход сохранён. Ответ персонажа не подтверждён.';
+const failureDiagnosis = { reason: firstReason, error_code: 'AS_UNADDRESSED_RESPONSE', work_scope: 'current' };
+const recoveryCard = (fields) => ({
+  ...nativeProblem(3, 73), reference, assessment_id: recoveryAssessment, assignment_id: 1041,
+  situation_id: recoveryTarget.situation_id, outcome: 'failed', active: true, stage_label: 'Диалог',
+  diagnosis: failureDiagnosis, handoff_text: firstReason,
+  history: [{ outcome: 'failed', diagnosis: failureDiagnosis, occurred_at: '2026-12-11T12:00:00Z' }],
+  ...fields,
+});
+
+const recoveryReceipt = (request) => ({ recovery_receipt: {
+  request_id: request.request_id, assessment_id: recoveryAssessment, work_id: request.work_id,
+  situation_id: request.situation_id, action_id: request.action_id, failure_version: request.failure_version,
+  status: 'queued', queued_at: '2026-12-11T12:11:00Z',
+} });
+
+async function openRecoveryCard(page, card) {
+  await page.route('**' + endpoint + '/' + reference, (route) => route.fulfill({ json: card() }));
+  await page.goto(preview.base + '/demo/superadmin/confirmed/');
+  await page.goto(preview.base + '/?screen=admin-platform-problems&issue=' + reference);
+  return page.locator('#platform-problems');
+}
+
+test('S02 сверяет исходную квитанцию после тайм-аута и показывает состояние работы', async ({ page }) => {
+  const warning = 'После обработки продолжится расход времени текущей ситуации.';
+  const firstPost = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const posts = [];
+  let recovery;
+  await page.route('**' + workRetryPath, async (route) => {
+    expect(route.request().method()).toBe('POST');
+    const request = route.request().postDataJSON();
+    posts.push(request);
+    if (posts.length === 1) {
+      recovery = { state: 'queued', label: 'Повтор поставлен' };
+      firstPost.resolve();
+      await releaseFirst.promise;
+      await route.abort().catch(() => {});
+      return;
+    }
+    await route.fulfill({ json: recoveryReceipt(request) });
+  });
+  const root = await openRecoveryCard(page, () => recoveryCard({
+    recovery, operator_actions: recovery ? [] : [{ ...workRetry, warning }],
+  }));
+  const retry = root.getByRole('button', { name: workRetryLabel });
+  const check = root.getByRole('button', { name: 'Проверить состояние' });
+  await expect(retry).toHaveAccessibleDescription(warning);
+  await page.clock.install();
+  try {
+    await retry.click();
+    await firstPost.promise;
+    await expect(retry).toBeDisabled();
+    await retry.evaluate((button) => button.click());
+    expect(posts).toHaveLength(1);
+    await page.clock.fastForward(10_050);
+    await expect(root.getByRole('status')).toHaveText('Повтор поставлен в очередь.');
+  } finally {
+    releaseFirst.resolve();
+  }
+  expect(posts).toEqual([
+    { ...recoveryTarget, request_id: expect.any(String) },
+    { ...recoveryTarget, request_id: posts[0].request_id },
+  ]);
+  await expect(retry).toHaveCount(0);
+  await expect(check).toBeFocused();
+  await expect(root.getByText('Повтор поставлен', { exact: true })).toBeVisible();
+  await expect(root.getByText('Восстановлено', { exact: true })).toHaveCount(0);
+
+  for (const [state, label, reason] of [
+    ['running', 'Выполняется'], ['restored', 'Восстановлено'],
+    ['failed_again', 'Новый отказ', 'Сохранён новый отказ обработки ответа.'],
+    ['obsolete', 'Утратило актуальность', 'Сбор ответов завершён.'],
+  ]) {
+    recovery = { state, label, reason };
+    await check.click();
+    await expect(root.getByText(label, { exact: true })).toBeVisible();
+    if (reason) await expect(root.getByText(reason, { exact: true })).toBeVisible();
+  }
+  await expect(root.locator('.support-card').first()).toContainText(firstReason + ' · AS_UNADDRESSED_RESPONSE');
+});
+
+test('S02 держит ключ при неподтверждённой квитанции и обновляет цель после 409', async ({ page }) => {
+  const posts = [];
+  let obsolete = false;
+  await page.route('**' + workRetryPath, async (route) => {
+    const request = route.request().postDataJSON();
+    posts.push(request);
+    if (posts.length <= 2) {
+      const wrongReceipt = recoveryReceipt({ ...request, work_id: recoveryTarget.situation_id });
+      await route.fulfill({ json: wrongReceipt });
+    } else {
+      obsolete = true;
+      await route.fulfill({ status: 409, json: { detail: 'ASSESSMENT_RECOVERY_TARGET_CHANGED' } });
+    }
+  });
+  const root = await openRecoveryCard(page, () => recoveryCard(obsolete ? {
+    recovery: { state: 'obsolete', label: 'Утратило актуальность', reason: 'Исходная работа больше не блокирует оценку.' },
+    operator_actions: [],
+  } : { operator_actions: [workRetry] }));
+  const retry = root.getByRole('button', { name: workRetryLabel });
+  await retry.click();
+  await expect(root.getByRole('status')).toContainText('Не удалось подтвердить повтор.');
+  await expect(retry).toBeEnabled();
+  expect(posts).toHaveLength(2);
+  await retry.click();
+  await expect(root.getByRole('status')).toContainText('Состояние работы изменилось.');
+  await expect(root.getByText('Утратило актуальность', { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(posts).toEqual([posts[0], posts[0], posts[0]]);
+});
+
+test('S02 скрывает несвязанные цели и сохраняет действующий повтор М6', async ({ page }) => {
+  const legacyPath = `/users/assessment/${recoveryAssessment}/m6/${recoveryTarget.work_id}/retry`;
+  const invalidActions = [
+    { ...workRetry, label: 'Чужой маршрут', path: `${workRetryPath}?another=1` },
+    { ...workRetry, label: 'Чужая проблема', target: { ...recoveryTarget, problem_reference: nativeProblem(3, 18).reference } },
+    { ...workRetry, label: 'Чужая ситуация', target: { ...recoveryTarget, situation_id: recoveryTarget.work_id } },
+    { ...workRetry, label: 'Неверная версия', target: { ...recoveryTarget, failure_version: '3' } },
+    { ...workRetry, label: 'Неверное действие', target: { ...recoveryTarget, action_id: 'invalid' } },
+  ];
+  const posts = [];
+  await page.route('**' + legacyPath, (route) => {
+    posts.push({ method: route.request().method(), body: route.request().postData() });
+    return route.fulfill({ json: { accepted: true } });
+  });
+  const root = await openRecoveryCard(page, () => recoveryCard({
+    recovery: { state: 'unavailable', label: 'Повтор недоступен', reason: 'Исходный снимок отсутствует.' },
+    operator_actions: [...invalidActions, { method: 'POST', path: legacyPath, label: 'Повторить М6' }],
+  }));
+  await expect(root.getByText('Повтор недоступен', { exact: true })).toBeVisible();
+  await expect(root.getByText('Исходный снимок отсутствует.', { exact: true })).toBeVisible();
+  for (const action of invalidActions) await expect(root.getByRole('button', { name: action.label })).toHaveCount(0);
+  await root.getByRole('button', { name: 'Повторить М6' }).click();
+  await expect(root.getByRole('status')).toHaveText('Повтор поставлен в очередь.');
+  expect(posts).toEqual([{ method: 'POST', body: null }]);
+});
+
 test('Карточка расхождения показывает основание и исход в мобильной очереди', async ({ page }, info) => {
   const card = JSON.parse(await readFile(new URL(
     '../../docs/evc/evidence/context-case-alerts/student-card.json', import.meta.url,

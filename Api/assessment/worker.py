@@ -7,6 +7,7 @@ from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
 from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, research, substantive_review
+from Api.assessment.recovery import active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
@@ -21,13 +22,17 @@ MAX_ATTEMPTS=3
 
 
 def context(c,job):
+    lock_purge(c)
+    assignment = assignment_scope(c, job['assessment_id'], lock=True)
     row=db.assessment(c,job['assessment_id'])
+    if not c.execute('''SELECT 1 FROM assessment_work WHERE id=%s AND state='running'
+        AND attempt_token=%s FOR UPDATE''', (job['id'],job['attempt_token'])).fetchone():
+        return None
     runtime.expire(c,row,db.now(c))
     situation=c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone()
     situation=dict(situation)
     if row['status']=='collection_closed' or situation['state'] in {'closed','cancelled'}:return None
-    assignment=c.execute('SELECT status,revoked_at FROM organization_assessment_assignments WHERE id=%s',(row['assignment_id'],)).fetchone()
-    if assignment['status']!='active' or assignment['revoked_at'] is not None:
+    if not active_assignment(assignment):
         runtime.close_collection(c,row,db.now(c),'assignment_revoked')
         return None
     source=situation['input_json'];kind=job['kind'];payload=job['payload']
@@ -274,13 +279,23 @@ def process(connect,job,provider,*,at=None):
             response={'content':getattr(exc,'response_content',None),'provider':getattr(exc,'provider',{}),'sent':getattr(exc,'sent',{})}
     with connect() as c:
         try:
+            lock_purge(c)
+            assignment = assignment_scope(c, job['assessment_id'], lock=True)
             row = db.assessment(c,job['assessment_id'])
         except PermissionError:
             return  # The assessment was physically removed while the provider was running.
-        when=at or db.now(c);runtime.expire(c,row,when)
+        when=at or db.now(c)
         work=c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
+        if work is None:
+            return
+        current_attempt = work['attempt_token']==job['attempt_token'] and work['state']=='running'
+        if current_attempt:
+            if active_assignment(assignment):
+                runtime.expire(c,row,when)
+            else:
+                runtime.close_collection(c,row,when,'assignment_revoked')
         situation=dict(c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s',(job['situation_id'],)).fetchone())
-        live=(work['attempt_token']==job['attempt_token'] and work['state']=='running' and row['status']!='collection_closed' and situation['state'] not in {'closed','cancelled'})
+        live=(current_attempt and row['status']!='collection_closed' and situation['state'] not in {'closed','cancelled'})
         disposition='discarded'
         if live:
             addressed_review = job['kind']=='review' and substantive_review.enabled(situation['input_json'])

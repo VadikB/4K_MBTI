@@ -513,6 +513,8 @@ def watchdog(c):
             OR (w.state='queued' AND COALESCE(w.lease_until,w.created_at)<=clock_timestamp()
                 AND GREATEST(w.created_at, COALESCE(w.finished_at,w.created_at),
                     COALESCE((SELECT max(t.created_at) FROM assessment_llm_attempts t WHERE t.work_id=w.id),
+                             w.created_at),
+                    COALESCE((SELECT max(r.created_at) FROM assessment_recovery_receipts r WHERE r.work_id=w.id),
                              w.created_at)) <= clock_timestamp() - %s * interval '1 second'
                 AND NOT EXISTS (SELECT 1 FROM assessment_m6_pairs p
                     JOIN assessment_m6_pairs p0 ON p0.situation_id=p.situation_id AND p0.ordinal<p.ordinal
