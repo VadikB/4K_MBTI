@@ -77,26 +77,30 @@ async function json(response, status = 200) {
 
 async function assessment(browser, base) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
+  context.setDefaultTimeout(15000);
   const root = await json(await context.request.get(base + '/__u02/session'));
   const url = `${base}/users/assessment/${root.assessment_id}/runtime`;
   const page = await context.newPage();
   const panel = page.locator('#assessment-run-panel');
-  await page.goto(base);
-  const screenSource = page.waitForResponse(response => response.url() === base + '/web/js/screens/assessment-run.js');
-  await page.evaluate(async ({ owner_id: ownerId, assessment_id: assessmentId }) => {
-    const { state } = await import('/web/js/state.js');
-    const { openAssessmentRun } = await import('/web/js/screens/assessment-run.js');
-    state.pendingUser = { id: ownerId };
-    state.identityEpoch = 1;
-    await openAssessmentRun(assessmentId);
-  }, root);
-  const frontendSha256 = createHash('sha256').update(await (await screenSource).body()).digest('hex');
+  const open = async tab => {
+    await tab.goto(base);
+    const screenSource = tab.waitForResponse(response => response.url() === base + '/web/js/screens/assessment-run.js');
+    await tab.evaluate(async ({ owner_id: ownerId, assessment_id: assessmentId }) => {
+      const { state } = await import('/web/js/state.js');
+      const { openAssessmentRun } = await import('/web/js/screens/assessment-run.js');
+      state.pendingUser = { id: ownerId };
+      state.identityEpoch = 1;
+      await openAssessmentRun(assessmentId);
+    }, root);
+    return createHash('sha256').update(await (await screenSource).body()).digest('hex');
+  };
+  const frontendSha256 = await open(page);
   const read = async () => json(await context.request.get(url));
   const evidence = async () => json(await context.request.get(base + '/__u02/evidence'));
   const control = async name => json(await context.request.post(base + `/__u02/control/${name}`));
   const editor = panel.locator('textarea');
   const command = kind => panel.locator(`[data-command="${kind}"]`);
-  return { context, page, panel, url, read, evidence, control, editor, command, frontendSha256 };
+  return { context, page, panel, url, read, evidence, control, editor, command, frontendSha256, open };
 }
 
 function scope(view, kind, requestId) {
@@ -108,6 +112,194 @@ function assertOneTurn(evidence, text, key) {
   expect(evidence.turns).toHaveLength(1);
   expect(evidence.turns[0]).toMatchObject({ text, payload: { request_id: key } });
 }
+
+async function writtenRecipient(ui) {
+  const audience = ui.panel.locator('[data-audience="submit"]');
+  for (const recipient of await audience.locator('input:not([value="participant"])').all()) await recipient.uncheck();
+  await audience.locator('input[value="participant"]').check();
+}
+
+async function submitAndPrepareNext(ui) {
+  const submitted = ui.page.waitForResponse(response => response.url() === ui.url + '/commands');
+  await ui.command('submit').click();
+  expect((await submitted).status()).toBe(200);
+  await ui.control('drain');
+  await expect(ui.command('next')).toBeEnabled();
+}
+
+cases.set('draft-conflict-two-tabs', async (ui) => {
+  const tab = await ui.context.newPage();
+  await ui.open(tab);
+  const other = tab.locator('#assessment-run-panel');
+  const editor = other.locator('textarea');
+  const choices = other.getByRole('button', { name: 'Использовать сохранённый вариант' });
+  const initialDraft = (await ui.read()).current_situation.draft;
+  const versions = [];
+  tab.on('request', request => {
+    if (request.method() === 'PUT' && request.url().endsWith('/draft')) {
+      versions.push(request.postDataJSON().expected_version);
+    }
+  });
+  const releaseRead = Promise.withResolvers();
+  let reading = false;
+  await tab.route(ui.url, async route => {
+    reading = true;
+    await releaseRead.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await ui.editor.fill(outsideText);
+    await expect.poll(async () => (await ui.evidence()).first.draft_json.text).toBe(outsideText);
+    const conflict = tab.waitForResponse(response => response.request().method() === 'PUT' && response.status() === 409);
+    await editor.fill(recentText);
+    expect(await (await conflict).json()).toEqual({ detail: 'DRAFT_VERSION_CONFLICT' });
+    await expect.poll(() => reading).toBe(true);
+    await expect(other.locator('[data-command="submit"]')).toBeDisabled();
+    await expect(other.locator('[data-command="turn"]')).toBeDisabled();
+    releaseRead.resolve();
+    await expect(other.getByText('Ваш вариант', { exact: true })).toBeVisible();
+    await expect(other.getByText('Сохранённый вариант', { exact: true })).toBeVisible();
+    await expect(other.getByText(outsideText, { exact: true })).toBeVisible();
+    await expect(editor).toHaveValue(recentText);
+
+    await ui.editor.fill(submittedText);
+    await expect.poll(async () => (await ui.evidence()).first.draft_json.text).toBe(submittedText);
+    await other.getByRole('button', { name: 'Оставить мой вариант' }).click();
+    await expect(other.getByText(submittedText, { exact: true })).toBeVisible();
+    await expect(editor).toHaveValue(recentText);
+    const before = await ui.evidence();
+    expect(before.first.draft_json.text).toBe(submittedText);
+    await choices.click();
+    await expect(editor).toHaveValue(submittedText);
+    await expect(other.locator('[data-command="submit"]')).toBeEnabled();
+    expect(await ui.evidence()).toEqual(before);
+    expect(versions).toEqual([initialDraft.version ?? 0, (initialDraft.version ?? 0) + 1]);
+    return { conflicting_tabs: 2, stale_resolution_preserved: true, saved_turns: 0 };
+  } finally {
+    releaseRead.resolve();
+  }
+});
+
+for (const point of ['before', 'after']) {
+  cases.set(`lost-draft-${point}`, async (ui) => {
+    const initial = await ui.read();
+    const situation = initial.current_situation;
+    const draftUrl = ui.url + `/${situation.situation_id}/draft`;
+    const failure = ui.page.waitForEvent('requestfailed', request => request.url() === draftUrl);
+    let responseStatus;
+    let sent;
+    await ui.page.route(draftUrl, async route => {
+      sent = route.request().postDataJSON();
+      if (point === 'after') responseStatus = (await route.fetch({ maxRedirects: 0 })).status();
+      await route.abort('connectionreset');
+    }, { times: 1 });
+    await ui.editor.fill(recentText);
+    await failure;
+    expect(responseStatus).toBe(point === 'after' ? 200 : undefined);
+    const refreshed = ui.page.waitForResponse(response => response.url() === ui.url && response.status() === 200);
+    await ui.panel.locator('[data-refresh]').click();
+    const readback = await (await refreshed).json();
+    if (point === 'after') {
+      expect(readback.current_situation.draft).toMatchObject({ edit_id: sent.edit_id, text: recentText,
+        recipient_choices: sent.recipient_choices });
+      await expect(ui.panel.getByRole('status')).not.toContainText('Черновик пока не сохранён.');
+    } else {
+      expect(readback.current_situation.draft).not.toHaveProperty('edit_id');
+    }
+    await expect(ui.editor).toHaveValue(recentText);
+    const posted = ui.page.waitForResponse(response => response.url() === ui.url + '/commands');
+    await ui.command('turn').click();
+    const accepted = await posted;
+    expect(accepted.status()).toBe(200);
+    const original = accepted.request().postDataJSON();
+    expect(original).toMatchObject({ text: recentText, draft_edit_id: sent.edit_id });
+    expect(await json(await ui.context.request.get(ui.url + '/receipt', { params: { request_id: original.request_id } })))
+      .toEqual({ request_id: original.request_id, accepted: true, kind: 'turn' });
+    assertOneTurn(await ui.evidence(), recentText, original.request_id);
+    return { lost_put: point, saved_turns: 1 };
+  });
+}
+
+cases.set('old-draft-through-next', async (ui) => {
+  const first = await ui.read();
+  await submitAndPrepareNext(ui);
+  await ui.command('next').click();
+  await expect(ui.panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+  await writtenRecipient(ui);
+  const second = await ui.read();
+  const oldDraft = ui.url + `/${second.current_situation.situation_id}/draft`;
+  const releaseRead = Promise.withResolvers();
+  const releaseDraft = Promise.withResolvers();
+  let staleRead;
+  let draftHeld = false;
+  const replies = [];
+  await ui.page.route(ui.url + '/commands', async route => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    replies.push({ request: route.request().postDataJSON(), status: response.status() });
+    await route.fulfill({ response });
+  });
+  await ui.page.route(ui.url, async route => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    staleRead = await response.json();
+    await releaseRead.promise;
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-u02-held': '1' } });
+  }, { times: 1 });
+  await ui.page.route(oldDraft, async route => {
+    if (!route.request().postDataJSON().text) return route.continue();
+    draftHeld = true;
+    await releaseDraft.promise;
+    await route.continue();
+  });
+
+  try {
+    await ui.panel.locator('[data-refresh]').click();
+    await expect.poll(() => staleRead).toMatchObject({ position: 1, state: 'active' });
+    await ui.editor.fill(submittedText);
+    await expect.poll(() => draftHeld).toBe(true);
+    await submitAndPrepareNext(ui);
+    await ui.command('next').click();
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 3' })).toBeVisible();
+    await expect(ui.editor).toHaveValue('');
+
+    await ui.editor.fill(recentText);
+    const stalePut = ui.page.waitForResponse(response => response.url() === oldDraft && response.status() === 409);
+    releaseDraft.resolve();
+    expect(await (await stalePut).json()).toEqual({ detail: 'ASSESSMENT_CASE_NOT_CURRENT' });
+    await ui.panel.locator('[data-refresh]').click();
+    await expect.poll(async () => (await ui.read()).current_situation.draft.text).toBe(recentText);
+
+    await writtenRecipient(ui);
+    await submitAndPrepareNext(ui);
+    await ui.command('next').click();
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 4' })).toBeVisible();
+    const staleResponse = ui.page.waitForResponse(response => response.headers()['x-u02-held'] === '1');
+    releaseRead.resolve();
+    const delayedRead = await (await staleResponse).json();
+    expect(delayedRead.position).toBe(1);
+    await ui.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 4' })).toBeVisible();
+    await expect(ui.editor).toHaveValue('');
+
+    expect(replies.map(({ request, status }) => [request.kind, request.expected_position, status]))
+      .toEqual([['submit', 1, 200], ['next', 2, 200], ['submit', 2, 200], ['next', 3, 200]]);
+    for (const { request } of replies.filter(({ request }) => request.kind === 'submit')) {
+      expect(await json(await ui.context.request.get(ui.url + '/receipt', { params: { request_id: request.request_id } })))
+        .toEqual({ request_id: request.request_id, accepted: true, kind: 'submit' });
+      expect(await json(await ui.context.request.post(ui.url + '/commands', {
+        data: { ...request, request_id: randomUUID() },
+      }), 409)).toEqual({ detail: 'ASSESSMENT_POSITION_CONFLICT' });
+    }
+    const after = await ui.read();
+    expect(after.calendar_deadline).toBe(first.calendar_deadline);
+    expect(after.remaining_seconds).toBeLessThanOrEqual(first.remaining_seconds);
+    const evidence = await ui.evidence();
+    expect(evidence.actions.filter(action => action.kind === 'submit')).toHaveLength(3);
+    return { transitions: ['2→3', '3→4'], stale_put_status: 409, duplicate_submissions: 0 };
+  } finally {
+    releaseRead.resolve();
+    releaseDraft.resolve();
+  }
+});
 
 for (const kind of ['turn', 'submit']) {
   cases.set(`stale-${kind}`, async (ui) => {
@@ -191,10 +383,7 @@ for (const kind of ['turn', 'submit']) {
         await route.fulfill({ response });
       });
       if (kind === 'submit') {
-        for (const recipient of await ui.panel.locator('input[type="checkbox"]:checked').all()) {
-          if (await recipient.getAttribute('value') !== 'participant') await recipient.uncheck();
-        }
-        await ui.panel.locator('input[value="participant"]').check();
+        await writtenRecipient(ui);
       }
       await ui.editor.fill(submittedText);
       await expect.poll(async () => (await ui.evidence()).first.draft_json.text).toBe(submittedText);

@@ -317,16 +317,17 @@ function participantView({ position = 0, attempt = null, background = false, pre
   };
 }
 
-async function openMockRun(page, handleRuntime) {
+async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssessment = null } = {}) {
   const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
   const runtimePath = `/users/assessment/${identity}/runtime`;
   await page.route('**/users/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const { pathname } = url;
-    if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard: {} });
-    if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard: {} });
+    if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard });
+    if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard });
     if (pathname === '/users/8/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
+    if (pathname === '/users/8/acquaintance' && assignedAssessment) return json(route, { assigned_assessment: assignedAssessment });
     if (pathname === runtimePath || pathname.startsWith(`${runtimePath}/`)) {
       return handleRuntime(route, pathname.slice(runtimePath.length), url.searchParams);
     }
@@ -600,8 +601,8 @@ function controlsRuntime(initial = participantView({ revision: 0, draft: emptyDr
   return backend;
 }
 
-async function openControls(page, backend) {
-  const { panel, refresh } = await openMockRun(page, backend.handle);
+async function openControls(page, backend, session) {
+  const { panel, refresh } = await openMockRun(page, backend.handle, session);
   return {
     panel, refresh, button: (kind) => panel.locator(`[data-command="${kind}"]`),
     audience: (kind) => panel.locator(`[data-audience="${kind}"]`),
@@ -872,6 +873,13 @@ test('U02 две вкладки сохраняют отклонённую пра
   const backend = controlsRuntime();
   const old = structuredClone(backend.view);
   const otherPage = await context.newPage();
+  const releaseDraft = Promise.withResolvers();
+  const put = backend.draft;
+  backend.draft = async (route, value) => {
+    // Let this scenario exercise the command rejection while the PUT outcome is unknown.
+    if (route.request().frame().page() === otherPage) await releaseDraft.promise;
+    return put(route, value);
+  };
   backend.read = (route) => json(route, route.request().frame().page() === otherPage
     && backend.requests.commands.length < 2 ? old : backend.view);
   backend.submit = (route, command) => backend.requests.commands.length === 1
@@ -882,9 +890,13 @@ test('U02 две вкладки сохраняют отклонённую пра
   await first.button('turn').click();
   await expect(first.history).toHaveText([firstAnswer]);
 
-  await second.editor.fill(newerAnswer);
-  await second.button('submit').click();
-  await expect(second.history).toHaveText([firstAnswer]);
+  try {
+    await second.editor.fill(newerAnswer);
+    await second.button('submit').click();
+    await expect(second.history).toHaveText([firstAnswer]);
+  } finally {
+    releaseDraft.resolve();
+  }
   await expect(second.editor).toHaveValue(newerAnswer);
   await expect(second.button('submit')).toBeDisabled();
   expect(backend.requests.commands).toHaveLength(2);
@@ -1130,3 +1142,276 @@ for (const accepted of [true, false]) {
     await expect(ui.history).toHaveCount(0);
   });
 }
+
+const localConflictAnswer = 'Проверю сроки вместе с коллегами.';
+const editedConflictAnswer = 'Проверю сроки и предложу два варианта.';
+const latestSavedAnswer = 'Сроки изменились после разговора с заказчиком.';
+
+async function openDraftTabs(page, context) {
+  // The tabs must both open version zero before either observes a new server version.
+  await context.addInitScript(() => {
+    const interval = window.setInterval;
+    window.setInterval = (callback, delay, ...args) => interval(callback, delay === 3000 ? 60000 : delay, ...args);
+  });
+  const backend = controlsRuntime(specialistView());
+  const otherPage = await context.newPage();
+  const first = await openControls(page, backend);
+  const second = await openControls(otherPage, backend, {
+    dashboard: { current_assessments: [{ title: 'Синтетическое назначение участника', status: 'active',
+      action: 'start', button_label: 'Продолжить оценку' }] },
+    assignedAssessment: { assessment_id: identity, assignment_id: 1, status: 'active' },
+  });
+  await expect(first.editor).toHaveValue('');
+  await expect(second.editor).toHaveValue('');
+  await first.editor.fill(firstAnswer);
+  await expect.poll(() => backend.view.current_situation.draft).toMatchObject({ version: 1, text: firstAnswer });
+  const saved = structuredClone(backend.view.current_situation.draft);
+  const localVariant = second.panel.locator('[data-draft-variant="local"]');
+  const savedVariant = second.panel.locator('[data-draft-variant="saved"]');
+  const keep = second.panel.getByRole('button', { name: 'Оставить мой вариант', exact: true });
+  const adopt = second.panel.getByRole('button', { name: 'Использовать сохранённый вариант', exact: true });
+  return { backend, first, second, otherPage, saved, localVariant, savedVariant, keep, adopt };
+}
+
+async function rejectStaleDraft(ui, page) {
+  const rejected = page.waitForResponse(response => response.request().method() === 'PUT' && response.status() === 409);
+  await ui.editor.fill(localConflictAnswer);
+  await rejected;
+}
+
+test('ADM-PATH-02 две вкладки блокируют отправку при 409 и сохраняют текст до явного CAS', async ({ page, context }) => {
+  const { backend, first, second, otherPage, saved, localVariant, savedVariant, keep } = await openDraftTabs(page, context);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const read = backend.read;
+  backend.read = async (route) => {
+    if (route.request().frame().page() === otherPage) {
+      entered.resolve();
+      await release.promise;
+    }
+    return read(route);
+  };
+  backend.view.remaining_seconds = 6400;
+  backend.view.status_message = 'Синтетическое уведомление состояния оценки.';
+  try {
+    await rejectStaleDraft(second, otherPage);
+    await entered.promise;
+    await expect.soft(second.button('turn'), 'Новый ход запрещён уже после 409, пока GET ещё не вернулся').toBeDisabled({ timeout: 800 });
+    await expect.soft(second.button('submit'), 'Сдача итога запрещена уже после 409, пока GET ещё не вернулся').toBeDisabled({ timeout: 800 });
+    await expect(second.refresh).toBeEnabled();
+    expect(backend.requests.commands).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+  await expect(second.panel.locator('[data-timer]')).toContainText('107 мин.');
+  expect(backend.requests.drafts[1]).toMatchObject({ expected_version: 0, expected_revision: 0, text: localConflictAnswer });
+
+  const unexpectedSave = otherPage.waitForResponse(response => response.request().method() === 'PUT' && response.ok())
+    .then(() => structuredClone(backend.view.current_situation.draft));
+  await second.editor.fill(editedConflictAnswer);
+  const overwritten = await Promise.race([
+    unexpectedSave,
+    expect(localVariant).toContainText(editedConflictAnswer).then(() => null),
+  ]);
+  expect(overwritten, 'Дополнительный ввод не должен молча перезаписывать сохранённый в другой вкладке вариант').toBeNull();
+  await expect(localVariant.getByText('Ваш вариант', { exact: true })).toBeVisible();
+  await expect(savedVariant.getByText('Сохранённый вариант', { exact: true })).toBeVisible();
+  await expect(savedVariant).toContainText(firstAnswer);
+  await expect(second.panel.getByText(backend.view.status_message, { exact: false })).toBeVisible();
+  await second.audience('turn').getByRole('checkbox', { name: 'Себе', exact: true }).check();
+  await second.audience('submit').getByRole('checkbox', { name: 'Заказчик', exact: true }).check();
+  await expect(localVariant).toContainText('Себе');
+  await expect(savedVariant).toContainText('Письменный итог');
+  expect(backend.view.current_situation.draft).toEqual(saved);
+  expect(backend.requests.drafts).toHaveLength(2);
+
+  await first.editor.fill(latestSavedAnswer);
+  await expect.poll(() => backend.view.current_situation.draft).toMatchObject({ version: 2, text: latestSavedAnswer });
+  const enteredAgain = Promise.withResolvers();
+  const releaseAgain = Promise.withResolvers();
+  backend.read = async (route) => {
+    if (route.request().frame().page() === otherPage) {
+      enteredAgain.resolve();
+      await releaseAgain.promise;
+    }
+    return read(route);
+  };
+  try {
+    await keep.click();
+    await enteredAgain.promise;
+    await expect(localVariant).toBeVisible();
+    await expect(savedVariant).toBeVisible();
+    await expect(savedVariant).toContainText(firstAnswer);
+    await expect(keep).toBeDisabled();
+  } finally {
+    releaseAgain.resolve();
+  }
+  await expect(savedVariant).toContainText(latestSavedAnswer);
+  await expect(second.editor).toHaveValue(editedConflictAnswer);
+  expect(backend.requests.drafts).toHaveLength(4);
+  expect(backend.requests.drafts[3]).toMatchObject({ expected_version: 1, expected_revision: 0, text: editedConflictAnswer });
+  expect(backend.view.current_situation.draft).toMatchObject({ version: 2, text: latestSavedAnswer });
+  await expect(second.button('submit')).toBeDisabled();
+
+  await keep.click();
+  await expect(keep).toHaveCount(0);
+  expect(backend.requests.drafts).toHaveLength(5);
+  expect(backend.requests.drafts[4]).toMatchObject({ expected_version: 2, expected_revision: 0, text: editedConflictAnswer });
+  expect(backend.view.current_situation.draft).toMatchObject({ version: 3, text: editedConflictAnswer,
+    recipient_choices: { turn: ['customer', 'participant'], submit: ['customer', 'participant'] } });
+  await expect(second.button('submit')).toBeEnabled();
+  expect(backend.requests.commands).toEqual([]);
+});
+
+test('ADM-PATH-02 две вкладки восстанавливают оба варианта после reload и проверяют сохранённую редакцию', async ({ page, context }) => {
+  const { backend, first, second, otherPage, localVariant, savedVariant, adopt } = await openDraftTabs(page, context);
+  backend.view.remaining_seconds = 6400;
+  await rejectStaleDraft(second, otherPage);
+  await expect(second.panel.locator('[data-timer]')).toContainText('107 мин.');
+  await otherPage.reload();
+  await expect(second.editor, 'Перезагрузка должна вернуть несохранённый текст этой вкладки').toHaveValue(localConflictAnswer);
+  await expect(localVariant).toContainText(localConflictAnswer);
+  await expect(savedVariant).toContainText(firstAnswer);
+  await expect(second.button('turn')).toBeDisabled();
+  expect(backend.requests.drafts).toHaveLength(2);
+
+  await second.panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+  const dashboard = otherPage.locator('#dashboard-panel');
+  await dashboard.getByRole('button', { name: 'Продолжить оценку', exact: true }).click();
+  await expect(second.editor).toHaveValue(localConflictAnswer);
+  await expect(localVariant).toContainText(localConflictAnswer);
+  await expect(savedVariant).toContainText(firstAnswer);
+  expect(backend.requests.drafts).toHaveLength(2);
+
+  await first.audience('submit').getByRole('checkbox', { name: 'Заказчик', exact: true }).check();
+  const savedWithLeadingNewline = '\n' + latestSavedAnswer;
+  await first.editor.fill(savedWithLeadingNewline);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(savedWithLeadingNewline);
+  const writes = backend.requests.drafts.length;
+  await adopt.click();
+  await expect(savedVariant).toContainText(latestSavedAnswer);
+  await expect(localVariant).toContainText(localConflictAnswer);
+  await expect(second.editor).toHaveValue(localConflictAnswer);
+  await expect(second.button('turn')).toBeDisabled();
+
+  await adopt.click();
+  await expect(adopt).toHaveCount(0);
+  await expect(second.editor).toHaveValue(savedWithLeadingNewline);
+  await expectAudience(second, 'turn', ['customer', 'participant'], ['customer']);
+  await expectAudience(second, 'submit', ['customer', 'participant'], ['customer', 'participant']);
+  await expect(second.button('turn')).toBeEnabled();
+  expect(backend.requests.drafts).toHaveLength(writes);
+  expect(backend.requests.commands).toEqual([]);
+});
+
+test('ADM-PATH-02 GET обнаруживает конфликт с несохранённым вводом до ответа PUT', async ({ page, context }) => {
+  const { backend, second, otherPage, saved, localVariant, savedVariant, adopt } = await openDraftTabs(page, context);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const put = backend.draft;
+  backend.draft = async (route, value) => {
+    entered.resolve();
+    await release.promise;
+    return put(route, value);
+  };
+  const stalePut = otherPage.waitForResponse(response => response.request().method() === 'PUT' && response.status() === 409);
+  try {
+    await second.editor.fill(localConflictAnswer);
+    await entered.promise;
+    await second.editor.fill(editedConflictAnswer);
+    await second.refresh.click();
+    await expect(localVariant).toContainText(editedConflictAnswer);
+    await expect(savedVariant).toContainText(firstAnswer);
+    await expect(second.button('turn')).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  await stalePut;
+  await adopt.click();
+  await expect(second.editor).toHaveValue(firstAnswer);
+  expect(backend.view.current_situation.draft).toEqual(saved);
+  expect(backend.requests.drafts).toHaveLength(2);
+});
+
+test('ADM-PATH-02 при конфликте сохраняет исходную квитанцию через reload и повторяет запрос только после выбора', async ({ page, context }) => {
+  const { backend, second, otherPage, localVariant, savedVariant, keep } = await openDraftTabs(page, context);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const put = backend.draft;
+  backend.draft = async (route, value) => {
+    entered.resolve();
+    await release.promise;
+    return put(route, value);
+  };
+  const submit = backend.submit;
+  backend.submit = (route, command) => backend.requests.commands.length === 1
+    ? route.abort('connectionreset') : submit(route, command);
+  const stalePut = otherPage.waitForResponse(response => response.request().method() === 'PUT' && response.status() === 409);
+  try {
+    await second.editor.fill(localConflictAnswer);
+    await entered.promise;
+    await second.button('turn').click();
+    await expect(localVariant).toContainText(localConflictAnswer);
+    await expect(savedVariant).toContainText(firstAnswer);
+    const [original] = backend.requests.commands;
+    expect(original.command).toMatchObject({ kind: 'turn', text: localConflictAnswer, request_id: expect.any(String) });
+    expect(backend.requests.receipts).toEqual([original.command.request_id]);
+    await expect(second.button('turn')).toBeDisabled();
+    await second.verify.click();
+    await expect.poll(() => backend.requests.receipts).toEqual([original.command.request_id, original.command.request_id]);
+    await expect(second.verify).toBeEnabled();
+    expect(backend.requests.commands).toEqual([original]);
+  } finally {
+    release.resolve();
+  }
+  await stalePut;
+  await otherPage.reload();
+  await expect(second.verify).toBeEnabled();
+  await expect(second.editor).toHaveValue(localConflictAnswer);
+  await expect(savedVariant).toContainText(firstAnswer);
+  await expect(second.button('turn')).toBeDisabled();
+  await keep.click();
+  await expect(keep).toHaveCount(0);
+  const [original] = backend.requests.commands;
+  expect(backend.requests.commands).toEqual([original]);
+  await second.verify.click();
+  await expect(second.history).toHaveText([localConflictAnswer]);
+  expect(backend.requests.commands).toEqual([original, original]);
+  expect(backend.requests.receipts).toEqual(Array(3).fill(original.command.request_id));
+});
+
+test('ADM-PATH-02 при отказе в доступе скрывает черновики даже после запоздалого успешного GET', async ({ page, context }) => {
+  const { backend, second, otherPage, localVariant, savedVariant } = await openDraftTabs(page, context);
+  await rejectStaleDraft(second, otherPage);
+  await expect(localVariant).toBeVisible();
+  await expect(savedVariant).toBeVisible();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let revoked = false;
+  backend.read = async (route) => {
+    if (revoked) return json(route, { detail: 'ASSESSMENT_NOT_FOUND' }, 403);
+    const snapshot = structuredClone(backend.view);
+    entered.resolve();
+    await release.promise;
+    return json(route, snapshot);
+  };
+  const staleRead = otherPage.waitForResponse(response => response.url().endsWith('/runtime') && response.ok());
+  try {
+    await second.refresh.click();
+    await entered.promise;
+    revoked = true;
+    await second.refresh.click();
+    await expect(second.panel.getByRole('status')).toContainText('Оценка недоступна.');
+    await expect(second.editor).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await staleRead;
+  await otherPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(second.panel.getByRole('status')).toContainText('Оценка недоступна.');
+  await expect(second.editor).toHaveCount(0);
+  await expect(second.panel).not.toContainText(localConflictAnswer);
+  await expect(second.panel).not.toContainText(firstAnswer);
+  expect(backend.requests.drafts).toHaveLength(2);
+  expect(backend.requests.commands).toEqual([]);
+});
