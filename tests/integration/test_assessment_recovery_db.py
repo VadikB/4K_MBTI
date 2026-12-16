@@ -12,9 +12,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 from Api import auth_service, questionnaire_sources, routes, specialist_publication, web_session_service as sessions
-from Api.assessment import passport, routes as assessment_routes, storage, worker
+from Api.assessment import incidents, passport, routes as assessment_routes, storage, worker
 from Api.config import settings
-from Api.llm.contracts import LlmCapacityError
+from Api.llm.contracts import LlmCapacityError, LlmGatewayError
 from Api.m5_specialist_passport_catalog import CATALOG_PATH, load_catalog
 from Api.org_access import LOCAL_SUPERADMIN_EMAIL
 from scripts.student_pilot_test_bundle import load_test_release, publish_test_release
@@ -466,6 +466,49 @@ def test_new_failure_shows_new_safe_reason_and_preserves_original_diagnosis(scen
     assert updated["recovery"]["label"] == "Новый отказ"
     assert updated["recovery"]["reason"] == latest["reason"]
     assert "Синтетический неразбираемый ответ рецензента" not in str(updated)
+
+
+def test_retry_failure_reports_its_own_reason_before_diagnostic_delivery(scenario, monkeypatch):
+    def denied(*_):
+        raise LlmGatewayError("Синтетический отказ в доступе", sent={}, provider={"http_status": 403})
+
+    def malformed_review(messages, job):
+        response = _controlled_as(messages, job)
+        return {**response, "content": "Синтетический неразбираемый ответ рецензента"}
+
+    _process(scenario, _work(scenario, 1, "prepare"))
+    original = _fail(scenario, _work(scenario, 1, "review"), provider=denied)
+    original_card = _card(scenario, original)
+    assert original_card["diagnosis"]["error_code"] == "AS_REVIEW_PROVIDER_FAILED"
+    assert original_card["diagnosis"]["http_status"] == 403
+    assert "отказ в доступе" in original_card["operator_actions"][0]["warning"]
+    path, body = _operator_request(scenario, original, "s02-delayed-diagnostic")
+    card_path = SUPPORT + "/" + original_card["reference"]
+
+    with monkeypatch.context() as delayed_delivery:
+        delayed_delivery.setattr(incidents, "deliver", lambda connection: None)
+        receipt = payload(scenario.platform.post(path, json=body))["recovery_receipt"]
+        renewed = _fail(scenario, _work(scenario, 1, "review"), provider=malformed_review)
+        assert renewed["attempt"] > receipt["failure_version"]
+        stale = payload(scenario.platform.get(card_path))
+
+    assert stale["diagnosis"] == original_card["diagnosis"]
+    assert stale["history"] == original_card["history"]
+    assert stale["recovery"]["state"] == "failed_again"
+    assert stale["recovery"]["reason"] == "Заключение рецензента не удалось прочитать в формате JSON"
+    action, = stale["operator_actions"]
+    assert action["target"]["failure_version"] == renewed["attempt"]
+    assert "warning" not in action
+
+    with scenario.connect() as connection:
+        incidents.deliver(connection)
+    delivered = payload(scenario.platform.get(card_path))
+    assert delivered["diagnosis"] == original_card["diagnosis"]
+    assert [event["outcome"] for event in delivered["history"]] == ["failed", "recovering", "failed"]
+    latest = delivered["history"][-1]["diagnosis"]
+    assert latest["error_code"] == "AS_REVIEW_JSON_INVALID"
+    assert delivered["recovery"]["reason"] == stale["recovery"]["reason"] == latest["reason"]
+    assert "Синтетический неразбираемый ответ рецензента" not in str(delivered)
 
 
 def test_revocation_during_provider_call_discards_retry_result(scenario):
