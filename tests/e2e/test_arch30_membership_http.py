@@ -50,6 +50,10 @@ class _Connection:
             return self.program_roles
         raise AssertionError(f"Unexpected list query: {query}")
 
+    @contextmanager
+    def transaction(self):
+        yield
+
     def commit(self):
         self.committed = True
 

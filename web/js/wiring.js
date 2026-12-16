@@ -1822,6 +1822,11 @@ if (adminOrganizationsList) {
       withScreen(loadAdminOrganizations, (module) => module.refreshAdminOrganizationsSafely());
       return;
     }
+    if (button.dataset.action === 'check-self-participation') {
+      withScreen(loadAdminOrganizations, (module) =>
+        module.addAdminSelfParticipant(organizationId, button.form, { checkOnly: true }));
+      return;
+    }
     if (['show-self-participation', 'cancel-self-participation'].includes(button.dataset.action)) {
       withScreen(loadAdminOrganizations, (module) =>
         module.showAdminSelfParticipation(organizationId, button.dataset.action === 'show-self-participation'));
