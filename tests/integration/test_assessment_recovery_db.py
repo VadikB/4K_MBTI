@@ -66,7 +66,7 @@ def s02_open_first():
 
 
 @contextmanager
-def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True):
+def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True, owner_role="member"):
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
     monkeypatch.setattr(storage, "now", lambda connection: clock.now)
     monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)
@@ -78,6 +78,9 @@ def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_fir
     with release_db() as connection:
         operator, participant, organization, _, _ = seed_baseline(connection)
         connection.execute("UPDATE users SET full_name='Синтетический участник' WHERE id=%s", (participant,))
+        if owner_role == "admin":
+            connection.execute("""UPDATE organization_memberships SET role='admin',is_participant=TRUE
+                WHERE organization_id=%s AND user_id=%s""", (organization, participant))
         administrator = connection.execute("""INSERT INTO users(email)
             VALUES('s02-organization-admin@example.test') RETURNING id""").fetchone()["id"]
         connection.execute("""INSERT INTO organization_memberships

@@ -184,6 +184,25 @@ jobs:
           BROWSER_SUITE: fast
         run: node tests/browser/fixtures/run-receipt.mjs
 
+      - name: Assessment draft decisions over HTTP and PostgreSQL
+        if: matrix.shard == ''
+        shell: bash
+        env:
+          TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
+          P4K_U02_BROWSER_EVIDENCE: ${{ runner.temp }}/assessment-draft-live.json
+        run: |
+          draft_log="$RUNNER_TEMP/assessment-draft-live.log"
+          draft_status=0
+          node tests/browser/assessment-u02-live.mjs \
+            resolved-answer-member-keep resolved-answer-member-use-saved \
+            resolved-answer-admin-keep resolved-answer-admin-use-saved receipt-after-draft-choice \
+            > "$draft_log" 2>&1 || draft_status=$?
+          sed -nE '/^(resolved-answer-(member|admin)-(keep|use-saved)|receipt-after-draft-choice): (PASS|FAIL)$/p' "$draft_log"
+          if [ "$draft_status" -ne 0 ]; then
+            echo "::error title=Assessment draft verification failed::Live Assessment scenarios exited with status $draft_status."
+          fi
+          exit "$draft_status"
+
       - name: Browser acceptance — runtime shard ${{ matrix.shard }}
         if: matrix.shard != ''
         env:

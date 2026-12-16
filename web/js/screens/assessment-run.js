@@ -2,7 +2,7 @@ import { installAssessmentClipboardPolicy } from '../assessment-clipboard.js';
 import { ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED } from '../config.js';
 import { state } from '../state.js';
 import { hideAllPanels } from '../router.js';
-import { readApiResponse, fetchWithDeadline as fetch } from '../api.js';
+import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const answerKinds = ['turn', 'submit'];
@@ -49,6 +49,7 @@ export async function openAssessmentRun(identity) {
   let recovery;
   const recoveryKey = draftKeyPrefix + JSON.stringify([String(owner), String(identity)]);
   const persist = () => {
+    if (!current()) return;
     try {
       if (!editor?.dirty && !pending) {
         window.sessionStorage.removeItem(recoveryKey);
@@ -65,13 +66,21 @@ export async function openAssessmentRun(identity) {
   };
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
   const url = '/users/assessment/' + encodeURIComponent(identity) + '/runtime';
+  const active = () => current() && !unavailable;
+  const requireActive = () => {
+    if (!active()) throw new StaleApiResponseError();
+  };
   const api = async (suffix = '', options = {}) => {
-    if (!current() || unavailable) throw new Error('Оценка недоступна.');
-    const result = await readApiResponse(await fetch(url + suffix, {
-      credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json' },
-    }), 'Не удалось прочитать состояние оценки.');
-    if (!current() || unavailable) throw new Error('Оценка недоступна.');
-    return result;
+    requireActive();
+    try {
+      const response = await fetch(url + suffix, {
+        credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json' },
+      });
+      requireActive();
+      return await readApiResponse(response, 'Не удалось прочитать состояние оценки.', { isCurrent: active });
+    } finally {
+      requireActive();
+    }
   };
   const feedback = (text) => { if (!current()) return; const element = panel.querySelector('[role=status]'); if (element) element.textContent = text; };
   const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
@@ -80,13 +89,12 @@ export async function openAssessmentRun(identity) {
   const audienceOptions = (as, kind) => as?.recipient_options?.[kind] ?? emptyAudience;
   const invalidAudience = (kind) => editor?.choices[kind].some((id) => !audienceOptions(model.current_situation, kind).allowed.includes(id));
   const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'finish', 'skip'].includes(kind);
-  const canSend = (kind) => allowed(kind) && !busy && !conflictBlocks(kind) &&
-    (!pending || pending.request.kind === kind) &&
+  const canSend = (kind) => allowed(kind) && !busy && !pending && !conflictBlocks(kind) &&
     (!answerKinds.includes(kind) || Boolean(editor && !invalidAudience(kind)));
   const canResolve = () => editor?.issue === 'conflict' && !busy && !editor.inFlight;
   const audienceName = (as, kind, id) => id === 'participant'
     ? (kind === 'turn' ? 'Себе' : 'Письменный итог')
-    : as.actors.find((item) => item.id === id)?.name || id;
+    : as?.actors.find((item) => item.id === id)?.name || id;
   const syncConflict = () => {
     const box = panel.querySelector('[data-draft-conflict]');
     if (!box) return;
@@ -113,10 +121,21 @@ export async function openAssessmentRun(identity) {
     for (const kind of answerKinds) {
       panel.querySelector(`[data-audience="${kind}"] [data-audience-warning]`)?.classList.toggle('hidden', !invalidAudience(kind));
     }
-    const receiptButton = panel.querySelector('[data-receipt]');
-    if (receiptButton) {
-      receiptButton.classList.toggle('hidden', !pending);
-      receiptButton.disabled = busy;
+    const previous = panel.querySelector('[data-pending-command]');
+    previous.classList.toggle('hidden', !pending);
+    previous.querySelector('[data-receipt]').disabled = busy;
+    previous.querySelector('[data-retry-delivery]').disabled = busy || Boolean(pending && conflictBlocks(pending.request.kind));
+    if (pending) {
+      const { request } = pending;
+      const answer = answerKinds.includes(request.kind);
+      const as = model.current_situation;
+      previous.querySelector('[data-pending-preview]').classList.toggle('hidden', !answer);
+      if (answer) {
+        previous.querySelector('h3').textContent = request.kind === 'turn' ? 'Предыдущая отправка хода' : 'Предыдущая сдача итога';
+        previous.querySelector('[data-pending-text]').textContent = request.text || 'Текст отсутствует.';
+        previous.querySelector('[data-pending-recipients]').textContent = request.recipients
+          .map((id) => audienceName(as?.situation_id === request.situation_id ? as : null, request.kind, id)).join(', ') || 'Нет';
+      }
     }
     syncConflict();
     const draftStatus = editor?.issue === 'checking' ? 'Уточняем сохранённый черновик. Отправка приостановлена.'
@@ -167,7 +186,11 @@ export async function openAssessmentRun(identity) {
       (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
       (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
       (allowed('skip') ? '<button data-command="skip">Пропустить ситуацию и перейти дальше</button>' : '') +
-      '<button class="ghost-button hidden" data-receipt>Проверить отправку</button>' +
+      '<section class="hidden assessment-pending-command" data-pending-command aria-label="Предыдущая отправка">' +
+      '<div data-pending-preview><h3>Предыдущая отправка</h3><p data-pending-text></p>' +
+      '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
+      '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
+      '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
       '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
     timer();
     syncControls();
@@ -182,7 +205,10 @@ export async function openAssessmentRun(identity) {
       if (current()) openProcessing({ cycleId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
     });
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
-    panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt(true)); };
+    panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
+    panel.querySelector('[data-retry-delivery]').onclick = () => {
+      if (pending && !conflictBlocks(pending.request.kind)) void runExclusive(() => verifyReceipt(true));
+    };
     panel.querySelectorAll('[data-command]').forEach((button) => { button.onclick = () => { void command(button.dataset.command); }; });
     panel.querySelectorAll('[data-draft-choice]').forEach((button) => {
       button.onclick = () => { void resolveDraft(button.dataset.draftChoice); };
@@ -230,7 +256,7 @@ export async function openAssessmentRun(identity) {
     const reading = ++readSequence;
     try {
       const next = await api('', { cache: 'no-store' });
-      if (reading <= appliedRead) return;
+      if (!active() || reading <= appliedRead) return;
       const before = model?.current_situation;
       const after = next.current_situation;
       if (model && (next.position < model.position ||
@@ -251,7 +277,7 @@ export async function openAssessmentRun(identity) {
       else { timer(); syncControls(); }
       return true;
     } catch (error) {
-      if (showUnavailable(error) || reading <= appliedRead || unavailable) return;
+      if (!current() || showUnavailable(error) || reading <= appliedRead || unavailable) return;
       throw error;
     }
   };
@@ -350,7 +376,7 @@ export async function openAssessmentRun(identity) {
           recipient_choices: value.choices, edit_id: value.editId, expected_revision: base.revision,
           expected_version: base.version }),
       });
-      if (editor !== draft) return;
+      if (!active() || editor !== draft) return;
       const as = model.current_situation;
       if (as.revision !== base.revision || draft.clearedRevision === base.revision ||
           (as.draft?.version ?? 0) > saved.version) return;
@@ -371,7 +397,7 @@ export async function openAssessmentRun(identity) {
         syncControls();
         // Runtime reads do not depend on the save queue or the command lock.
         void readModel().catch(() => {
-          if (editor !== draft || !draft.issue) return;
+          if (!active() || editor !== draft || !draft.issue) return;
           draftNotice = 'Не удалось прочитать состояние оценки.';
           syncControls();
         });
@@ -395,7 +421,7 @@ export async function openAssessmentRun(identity) {
         if (draft.attempt) await readModel();
         if (writable()) await writeDraft(draft, draft.base);
       } catch {
-        if (editor === draft) {
+        if (active() && editor === draft) {
           draftNotice = 'Черновик пока не сохранён.';
           syncControls();
         }
@@ -405,7 +431,7 @@ export async function openAssessmentRun(identity) {
     });
   };
   const save = (kind) => {
-    if (!editor) return;
+    if (!active() || !editor) return;
     if (kind) editor.choices = { ...editor.choices, [kind]: readRecipients(kind) };
     Object.assign(editor, { text: readText(), editId: crypto.randomUUID(), dirty: true });
     persist();
@@ -422,20 +448,25 @@ export async function openAssessmentRun(identity) {
     }
     const editId = draft.editId;
     await runExclusive(async () => {
-      if (!await readModel() || editor !== draft || draft.issue !== 'conflict' || editId !== draft.editId) return;
+      if (!await readModel() || !active() || editor !== draft || draft.issue !== 'conflict' || editId !== draft.editId) return;
       const fresh = draftSnapshot(model.current_situation);
       if (!sameEdition(shown, fresh)) return;
       adoptDraft(draft, fresh);
       render();
     });
   };
+  const matchesSentAnswer = ({ request }) => editor && editor.situationId === request.situation_id &&
+    editor.editId === (request.draft_edit_id ?? null) && editor.text === request.text &&
+    editor.choices[request.kind].length === request.recipients.length &&
+    editor.choices[request.kind].every((id) => request.recipients.includes(id));
   const accepted = async (sent) => {
+    if (!active() || pending !== sent) return;
     pending = null;
     notice = '';
     const { request } = sent;
-    if (request.text && editor && editor.situationId === request.situation_id) {
+    if (request.text && editor?.situationId === request.situation_id) {
       acceptedAnswer = sent;
-      if (editor.editId === (request.draft_edit_id ?? null) && editor.text === request.text) {
+      if (matchesSentAnswer(sent)) {
         Object.assign(editor, { text: '', editId: null, dirty: false, issue: null, conflictShown: false,
           attempt: null, clearedRevision: request.expected_revision });
         draftNotice = '';
@@ -453,10 +484,16 @@ export async function openAssessmentRun(identity) {
     if (code === 'ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT') return 'Этот ключ уже связан с другой командой.';
     return 'Команда отклонена. Проверьте текущее состояние.';
   };
+  const preserveUnacceptedAnswer = (sent) => {
+    if (!sent.request.text || !matchesSentAnswer(sent)) return;
+    editor.dirty = true;
+    editor.editId ??= crypto.randomUUID();
+  };
   const rejected = async (sent, error) => {
+    if (!active() || pending !== sent) return;
     pending = null;
     if (showUnavailable(error)) return;
-    if (sent.request.text && editor && editor.situationId === sent.request.situation_id) editor.dirty = true;
+    preserveUnacceptedAnswer(sent);
     persist();
     if (error.status === 409) {
       notice = conflictMessage(sent.request.kind, error.code ?? error.message);
@@ -469,29 +506,59 @@ export async function openAssessmentRun(identity) {
     try {
       await api('/commands', { method: 'POST', body: sent.body });
     } catch (error) {
+      if (!active() || pending !== sent || error instanceof StaleApiResponseError) return;
       if (error.status >= 400 && error.status < 500 && error.status !== 408 && !error.outcomeUnknown) {
         await rejected(sent, error);
       } else {
         notice = 'Отправка пока не подтверждена.';
-        if (checkAfterUncertain) await verifyReceipt(false);
+        if (checkAfterUncertain) await verifyReceipt();
       }
       return;
     }
     await accepted(sent);
   };
-  const verifyReceipt = async (allowDelivery) => {
+  const previousCommandExpired = (request) => {
+    if (model.state === 'collection_closed' || model.position > request.expected_position) return true;
+    const as = model.current_situation;
+    return ['start', 'next', 'turn', 'submit', 'retry'].includes(request.kind) &&
+      Number.isInteger(request.expected_revision) && as?.situation_id === request.situation_id &&
+      as.revision > request.expected_revision;
+  };
+  const readReceipt = async (request) => {
+    const id = request.request_id;
+    const receipt = await api('/receipt?request_id=' + encodeURIComponent(id), { cache: 'no-store' });
+    if (receipt.request_id !== id || typeof receipt.accepted !== 'boolean' ||
+        (receipt.accepted && receipt.kind && receipt.kind !== request.kind)) {
+      throw new Error('Не удалось проверить отправку.');
+    }
+    return receipt.accepted;
+  };
+  const verifyReceipt = async (repeat = false) => {
     const sent = pending;
     if (!sent) return;
-    const id = sent.request.request_id;
-    const receipt = await api('/receipt?request_id=' + encodeURIComponent(id), { cache: 'no-store' });
-    if (receipt.request_id !== id || typeof receipt.accepted !== 'boolean') throw new Error('Не удалось проверить отправку.');
-    if (receipt.accepted) {
-      if (receipt.kind && receipt.kind !== sent.request.kind) throw new Error('Не удалось проверить отправку.');
+    const { request } = sent;
+    if (await readReceipt(request)) {
       await accepted(sent);
-    } else if (allowDelivery && !conflictBlocks(sent.request.kind)) {
+      return;
+    }
+    await readModel();
+    if (!active() || pending !== sent) return;
+    if (previousCommandExpired(request)) {
+      // The runtime read and command serialize on Assessment. Recheck after
+      // the irreversible transition in case the original committed in between.
+      if (await readReceipt(request)) {
+        await accepted(sent);
+      } else if (active() && pending === sent) {
+        pending = null;
+        notice = 'Предыдущая команда не принята. Доступны текущие действия.';
+        preserveUnacceptedAnswer(sent);
+        persist();
+        if (syncEditor()) render();
+      }
+    } else if (repeat && !conflictBlocks(request.kind)) {
       await deliver(sent, false);
     } else {
-      await readModel();
+      notice = 'Отправка пока не подтверждена.';
     }
   };
   const runExclusive = async (operation) => {
@@ -502,7 +569,9 @@ export async function openAssessmentRun(identity) {
     try {
       await operation();
     } catch (error) {
-      if (!showUnavailable(error)) notice = pending ? 'Не удалось проверить отправку.' : 'Не удалось обновить состояние оценки.';
+      if (active() && !(error instanceof StaleApiResponseError) && !showUnavailable(error)) {
+        notice = pending ? 'Не удалось проверить отправку.' : 'Не удалось обновить состояние оценки.';
+      }
     } finally {
       busy = false;
       syncControls();
@@ -510,10 +579,6 @@ export async function openAssessmentRun(identity) {
   };
   const command = async (kind) => {
     if (!current() || !canSend(kind)) return;
-    if (pending) {
-      await runExclusive(() => verifyReceipt(true));
-      return;
-    }
     if (kind === 'skip' && !window.confirm('Пропустить эту ситуацию? Введённое сохранится, но ситуация не будет считаться сданной.')) return;
     if (kind === 'finish') {
       const confirmation = 'Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.';
@@ -555,7 +620,9 @@ export async function openAssessmentRun(identity) {
   };
   panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
   try {
-    model = await api('/prepare', { method: 'POST' });
+    const prepared = await api('/prepare', { method: 'POST' });
+    if (!active()) return;
+    model = prepared;
     restoreRecovery(model);
     syncEditor();
     render();

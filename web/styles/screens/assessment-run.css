@@ -27,7 +27,8 @@
   .assessment-run-panel button { display: block; width: 100%; margin: 8px 0; }
 }
 
-.assessment-draft-conflict {
+.assessment-draft-conflict,
+.assessment-pending-command {
   margin-block: 16px;
   padding: 12px;
   border: 1px solid var(--line);
@@ -43,11 +44,11 @@
   background: var(--bg-soft);
   border-radius: var(--radius-lg);
 }
-.assessment-draft-variants h3 { margin: 0; }
-.assessment-draft-variants [data-draft-text] {
+.assessment-draft-variants h3, .assessment-pending-command h3 { margin: 0; }
+.assessment-draft-variants [data-draft-text], .assessment-pending-command [data-pending-text] {
   max-height: 14rem;
   overflow: auto;
   white-space: pre-wrap;
 }
-.assessment-draft-variants dt { font-weight: var(--fw-semibold); }
-.assessment-draft-variants dd { margin: 0 0 8px; }
+.assessment-draft-variants dt, .assessment-pending-command dt { font-weight: var(--fw-semibold); }
+.assessment-draft-variants dd, .assessment-pending-command dd { margin: 0 0 8px; }
