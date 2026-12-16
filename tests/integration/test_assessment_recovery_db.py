@@ -66,7 +66,7 @@ def s02_open_first():
 
 
 @contextmanager
-def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True):
+def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True, owner_role="member"):
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
     monkeypatch.setattr(storage, "now", lambda connection: clock.now)
     monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)
@@ -78,6 +78,9 @@ def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_fir
     with release_db() as connection:
         operator, participant, organization, _, _ = seed_baseline(connection)
         connection.execute("UPDATE users SET full_name='Синтетический участник' WHERE id=%s", (participant,))
+        if owner_role == "admin":
+            connection.execute("""UPDATE organization_memberships SET role='admin',is_participant=TRUE
+                WHERE organization_id=%s AND user_id=%s""", (organization, participant))
         administrator = connection.execute("""INSERT INTO users(email)
             VALUES('s02-organization-admin@example.test') RETURNING id""").fetchone()["id"]
         connection.execute("""INSERT INTO organization_memberships
@@ -526,11 +529,13 @@ def test_revocation_during_provider_call_discards_retry_result(scenario):
     before = _current_snapshot(scenario)[2]
 
     def revoke_during_response(messages, job):
-        result = payload(scenario.admin.post(
-            f"/users/admin/organizations/{scenario.organization}/assessment-assignments/{scenario.assignment}/cancel",
-            json={"operation_id": "s02-revoke-while-running"},
-        ))
-        assert result["status"] == "revoked"
+        # A legacy revocation can still be present when an in-flight response is applied.
+        with scenario.connect() as connection:
+            connection.execute("""
+                UPDATE organization_assessment_assignments
+                SET status='revoked', revoked_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                WHERE id=%s AND organization_id=%s
+            """, (scenario.assignment, scenario.organization))
         return _controlled_as(messages, job)
 
     job = _process(scenario, failed, provider=revoke_during_response)

@@ -5,7 +5,6 @@ import hashlib
 import json
 
 
-# The list uses the same lineage match without locks. Only the command commits a cancellation.
 UNBOUND_ASSIGNMENT_CYCLE_SQL = """
     SELECT 1 FROM m5_cycles historical_cycle
     JOIN participant_acquaintance_confirmations confirmation
@@ -20,6 +19,30 @@ UNBOUND_ASSIGNMENT_CYCLE_SQL = """
       AND historical_cycle.organization_id=assignment.organization_id
       AND confirmation.assignment_ref=assignment.assignment_ref
       AND historical_cycle.usage_scope='assessment'
+"""
+
+# Start can accept a continuation while the first situation is still being prepared.
+# Its acceptance is already committed even though the assessment clock has not started.
+ASSIGNMENT_CANCELLATION_BLOCK_SQL = f"""
+    COALESCE(
+        (SELECT CASE
+             WHEN assessment.owner_user_id IS DISTINCT FROM assignment.recipient_user_id
+                 THEN 'ASSIGNMENT_LINK_UNKNOWN'
+             WHEN assessment.started_at IS NOT NULL OR assessment.closed_at IS NOT NULL
+               OR assessment.continue_requested
+               OR assessment.status NOT IN ('awaiting_profile','planned','preparing','ready')
+                 THEN 'ASSIGNMENT_ALREADY_STARTED'
+         END
+         FROM assessments assessment WHERE assessment.assignment_id=assignment.id),
+        CASE
+            WHEN EXISTS (
+                SELECT 1 FROM m5_cycles cycle WHERE cycle.assignment_id=assignment.id
+                  AND (cycle.started_at IS NOT NULL OR cycle.status IS DISTINCT FROM 'prepared')
+            ) THEN 'ASSIGNMENT_ALREADY_STARTED'
+            WHEN NOT EXISTS (SELECT 1 FROM m5_cycles cycle WHERE cycle.assignment_id=assignment.id)
+                 AND EXISTS ({UNBOUND_ASSIGNMENT_CYCLE_SQL}) THEN 'ASSIGNMENT_LINK_UNKNOWN'
+        END
+    )
 """
 
 
@@ -81,21 +104,23 @@ def cancel(connection, *, organization_id: int, assignment_id: int,
         if prior["request_fingerprint"] != fingerprint:
             raise CancellationError("ASSIGNMENT_CANCEL_IDEMPOTENCY_CONFLICT")
         return _result(assignment, operation_id, prior.get("cancelled_at"))
+
+    # Runtime start holds FOR SHARE on this same assignment until its state commits.
+    # Evaluate eligibility in a fresh statement after our exclusive row lock is granted.
+    connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s FOR UPDATE", (assignment_id,))
+    blocked = connection.execute(f"""
+        SELECT {ASSIGNMENT_CANCELLATION_BLOCK_SQL} AS reason
+        FROM organization_assessment_assignments assignment WHERE assignment.id=%s
+    """, (assignment_id,)).fetchone()["reason"]
+    if blocked:
+        raise CancellationError(blocked)
+
     if assignment["status"] == "revoked" and assignment.get("revoked_at") is not None:
         connection.execute("""INSERT INTO organization_assessment_cancellation_operations
             (organization_id,actor_user_id,operation_id,assignment_id,request_fingerprint,result_status,cancelled_at)
             VALUES(%s,%s,%s,%s,%s,'revoked',%s)""",
             (organization_id, actor_user_id, operation_id, assignment_id, fingerprint, assignment["revoked_at"]))
         return _result(assignment, operation_id, assignment["revoked_at"])
-    cycles = connection.execute("""SELECT status,started_at FROM m5_cycles
-        WHERE assignment_id=%s FOR UPDATE""", (assignment_id,)).fetchall()
-    if any(row.get("started_at") is not None or row.get("status") != "prepared" for row in cycles):
-        raise CancellationError("ASSIGNMENT_ALREADY_STARTED")
-    if not cycles and connection.execute(f"""SELECT 1 FROM organization_assessment_assignments assignment
-        WHERE assignment.id=%s AND EXISTS (
-            {UNBOUND_ASSIGNMENT_CYCLE_SQL} LIMIT 1 FOR UPDATE OF historical_cycle
-        )""", (assignment_id,)).fetchone():
-        raise CancellationError("ASSIGNMENT_LINK_UNKNOWN")
     if assignment["status"] == "active" and assignment.get("revoked_at") is None:
         changed = connection.execute("""UPDATE organization_assessment_assignments
             SET status='revoked',revoked_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')

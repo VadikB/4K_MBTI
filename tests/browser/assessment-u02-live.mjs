@@ -1,5 +1,5 @@
 /** U02 browser + actual FastAPI + an owned PostgreSQL database. The provider is controlled. */
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, request } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -13,9 +13,10 @@ const recentText = 'Новая неподанная правка участни�
 const submittedText = 'Синтетический ответ из окна оценки.';
 const outsideText = 'Реплика из соседней вкладки.';
 const cases = new Map();
+const adminCases = new Set();
 
-async function fixture() {
-  const child = spawn(python, ['-B', 'tests/browser/fixtures/assessment_u02_live_server.py'], {
+async function fixture(ownerRole) {
+  const child = spawn(python, ['-B', 'tests/browser/fixtures/assessment_u02_live_server.py', ownerRole], {
     stdio: ['ignore', 'pipe', 'pipe'], env: {
       ...process.env, PYTHON_DOTENV_DISABLED: '1', PYTHONUTF8: '1',
       PYTHONPATH: [process.cwd(), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
@@ -77,26 +78,30 @@ async function json(response, status = 200) {
 
 async function assessment(browser, base) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
+  context.setDefaultTimeout(15000);
   const root = await json(await context.request.get(base + '/__u02/session'));
   const url = `${base}/users/assessment/${root.assessment_id}/runtime`;
   const page = await context.newPage();
   const panel = page.locator('#assessment-run-panel');
-  await page.goto(base);
-  const screenSource = page.waitForResponse(response => response.url() === base + '/web/js/screens/assessment-run.js');
-  await page.evaluate(async ({ owner_id: ownerId, assessment_id: assessmentId }) => {
-    const { state } = await import('/web/js/state.js');
-    const { openAssessmentRun } = await import('/web/js/screens/assessment-run.js');
-    state.pendingUser = { id: ownerId };
-    state.identityEpoch = 1;
-    await openAssessmentRun(assessmentId);
-  }, root);
-  const frontendSha256 = createHash('sha256').update(await (await screenSource).body()).digest('hex');
+  const open = async tab => {
+    await tab.goto(base);
+    const screenSource = tab.waitForResponse(response => response.url() === base + '/web/js/screens/assessment-run.js');
+    await tab.evaluate(async ({ owner_id: ownerId, assessment_id: assessmentId }) => {
+      const { state } = await import('/web/js/state.js');
+      const { openAssessmentRun } = await import('/web/js/screens/assessment-run.js');
+      state.pendingUser = { id: ownerId };
+      state.identityEpoch = 1;
+      await openAssessmentRun(assessmentId);
+    }, root);
+    return createHash('sha256').update(await (await screenSource).body()).digest('hex');
+  };
+  const frontendSha256 = await open(page);
   const read = async () => json(await context.request.get(url));
   const evidence = async () => json(await context.request.get(base + '/__u02/evidence'));
   const control = async name => json(await context.request.post(base + `/__u02/control/${name}`));
   const editor = panel.locator('textarea');
   const command = kind => panel.locator(`[data-command="${kind}"]`);
-  return { context, page, panel, url, read, evidence, control, editor, command, frontendSha256 };
+  return { context, page, panel, url, read, evidence, control, editor, command, frontendSha256, open };
 }
 
 function scope(view, kind, requestId) {
@@ -108,6 +113,371 @@ function assertOneTurn(evidence, text, key) {
   expect(evidence.turns).toHaveLength(1);
   expect(evidence.turns[0]).toMatchObject({ text, payload: { request_id: key } });
 }
+
+async function selectOnlyRecipient(panel, kind, id) {
+  const audience = panel.locator(`[data-audience="${kind}"]`);
+  for (const recipient of await audience.locator(`input:not([value="${id}"])`).all()) await recipient.uncheck();
+  await audience.locator(`input[value="${id}"]`).check();
+}
+
+const writtenRecipient = ui => selectOnlyRecipient(ui.panel, 'submit', 'participant');
+
+async function submitAndPrepareNext(ui) {
+  const submitted = ui.page.waitForResponse(response => response.url() === ui.url + '/commands');
+  await ui.command('submit').click();
+  expect((await submitted).status()).toBe(200);
+  await ui.control('drain');
+  await expect(ui.command('next')).toBeEnabled();
+}
+
+cases.set('draft-conflict-two-tabs', async (ui) => {
+  const tab = await ui.context.newPage();
+  await ui.open(tab);
+  const other = tab.locator('#assessment-run-panel');
+  const editor = other.locator('textarea');
+  const choices = other.getByRole('button', { name: 'Использовать сохранённый вариант' });
+  const initialDraft = (await ui.read()).current_situation.draft;
+  const versions = [];
+  tab.on('request', request => {
+    if (request.method() === 'PUT' && request.url().endsWith('/draft')) {
+      versions.push(request.postDataJSON().expected_version);
+    }
+  });
+  const releaseRead = Promise.withResolvers();
+  let reading = false;
+  await tab.route(ui.url, async route => {
+    reading = true;
+    await releaseRead.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await ui.editor.fill(outsideText);
+    await expect.poll(async () => (await ui.evidence()).first.draft_json.text).toBe(outsideText);
+    const conflict = tab.waitForResponse(response => response.request().method() === 'PUT' && response.status() === 409);
+    await editor.fill(recentText);
+    expect(await (await conflict).json()).toEqual({ detail: 'DRAFT_VERSION_CONFLICT' });
+    await expect.poll(() => reading).toBe(true);
+    await expect(other.locator('[data-command="submit"]')).toBeDisabled();
+    await expect(other.locator('[data-command="turn"]')).toBeDisabled();
+    releaseRead.resolve();
+    await expect(other.getByText('Ваш вариант', { exact: true })).toBeVisible();
+    await expect(other.getByText('Сохранённый вариант', { exact: true })).toBeVisible();
+    await expect(other.getByText(outsideText, { exact: true })).toBeVisible();
+    await expect(editor).toHaveValue(recentText);
+
+    await ui.editor.fill(submittedText);
+    await expect.poll(async () => (await ui.evidence()).first.draft_json.text).toBe(submittedText);
+    await other.getByRole('button', { name: 'Оставить мой вариант' }).click();
+    await expect(other.getByText(submittedText, { exact: true })).toBeVisible();
+    await expect(editor).toHaveValue(recentText);
+    const before = await ui.evidence();
+    expect(before.first.draft_json.text).toBe(submittedText);
+    await choices.click();
+    await expect(editor).toHaveValue(submittedText);
+    await expect(other.locator('[data-command="submit"]')).toBeEnabled();
+    expect(await ui.evidence()).toEqual(before);
+    expect(versions).toEqual([initialDraft.version ?? 0, (initialDraft.version ?? 0) + 1]);
+    return { conflicting_tabs: 2, stale_resolution_preserved: true, saved_turns: 0 };
+  } finally {
+    releaseRead.resolve();
+  }
+});
+
+for (const ownerRole of ['member', 'admin']) {
+  for (const [choice, button, kind] of [
+    ['keep', 'Оставить мой вариант', 'turn'],
+    ['use-saved', 'Использовать сохранённый вариант', 'submit'],
+  ]) {
+    const name = `resolved-answer-${ownerRole}-${choice}`;
+    if (ownerRole === 'admin') adminCases.add(name);
+    cases.set(name, async ui => {
+      const initial = await ui.read();
+      const situation = initial.current_situation;
+      const draftUrl = ui.url + `/${situation.situation_id}/draft`;
+      const foreign = await request.newContext({ baseURL: new URL(ui.url).origin });
+      const tab = await ui.context.newPage();
+      const releaseRead = Promise.withResolvers();
+      try {
+        await ui.open(tab);
+        const other = tab.locator('#assessment-run-panel');
+        const editor = other.locator('textarea');
+        const send = other.locator(`[data-command="${kind}"]`);
+        const commands = [];
+        tab.on('request', candidate => {
+          if (candidate.url() === ui.url + '/commands') commands.push(candidate.postDataJSON());
+        });
+        await tab.route(ui.url, async route => {
+          await releaseRead.promise;
+          await route.continue();
+        });
+        await selectOnlyRecipient(ui.panel, 'turn', 'participant');
+        await writtenRecipient(ui);
+        await ui.editor.fill(outsideText);
+        await expect.poll(async () => (await ui.evidence()).first.draft_json).toMatchObject({
+          text: outsideText, recipient_choices: { turn: ['participant'], submit: ['participant'] },
+        });
+        const conflict = tab.waitForResponse(response => response.url() === draftUrl && response.status() === 409);
+        await editor.fill(recentText);
+        expect(await (await conflict).json()).toEqual({ detail: 'DRAFT_VERSION_CONFLICT' });
+        await expect(send).toBeDisabled();
+        releaseRead.resolve();
+        await expect(other.getByText('Ваш вариант', { exact: true })).toBeVisible();
+        await expect(other.getByText('Сохранённый вариант', { exact: true })).toBeVisible();
+        await selectOnlyRecipient(other, kind, 'customer');
+        const selected = choice === 'keep'
+          ? { text: recentText, recipients: ['customer'] }
+          : { text: outsideText, recipients: ['participant'] };
+        await other.getByRole('button', { name: button }).click();
+        await expect(editor).toHaveValue(selected.text);
+        await expect(send).toBeEnabled();
+        expect(commands).toHaveLength(0);
+
+        const before = await ui.evidence();
+        expect(before.owner).toEqual({ role: ownerRole, is_participant: true, owns_assessment: true });
+        expect(before.turns).toHaveLength(0);
+        const saved = before.first.draft_json;
+        expect(saved.text).toBe(selected.text);
+        expect(saved.recipient_choices[kind]).toEqual(selected.recipients);
+        await json(await foreign.get('/__u02/session?actor=other-admin'));
+        const deniedRead = await json(await foreign.get(ui.url), 404);
+        const deniedWrite = await json(await foreign.put(draftUrl, { data: {
+          text: submittedText, recipients: selected.recipients, edit_id: randomUUID(),
+          expected_revision: situation.revision, expected_version: saved.version,
+        } }), 404);
+        expect(Object.keys(deniedRead)).toEqual(['detail']);
+        expect(Object.keys(deniedWrite)).toEqual(['detail']);
+        expect(await ui.evidence()).toEqual(before);
+
+        const posted = tab.waitForResponse(response => response.url() === ui.url + '/commands');
+        await send.click();
+        const result = await json(await posted);
+        const original = commands[0];
+        expect(commands).toHaveLength(1);
+        expect(original).toMatchObject({ ...selected, kind, situation_id: situation.situation_id,
+          draft_edit_id: saved.edit_id, draft_version: saved.version });
+        const receiptUrl = ui.url + '/receipt';
+        const params = { request_id: original.request_id };
+        expect(await json(await ui.context.request.get(receiptUrl, { params }))).toEqual({
+          ...params, accepted: true, kind,
+        });
+        expect(await json(await foreign.get(receiptUrl, { params }), 404)).toEqual({ detail: 'ASSESSMENT_NOT_AVAILABLE' });
+        const committed = await ui.evidence();
+        expect(await json(await ui.context.request.post(ui.url + '/commands', { data: original }))).toEqual(result);
+        expect(await ui.evidence()).toEqual(committed);
+        expect(committed.actions.filter(action => action.kind === kind)).toEqual([
+          { kind, request_id: original.request_id, state: kind === 'turn' ? 'pending' : 'completed' },
+        ]);
+        assertOneTurn(committed, selected.text, original.request_id);
+        expect(committed.turns[0]).toMatchObject({
+          recipients: selected.recipients, payload: { submission: kind === 'submit' },
+        });
+        if (kind === 'turn') {
+          await ui.control('drain');
+          const reopened = await ui.read();
+          expect(reopened.current_situation.history).toEqual(expect.arrayContaining([
+            expect.objectContaining({ author: 'customer', text: 'Управляемая реплика для проверки диалога.' }),
+          ]));
+          assertOneTurn(await ui.evidence(), selected.text, original.request_id);
+        } else {
+          expect(committed.first).toMatchObject({ state: 'closed', close_reason: 'explicit_submission' });
+        }
+        return { choice, owner_role: ownerRole, answer_kind: kind, denied_same_org: 404,
+          saved_turns: 1, same_request_replay: true };
+      } finally {
+        releaseRead.resolve();
+        await foreign.dispose();
+      }
+    });
+  }
+}
+
+cases.set('receipt-after-draft-choice', async ui => {
+  const initial = await ui.read();
+  const situation = initial.current_situation;
+  const draftUrl = ui.url + `/${situation.situation_id}/draft`;
+  const releaseDraft = Promise.withResolvers();
+  const releaseRead = Promise.withResolvers();
+  const commands = [];
+  let localDraft;
+  await ui.page.route(draftUrl, async route => {
+    localDraft = route.request().postDataJSON();
+    await releaseDraft.promise;
+    await route.continue();
+  }, { times: 1 });
+  await ui.page.route(ui.url, async route => {
+    await releaseRead.promise;
+    await route.continue();
+  });
+  await ui.page.route(ui.url + '/commands', async route => {
+    commands.push(route.request().postDataJSON());
+    if (commands.length !== 1) return route.continue();
+    expect((await route.fetch({ maxRedirects: 0 })).status()).toBe(200);
+    await route.abort('connectionreset');
+  });
+  await ui.page.route(url => url.pathname.endsWith('/runtime/receipt'),
+    route => route.abort('connectionreset'), { times: 1 });
+  try {
+    await ui.editor.fill(recentText);
+    await expect.poll(() => localDraft?.text).toBe(recentText);
+    const saved = await json(await ui.context.request.put(draftUrl, { data: {
+      expected_revision: situation.revision, expected_version: situation.draft.version ?? 0,
+      text: outsideText, edit_id: randomUUID(), recipients: ['participant'],
+      recipient_choices: { turn: ['participant'], submit: ['participant'] },
+    } }));
+    await ui.command('turn').click();
+    await expect(ui.panel.locator('[data-pending-command]')).toBeVisible();
+    await expect(ui.panel.locator('[data-receipt]')).toBeEnabled();
+    expect(commands).toHaveLength(1);
+    const original = commands[0];
+    expect(original).toMatchObject({ text: recentText, recipients: ['customer'], draft_edit_id: localDraft.edit_id });
+    const latePut = ui.page.waitForResponse(response => response.url() === draftUrl && response.status() === 409);
+    releaseDraft.resolve();
+    expect(await (await latePut).json()).toEqual({ detail: 'ASSESSMENT_REVISION_CONFLICT' });
+    releaseRead.resolve();
+    await expect(ui.panel.getByText('Сохранённый вариант', { exact: true })).toBeVisible();
+    await ui.control('drain');
+    await ui.panel.getByRole('button', { name: 'Использовать сохранённый вариант' }).click();
+    await expect(ui.editor).toHaveValue(outsideText);
+    await expect(ui.command('turn')).toBeDisabled();
+    await expect(ui.panel.locator('[data-pending-text]')).toHaveText(recentText);
+    const receipt = ui.page.waitForResponse(response => response.url().includes('/runtime/receipt?'));
+    await ui.panel.locator('[data-receipt]').click();
+    expect(await (await receipt).json()).toEqual({
+      request_id: original.request_id, accepted: true, kind: 'turn',
+    });
+    await expect(ui.panel.locator('[data-pending-command]')).toBeHidden();
+    await expect(ui.panel.locator('[data-assessment-role="own"]').getByText(recentText, { exact: true })).toBeVisible();
+    await expect(ui.editor).toHaveValue(saved.text);
+    await expect(ui.panel.locator('[data-audience="turn"] input[value="participant"]')).toBeChecked();
+    expect(commands).toHaveLength(1);
+    assertOneTurn(await ui.evidence(), recentText, original.request_id);
+    return { lost_after_commit: true, receipt_only: true, kept_different_selected_draft: true, saved_turns: 1 };
+  } finally {
+    releaseDraft.resolve();
+    releaseRead.resolve();
+  }
+});
+
+for (const point of ['before', 'after']) {
+  cases.set(`lost-draft-${point}`, async (ui) => {
+    const initial = await ui.read();
+    const situation = initial.current_situation;
+    const draftUrl = ui.url + `/${situation.situation_id}/draft`;
+    const failure = ui.page.waitForEvent('requestfailed', request => request.url() === draftUrl);
+    let responseStatus;
+    let sent;
+    await ui.page.route(draftUrl, async route => {
+      sent = route.request().postDataJSON();
+      if (point === 'after') responseStatus = (await route.fetch({ maxRedirects: 0 })).status();
+      await route.abort('connectionreset');
+    }, { times: 1 });
+    await ui.editor.fill(recentText);
+    await failure;
+    expect(responseStatus).toBe(point === 'after' ? 200 : undefined);
+    const refreshed = ui.page.waitForResponse(response => response.url() === ui.url && response.status() === 200);
+    await ui.panel.locator('[data-refresh]').click();
+    const readback = await (await refreshed).json();
+    if (point === 'after') {
+      expect(readback.current_situation.draft).toMatchObject({ edit_id: sent.edit_id, text: recentText,
+        recipient_choices: sent.recipient_choices });
+      await expect(ui.panel.locator('[role="status"]')).not.toContainText('Черновик пока не сохранён.');
+    } else {
+      expect(readback.current_situation.draft).not.toHaveProperty('edit_id');
+    }
+    await expect(ui.editor).toHaveValue(recentText);
+    const posted = ui.page.waitForResponse(response => response.url() === ui.url + '/commands');
+    await ui.command('turn').click();
+    const accepted = await posted;
+    expect(accepted.status()).toBe(200);
+    const original = accepted.request().postDataJSON();
+    expect(original).toMatchObject({ text: recentText, draft_edit_id: sent.edit_id });
+    expect(await json(await ui.context.request.get(ui.url + '/receipt', { params: { request_id: original.request_id } })))
+      .toEqual({ request_id: original.request_id, accepted: true, kind: 'turn' });
+    assertOneTurn(await ui.evidence(), recentText, original.request_id);
+    return { lost_put: point, saved_turns: 1 };
+  });
+}
+
+cases.set('old-draft-through-next', async (ui) => {
+  const first = await ui.read();
+  await submitAndPrepareNext(ui);
+  await ui.command('next').click();
+  await expect(ui.panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+  await writtenRecipient(ui);
+  const second = await ui.read();
+  const oldDraft = ui.url + `/${second.current_situation.situation_id}/draft`;
+  const releaseRead = Promise.withResolvers();
+  const releaseDraft = Promise.withResolvers();
+  let staleRead;
+  let draftHeld = false;
+  const replies = [];
+  await ui.page.route(ui.url + '/commands', async route => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    replies.push({ request: route.request().postDataJSON(), status: response.status() });
+    await route.fulfill({ response });
+  });
+  await ui.page.route(ui.url, async route => {
+    const response = await route.fetch({ maxRedirects: 0 });
+    staleRead = await response.json();
+    await releaseRead.promise;
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-u02-held': '1' } });
+  }, { times: 1 });
+  await ui.page.route(oldDraft, async route => {
+    if (!route.request().postDataJSON().text) return route.continue();
+    draftHeld = true;
+    await releaseDraft.promise;
+    await route.continue();
+  });
+
+  try {
+    await ui.panel.locator('[data-refresh]').click();
+    await expect.poll(() => staleRead).toMatchObject({ position: 1, state: 'active' });
+    await ui.editor.fill(submittedText);
+    await expect.poll(() => draftHeld).toBe(true);
+    await submitAndPrepareNext(ui);
+    await ui.command('next').click();
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 3' })).toBeVisible();
+    await expect(ui.editor).toHaveValue('');
+
+    await ui.editor.fill(recentText);
+    const stalePut = ui.page.waitForResponse(response => response.url() === oldDraft && response.status() === 409);
+    releaseDraft.resolve();
+    expect(await (await stalePut).json()).toEqual({ detail: 'ASSESSMENT_CASE_NOT_CURRENT' });
+    await ui.panel.locator('[data-refresh]').click();
+    await expect.poll(async () => (await ui.read()).current_situation.draft.text).toBe(recentText);
+
+    await writtenRecipient(ui);
+    await submitAndPrepareNext(ui);
+    await ui.command('next').click();
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 4' })).toBeVisible();
+    const staleResponse = ui.page.waitForResponse(response => response.headers()['x-u02-held'] === '1');
+    releaseRead.resolve();
+    const delayedRead = await (await staleResponse).json();
+    expect(delayedRead.position).toBe(1);
+    await ui.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация 4' })).toBeVisible();
+    await expect(ui.editor).toHaveValue('');
+
+    expect(replies.map(({ request, status }) => [request.kind, request.expected_position, status]))
+      .toEqual([['submit', 1, 200], ['next', 2, 200], ['submit', 2, 200], ['next', 3, 200]]);
+    for (const { request } of replies.filter(({ request }) => request.kind === 'submit')) {
+      expect(await json(await ui.context.request.get(ui.url + '/receipt', { params: { request_id: request.request_id } })))
+        .toEqual({ request_id: request.request_id, accepted: true, kind: 'submit' });
+      expect(await json(await ui.context.request.post(ui.url + '/commands', {
+        data: { ...request, request_id: randomUUID() },
+      }), 409)).toEqual({ detail: 'ASSESSMENT_POSITION_CONFLICT' });
+    }
+    const after = await ui.read();
+    expect(after.calendar_deadline).toBe(first.calendar_deadline);
+    expect(after.remaining_seconds).toBeLessThanOrEqual(first.remaining_seconds);
+    const evidence = await ui.evidence();
+    expect(evidence.actions.filter(action => action.kind === 'submit')).toHaveLength(3);
+    return { transitions: ['2→3', '3→4'], stale_put_status: 409, duplicate_submissions: 0 };
+  } finally {
+    releaseRead.resolve();
+    releaseDraft.resolve();
+  }
+});
 
 for (const kind of ['turn', 'submit']) {
   cases.set(`stale-${kind}`, async (ui) => {
@@ -191,10 +561,7 @@ for (const kind of ['turn', 'submit']) {
         await route.fulfill({ response });
       });
       if (kind === 'submit') {
-        for (const recipient of await ui.panel.locator('input[type="checkbox"]:checked').all()) {
-          if (await recipient.getAttribute('value') !== 'participant') await recipient.uncheck();
-        }
-        await ui.panel.locator('input[value="participant"]').check();
+        await writtenRecipient(ui);
       }
       await ui.editor.fill(submittedText);
       await expect.poll(async () => (await ui.evidence()).first.draft_json.text).toBe(submittedText);
@@ -208,7 +575,10 @@ for (const kind of ['turn', 'submit']) {
       if (point === 'before') {
         expect((await ui.evidence()).turns).toHaveLength(0);
         await expect(ui.editor).toHaveValue(submittedText);
-        const retryDelivery = ui.panel.locator('[data-receipt]');
+        await ui.panel.locator('[data-receipt]').click();
+        await expect.poll(() => lookups.length).toBe(2);
+        expect(commands).toHaveLength(1);
+        const retryDelivery = ui.panel.locator('[data-retry-delivery]');
         await expect(retryDelivery).toBeEnabled();
         await retryDelivery.click();
         await expect.poll(() => commands.length).toBe(2);
@@ -249,7 +619,7 @@ try {
     let server;
     let ui;
     try {
-      server = await fixture();
+      server = await fixture(adminCases.has(name) ? 'admin' : 'member');
       ui = await assessment(browser, server.base);
       const proof = await cases.get(name)(ui);
       await ui.context.close();

@@ -2771,7 +2771,7 @@ const renderMemberList = (items, {
             '" data-operation-id="' + escapeHtml(saved.operation_id) + '" data-assignment-ref="' + escapeHtml(receiptRef) +
             '" data-invitation-id="' + saved.invitation_id + '">Проверить отправку</button>' : '';
         const cancellableStage = ['assigned', 'acquaintance', 'acquaintance_complete', 'preparing', 'preparation_failed', 'preparation_complete', 'start_blocked', 'ready_to_start'].includes(preparationStatus);
-        const cancelButton = scopedStage?.assignment_id && cancellableStage && scopedStage.can_cancel !== false
+        const cancelButton = scopedStage?.assignment_id && cancellableStage && scopedStage.can_cancel === true
           ? '<button type="button" role="menuitem" data-action="cancel-member-assignment" data-assignment-id="' + Number(scopedStage.assignment_id) + '" data-participant-name="' + escapeHtml(participantName) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel || 'выбранная оценка') + '" data-value="' + escapeHtml(email) + '">Отменить назначение оценки</button>'
           : '';
         const reportButton = renderMemberReportButton(scopedStage, false);
