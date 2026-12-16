@@ -950,6 +950,8 @@ class AdminOrganizationAdminItem(BaseModel):
     email: str
     is_participant: bool
     full_name: str | None = None
+    participant_full_name: str | None = None
+    participant_position: str | None = None
 
 
 class AdminOrganizationMemberItem(BaseModel):
@@ -1069,11 +1071,26 @@ class AdminOrganizationAdminRequest(BaseModel):
     full_name: str | None = None
 
 
+class AdminOrganizationMissingParticipantDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(default=None, max_length=200)
+    role_description: str | None = Field(default=None, max_length=300)
+
+
 class AdminOrganizationSelfParticipationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     self_participation: Literal[True]
     email: str
+    missing_details: AdminOrganizationMissingParticipantDetails | None = None
+
+    @field_validator("self_participation", mode="before")
+    @classmethod
+    def require_confirmation(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("Подтвердите добавление себя в участники.")
+        return value
 
 
 class AdminOrganizationMemberRequest(BaseModel):
@@ -1081,6 +1098,13 @@ class AdminOrganizationMemberRequest(BaseModel):
     full_name: str = Field(min_length=1, max_length=200)
     role_description: str | None = Field(default=None, max_length=300)
     job_instructions: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def ordinary_member_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict) and ("self_participation" in value or "missing_details" in value):
+            raise ValueError("Используйте поля подтверждения добавления себя в участники.")
+        return value
 
     @field_validator("full_name")
     @classmethod

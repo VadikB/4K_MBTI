@@ -112,3 +112,157 @@ def test_self_participation_preserves_account_and_admin_admission(release_db, mo
         existing = snapshot(participant)
         assert colleague.post(url + "/members", json={**command, "email": COLLEAGUE}).status_code == 200
         assert snapshot(participant) == existing
+
+
+@pytest.fixture
+def own_membership(release_db, monkeypatch):
+    for module in (auth_service, routes, web_session_service):
+        monkeypatch.setattr(module, "get_connection", release_db)
+    monkeypatch.setattr(settings, "superadmin_emails_raw", LOCAL_SUPERADMIN_EMAIL)
+    monkeypatch.setattr(settings, "org_admin_emails_raw", "")
+    auth_service.auth_service.ensure_schema()
+    web_session_service.web_session_service.ensure_schema()
+    with release_db() as connection:
+        org = connection.execute(
+            "INSERT INTO organizations(code,name) VALUES ('path05','PATH05') RETURNING id"
+        ).fetchone()["id"]
+        publisher = connection.execute(
+            "INSERT INTO users(email) VALUES (%s) RETURNING id", (LOCAL_SUPERADMIN_EMAIL,)
+        ).fetchone()["id"]
+        admin = routes._ensure_org_admin_user(connection, email=EMAIL)
+        connection.execute("""INSERT INTO organization_memberships
+            (organization_id,user_id,role,is_participant,admission_source,admitted_by_user_id,admitted_at)
+            VALUES (%s,%s,'admin',FALSE,'admin_add',%s,NOW())""", (org, admin, publisher))
+        connection.execute(
+            "UPDATE user_identities SET is_verified=TRUE, verified_at=NOW() WHERE user_id=%s", (admin,)
+        )
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app) as http:
+        http.cookies.set(routes.SESSION_COOKIE_NAME, web_session_service.web_session_service.create_session(admin))
+        yield http, f"/users/admin/organizations/{org}", org, admin
+
+
+def read_own(release_db, admin):
+    with release_db() as connection:
+        return (
+            connection.execute("SELECT * FROM organization_memberships WHERE user_id=%s", (admin,)).fetchone(),
+            connection.execute("SELECT * FROM users WHERE id=%s", (admin,)).fetchone(),
+            connection.execute("SELECT * FROM user_role_profiles WHERE user_id=%s", (admin,)).fetchall(),
+            connection.execute("SELECT * FROM user_identities WHERE user_id=%s", (admin,)).fetchall(),
+        )
+
+
+@pytest.mark.parametrize("student", [False, True])
+def test_self_participation_fills_missing_details(own_membership, release_db, monkeypatch, student):
+    http, url, _, admin = own_membership
+    if student:
+        from Api import questionnaire_sources
+
+        role = {"code": "student", "version_id": 1, "is_available": True}
+        program = {"program_status": "published", "roles": [role], "role_capabilities": [role],
+                   "source_refs_json": {questionnaire_sources.STUDENT_QUESTIONNAIRE_REF:
+                                        questionnaire_sources.student_participant_context_ref()}}
+        # Substitute the program projection, while exercising the actual Student predicate and write.
+        monkeypatch.setattr(routes.assessment_programs, "current_connection", lambda *_args, **_kw: program)
+        monkeypatch.setattr(routes.assessment_programs, "public_program", lambda program: program)
+    command = {"self_participation": True, "email": EMAIL}
+    before = read_own(release_db, admin)
+    assert http.post(url + "/members", json=command).status_code == 422
+    assert read_own(release_db, admin) == before
+    details = {"full_name": "Александра Соколова"}
+    if not student:
+        issue = http.post(url + "/members", json={**command, "missing_details": details})
+        assert issue.status_code == 422 and issue.json()["detail"] == "Укажите должность участника."
+        details["role_description"] = "Инженер"
+    enrolled = payload(http.post(url + "/members", json={**command, "missing_details": details}))
+    assert enrolled["items"][0]["admins"][0]["is_participant"] is True
+    membership, account, profile, identity = read_own(release_db, admin)
+    assert account["full_name"] == "Александра Соколова"
+    assert account["role_id"] == before[1]["role_id"]
+    assert account["job_description"] == details.get("role_description")
+    assert [row["raw_position"] for row in profile] == ([] if student else ["Инженер"])
+    assert identity == before[3]
+    assert membership == {**before[0], "is_participant": True, "updated_at": membership["updated_at"]}
+
+
+def set_known_details(release_db, admin):
+    with release_db() as connection:
+        connection.execute("UPDATE users SET full_name='Александра Соколова', job_description='Ранее указанная должность' WHERE id=%s",
+                           (admin,))
+        routes._upsert_org_member_profile(connection, user_id=admin, role_description="Должность из профиля")
+
+
+def test_legacy_add_self_and_concurrent_retry_preserve_admission(own_membership, release_db):
+    http, url, _, admin = own_membership
+    set_known_details(release_db, admin)
+    before = read_own(release_db, admin)
+    commands = [
+        {"email": EMAIL, "full_name": "Случайная замена", "role_description": "Случайная должность",
+         "job_instructions": "Случайная инструкция"},
+        {"email": EMAIL, "self_participation": True},
+    ]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda command: http.post(url + "/members", json=command), commands))
+    assert [reply.status_code for reply in replies] == [200, 200]
+    membership, account, profile, identity = read_own(release_db, admin)
+    assert membership == {**before[0], "is_participant": True, "updated_at": membership["updated_at"]}
+    assert (account, profile, identity) == before[1:]
+
+
+def test_missing_position_does_not_replace_an_existing_profile(own_membership, release_db):
+    http, url, _, admin = own_membership
+    with release_db() as connection:
+        connection.execute("UPDATE users SET full_name='Александра Соколова' WHERE id=%s", (admin,))
+        routes._upsert_org_member_profile(connection, user_id=admin, job_instructions="Сверять условия")
+    _, user, profile, identity = read_own(release_db, admin)
+    enrolled = payload(http.post(url + "/members", json={
+        "self_participation": True, "email": EMAIL, "missing_details": {"role_description": "Инженер"},
+    }))
+    assert enrolled["items"][0]["admins"][0]["participant_position"] == "Инженер"
+    _, updated, after_profile, after_identity = read_own(release_db, admin)
+    assert updated == {**user, "job_description": "Инженер"}
+    assert (after_profile, after_identity) == (profile, identity)
+
+
+def test_importing_own_email_preserves_provenance(own_membership, release_db):
+    http, url, _, admin = own_membership
+    set_known_details(release_db, admin)
+    before = read_own(release_db, admin)
+    imported = payload(http.post(url + "/members/import", json={
+        "csv_text": "Email,ФИО,Должность\n" + EMAIL + ",Другое имя,Другая должность",
+    }))
+    assert imported["imported_count"] == 1
+    membership, account, profile, identity = read_own(release_db, admin)
+    assert membership == {**before[0], "is_participant": True, "updated_at": membership["updated_at"]}
+    assert (account, profile, identity) == before[1:]
+
+
+@pytest.mark.parametrize("marker", [True, False, None, 1, "true"])
+def test_mixed_self_participation_is_rejected(own_membership, release_db, marker):
+    http, url, _, admin = own_membership
+    before = read_own(release_db, admin)
+    reply = http.post(url + "/members", json={
+        "self_participation": marker, "email": EMAIL, "full_name": "Смешанный запрос",
+        "role_description": "Смешанная должность", "job_instructions": "Лишнее поле",
+    })
+    assert reply.status_code == 422
+    assert read_own(release_db, admin) == before
+
+
+def test_self_member_is_available_with_bounded_collection(own_membership, release_db):
+    http, url, organization_id, admin = own_membership
+    set_known_details(release_db, admin)
+    with release_db() as connection:
+        connection.execute("""WITH fillers AS (
+            INSERT INTO users(email, full_name)
+            SELECT 'a-path05-' || value || '@example.test', 'Участник ' || value
+            FROM generate_series(1, 501) value RETURNING id
+        ) INSERT INTO organization_memberships(organization_id,user_id)
+            SELECT %s,id FROM fillers""", (organization_id,))
+    enrolled = payload(http.post(url + "/members", json={"self_participation": True, "email": EMAIL}))
+    assert enrolled["items"][0]["admins"][0]["is_participant"] is True
+    for organization in (enrolled["items"][0], payload(http.get("/users/admin/organizations"))["items"][0]):
+        assert len(organization["members"]) == 500
+        assert organization["members_count"] == 502
+        assert sum(member["user_id"] == admin for member in organization["members"]) == 1

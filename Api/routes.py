@@ -1222,6 +1222,23 @@ def _remember_newest_assessment_stage(stages: dict, member_key: tuple[int, int],
     stages.setdefault(member_key, {}).setdefault(assignment_ref, stage)
 
 
+def _org_admin_default_name(email: str) -> str:
+    local_name = email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
+    return local_name[:255] or "Администратор организации"
+
+
+def _admin_participant_details(account: dict) -> tuple[str | None, str | None]:
+    full_name = str(account["full_name"] or "").strip()
+    if full_name == _org_admin_default_name(str(account["email"])):
+        full_name = ""
+    position = str(account["raw_position"] or "").strip()
+    if not position:
+        job_description = str(account["job_description"] or "").strip()
+        if (account["role_code"], job_description) != (ADMIN_ROLE_CODE, ADMIN_ROLE_NAME):
+            position = job_description
+    return full_name or None, position or None
+
+
 def _build_admin_organizations(connection, scope: AdminScope | None = None, *, actor_user_id: int | None = None) -> AdminOrganizationsResponse:
     ensure_configured_organizations(connection)
     connection.commit()
@@ -1253,6 +1270,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
           )
         """
         hidden_user_params = (sorted(configured_superadmin_emails() | {LOCAL_SUPERADMIN_EMAIL}),)
+    own_admin_id = scope.actor_user_id if scope is not None and not scope.is_superadmin else None
     domains_by_org: dict[int, list[str]] = {org_id: [] for org_id in org_ids}
     admins_by_org: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
     members_by_org_list: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
@@ -1277,9 +1295,12 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
 
         admin_rows = connection.execute(
             f"""
-            SELECT om.organization_id, u.id AS user_id, u.email, u.full_name, om.is_participant
+            SELECT om.organization_id, u.id AS user_id, u.email, u.full_name, om.is_participant,
+                   u.job_description, role.code AS role_code, profile.raw_position
             FROM organization_memberships om
             JOIN users u ON u.id = om.user_id
+            LEFT JOIN roles role ON role.id=u.role_id
+            LEFT JOIN user_role_profiles profile ON profile.id=u.active_profile_id
             WHERE om.organization_id = ANY(%s)
               AND om.role = 'admin'
               {hidden_user_sql}
@@ -1291,10 +1312,14 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             email = str(row["email"] or "").strip()
             if not email:
                 continue
+            own_details = {}
+            if row["user_id"] == own_admin_id:
+                full_name, position = _admin_participant_details(row)
+                own_details = {"participant_full_name": full_name, "participant_position": position}
             admins_by_org.setdefault(int(row["organization_id"]), []).append(
                 {
                     "user_id": int(row["user_id"]), "email": email, "full_name": row["full_name"],
-                    "is_participant": row["is_participant"],
+                    "is_participant": row["is_participant"], **own_details,
                 }
             )
 
@@ -1412,10 +1437,11 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             WHERE om.organization_id = ANY(%s)
               AND om.is_participant = TRUE
               {hidden_user_sql}
-            ORDER BY LOWER(COALESCE(u.email, '')) ASC
+            ORDER BY CASE WHEN u.id=%s AND om.role='admin' THEN 0 ELSE 1 END,
+                     LOWER(COALESCE(u.email, '')) ASC, u.id ASC
             LIMIT 500
             """,
-            (org_ids, *hidden_user_params),
+            (org_ids, *hidden_user_params, own_admin_id),
         ).fetchall()
         for row in member_detail_rows:
             email = str(row["email"] or "").strip()
@@ -1576,15 +1602,14 @@ def _ensure_org_admin_user(connection, *, email: str, full_name: str | None = No
     if user_row is not None:
         user_id = int(user_row["id"])
     else:
-        fallback_name = normalized_email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
-        name = _normalize_optional_admin_text(full_name, max_length=255) or fallback_name[:255]
+        name = _normalize_optional_admin_text(full_name, max_length=255) or _org_admin_default_name(normalized_email)
         created_user = connection.execute(
             """
             INSERT INTO users (full_name, email, role_id, job_description, phone, company_industry)
             VALUES (%s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (name or "Администратор организации", normalized_email, None, None, None, None),
+            (name, normalized_email, None, None, None, None),
         ).fetchone()
         user_id = int(created_user["id"])
 
@@ -5349,6 +5374,63 @@ def delete_admin_organization_admin(organization_id: int, email: str, request: R
         return _build_admin_organizations(connection)
 
 
+def _add_organization_admin_as_participant(
+    connection,
+    *,
+    organization_id: int,
+    user_id: int,
+    email: str,
+    full_name: str | None,
+    role_description: str | None,
+) -> None:
+    active = connection.execute(
+        "SELECT id FROM organizations WHERE id=%s AND is_active FOR SHARE", (organization_id,),
+    ).fetchone()
+    if active is None:
+        raise HTTPException(status_code=409, detail="ORGANIZATION_ACCESS_PAUSED")
+    membership = connection.execute(
+        """SELECT id, is_participant FROM organization_memberships
+           WHERE organization_id=%s AND user_id=%s AND role='admin' FOR UPDATE""",
+        (organization_id, user_id),
+    ).fetchone()
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Organization admin access required")
+    account = connection.execute(
+        """SELECT u.email, u.full_name, u.job_description, u.active_profile_id,
+                  role.code AS role_code, profile.raw_position
+           FROM users u LEFT JOIN roles role ON role.id=u.role_id
+           LEFT JOIN user_role_profiles profile ON profile.id=u.active_profile_id
+           WHERE u.id=%s AND LOWER(u.email)=%s FOR UPDATE OF u""",
+        (user_id, email),
+    ).fetchone()
+    if account is None:
+        raise HTTPException(status_code=403, detail="Organization admin access required")
+    current_name, current_position = _admin_participant_details(account)
+    student = questionnaire_sources.is_student_program(
+        assessment_programs.current_connection(connection, organization_id=organization_id)
+    )
+    missing_name = None if current_name else _normalize_optional_admin_text(full_name, max_length=255)
+    missing_position = None if current_position or student else _normalize_optional_admin_text(role_description, max_length=300)
+    if not membership["is_participant"]:
+        if not (current_name or missing_name):
+            raise HTTPException(status_code=422, detail="Укажите ФИО участника.")
+        if not (student or current_position or missing_position):
+            raise HTTPException(status_code=422, detail="Укажите должность участника.")
+    if missing_name or missing_position:
+        connection.execute(
+            """UPDATE users SET full_name=COALESCE(%s, full_name),
+                   job_description=COALESCE(%s, job_description) WHERE id=%s""",
+            (missing_name, missing_position, user_id),
+        )
+        if missing_position and account["active_profile_id"] is None:
+            _upsert_org_member_profile(connection, user_id=user_id, role_description=missing_position)
+    if not membership["is_participant"]:
+        connection.execute(
+            "UPDATE organization_memberships SET is_participant=TRUE, updated_at=NOW() WHERE id=%s",
+            (membership["id"],),
+        )
+
+
 @router.post("/admin/organizations/{organization_id}/members", response_model=AdminOrganizationsResponse)
 def add_admin_organization_member(
     organization_id: int,
@@ -5363,23 +5445,20 @@ def add_admin_organization_member(
         raise HTTPException(status_code=400, detail="Valid member email is required") from exc
     with get_connection() as connection:
         scope = _require_organization_admin(connection, user, organization_id)
-        if isinstance(payload, AdminOrganizationSelfParticipationRequest):
-            if scope.is_superadmin or normalized_email != str(user.email or "").strip().lower():
-                raise HTTPException(status_code=403, detail="Organization admin access required")
-            _lock_active_organization_for_admin_write(connection, organization_id)
-            membership = connection.execute(
-                """SELECT id, is_participant FROM organization_memberships
-                   WHERE organization_id=%s AND user_id=%s AND role='admin' FOR UPDATE""",
-                (organization_id, int(user.id)),
-            ).fetchone()
-            if membership is None:
-                raise HTTPException(status_code=403, detail="Organization admin access required")
-            if not membership["is_participant"]:
-                # Preserve the administrator's original admission and existing role profile.
-                connection.execute(
-                    "UPDATE organization_memberships SET is_participant=TRUE, updated_at=NOW() WHERE id=%s",
-                    (membership["id"],),
-                )
+        own_account = not scope.is_superadmin and normalized_email == str(user.email or "").strip().lower()
+        explicit = isinstance(payload, AdminOrganizationSelfParticipationRequest)
+        if explicit and not own_account:
+            raise HTTPException(status_code=403, detail="Organization admin access required")
+        if own_account:
+            details = payload.missing_details if explicit else payload
+            _add_organization_admin_as_participant(
+                connection,
+                organization_id=organization_id,
+                user_id=int(user.id),
+                email=normalized_email,
+                full_name=details.full_name if details else None,
+                role_description=details.role_description if details else None,
+            )
         else:
             if not str(payload.role_description or '').strip():
                 connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
@@ -5608,16 +5687,23 @@ def import_admin_organization_members(
                 errors.append(f"Строка {line_number}: не указаны обязательные поля: {missing}")
                 continue
             try:
-                _attach_user_to_organization(
-                    connection,
-                    organization_id=organization_id,
-                    email=email,
-                    full_name=full_name,
-                    role_description=role_description,
-                    job_instructions=_csv_value(row, "job_instructions", "duties", "instructions", "job_description", "обязанности", "инструкции"),
-                    admission_source="csv_import",
-                    admitted_by_user_id=int(user.id),
-                )
+                if not scope.is_superadmin and email == str(user.email or "").strip().lower():
+                    with connection.transaction():
+                        _add_organization_admin_as_participant(
+                            connection, organization_id=organization_id, user_id=int(user.id),
+                            email=email, full_name=full_name, role_description=role_description,
+                        )
+                else:
+                    _attach_user_to_organization(
+                        connection,
+                        organization_id=organization_id,
+                        email=email,
+                        full_name=full_name,
+                        role_description=role_description,
+                        job_instructions=_csv_value(row, "job_instructions", "duties", "instructions", "job_description", "обязанности", "инструкции"),
+                        admission_source="csv_import",
+                        admitted_by_user_id=int(user.id),
+                    )
                 imported_count += 1
             except Exception as exc:
                 skipped_count += 1

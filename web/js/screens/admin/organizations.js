@@ -331,6 +331,14 @@ const formDraftKey = (organizationId, form, assessmentRef = '') => {
   });
 };
 
+const selfParticipationDraftKey = (organizationId) => createAdminOrganizationDraftKey({
+  identityKey: currentIdentityKey(), organizationId, action: 'add-self-participant',
+});
+const clearSelfParticipationForm = () => {
+  if (selfParticipationForm) managementDrafts.delete(selfParticipationForm);
+  selfParticipationForm = null;
+};
+
 const editableFields = (root) => [...root.querySelectorAll('input, textarea, select')]
   .filter((field) => field.type !== 'file' && field.type !== 'hidden' && field.name);
 const formSignature = (form) => JSON.stringify([
@@ -569,6 +577,8 @@ const clearAdminOrganizationsSessionState = () => {
   closePlatformAvailability();
   assignmentViewGeneration += 1;
   selectedOrganizationId = null;
+  clearSelfParticipationForm();
+  selfParticipationPending.clear();
   appealsFilterOrganizations.clear();
   invitationRequestsInFlight.clear();
   invitationResults.clear();
@@ -1167,6 +1177,7 @@ export const selectAdminOrganization = (organizationId, { view = 'card', anchor 
   assignmentViewGeneration += 1;
   clearProgramConnectionFeedback();
   captureAdminOrganizationsDraft();
+  if (Number(selectedOrganizationId) !== Number(organizationId)) clearSelfParticipationForm();
   selectedOrganizationId = Number(organizationId) || null;
   if (state.adminOrganizations?.is_superadmin && selectedOrganizationId) {
     platformOrganizationView = view;
@@ -1351,47 +1362,88 @@ const selfParticipationFormInList = () =>
 export const showAdminSelfParticipation = (organizationId, show) => {
   if (state.currentScreen !== 'admin-organizations' || Number(selectedOrganizationId) !== organizationId) return;
   captureAdminOrganizationsDraft();
-  selfParticipationForm = show ? organizationKey(organizationId) : null;
+  clearSelfParticipationForm();
+  if (show) selfParticipationForm = selfParticipationDraftKey(organizationId);
   renderAdminOrganizations();
   if (show) selfParticipationFormInList()?.querySelector('h4')?.focus();
   else adminOrganizationsList.querySelector('[data-action="show-self-participation"]')?.focus();
 };
 
+const ownAdminOf = (organization) => organization?.admins?.find((admin) => admin.user_id === state.pendingUser?.id);
+
 export const addAdminSelfParticipant = async (organizationId, form) => {
   const identity = currentIdentityKey();
   const epoch = state.identityEpoch;
   const session = getSessionGeneration();
-  const key = organizationKey(organizationId);
+  const view = assignmentViewGeneration;
+  const pendingKey = session + ':' + organizationKey(organizationId);
+  const scope = '[data-organization-id="' + organizationId + '"]';
+  const ordinaryForm = () => adminOrganizationsList.querySelector(
+    scope + ' [data-admin-view="people"]:not(.hidden) form[data-action="add-member"]',
+  );
   const current = () => state.currentScreen === 'admin-organizations' &&
     epoch === state.identityEpoch && session === getSessionGeneration() &&
-    key === organizationKey(selectedOrganizationId) &&
-    (organizationViews.get(organizationId) || 'people') === 'people';
-  if (!current() || form !== selfParticipationFormInList() || selfParticipationPending.has(key)) return;
-  selfParticipationPending.add(key);
+    view === assignmentViewGeneration && Number(selectedOrganizationId) === organizationId;
+  const explicit = form.dataset.action === 'add-self-participant';
+  const activeForm = explicit ? selfParticipationFormInList : ordinaryForm;
+  if (!current() || form !== activeForm() || selfParticipationPending.has(pendingKey)) return;
+  const submitted = new FormData(form);
+  const details = {};
+  for (const name of ['full_name', 'role_description']) {
+    const value = String(submitted.get(name) || '').trim();
+    if (value) details[name] = value;
+  }
+  const email = state.pendingUser.email;
+  const command = explicit ? { email, self_participation: true, missing_details: details } : { email, ...details };
+  selfParticipationPending.add(pendingKey);
   form.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
-    const saved = await requestOrganizations(
-      '/users/admin/organizations/' + organizationId + '/members',
-      { method: 'POST', body: JSON.stringify({ self_participation: true, email: state.pendingUser.email }) },
-      'Не удалось добавить себя в участники.', { refreshAfterSupersededWrite: true },
-    );
-    if (!saved || !current()) return;
-    const organization = saved.items?.find((item) => item.id === organizationId);
-    if (!organization?.members?.some((member) => String(member.user_id) === identity)) {
-      throw new Error('Не удалось подтвердить добавление. Обновите список или повторите действие.');
+    let saved;
+    try {
+      saved = await requestOrganizations(
+        '/users/admin/organizations/' + organizationId + '/members',
+        { method: 'POST', body: JSON.stringify(command) },
+        'Не удалось добавить себя в участники.', { refreshAfterSupersededWrite: true },
+      );
+    } catch (error) {
+      if (!(error.outcomeUnknown || error.name === 'RequestDeadlineError' || error instanceof TypeError)) throw error;
     }
-    selfParticipationForm = null;
+    if (!current()) return;
+    if (!saved || !ownAdminOf(organizationById(organizationId))?.is_participant) {
+      const confirmed = await refreshAdminOrganizationsSafely({ isCurrent: current, announce: false });
+      if (!current()) return;
+      if (!confirmed || !ownAdminOf(organizationById(organizationId))?.is_participant) {
+        throw new Error('Не удалось подтвердить добавление. Обновите список или повторите действие.');
+      }
+    }
+    captureAdminOrganizationsDraft();
+    if (!explicit) {
+      const ordinary = ordinaryForm();
+      ordinary?.reset();
+      if (ordinary) {
+        managementDrafts.delete(formDraftKey(organizationId, ordinary));
+        renderedFormSignatures.set(ordinary, formSignature(ordinary));
+      }
+    }
+    clearSelfParticipationForm();
+    if (appealsFilterOrganizations.delete(organizationId)) {
+      managementDrafts.delete(participantSelectionKey(organizationId));
+    }
+    renderAdminOrganizations();
+    const ownRow = adminOrganizationsList.querySelector(
+      scope + ' [data-member-user-id="' + Number(identity) + '"] [data-action="open-member-card"]',
+    );
     setStatus(
       'Вы добавлены в участники. Назначьте себе оценку в списке участников, когда организация будет готова',
-      'success', adminOrganizationsList.querySelector('form[data-action="add-member"]'),
+      'success', ordinaryForm(), { focus: !ownRow },
     );
+    ownRow?.focus();
   } catch (error) {
     if (current()) setStatus(membershipErrorMessage(error, 'Не удалось добавить себя в участники.'),
-      'error', selfParticipationFormInList());
+      'error', activeForm());
   } finally {
-    selfParticipationPending.delete(key);
-    if (current()) selfParticipationFormInList()?.querySelectorAll('button')
-      .forEach((button) => { button.disabled = false; });
+    selfParticipationPending.delete(pendingKey);
+    if (current()) activeForm()?.querySelectorAll('button').forEach((button) => { button.disabled = false; });
   }
 };
 
@@ -3767,17 +3819,19 @@ export const renderAdminOrganizations = () => {
           (members.batchInvite ? inviteForm : '') + (members.batchAssign ? assignForm : '') + '</div>' : '';
       const invitationFeedback = renderInvitationFeedback(orgId, selectedRef, visibleMembers);
       const account = state.pendingUser;
-      const ownAdmin = org.admins?.find((admin) => admin.user_id === account?.id);
+      const ownAdmin = ownAdminOf(org);
       const canAddSelf = !organizationsReadStale && isActive && Boolean(account?.email) && ownAdmin?.is_participant === false;
-      const showSelfForm = canAddSelf && selfParticipationForm === organizationKey(orgId);
-      const selfBusy = selfParticipationPending.has(organizationKey(orgId)) ? ' disabled' : '';
+      const showSelfForm = canAddSelf && selfParticipationForm === selfParticipationDraftKey(orgId);
+      const selfBusy = selfParticipationPending.has(getSessionGeneration() + ':' + organizationKey(orgId)) ? ' disabled' : '';
+      const selfField = (label, name, value, maxLength) => '<label><span>' + label + '</span><input type="text"' +
+        (value ? ' readonly value="' + escapeHtml(value) + '"' : ' name="' + name + '" maxlength="' + maxLength + '" required') +
+        '></label>';
       const addMemberForm = showSelfForm
         ? '<form class="admin-organization-member-form" data-action="add-self-participant">' +
           '<h4 tabindex="-1">Добавить участника</h4>' +
           '<label><span>Email</span><input type="email" readonly value="' + escapeHtml(account.email) + '"></label>' +
-          '<label><span>ФИО</span><input type="text" readonly value="' + escapeHtml(account.full_name || '') + '"></label>' +
-          (isStudentProgram(currentProgram) ? '' : '<label><span>Должность</span><input type="text" readonly value="' +
-            escapeHtml(account.job_description || '') + '"></label>') +
+          selfField('ФИО', 'full_name', ownAdmin.participant_full_name, 200) +
+          (isStudentProgram(currentProgram) ? '' : selfField('Должность', 'role_description', ownAdmin.participant_position, 300)) +
           '<p>Добавить ' + escapeHtml(account.email) + ' в участники организации «' + escapeHtml(org.name) + '»?</p>' +
           '<button class="primary-button compact-primary" type="submit"' + selfBusy + '>Добавить себя</button>' +
           '<button class="text-button admin-self-participation-toggle" type="button" data-action="cancel-self-participation"' +
@@ -3981,8 +4035,10 @@ export const openAdminOrganizations = async ({
   restoreManagementSelection();
   if (!preserveView) organizationViews.clear();
   restoreManagementNavigation(navigation);
-  selfParticipationForm = openSelfParticipation && navigation?.ownerId === currentIdentityKey()
-    ? organizationKey(navigation.organizationId) : null;
+  clearSelfParticipationForm();
+  if (openSelfParticipation && navigation?.ownerId === currentIdentityKey()) {
+    selfParticipationForm = selfParticipationDraftKey(navigation.organizationId);
+  }
   const params = new URLSearchParams(window.location.search);
   const organizationParam = openRegistry ? null : params.get('org');
   const platformAccess = Boolean(state.adminDashboard?.is_superadmin ?? state.adminOrganizations?.is_superadmin);

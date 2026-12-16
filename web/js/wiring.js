@@ -1626,6 +1626,11 @@ if (adminOrganizationsList) {
     }
     if (form.dataset.action === 'add-member') {
       const formData = new FormData(form);
+      if (!state.adminOrganizations?.is_superadmin &&
+          normalizeCredentialEmail(formData.get('email')) === normalizeCredentialEmail(state.pendingUser?.email)) {
+        withScreen(loadAdminOrganizations, (module) => module.addAdminSelfParticipant(organizationId, form));
+        return;
+      }
       withScreen(loadAdminOrganizations, async (module) => {
         const added = await module.addAdminOrganizationMember(organizationId, {
           email: formData.get('email'),

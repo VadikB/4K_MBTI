@@ -66,7 +66,7 @@ def membership_http(monkeypatch):
     monkeypatch.setattr(
         routes.web_session_service,
         "get_user_by_token",
-        lambda _token: SimpleNamespace(id=18),
+        lambda _token: SimpleNamespace(id=18, email="acting-admin@example.test"),
     )
     monkeypatch.setattr(
         routes,

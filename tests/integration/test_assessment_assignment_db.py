@@ -396,6 +396,19 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
             "program_definition_id": published["program_id"], "operation_id": "student-connect",
         })
         assert connected.status_code == 200, connected.text
+        own = admin.post(base + "/members", json={
+            "email": "stud-admin@example.test", "self_participation": True,
+            "missing_details": {"full_name": "Синтетический администратор Student"},
+        })
+        assert own.status_code == 200, own.text
+        assert own.json()["items"][0]["admins"][0]["is_participant"] is True
+        with release_db() as connection:
+            person = connection.execute(
+                "SELECT full_name, job_description, active_profile_id FROM users WHERE id=%s",
+                (administrator,),
+            ).fetchone()
+        assert person == {"full_name": "Синтетический администратор Student",
+                          "job_description": None, "active_profile_id": None}
         form = ROOT / "assessment_definitions/questionnaires/corporate/0.2/example.synthetic.csv"
         answers = questionnaire_sources.parse_csv(form.read_text(encoding="utf-8"))["answers"]
         answers["C01"].update(name="Учебная организация", organization_type="Университет",
@@ -408,6 +421,11 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         assert draft.status_code == 201, draft.text
         confirmation = admin.post(base + f"/questionnaire/{draft.json()['id']}/confirm", json={})
         assert confirmation.status_code == 200, confirmation.text
+        own_assignment = admin.post(base + "/assessment-assignments", json={
+            "user_ids": [administrator], "assignment_ref": "student-pilot", "operation_id": "student-self-assign",
+        })
+        assert own_assignment.status_code == 200, own_assignment.text
+        assert own_assignment.json()["items"][0]["status"] == "assigned"
         assignment = admin.post(base + "/assessment-assignments", json={
             "user_ids": [participant], "assignment_ref": "student-pilot", "operation_id": "student-assign",
         })

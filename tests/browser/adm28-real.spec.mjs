@@ -78,6 +78,8 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       const selfForm = target.locator('form[data-action="add-self-participant"]');
       await expect(selfForm.getByLabel('Email')).toHaveValue('admin@example.test');
       await expect(selfForm.getByLabel('ФИО')).toHaveValue('Синтетический admin');
+      await expect(selfForm.getByLabel('Email')).not.toBeEditable();
+      await expect(selfForm.getByLabel('Должность')).toHaveValue('Инженер из профиля');
       await expect(selfForm).toContainText(organization.name);
       await expect(target.locator('.admin-people-import summary')).toBeVisible();
       for (const width of [1440, 390, 320]) {
@@ -109,16 +111,24 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       await normalForm.getByRole('button', { name: 'Добавить себя в участники' }).click();
       await selfForm.getByRole('button', { name: 'Отмена', exact: true }).click();
       await expect(normalForm.getByLabel('Email')).toHaveValue('draft@example.test');
+      await target.getByRole('button', { name: 'С обращениями', exact: true }).click();
+      await expect(target.getByRole('button', { name: 'Все участники', exact: true })).toBeVisible();
       await normalForm.getByRole('button', { name: 'Добавить себя в участники' }).click();
-      await expect(selfForm.getByLabel('Должность')).toHaveValue('Синтетический специалист');
-      const confirmation = page.waitForResponse((response) =>
-        response.url() === addUrl && response.request().method() === 'POST');
+      await expect(selfForm.getByLabel('Должность')).toHaveValue('Инженер из профиля');
+      // Commit on the real server, then lose only the response to the browser.
+      const { promise: confirmation, resolve: confirmSaved } = Promise.withResolvers();
+      await page.route(addUrl, async (route) => {
+        const response = await route.fetch();
+        confirmSaved({ status: response.status(), body: await response.json() });
+        await route.abort('connectionreset');
+      }, { times: 1 });
       await selfForm.getByRole('button', { name: 'Добавить себя', exact: true }).click();
       const reply = await confirmation;
-      expect(reply.status()).toBe(200);
-      const [saved] = (await reply.json()).items;
+      expect(reply.status).toBe(200);
+      const [saved] = reply.body.items;
       expect(saved.admins).toContainEqual({ ...ownAdmin, is_participant: true });
       expect(saved.members.filter((member) => member.user_id === ownAdmin.user_id)).toHaveLength(1);
+      await expect(target.getByRole('button', { name: 'С обращениями', exact: true })).toBeVisible();
       expect(additions).toBe(1);
       await expect(normalForm.getByRole('status')).toContainText('Вы добавлены в участники');
       await expect(normalForm.getByLabel('Email')).toHaveValue('draft@example.test');

@@ -14,7 +14,7 @@ def seed(state, *, admin_only=False):
     from Api.database import get_connection
     from Api.auth_service import _hash_password
     from Api.assessment_authoring_service import assessment_authoring_service
-    from Api import assessment_programs
+    from Api import assessment_programs, routes
     from Api.m5_catalog_integrity import publish_catalog
     with get_connection() as connection:
         organization_id = connection.execute("""INSERT INTO organizations(code,name)
@@ -25,6 +25,8 @@ def seed(state, *, admin_only=False):
                                          ('Синтетический ' + role, email, 'Синтетический специалист')).fetchone()['id']
             if role == 'admin':
                 admin_user_id = user_id
+                if admin_only:
+                    routes._upsert_org_member_profile(connection, user_id=user_id, role_description='Инженер из профиля')
             connection.execute("""INSERT INTO organization_memberships(
                 organization_id,user_id,role,is_participant,admission_source,admitted_at)
                 VALUES(%s,%s,%s,%s,'admin_add',NOW())""",
