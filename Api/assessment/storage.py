@@ -192,6 +192,26 @@ def receipt(c, row, request_id, request):
     return dict(saved) if saved else None
 
 
+def participant_receipt(c, identity, owner, request_id):
+    row = c.execute('''SELECT (action.id IS NOT NULL OR recovery.work_id IS NOT NULL) AS accepted,
+            CASE WHEN recovery.work_id IS NOT NULL THEN 'retry' ELSE action.request_json->>'kind' END AS kind
+        FROM assessments assessment
+        JOIN organization_assessment_assignments assignment ON assignment.id=assessment.assignment_id
+        LEFT JOIN assessment_actions action ON action.assessment_id=assessment.assessment_id AND action.request_id=%s
+        LEFT JOIN assessment_recovery_receipts recovery ON recovery.assessment_id=assessment.assessment_id
+            AND recovery.actor_kind='participant' AND recovery.actor_user_id=assessment.owner_user_id
+            AND recovery.request_id=%s
+        WHERE assessment.assessment_id=%s AND assessment.owner_user_id=%s
+            AND assignment.status='active' AND assignment.revoked_at IS NULL''',
+        (request_id, request_id, identity, owner)).fetchone()
+    if row is None:
+        return None
+    result = {'accepted': row['accepted']}
+    if row['kind'] is not None:
+        result['kind'] = row['kind']
+    return result
+
+
 def new_action(c, row, request_id, request, *, situation_id=None, state='pending'):
     identity = uuid4()
     c.execute('''INSERT INTO assessment_actions(id,assessment_id,situation_id,request_id,request_checksum,request_json,state)

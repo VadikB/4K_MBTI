@@ -23,8 +23,8 @@ def payload(response, expected=200):
     assert response.status_code == expected, response.text
     return response.json()
 
-@pytest.fixture
-def release_db(test_database_url, monkeypatch):
+@contextmanager
+def isolated_release_db(test_database_url, monkeypatch):
     name = "specialist_release_pytest_" + uuid4().hex
     admin = psycopg.connect(test_database_url, autocommit=True)
     admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
@@ -44,6 +44,12 @@ def release_db(test_database_url, monkeypatch):
     finally:
         admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
         admin.close()
+
+
+@pytest.fixture
+def release_db(test_database_url, monkeypatch):
+    with isolated_release_db(test_database_url, monkeypatch) as connect:
+        yield connect
 
 
 def seed_baseline(connection):

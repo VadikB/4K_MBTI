@@ -1,7 +1,7 @@
 """Адресный повтор через HTTP, на изолированной PostgreSQL и без внешнего LLM."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from types import SimpleNamespace
@@ -65,9 +65,8 @@ def s02_open_first():
     return True
 
 
-@pytest.fixture
-def scenario(release_db, monkeypatch, request, s02_open_first):
-    program = getattr(request, "param", "specialist")
+@contextmanager
+def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True):
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
     monkeypatch.setattr(storage, "now", lambda connection: clock.now)
     monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)
@@ -120,7 +119,7 @@ def scenario(release_db, monkeypatch, request, s02_open_first):
         url = f"/users/assessment/{identity}"
         prepared = payload(owner.post(url + "/runtime/prepare"))
         assert prepared["state"] == "preparing"
-        if s02_open_first:
+        if open_first:
             assert drain(release_db, provider=_controlled_as, at=clock.now) == 2
             prepared = payload(owner.post(url + "/runtime/commands", json={
                 "request_id": "s02-start", "kind": "start", "expected_position": 0,
@@ -130,6 +129,13 @@ def scenario(release_db, monkeypatch, request, s02_open_first):
             assignment=assignment, admin=admin, owner=owner, platform=platform, operator=operator,
             participant=participant, signed_in=signed_in, url=url, current=prepared["current_situation"],
         )
+
+
+@pytest.fixture
+def scenario(release_db, monkeypatch, request, s02_open_first):
+    with recovery_scenario(release_db, monkeypatch, program=getattr(request, "param", "specialist"),
+                           open_first=s02_open_first) as assigned:
+        yield assigned
 
 
 def _work(scenario, position, kind):
