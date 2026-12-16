@@ -91,6 +91,7 @@ from Api.org_access import (
     has_superadmin_access,
     is_platform_protected_account,
     normalize_org_code,
+    record_organization_admin_grant,
 )
 from Api.organization_invitation_service import (
     OrganizationInvitationError,
@@ -1787,11 +1788,12 @@ def _execute_membership_write(
     expose_existing_organization: bool,
     query: str,
     params: tuple,
-) -> None:
+) -> psycopg.Cursor | None:
     connection.execute("SAVEPOINT organization_membership_write")
     try:
-        connection.execute(query, params)
+        write = connection.execute(query, params)
         connection.execute("RELEASE SAVEPOINT organization_membership_write")
+        return write
     except psycopg.errors.UniqueViolation:
         connection.execute("ROLLBACK TO SAVEPOINT organization_membership_write")
         connection.execute("RELEASE SAVEPOINT organization_membership_write")
@@ -1803,6 +1805,7 @@ def _execute_membership_write(
         )
         if membership is None or membership.get("organization_id") is None:
             raise
+        return None
 
 
 def _attach_user_to_organization(
@@ -3791,14 +3794,13 @@ def read_admin_organization_history(organization_id: int, request: Request) -> d
             LEFT JOIN users actor ON actor.id=c.connected_by_user_id
             WHERE c.organization_id=%s
             UNION ALL
-            SELECT 'administrator_added', m.admitted_at, m.id,
+            SELECT 'administrator_added', grant_event.occurred_at, grant_event.id,
                    COALESCE(NULLIF(target.full_name, ''), 'ID ' || target.id::text),
                    COALESCE(NULLIF(actor.full_name, ''), 'ID ' || actor.id::text)
-            FROM organization_memberships m
-            JOIN users target ON target.id=m.user_id
-            LEFT JOIN users actor ON actor.id=m.admitted_by_user_id
-            WHERE m.organization_id=%s AND m.role='admin' AND NOT m.is_participant
-              AND m.admission_source='admin_add' AND m.admitted_at=m.created_at
+            FROM organization_admin_grants grant_event
+            JOIN users target ON target.id=grant_event.user_id
+            LEFT JOIN users actor ON actor.id=grant_event.granted_by_user_id
+            WHERE grant_event.organization_id=%s
             ORDER BY occurred_at DESC, kind, source_id DESC
             """,
             (organization_id, organization_id, organization_id),
@@ -5262,7 +5264,8 @@ def add_admin_organization_admin(organization_id: int, payload: AdminOrganizatio
                WHERE user_id=%s AND organization_id=%s""",
             (user_id, organization_id),
         )
-        _execute_membership_write(
+        actor_user_id = int(user.id)
+        grant = _execute_membership_write(
             connection,
             email=normalized_email,
             organization_id=organization_id,
@@ -5276,8 +5279,12 @@ def add_admin_organization_admin(organization_id: int, payload: AdminOrganizatio
             SET role = 'admin', updated_at = NOW()
             WHERE organization_memberships.role IS DISTINCT FROM 'admin'
             """,
-            params=(organization_id, user_id, int(user.id)),
+            params=(organization_id, user_id, actor_user_id),
         )
+        if grant is not None and grant.rowcount == 1:
+            record_organization_admin_grant(
+                connection, organization_id=organization_id, user_id=user_id, granted_by_user_id=actor_user_id,
+            )
         connection.commit()
         return _build_admin_organizations(connection)
 
