@@ -2,14 +2,16 @@
 
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pypdf import PdfReader
 
-from Api import auth_service, database, routes, specialist_publication, support_preparation
+from Api import auth_service, database, m8_results, routes, specialist_publication, support_preparation
 from Api.assessment import assignment as assessment_assignment
 from Api.assessment import compiled_as, m6, m6_input, passport, report, results, runtime, total, worker
 from Api.assessment import routes as assessment_routes
@@ -79,6 +81,21 @@ def _controlled_as(messages, job):
 def _controlled_m6(messages, job):
     """Run the actual M6 validator over synthetic participant turns."""
     source = json.loads(messages[1]['content'].splitlines()[-1])
+    observation = source.get('observation', {})
+    conditional = observation.get('conditional')
+    if conditional is not None and conditional['status'] == 'absent':
+        boundary = observation['boundary_history_id']
+        assert boundary in source['allowed_refs']['history_ids']
+        assert conditional['event_ids'] and not conditional['candidate_history_ids']
+        value = {
+            'decision': 'no_opportunity',
+            'opportunity': {'status': 'absent', 'basis': 'Нет подтверждённого события до границы эпизода.',
+                            'history_ids': [boundary]},
+            'action_proof': {'manifestation': 'none', 'object_identified': False},
+            'fragments': [],
+            'rationale': 'Короткий контролируемый маршрут не предоставил условную возможность.',
+        }
+        return {'content': json.dumps(value, ensure_ascii=False), 'sent': {'messages': messages}}
     response = evaluate_linked(messages, job)
     if source['as']['case']['id'] == 'CASE.STUD.04':
         value = json.loads(response['content'])
@@ -88,6 +105,84 @@ def _controlled_m6(messages, job):
                      rationale='Одна синтетическая реплика не подтверждает полное учебное событие.')
         response['content'] = json.dumps(value, ensure_ascii=False)
     return response
+
+
+def _assert_conditional_outcomes(packet, pair_rows, result, *, is_specialist):
+    expected = ({('CASE.SPEC.03', 'K2.I08'), ('CASE.SPEC.04', 'K3.I10'), ('CASE.SPEC.04', 'K3.I11')}
+                if is_specialist else {('CASE.STUD.04', 'K3.I10'), ('CASE.STUD.04', 'K3.I11')})
+    boundaries = {}
+    for pair in pair_rows:
+        source = pair['input_json']
+        observation = source.get('observation', {})
+        conditional = observation.get('conditional')
+        if conditional is not None:
+            pair_key = (source['as']['case']['id'], pair['indicator_id'])
+            assert conditional['status'] == 'absent', (pair_key, conditional)
+            assert not conditional['candidate_history_ids']
+            boundaries[pair_key] = observation['boundary_history_id']
+    assert set(boundaries) == expected
+
+    absent_records = {}
+    for situation in packet['closed_as']:
+        for record in situation['records']:
+            value = record['result_json']['result']
+            if value['outcome'] == 'no_opportunity':
+                key = (situation['case_id'], record['indicator_id'])
+                assert value['level'] is None and not value['fragments']
+                assert value['opportunity']['status'] == 'absent'
+                assert value['opportunity']['history_ids'] == [boundaries[key]]
+                absent_records[key] = record['id']
+    assert set(absent_records) == expected
+    absent_ids = set(absent_records.values())
+    assert {row['revision_id'] for row in result['non_numeric_observations']
+            if row['outcome'] == 'no_opportunity' and row['level'] is None} == absent_ids
+
+    contributions = {item['indicator_id']: item for item in result['indicator_contributions']}
+    assert all(absent_ids.isdisjoint(item['included_revision_ids']) for item in contributions.values())
+    conditional_ids = {indicator for _, indicator in expected}
+    absent_only = conditional_ids - contributions.keys()
+    assert absent_only == {'K3.I10', 'K3.I11'}
+    reasons = result['coverage']['cycle_plan']['admissible_contributions']['missing_reasons']
+    assert all(reasons[indicator] == 'no_opportunity' for indicator in absent_only)
+    if is_specialist:
+        spec08, = [situation for situation in packet['closed_as'] if situation['case_id'] == 'CASE.SPEC.08']
+        numeric, = [record for record in spec08['records'] if record['indicator_id'] == 'K2.I08']
+        assert numeric['result_json']['result']['outcome'] == 'level'
+        assert contributions['K2.I08']['included_revision_ids'] == [numeric['id']]
+    return absent_only
+
+
+def _assert_observation_report(saved_report, absent_only, monkeypatch):
+    public = saved_report['c67']
+    partial = public['partial_result']
+    assert partial['plan_completed'] and partial['observation_limited']
+    insufficient, = [reason['message'] for reason in partial['limitation_reasons']
+                     if reason['code'] == 'observation_missing']
+    recorded_projection = []
+    render_typst = m8_results.render_typst_report
+
+    def observe_pdf(payload, template):
+        recorded_projection.append(payload)
+        return render_typst(payload, template)
+
+    with monkeypatch.context() as environment:
+        environment.setattr(m8_results, 'render_typst_report', observe_pdf)
+        pdf = m8_results.render_pdf(saved_report)
+    assert pdf.startswith(b'%PDF')
+    text = ' '.join(' '.join(page.extract_text() for page in PdfReader(BytesIO(pdf)).pages).split())
+    assert insufficient in text
+    projection, = recorded_projection
+    axes = {(radar['competency_id'], axis['name']): axis for radar in projection['radars'] for axis in radar['axes']}
+    affected = [skill for skill in public['skills']
+                if absent_only.intersection(skill['presentation']['missing_indicator_ids'])]
+    assert affected
+    for skill in affected:
+        axis = axes[(skill['competency_id'], skill['skill_name'])]
+        score = (skill.get('score') or {}).get('value')
+        assert axis['current'] == score
+        assert axis['partial'] == (skill['outcome'] == 'partial_score')
+        if score is None:
+            assert axis['score'] == '—'
 
 
 def _case_for_work(connect, job):
@@ -319,8 +414,16 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
         verify_result_chain(release_db, identity, monkeypatch)
     else:
         expected_pairs = sum(len(entry['targets']) for entry in plan['route'])
-        assert pairs(release_db, _controlled_m6) == expected_pairs
+        processed_pairs = pairs(release_db, _controlled_m6)
         with release_db() as connection:
+            assert processed_pairs == expected_pairs, connection.execute("""SELECT situation.case_id,
+                    pair.indicator_id, pair.input_json #>> '{observation,conditional,status}' AS observation_status,
+                    attempt.error_code
+                FROM assessment_m6_pairs pair
+                JOIN assessment_situations situation USING (situation_id)
+                JOIN assessment_llm_attempts attempt ON attempt.work_id=pair.work_id
+                WHERE pair.assessment_id=%s AND attempt.error_code IS NOT NULL
+                ORDER BY situation.position,pair.indicator_id,attempt.created_at""", (identity,)).fetchall()
             saved = total.register(connection, identity)
             assert saved['results']['partial_result']['plan_completed']
             assert total.register(connection, identity)['revision_id'] == saved['revision_id']
@@ -334,11 +437,9 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
         assert packet['ready_for_total'] and packet['accepted_pairs'] == (55 if is_specialist else 39)
         assert [item['as_id'] for item in packet['closed_as']] == frozen_ids
         saved_report = results.latest_report(connection, identity)
+        saved = results.latest(connection, identity)
         assert saved_report['c67']['descriptive']['status'] == 'ready'
-        assert saved_report['results_revision_id'] == results.latest(connection, identity)['revision_id']
-        from Api.m8_results import render_pdf
-
-        assert render_pdf(saved_report).startswith(b'%PDF')
+        assert saved_report['results_revision_id'] == saved['revision_id']
         assert not connection.execute("""SELECT 1 FROM assessment_work
             WHERE assessment_id=%s AND state IN ('queued','running','failed')""", (identity,)).fetchone()
         situations = connection.execute("""SELECT situation.state, situation.admission_json,
@@ -368,6 +469,8 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
             assert pair['input_checksum'] == checksum(pair['input_json'])
             assert pair['input_json']['mechanism']['ref'] == plan['m6_mechanism']
             assert not pair['input_json'].get('test_research')
+        absent_only = _assert_conditional_outcomes(packet, pair_rows, saved['results'], is_specialist=is_specialist)
+        _assert_observation_report(saved_report, absent_only, monkeypatch)
         assert connection.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n'] == 0
         assert connection.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n'] == 0
         _verify_addressed_review_readback(connection, identity, review_case)

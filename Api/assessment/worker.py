@@ -6,7 +6,7 @@ import threading
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
-from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, research, substantive_review
+from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, research, substantive_review
 from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
@@ -81,6 +81,12 @@ def context(c,job):
         action = {'recipients': payload['recipients'], 'reply_rule': reply['rule'],
                   'allowed_material_refs': list(items),
                   'allowed_visible_turn_refs': [entry['id'] for entry in history]}
+        if reply.get('trial'):
+            trigger = next((entry for entry in history if entry['author'] == 'participant'
+                            and entry['sequence_no'] == payload.get('trigger_sequence')), None)
+            trial = m6_observation.trial_fact(reply['trial'], trigger)
+            if trial:
+                action['observation_turn_ref'] = trial['turn_id']
         if reply['mode'] == 'transfer_reply':
             transfer = compiled_dialogue.received_information(c, situation, job)
             if transfer:
