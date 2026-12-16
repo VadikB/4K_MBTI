@@ -584,6 +584,8 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
     from Api import assessment_assignment_sources as assignment_sources
     from Api.acquaintance import late_readiness
     from Api.admin_assignment_projection import preparation_for_assignment
+    from Api.assessment.current import for_assignment
+    assessment_states = {}
     managed = assignment_sources.schema_available(connection)
     for row in participant_rows:
         user_id = int(row["user_id"])
@@ -591,6 +593,19 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
             connection, user_id=user_id, organization_id=organization_id,
             assignment_ref=normalized_ref,
         ) if managed else None
+        projection = for_assignment(connection, organization_id=organization_id, user_id=user_id,
+                                    assignment_id=binding["assignment_id"]) if binding else None
+        if projection:
+            status = projection["status"]
+            assessment_states[status] = assessment_states.get(status, 0) + 1
+            if projection["profile_id"]:
+                ready_roles += 1
+                if status == "preparing" and not projection["needs_check"] and not projection["start_accepted"]:
+                    in_progress += 1
+                continue
+            if status != "awaiting_profile":
+                reason_counts["verification_error"] = reason_counts.get("verification_error", 0) + 1
+                continue
         if managed and binding is None:
             selected_readiness = {"status": "draft", "reason": "assignment_sources"}
         else:
@@ -611,7 +626,7 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
                     or reason == "assignment_sources" else "verification_error"
             )
             reason_counts[category] = reason_counts.get(category, 0) + 1
-        if binding:
+        if binding and not projection:
             preparation = preparation_for_assignment(connection, assignment_id=int(binding["assignment_id"]))
             if preparation.get("status") in {"queued", "running"}:
                 in_progress += 1
@@ -637,7 +652,8 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
         roles_action = "people" if profile else None
     else:
         roles_state = "ready"
-        roles_message = f"К подготовке готовы все участники выбранной оценки: {ready_roles}."
+        roles_message = (f"Сведения для оценки подтверждены у всех участников: {ready_roles}."
+                         if assessment_states else f"К подготовке готовы все участники выбранной оценки: {ready_roles}.")
         roles_action = None
 
     context_state = "ready" if early["status"] == "ready" else early_state
@@ -651,6 +667,7 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
     )
     return {
         "status": overall,
+        "assessment_states": assessment_states,
         "assignment_ref": normalized_ref,
         "early": {"status": early_state, "message": early_message, "missing": list(early.get("missing") or [])},
         "context": {"status": context_state, "message": context_message},

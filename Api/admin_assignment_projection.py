@@ -147,6 +147,8 @@ LEFT JOIN participant_acquaintance_states acquaintance
  AND acquaintance.organization_id=assignment.organization_id
  AND acquaintance.assignment_ref=assignment.assignment_ref
 WHERE assignment.organization_id=ANY(%s)
+  AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.assignment_id=assignment.id
+                  AND assignment.assignment_ref<>'specialist-23-research-06')
 ORDER BY assignment.id DESC
 """
 

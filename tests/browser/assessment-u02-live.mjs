@@ -15,8 +15,8 @@ const outsideText = 'Реплика из соседней вкладки.';
 const cases = new Map();
 const adminCases = new Set();
 
-async function fixture(ownerRole) {
-  const child = spawn(python, ['-B', 'tests/browser/fixtures/assessment_u02_live_server.py', ownerRole], {
+async function fixture(ownerRole, program) {
+  const child = spawn(python, ['-B', 'tests/browser/fixtures/assessment_u02_live_server.py', ownerRole, ...(program ? [program] : [])], {
     stdio: ['ignore', 'pipe', 'pipe'], env: {
       ...process.env, PYTHON_DOTENV_DISABLED: '1', PYTHONUTF8: '1',
       PYTHONPATH: [process.cwd(), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
@@ -604,9 +604,191 @@ for (const kind of ['turn', 'submit']) {
   }
 }
 
+const cabinetPrograms = new Map([
+  ['adm03-specialist-between', { program: 'specialist', role: 'admin', planned: 9 }],
+  ['adm03-student-resume', { program: 'student', role: 'member', planned: 5 }],
+]);
+
+async function cabinets(browser, base, { program, role, planned }) {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  context.setDefaultTimeout(15000);
+  try {
+    const target = await json(await context.request.get(base + '/__u02/cabinet'));
+    const { assessment_id: assessmentId, assignment_id: assignmentId, owner_id: ownerId } = target;
+    const url = base + '/users/assessment/' + assessmentId + '/runtime';
+    const control = async name => json(await context.request.post(base + '/__u02/control/' + name));
+    const facts = async () => json(await context.request.get(base + '/__u02/evidence'));
+    const read = async () => json(await context.request.get(url));
+    const journey = async () => json(await context.request.get(base + '/users/' + ownerId + '/journey-state'));
+    const bootstrap = async () => json(await context.request.get(base + '/users/' + ownerId + '/session-bootstrap'));
+    const page = await context.newPage();
+    const card = page.locator('#dashboard-panel [data-assessment-id="' + assessmentId + '"]');
+    const panel = page.locator('#assessment-run-panel');
+    const requests = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().startsWith(url)) {
+        requests.push(request.url() === url + '/prepare' ? 'prepare' : request.postDataJSON().kind);
+      }
+    });
+    const signIn = async () => {
+      await page.goto(base);
+      await page.locator('#email-input').fill(target.email);
+      const mode = page.waitForResponse(item => item.url().endsWith('/users/auth/email/request-link'));
+      await page.locator('#request-magic-link-button').click();
+      expect((await json(await mode)).auth_mode).toBe('password');
+      await page.locator('#magic-token-input').fill('Cabinet-synthetic-03!');
+      const authenticated = page.waitForResponse(item => item.url().endsWith('/users/auth/email/password-login'));
+      await page.locator('#verify-magic-link-button').click();
+      expect((await json(await authenticated)).user.id).toBe(ownerId);
+    };
+    const myCabinet = async () => {
+      if (role === 'admin') {
+        await expect(page.locator('#admin-organizations-panel')).toBeVisible();
+        const account = page.locator('.org-admin-account-menu summary');
+        await account.click();
+        await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+      }
+      await expect(card).toBeVisible();
+    };
+    const send = async kind => {
+      const response = page.waitForResponse(item => item.url() === url + '/commands');
+      await panel.locator('[data-command="' + kind + '"]').click();
+      return json(await response);
+    };
+    const submit = async () => {
+      await panel.locator('textarea').fill(submittedText);
+      await selectOnlyRecipient(panel, 'submit', 'participant');
+      await send('submit');
+      await control('drain');
+    };
+    await signIn();
+    await myCabinet();
+    await expect(card).toHaveAttribute('data-assignment-id', String(assignmentId));
+    await expect(card).toContainText('0 из ' + planned);
+    expect((await journey()).assessment).toMatchObject({
+      status: 'planned', assessment_id: assessmentId, assignment_id: assignmentId,
+      runtime_kind: 'assessment', action: 'prepare_assessment',
+    });
+    await card.getByRole('button', { name: 'Перейти к подготовке' }).click();
+    await expect(panel).toBeVisible();
+    await expect.poll(async () => (await read()).state).toBe('preparing');
+    await control('drain');
+    await expect.poll(async () => (await read()).state).toBe('ready');
+    await send('start');
+    const first = await read();
+    expect(first.current_situation.case_id).toBe(program === 'specialist' ? 'CASE.SPEC.01' : 'CASE.STUD.01');
+    await control('tick');
+    await submit();
+    await expect.poll(async () => (await read()).state).toBe('between');
+    if (program === 'specialist') {
+      await send('next');
+      await expect(panel).toContainText('Ситуация 2');
+      await control('tick');
+      await submit();
+      await expect.poll(async () => (await read()).state).toBe('between');
+    }
+    const completed = program === 'specialist' ? 2 : 1;
+    const before = await facts();
+    const between = await read();
+    expect(between).toMatchObject({
+      state: 'between', position: completed, current_situation: { state: 'ready' },
+    });
+    const check = (async () => {
+      const state = (await journey()).assessment;
+      expect(state).toMatchObject({ status: 'between', assessment_id: assessmentId, assignment_id: assignmentId });
+      const snapshot = await bootstrap();
+      expect(snapshot.dashboard.current_assessments).toHaveLength(1);
+      expect(snapshot.dashboard.current_assessments[0]).toMatchObject({
+        assessment_id: assessmentId, assignment_id: assignmentId, runtime_kind: 'assessment',
+        status: 'between', action: 'resume_assessment', completed_cases: completed, total_cases: planned,
+        presented_cases: completed, closed_cases: completed, elapsed_seconds: between.elapsed_seconds,
+      });
+      expect(Date.parse(snapshot.dashboard.current_assessments[0].calendar_deadline)).toBe(Date.parse(between.calendar_deadline));
+    });
+    await panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+    await control('tick');
+    await expect(card).toContainText(completed + ' из ' + planned);
+    await expect(card).toContainText('Между ситуациями');
+    await check();
+    if (role === 'admin') {
+      await page.locator('#participant-return-management-button').click();
+      const organization = page.locator('[data-organization-id="' + target.organization_id + '"]');
+      await organization.getByRole('button', { name: 'Участники оценки', exact: true }).click();
+      const row = organization.locator('[data-member-user-id="' + ownerId + '"]');
+      await expect(row).toContainText('Между ситуациями');
+      await expect(row).toContainText('Завершено 2 из 9');
+      await row.locator('[data-action="open-member-card"]').click();
+      const dialog = page.locator('dialog[open]');
+      await expect(dialog).toContainText('Между ситуациями');
+      await expect(dialog).toContainText('Завершено 2 из 9');
+      await page.keyboard.press('Escape');
+      const list = await json(await context.request.get(base + '/users/admin/organizations'));
+      const stage = list.items.find(org => org.id === target.organization_id).members
+        .find(member => member.user_id === ownerId).assessment_stages['specialist-pilot'];
+      expect(stage).toMatchObject({ assessment_id: assessmentId, assignment_id: assignmentId, status: 'between',
+        can_cancel: false, progress: { completed, planned, presented: completed, closed: completed } });
+      await myCabinet();
+    }
+    const loggedOut = page.waitForResponse(response => response.url().endsWith('/users/session/logout'));
+    await page.locator('#dashboard-panel [data-header-user-menu]').hover();
+    await page.locator('#dashboard-restart-button').click();
+    await page.getByRole('dialog', { name: 'Выйти из кабинета?' }).getByRole('button', { name: 'Выйти' }).click();
+    await loggedOut;
+    await expect(page.locator('#email-input')).toBeVisible();
+    await signIn();
+    await myCabinet();
+    await card.getByRole('button', { name: 'Продолжить оценку' }).click();
+    await expect(panel.getByRole('button', { name: 'Открыть ситуацию' })).toBeVisible();
+    const reloadGet = page.waitForResponse(response => response.url() === url && response.request().method() === 'GET');
+    await page.reload();
+    await json(await reloadGet);
+    await expect(panel.getByRole('button', { name: 'Открыть ситуацию' })).toBeVisible();
+    expect(await facts()).toEqual(before);
+    expect(requests.filter(kind => kind === 'prepare')).toHaveLength(1);
+    expect(requests).not.toContain('finish');
+    const countNext = requests.filter(kind => kind === 'next').length;
+    await send('next');
+    const after = await read();
+    expect(after.current_situation).toMatchObject({
+      position: completed, situation_id: between.current_situation.situation_id, state: 'active',
+      ...(program === 'specialist' ? { case_id: 'CASE.SPEC.03' } : {}),
+    });
+    expect(requests.filter(kind => kind === 'next')).toHaveLength(countNext + 1);
+    expect(requests).not.toContain('finish');
+    expect(after.calendar_deadline).toBe(between.calendar_deadline);
+    expect(after.elapsed_seconds).toBe(between.elapsed_seconds);
+    const opened = await facts();
+    expect(opened.legacy).toEqual({ cycles: 0, sessions: 0 });
+    expect(opened.positions.slice(0, completed)).toEqual(before.positions.slice(0, completed));
+    await panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+    await expect(card).toBeVisible();
+    await control('expire');
+    // By itself the cabinet reader cannot close a collection after its deadline.
+    await checkAfterExpiry(bootstrap, journey, facts, opened);
+    const ended = await read();
+    expect(ended).toMatchObject({ state: 'collection_closed', close_reason: 'time_budget' });
+    await page.reload();
+    await expect(card.getByRole('button', { name: 'Открыть обработку' })).toBeVisible();
+    await card.getByRole('button', { name: 'Открыть обработку' }).click();
+    await expect(page.locator('#processing-panel')).toBeVisible();
+    const m8 = await json(await context.request.get(base + '/users/assessment/m8/cycles/' + assessmentId + '/status'));
+    expect(m8).toMatchObject({ assessment_id: assessmentId, collection_status: 'collection_closed' });
+    return { assessment_id: assessmentId, assignment_id: assignmentId, program, planned, completed,
+      between: before, opened, commands: requests, collection: ended.state };
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkAfterExpiry(bootstrap, journey, facts, opened) {
+  expect((await bootstrap()).dashboard.current_assessments[0].status).toBe('active');
+  expect((await journey()).assessment.status).toBe('active');
+  expect(await facts()).toEqual(opened);
+}
+
 const selected = process.argv.slice(2);
 const names = selected.length ? selected : [...cases.keys()];
-for (const name of names) if (!cases.has(name)) throw new Error(`Unknown U02 case: ${name}`);
+for (const name of names) if (!cases.has(name) && !cabinetPrograms.has(name)) throw new Error(`Unknown U02 case: ${name}`);
 if (!process.env.TEST_DATABASE_URL) throw new Error('A loopback TEST_DATABASE_URL is required');
 
 const started = new Date().toISOString();
@@ -619,13 +801,18 @@ try {
     let server;
     let ui;
     try {
-      server = await fixture(adminCases.has(name) ? 'admin' : 'member');
-      ui = await assessment(browser, server.base);
-      const proof = await cases.get(name)(ui);
-      await ui.context.close();
+      const cabinet = cabinetPrograms.get(name);
+      server = await fixture(cabinet?.role || (adminCases.has(name) ? 'admin' : 'member'), cabinet?.program);
+      let proof;
+      if (cabinet) proof = await cabinets(browser, server.base, cabinet);
+      else {
+        ui = await assessment(browser, server.base);
+        proof = await cases.get(name)(ui);
+        await ui.context.close();
+      }
       await server.stop();
       results.push({ name, started_utc: caseStarted, finished_utc: new Date().toISOString(), status: 'PASS',
-        frontend_sha256: ui.frontendSha256, ...proof });
+        frontend_sha256: ui?.frontendSha256, ...proof });
       console.log(`${name}: PASS`);
     } catch (error) {
       await ui?.context.close().catch(() => {});

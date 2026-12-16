@@ -144,6 +144,7 @@ const processHtml = () => {
 };
 let passiveDashboardEntry = false;
 let dashboardEntryCycleId = null;
+let dashboardEntryAssignmentId = null;
 
 const readinessStep = () => {
   const assigned=model?.assigned_assessment;
@@ -201,6 +202,9 @@ const loadAcquaintance = async () => {
   const next = await api('/acquaintance');
   if (!isCurrent(owner, epoch, run) || requestNo !== acquaintanceRequest) {
     throw Object.assign(new Error('Состояние знакомства изменилось.'), { name: 'PreparationWaitStopped' });
+  }
+  if (dashboardEntryAssignmentId != null && next.assignment_id !== dashboardEntryAssignmentId) {
+    throw new Error('Назначение изменилось. Откройте актуальную карточку в «Моих оценках».');
   }
   const nextScope = onboardingScopeKey(owner, next);
   const dirty = nextScope === scopeKey && !next.mandatory_complete
@@ -463,7 +467,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
       button.className = ['issue', 'history'].includes(kind) ? 'onboarding-text-action' : 'ghost-button'; button.dataset.secondary = ''; button.textContent = label; button.disabled = busy;
       button.addEventListener('click', async () => {
         if (kind === 'refresh') { await advance({ action: 'refresh' }); return; }
-        if (kind === 'history') { await openOnboarding({ reviewMode: true, readOnlyEntry: passiveDashboardEntry, expectedCycleId: dashboardEntryCycleId }); return; }
+        if (kind === 'history') { await openOnboarding({ reviewMode: true, readOnlyEntry: passiveDashboardEntry, expectedCycleId: dashboardEntryCycleId, expectedAssignmentId: dashboardEntryAssignmentId }); return; }
         if (kind === 'logout') { const { logoutAndReturnToStart } = await import('../session.js'); await logoutAndReturnToStart(button); return; }
         openDialog(kind, button);
       });
@@ -568,8 +572,8 @@ const beginPreparation = ({ retry = false } = {}) => {
   return task.promise;
 };
 
-export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false, expectedCycleId = null } = {}) => {
-  passiveDashboardEntry = Boolean(readOnlyEntry); dashboardEntryCycleId = expectedCycleId;
+export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false, expectedCycleId = null, expectedAssignmentId = null } = {}) => {
+  passiveDashboardEntry = Boolean(readOnlyEntry); dashboardEntryCycleId = expectedCycleId; dashboardEntryAssignmentId = expectedAssignmentId;
   closeDialog();
   generation += 1; preparationTask?.controller.abort(); busy = false; progressTail = Promise.resolve();
   const owner = identity(), epoch = state.identityEpoch, run = generation;
@@ -609,7 +613,11 @@ const advance = async (override = null) => {
   const step = override || steps()[state.onboardingIndex];
   busy = true; errorMessage = ''; notice = ''; renderOnboarding();
   try {
-    if (loadFailed) { await openOnboarding(); return; }
+    if (loadFailed) {
+      await openOnboarding({ readOnlyEntry: passiveDashboardEntry, expectedCycleId: dashboardEntryCycleId,
+        expectedAssignmentId: dashboardEntryAssignmentId });
+      return;
+    }
     if (reviewMode) {
       const { loadUserJourneyState } = await import('../session.js');
       const journey = await loadUserJourneyState({ allowAdmin: true });
@@ -662,7 +670,10 @@ const advance = async (override = null) => {
       }
     } else if (step.action === 'assessment_run') {
       const { openAssessmentRun } = await import('./assessment-run.js');
-      await openAssessmentRun(model.assigned_assessment.assessment_id);
+      const assigned = model.assigned_assessment;
+      await openAssessmentRun(assigned.assessment_id, {
+        assignmentId: assigned.assignment_id, prepare: assigned.status === 'planned',
+      });
       return;
     } else {
       await saveProgress('in_progress', state.onboardingIndex + 1); state.onboardingIndex += 1;

@@ -26,6 +26,7 @@ from Api import invitation_outcomes
 from Api import assessment_assignment_operations
 from Api.m5_situation_review_policy import ReviewMode
 from Api.admin_assignment_projection import ADMIN_ASSIGNMENT_STAGES_SQL
+from Api.assessment import current as current_assessment
 from Api.assessment_processing_status import (
     PARTICIPANT_MESSAGES, failure_stage, read_interim_failed_turn_id, read_processing_status,
 )
@@ -122,7 +123,7 @@ from Api.web_session_service import web_session_service
 from Api.user_journey import (
     determine_cycle_next_action,
     evaluate_profile_state,
-    get_or_create_onboarding_state,
+    read_onboarding_state,
     update_onboarding_state,
 )
 
@@ -662,11 +663,74 @@ def _participant_cycle_outcome(history: dict) -> tuple[str, str, str, str, str]:
             'open_processing', 'Посмотреть состояние')
 
 
+def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessmentCard:
+    from Api.participant_dashboard import assessment_rules, preparation_state
+
+    status = item["status"]
+    action = "resume_assessment"
+    button = "Продолжить оценку"
+    if status == "unknown":
+        label, description = "Состояние не подтверждено", "Проверьте назначение у администратора."
+        action = button = None
+    elif status == "awaiting_profile":
+        if acquaintance_state.get("assignment_id") == item["assignment_id"]:
+            _, label, description, action, button = preparation_state(acquaintance_state)
+        else:
+            label, description = "Ожидаются сведения", "Для знакомства требуется подтверждённое назначение."
+            action = button = None
+    elif status == "collection_closed":
+        label, description = "Ответы сохранены", "Сбор ответов закрыт."
+        action, button = "open_processing", "Открыть обработку"
+    elif status == "planned":
+        label, description = "Оценка готовится", "Профиль и план подтверждены. Материалы ещё предстоит подготовить."
+        action, button = "prepare_assessment", "Перейти к подготовке"
+    elif status == "ready":
+        label, description = "Готово к началу", "Первая ситуация подготовлена."
+        button = "Перейти к началу"
+    elif status == "active":
+        label, description = "Оценка выполняется", "Продолжите в открытой ситуации."
+    elif status in {"between", "waiting"} and not item["awaiting_first_presentation"]:
+        label = "Между ситуациями"
+        description = ("Следующая ситуация готова к открытию." if item["situation_state"] == "ready"
+                       else "Ожидаем готовности следующей ситуации.")
+    else:
+        label, description = "Идёт подготовка оценки", (
+            "Начало принято. Ожидаем предъявления первой ситуации." if item["start_accepted"]
+            else "Ожидаем готовности первой ситуации."
+        )
+    if item["needs_check"]:
+        description = "Требуется проверить состояние текущего этапа."
+        button = "Проверить состояние"
+    progress = item["progress"] or {}
+    return ParticipantAssessmentCard(
+        assessment_id=item["assessment_id"], assignment_id=item["assignment_id"], runtime_kind="assessment",
+        title=item["title"], organization_name=item["organization_name"], status=status, journey_state=status,
+        status_label=label, description=description, action=action, button_label=button,
+        total_cases=progress.get("planned"), planned_total=progress.get("planned"),
+        completed_cases=progress.get("completed"), completed_positions=progress.get("completed"),
+        closed_cases=progress.get("closed"), presented_cases=progress.get("presented"),
+        current_position_no=item["position"] + 1 if progress and status != "collection_closed" else None,
+        last_completed_position_no=item["last_completed"] if progress else None,
+        plan_revision_id=item["plan_checksum"] if progress else None,
+        between_situations=status in {"between", "waiting"} and not item["awaiting_first_presentation"],
+        calendar_deadline=item.get("deadline"),
+        elapsed_seconds=item.get("elapsed_seconds"), remaining_seconds=item.get("remaining_seconds"),
+        close_reason=item["close_reason"] if status == "collection_closed" else None,
+        closed_at=item["closed_at"] if status == "collection_closed" else None,
+        rules=assessment_rules(item["timing"]) if item.get("timing") else None,
+    )
+
+
 def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> UserDashboard:
     from Api.qa_orchestration import usage_scope
     from Api.participant_dashboard import assessment_rules, assignment_contact, cycle_progress, preparation_state
-    # Dashboard follows the current Cycle runtime; legacy aggregate views are not inputs.
-    readiness = participant_profile.readiness(connection, user_id=user.id, profile_id=profile_id)
+    assessments = current_assessment.owned(connection, user.id)
+    scoped = [item for item in assessments if item["status"] != "collection_closed"]
+    candidates = scoped or assessments
+    if len(candidates) == 1 and candidates[0]["profile_id"]:
+        readiness = {"id": candidates[0]["profile_id"], "status": "ready", "message": ""}
+    else:
+        readiness = participant_profile.readiness(connection, user_id=user.id, profile_id=profile_id)
     cycle_rows = connection.execute("""SELECT c.id,c.cycle_id,c.status,c.started_at,c.collection_closed_at,
         c.personalized_profile_id,c.assignment_id,c.profile_ref_json,c.organization_id,
         configuration.name AS assessment_title,organization.name AS organization_name,
@@ -683,13 +747,28 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
         GROUP BY c.id,configuration.name,organization.name
         ORDER BY c.created_at DESC,c.id DESC""", (user.id, usage_scope())).fetchall()
     history_by_cycle = {item['cycle_id']: item for item in m8_results.list_owned_cycles(connection, user.id)}
-    acquaintance_state = acquaintance.read_state(connection, user_id=user.id)
+    acquaintance_state = (acquaintance.read_state(connection, user_id=user.id)
+                           if not assessments or any(item["status"] == "awaiting_profile" for item in assessments)
+                           else {"readiness": {}})
     current_assessments: list[ParticipantAssessmentCard] = []
     completed_assessments: list[ParticipantAssessmentCard] = []
     early = acquaintance_state['readiness']
     help_organization_id = early.get('organization_id') if early.get('assignment_ref') else None
+    for item in assessments:
+        if item["status"] == "collection_closed" and not item["started_at"]:
+            continue
+        card = _assessment_card(item, acquaintance_state)
+        if item["status"] == "collection_closed":
+            completed_assessments.append(card)
+        else:
+            if not current_assessments:
+                help_organization_id = item["organization_id"]
+            current_assessments.append(card)
+    assessment_assignments = {item["assignment_id"] for item in assessments}
     for raw_cycle in cycle_rows:
         cycle = dict(raw_cycle)
+        if cycle["assignment_id"] in assessment_assignments or (assessments and cycle["collection_closed_at"] is None):
+            continue
         cycle_id = str(cycle['cycle_id'])
         history = history_by_cycle.get(cycle_id, {})
         completed_cases = int(cycle['completed_cases'] or 0)
@@ -715,6 +794,8 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                 total_cases=total_cases, **progress, journey_state=status, report_id=history.get('report_id'),
                 closed_at=cycle['collection_closed_at']))
             continue
+        if assessments:
+            continue
         journey_state, label, description, action, button = (
             'historical', 'Сохранённая оценка', 'Материалы прежнего прохождения сохранены.', None, None)
         if not current_assessments:
@@ -738,7 +819,7 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
     completed_assessments.sort(
         key=lambda card: (
             card.closed_at.timestamp() if card.closed_at is not None else 0,
-            card.cycle_id or '',
+            card.assessment_id or card.cycle_id or '',
         ),
         reverse=True,
     )
@@ -749,7 +830,7 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
     has_assignment_cycle = any(
         row['assignment_id'] == assignment_id if assignment_id is not None else
         row['personalized_profile_id'] == readiness.get('id') for row in cycle_rows)
-    if not current_assessments and not has_assignment_cycle:
+    if not assessments and not current_assessments and not has_assignment_cycle:
         if early.get('organization_id') is not None:
             status, label, description, action, button = preparation_state(acquaintance_state)
             if (early['status'] == 'ready' and assignment_id is None
@@ -776,15 +857,20 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
     completed_cases = int(latest_cycle['completed_cases'] or 0) if latest_cycle else 0
     latest_card = next((card for card in current_assessments + completed_assessments
                         if latest_cycle and card.cycle_id == str(latest_cycle['cycle_id'])), None)
+    if assessments:
+        latest_card = next(iter(current_assessments or completed_assessments), None)
+        completed_cases = latest_card.completed_cases or 0 if latest_card else 0
     total_cases = latest_card.planned_total or 0 if latest_card else 0
     is_complete = bool(latest_cycle and latest_cycle['status'] in {'collection_closed', 'calculation_pending', 'calculated', 'failed'})
+    if assessments:
+        is_complete = bool(latest_card and latest_card.status == "collection_closed")
     # Compatibility field: no inferred percent for an adaptive, not-yet-finished plan.
     progress_percent = 100 if is_complete else 0
     reports = [AssessmentReport(title='4K — индивидуальный отчёт',summary='Сохранённый отчёт Cycle',
         badge='Готов',format_label='PDF',sequence_number=row['revision_no'],report_at=row['created_at'])
         for row in report_rows[:5]]
     reports_total_row = {'reports_total':len(report_rows)}
-    assessment_allowed = readiness['status'] == 'ready'
+    assessment_allowed = bool(latest_card and latest_card.plan_revision_id) if assessments else readiness['status'] == 'ready'
     available_assessments: list[AvailableAssessment] = []
     if assessment_allowed and not is_complete:
         available_assessments.append(
@@ -1088,6 +1174,42 @@ def _invalidate_deleted_accounts(user_ids) -> None:
             logger.exception('Deleted account cache invalidation failed user_id=%s', user_id)
 
 
+def _project_admin_current_assessment(row: dict) -> dict:
+    status = row["status"]
+    code, label = {
+        "awaiting_profile": ("assigned", "Ожидаются сведения участника"),
+        "planned": ("preparing", "Оценка готовится"),
+        "preparing": ("preparing", "Идёт подготовка оценки"),
+        "ready": ("ready_to_start", "Готов к прохождению оценки"),
+        "active": ("active", "Оценка выполняется"),
+        "between": ("between", "Между ситуациями"),
+        "waiting": ("between", "Ожидание следующей ситуации"),
+        "collection_closed": ("processing", "Сбор ответов закрыт"),
+        "cancelled": ("cancelled", "Назначение отменено"),
+        "unknown": ("unknown", "Состояние не подтверждено"),
+    }[status]
+    if row["awaiting_first_presentation"]:
+        code, label = "starting", "Начало принято. Ожидается первая ситуация"
+    failed = row["needs_check"]
+    if failed and (status in {"planned", "preparing", "ready"} or row["awaiting_first_presentation"]):
+        code, label = "preparation_failed", "Подготовка заблокирована"
+    description = "На текущем этапе подтверждён сбой." if failed else None
+    if code == "between" and not failed:
+        description = ("Следующая ситуация готова к открытию." if row["situation_state"] == "ready"
+                       else "Ожидается готовность следующей ситуации.")
+    return {
+        "code": code, "label": label, "status": status, "runtime_kind": row["runtime_kind"],
+        "assessment_id": row["assessment_id"], "assignment_id": row["assignment_id"],
+        "action": "check_preparation" if failed else None,
+        "description": description,
+        "can_cancel": row["can_cancel"], "progress": row["progress"],
+        "profile_readiness": {"personalized_profile_id": row["profile_id"], "status": "ready"} if row["profile_id"] else None,
+        "start_readiness": {"can_start": status == "ready" and not row["start_accepted"]}
+            if status in {"planned", "preparing", "ready"} and not row["start_accepted"] else None,
+        "start_accepted": row["start_accepted"],
+    }
+
+
 def _project_admin_assessment_stage(row: dict) -> dict:
     cycle_status = row.get("cycle_status")
     preparation_status = row.get("preparation_status")
@@ -1210,7 +1332,7 @@ def _project_member_scope_compatibility(stages: dict) -> dict:
         'assessment_preparation_operation_id': stage.get('operation_id'),
         'assessment_preparation_status': stage.get('preparation_status'),
         'assessment_prepared': stage.get('code') in {'ready_to_start', 'active', 'paused',
-            'interrupted', 'processing', 'report_ready'},
+            'interrupted', 'starting', 'between', 'processing', 'report_ready'},
         'acquaintance_status': stage.get('acquaintance_status') or 'unknown',
     }
 
@@ -1317,13 +1439,13 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 }
             )
 
-        stage_rows = connection.execute(
-            ADMIN_ASSIGNMENT_STAGES_SQL,
-            (org_ids,),
-        ).fetchall()
-        for row in stage_rows:
+        stage_rows = [
+            *connection.execute(ADMIN_ASSIGNMENT_STAGES_SQL, (org_ids,)).fetchall(),
+            *current_assessment.admin_rows(connection, org_ids),
+        ]
+        for row in sorted(stage_rows, key=lambda row: row["assignment_id"], reverse=True):
             row = dict(row)
-            row['failed_turn_id'] = read_interim_failed_turn_id(connection, row)
+            modern = row.get("runtime_kind") == "assessment"
             member_key = (int(row["organization_id"]), int(row["recipient_user_id"]))
             assessment_history.setdefault(member_key, []).append({
                 "assignment_id": int(row["assignment_id"]),
@@ -1333,7 +1455,15 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 "assignment_revoked_at": row.get("revoked_at"),
                 "cycle_id": str(row["cycle_id"]) if row.get("cycle_id") else None,
                 "cycle_status": row.get("cycle_status"),
+                **({"assessment_id": row["assessment_id"], "assessment_status": row["status"]}
+                   if modern else {}),
             })
+            if modern:
+                _remember_newest_assessment_stage(
+                    assessment_stages, member_key, str(row["assignment_ref"]), _project_admin_current_assessment(row),
+                )
+                continue
+            row['failed_turn_id'] = read_interim_failed_turn_id(connection, row)
             if row.get('cycle_status') in {'collection_closed','calculation_pending','calculated','failed'}:
                 row['preparation'] = preparation_observation.report_status(connection, str(row['cycle_id']))
             elif row.get('cycle_id'):
@@ -3382,8 +3512,41 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
     from Api.qa_orchestration import usage_scope
     user = _require_matching_session_user(request, user_id)
     with get_connection() as connection:
-        onboarding = get_or_create_onboarding_state(connection, user_id)
-        acquaintance_state = acquaintance.read_state(connection, user_id=user.id)
+        onboarding = read_onboarding_state(connection, user_id)
+        assessments = current_assessment.owned(connection, user.id)
+        selectable = [item for item in assessments
+                      if item["status"] != "collection_closed" or item["started_at"]]
+        current_items = [item for item in selectable if item["status"] != "collection_closed"]
+        candidates = current_items or selectable
+        single = candidates[0] if len(candidates) == 1 else None
+        acquaintance_state = (acquaintance.read_state(connection, user_id=user.id)
+                               if not assessments or (single and single["status"] == "awaiting_profile") else {})
+        if assessments:
+            next_action = "show_dashboard"
+            if (single and single["status"] == "awaiting_profile"
+                    and acquaintance_state.get("assignment_id") == single["assignment_id"]):
+                next_action = ("show_onboarding" if acquaintance_state["readiness"]["status"] == "ready"
+                               else "wait_for_acquaintance_data")
+            card = _assessment_card(single, acquaintance_state) if single else None
+            return UserJourneyStateResponse(
+                profile=ProfileStateResponse(
+                    status="complete" if single and single["profile_id"] else "incomplete",
+                    missing_fields=[] if single and single["profile_id"] else ["personalized_profile"],
+                ),
+                onboarding=_onboarding_response(onboarding),
+                assessment=JourneyAssessmentState(
+                    status=card.status if card else "not_started",
+                    assessment_id=card.assessment_id if card else None,
+                    assignment_id=card.assignment_id if card else None,
+                    runtime_kind=card.runtime_kind if card else None,
+                    action=card.action if card else None,
+                    assessment_situation_id=single["situation_id"] if single else None,
+                ),
+                report_status="not_ready",
+                next_action=next_action,
+                can_open_dashboard=True,
+                acquaintance=acquaintance_state,
+            )
         early = acquaintance_state['readiness']
         assignment_scope = early.get('assignment_ref') if early.get('questionnaire_revision_id') is not None else None
         canonical_assignment = bool(assignment_scope) or assessment_assignment_sources.has_managed_assignment(
@@ -3416,7 +3579,6 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
             (user.id, profile.get('organization_id') or early.get('organization_id'), usage_scope(),
              assignment_scope, assignment_scope, effective_profile_id, assignment_scope,
              profile.get('assessment_configuration_id'))).fetchone()
-        connection.commit()
     ready = profile['status'] == 'ready'
     assessment_status = ({'prepared':'preparing','active':'in_progress','paused':'in_progress',
         'interrupted':'in_progress','collection_closed':'analyzing','calculation_pending':'analyzing',

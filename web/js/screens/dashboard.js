@@ -8,7 +8,7 @@ import {
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
 import { initAppHeader } from '../components/app-header.js';
-import { openAssignedAssessment } from './assessment-run.js';
+import { openAssessmentRun, openAssignedAssessment } from './assessment-run.js';
 import { readApiResponse } from '../api.js';
 import { readParticipantAppeals, renderParticipantAppeals } from '../components/participant-appeals.js';
 import { assessmentMetadata, formatAssessmentDate } from '../dashboard-presentation.js';
@@ -16,7 +16,8 @@ import { assessmentMetadata, formatAssessmentDate } from '../dashboard-presentat
 const DASHBOARD_REFRESH_INTERVAL_MS = 30000;
 const DASHBOARD_RETRY_INTERVAL_MS = 60000;
 let dashboardRefreshTimer = null;
-let dashboardRefreshPending = false;
+let dashboardVisit = 0;
+let dashboardRefreshPending;
 let appealsReadGeneration = 0;
 const appealSnapshots = new WeakMap();
 const header = initAppHeader({ root: dashboardPanel.querySelector('[data-app-header]'), onHome: () => openDashboard() });
@@ -78,10 +79,13 @@ const scheduleDashboardRefresh = (delay = DASHBOARD_REFRESH_INTERVAL_MS) => {
 };
 
 const refreshDashboard = async () => {
-  if (dashboardRefreshPending || state.currentScreen !== 'dashboard' || !state.pendingUser?.id) return;
-  dashboardRefreshPending = true;
+  const visit = dashboardVisit;
+  if (dashboardRefreshPending === visit || state.currentScreen !== 'dashboard' || !state.pendingUser?.id) return;
+  dashboardRefreshPending = visit;
   const ownerId = state.pendingUser.id;
   const identityEpoch = state.identityEpoch;
+  const isCurrent = () => visit === dashboardVisit && state.currentScreen === 'dashboard'
+    && state.identityEpoch === identityEpoch && state.pendingUser?.id === ownerId;
   const profileQuery = state.dashboard?.personalized_profile_id
     ? `?personalized_profile_id=${encodeURIComponent(state.dashboard.personalized_profile_id)}` : '';
   try {
@@ -89,7 +93,7 @@ const refreshDashboard = async () => {
       credentials: 'same-origin',
     });
     const payload = await readApiResponse(response, 'Не удалось обновить сведения');
-    if (state.currentScreen !== 'dashboard' || state.identityEpoch !== identityEpoch || state.pendingUser?.id !== ownerId) return;
+    if (!isCurrent()) return;
     state.dashboard = payload.dashboard || state.dashboard;
     persistAssessmentContext();
     renderDashboard();
@@ -97,12 +101,12 @@ const refreshDashboard = async () => {
     dashboardRefreshStatus.classList.add('hidden');
     scheduleDashboardRefresh();
   } catch (_error) {
-    if (state.currentScreen === 'dashboard' && state.identityEpoch === identityEpoch && state.pendingUser?.id === ownerId) {
+    if (isCurrent()) {
       dashboardRefreshStatus.classList.remove('hidden');
       scheduleDashboardRefresh(DASHBOARD_RETRY_INTERVAL_MS);
     }
   } finally {
-    dashboardRefreshPending = false;
+    if (dashboardRefreshPending === visit) dashboardRefreshPending = undefined;
   }
 };
 
@@ -116,6 +120,25 @@ const performCardAction = async (card, _event) => {
   if (card.action === 'download_research_export' && card.cycle_id) {
     window.location.assign('/users/assessment/' + encodeURIComponent(card.cycle_id) + '/research-export');
     return;
+  }
+  if (card.runtime_kind === 'assessment' && card.assessment_id) {
+    if (card.action === 'open_processing') {
+      const ownerId = state.pendingUser?.id;
+      const identityEpoch = state.identityEpoch;
+      const { loadProcessing } = await import('../screen-loaders.js');
+      const { openProcessing } = await loadProcessing();
+      if (state.currentScreen === 'dashboard' && state.pendingUser?.id === ownerId && state.identityEpoch === identityEpoch) {
+        openProcessing({ assessmentId: card.assessment_id,
+          confirmedCollection: { collection_status: 'collection_closed', close_reason: card.close_reason } });
+      }
+      return;
+    }
+    if (['prepare_assessment', 'resume_assessment'].includes(card.action)) {
+      await openAssessmentRun(card.assessment_id, {
+        assignmentId: card.assignment_id, prepare: card.action === 'prepare_assessment',
+      });
+      return;
+    }
   }
   if (card.cycle_id) {
     state.productCycleId = card.cycle_id;
@@ -146,7 +169,8 @@ const performCardAction = async (card, _event) => {
   }
   if (['acquaintance', 'open_readiness'].includes(card.action)) {
     const { openOnboardingScreen } = await import('../screen-loaders.js');
-    await openOnboardingScreen({ readOnlyEntry: true, expectedCycleId: card.cycle_id || null });
+    await openOnboardingScreen({ readOnlyEntry: true, expectedCycleId: card.cycle_id || null,
+      expectedAssignmentId: card.assignment_id });
     return;
   }
   await openAssignedAssessment();
@@ -198,6 +222,8 @@ const buildCard = (card, { primaryEntry = false, history = false } = {}) => {
   const article = document.createElement('article');
   article.className = history ? 'participant-assessment-card participant-assessment-card--history'
     : 'card participant-assessment-card';
+  if (card.assessment_id) article.dataset.assessmentId = card.assessment_id;
+  if (card.assignment_id) article.dataset.assignmentId = card.assignment_id;
   article.dataset.cycleId = card.cycle_id || '';
   article.dataset.journeyState = card.journey_state || card.status;
   const main = document.createElement('div');
@@ -248,7 +274,7 @@ const buildCard = (card, { primaryEntry = false, history = false } = {}) => {
     if (Number.isInteger(done) && Number.isInteger(total) && total > 0 && done >= 0 && done <= total) {
       const label = document.createElement('div');
       label.className = 'participant-assessment-progress';
-      const text = document.createElement('span'); text.textContent = 'Завершено ситуаций';
+      const text = document.createElement('span'); text.textContent = card.runtime_kind === 'assessment' ? 'Выполнено ситуаций' : 'Завершено ситуаций';
       const count = document.createElement('strong'); count.textContent = `${done} из ${total}`;
       const meter = document.createElement('progress');
       meter.setAttribute('aria-label', text.textContent);
@@ -314,8 +340,9 @@ const renderCards = (container, cards, emptyTitle, emptyDescription, reusable) =
         primaryEntry: container === currentAssessments && index === 0,
         history: container === completedAssessments,
       };
-      const existing = card.cycle_id && reusable.get(card.cycle_id);
-      if (existing) { reusable.delete(card.cycle_id); return updateCard(existing, card, options); }
+      const key = card.assessment_id || card.cycle_id;
+      const existing = key && reusable.get(key);
+      if (existing) { reusable.delete(key); return updateCard(existing, card, options); }
       const article = buildCard(card, options); rememberCard(article, card, options); return article;
     });
     for (const child of [...container.children]) if (!nodes.includes(child)) child.remove();
@@ -346,13 +373,13 @@ export const renderDashboard = () => {
   const user = state.pendingUser;
   const sameOwner = renderedOwner === user?.id && renderedEpoch === state.identityEpoch;
   const reusable = new Map(sameOwner ? [...dashboardPanel.querySelectorAll('article[data-cycle-id]')]
-    .filter(node => node.dataset.cycleId).map(node => [node.dataset.cycleId, node]) : []);
+    .map(node => [node.dataset.assessmentId || node.dataset.cycleId, node]).filter(([key]) => key) : []);
   if (!sameOwner) dashboardPanel.querySelector('#dashboard-appeals')?.replaceChildren();
   renderedOwner = user?.id; renderedEpoch = state.identityEpoch;
   // Capture at application time, after the request: the user's latest focus wins.
   const focused = document.activeElement;
   const focusedCard = focused?.closest?.('article[data-cycle-id]');
-  const cycleId = sameOwner && focusedCard?.dataset.cycleId;
+  const cardId = sameOwner && (focusedCard?.dataset.assessmentId || focusedCard?.dataset.cycleId);
   const wasSummary = focused?.tagName === 'SUMMARY';
   const wasCopy = focused?.hasAttribute?.('data-preparation-copy');
   const wasAction = focused?.hasAttribute?.('data-dashboard-action');
@@ -363,9 +390,9 @@ export const renderDashboard = () => {
   currentAssessmentsTitle.textContent = current.length > 1 ? 'Текущие оценки' : 'Текущая оценка';
   renderCards(currentAssessments, current, 'Пока нет назначенных оценок', 'Когда вам назначат оценку, она появится здесь', reusable);
   renderCards(completedAssessments, completed, 'Здесь появятся результаты ваших оценок', 'Завершённые оценки пока отсутствуют', reusable);
-  if (cycleId && (wasSummary || wasCopy || wasAction)
+  if (cardId && (wasSummary || wasCopy || wasAction)
       && (!focused.isConnected || (document.activeElement === document.body && focused !== document.activeElement))) {
-    const card = [...dashboardPanel.querySelectorAll('article[data-cycle-id]')].find(node => node.dataset.cycleId === cycleId);
+    const card = [...dashboardPanel.querySelectorAll('article[data-cycle-id]')].find(node => (node.dataset.assessmentId || node.dataset.cycleId) === cardId);
     const target = (focused.isConnected ? focused : null)
       || (wasSummary || wasCopy ? card?.querySelector('summary') : null)
       || card?.querySelector('[data-dashboard-action]') || card?.querySelector('.participant-assessment-title')
@@ -375,7 +402,8 @@ export const renderDashboard = () => {
   }
 };
 
-export const openDashboard = () => {
+export const openDashboard = ({ refresh = false } = {}) => {
+  dashboardVisit += 1;
   setCurrentScreen('dashboard');
   persistAssessmentContext();
   syncUrlState('dashboard');
@@ -384,11 +412,12 @@ export const openDashboard = () => {
   void refreshAppeals();
   dashboardPanel.classList.remove('hidden');
   dashboardRefreshStatus.classList.add('hidden');
-  scheduleDashboardRefresh();
+  if (refresh) void refreshDashboard();
+  else scheduleDashboardRefresh();
 };
 
 export const hasIncompleteAssessment = () =>
-  (state.dashboard?.current_assessments || []).some((card) => ['active', 'paused', 'interrupted'].includes(card.status));
+  (state.dashboard?.current_assessments || []).some((card) => ['active', 'paused', 'interrupted', 'between', 'waiting'].includes(card.status));
 
 export const hasAssessmentHistory = () => {
   const hasCycles = (state.dashboard?.completed_assessments || []).length > 0;

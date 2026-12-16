@@ -24,7 +24,7 @@ window.addEventListener('agent4k:assessment-context-cleared', () => {
   } catch { /* Storage may be unavailable. */ }
 });
 
-export async function openAssessmentRun(identity) {
+export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
   const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
   hideAllPanels(); state.currentScreen = 'assessment-run';
   let panel = document.getElementById('assessment-run-panel');
@@ -81,6 +81,17 @@ export async function openAssessmentRun(identity) {
     } finally {
       requireActive();
     }
+  };
+  const verifyIdentity = (next) => {
+    if (next.assessment_id !== identity || (assignmentId != null && next.assignment_id !== assignmentId)) {
+      throw new Error('Получено состояние другого назначения.');
+    }
+    return next;
+  };
+  const openHome = async () => {
+    const { loadDashboard } = await import('../screen-loaders.js');
+    const { openDashboard } = await loadDashboard();
+    if (current()) openDashboard({ refresh: true });
   };
   const feedback = (text) => { if (!current()) return; const element = panel.querySelector('[role=status]'); if (element) element.textContent = text; };
   const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
@@ -180,6 +191,7 @@ export async function openAssessmentRun(identity) {
           conflictMarkup() + '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>' +
           '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
+          (model.state === 'planned' ? '<button data-prepare>Перейти к подготовке</button>' : '') +
           (allowed(opening) ? '<button data-command="' + opening + '">Открыть ситуацию</button>' : '')) +
       (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
       (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
@@ -191,15 +203,12 @@ export async function openAssessmentRun(identity) {
       '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
     timer();
     syncControls();
-    panel.querySelector('[data-home]').onclick = async () => {
-      const { loadDashboard } = await import('../screen-loaders.js');
-      const { openDashboard } = await loadDashboard();
-      if (current()) openDashboard();
-    };
+    panel.querySelector('[data-home]').onclick = openHome;
+    panel.querySelector('[data-prepare]')?.addEventListener('click', () => void runExclusive(preparePlanned));
     panel.querySelector('[data-result]')?.addEventListener('click', async () => {
       const { loadProcessing } = await import('../screen-loaders.js');
       const { openProcessing } = await loadProcessing();
-      if (current()) openProcessing({ cycleId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
+      if (current()) openProcessing({ assessmentId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
     });
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
     panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
@@ -252,7 +261,7 @@ export async function openAssessmentRun(identity) {
     if (unavailable) return;
     const reading = ++readSequence;
     try {
-      const next = await api('', { cache: 'no-store' });
+      const next = verifyIdentity(await api('', { cache: 'no-store' }));
       if (!active() || reading <= appliedRead) return;
       const before = model?.current_situation;
       const after = next.current_situation;
@@ -614,14 +623,21 @@ export async function openAssessmentRun(identity) {
       notice = 'Отправка пока не подтверждена.';
     }
   };
-  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
-  try {
-    const prepared = await api('/prepare', { method: 'POST' });
+  const preparePlanned = async () => {
+    await readModel();
+    if (!active() || model?.state !== 'planned') return;
+    const prepared = verifyIdentity(await api('/prepare', { method: 'POST' }));
     if (!active()) return;
     model = prepared;
-    restoreRecovery(model);
     syncEditor();
     render();
+  };
+  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>' +
+    '<button class="ghost-button" data-home>Мои оценки</button>';
+  panel.querySelector('[data-home]').onclick = openHome;
+  try {
+    if (prepare) await preparePlanned();
+    else await readModel();
   } catch (error) {
     if (!showUnavailable(error)) feedback(error.message);
   }
@@ -637,7 +653,10 @@ export async function openAssignedAssessment() {
   const model = await readApiResponse(await fetch('/users/' + owner + '/acquaintance', { credentials: 'same-origin' }), 'Не удалось прочитать назначение оценки.');
   if (state.pendingUser?.id !== owner || state.identityEpoch !== epoch) return;
   if (model.assigned_assessment && model.assigned_assessment.status !== 'awaiting_profile') {
-    await openAssessmentRun(model.assigned_assessment.assessment_id);
+    const assigned = model.assigned_assessment;
+    await openAssessmentRun(assigned.assessment_id, {
+      assignmentId: assigned.assignment_id, prepare: assigned.status === 'planned',
+    });
   } else {
     const { openOnboardingScreen } = await import('../screen-loaders.js');
     await openOnboardingScreen();

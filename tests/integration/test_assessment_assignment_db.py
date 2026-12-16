@@ -699,6 +699,10 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
         assert resumed.json() == {**planned, "elapsed_seconds": 17}
         assert planned["assessment_id"] == pending["assessment_id"]
         assert planned["status"] == "planned"
+        dashboard = payload(client.get(f"/users/{participant}/session-bootstrap"))["dashboard"]
+        cards = dashboard["current_assessments"]
+        assert [(card.get("assessment_id"), card.get("assignment_id"), card["status"])
+                for card in cards] == [(planned["assessment_id"], assignment_id, "planned")]
         assert planned["route"] == route
         assert planned["timing"] == {"time_budget_seconds": 7200, "calendar_window_seconds": 259200}
         assert planned["catalog"]["checksum"] == published["catalog_checksum"]

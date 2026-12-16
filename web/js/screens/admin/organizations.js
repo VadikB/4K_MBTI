@@ -2838,7 +2838,8 @@ const assessmentStageView = (stage, hasAssignment) => {
     return { label: 'Не удалось подготовить оценку',
       description: firstFailure || 'Требуется проверка подготовки оценки.', critical: true };
   }
-  if (code === 'processing') return { label, description: 'Прохождение завершено. Готовится отчёт.', critical };
+  if (code === 'processing') return { label, description: stage.runtime_kind === 'assessment'
+    ? progress || 'Сбор ответов закрыт.' : 'Прохождение завершено. Готовится отчёт.', critical };
   if (preparation) {
     const detail = (model.kind === 'next' && continuation) || (!preparation.uncertain && preparation.explanation);
     const notice = preparation.notices[0];
@@ -2852,7 +2853,7 @@ const assessmentStageView = (stage, hasAssignment) => {
   }
   const result = stage?.result_summary?.label;
   const summary = [progress, result && result + '.', code === 'start_blocked' && stage.blocker?.reason, stage?.result_summary?.technical_failure &&
-    'Есть техническое ограничение обработки.'].filter(Boolean).join(' ');
+    'Есть техническое ограничение обработки.', stage?.runtime_kind === 'assessment' && stage.description].filter(Boolean).join(' ');
   const detail = {
     report_ready: 'Оценка завершена.', paused: 'Оценка поставлена на паузу.',
     interrupted: 'Для продолжения требуется восстановить сессию.',
@@ -2916,7 +2917,9 @@ const renderMemberList = (items, {
               entry.assignment_status === 'revoked' ? 'отменено' : entry.assignment_status || 'статус неизвестен';
             const created = localDateTime(entry.assignment_created_at);
             const revoked = localDateTime(entry.assignment_revoked_at);
-            const cycle = entry.cycle_id ? 'Cycle ' + entry.cycle_id +
+            const cycle = entry.assessment_status ? (entry.assessment_id
+              ? 'Assessment ' + entry.assessment_id + ' (' + entry.assessment_status + ')' : '')
+              : entry.cycle_id ? 'Cycle ' + entry.cycle_id +
               (entry.cycle_status ? ' (' + entry.cycle_status + ')' : '') : 'Cycle ещё не создан';
             return ['Назначение #' + entry.assignment_id + ': ' + status, created ? 'создано ' + created : '',
               revoked ? 'отменено ' + revoked : '', cycle].filter(Boolean).join(', ');
@@ -3099,8 +3102,8 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
     cancel.hidden = !assignmentId || !failed || stage?.can_cancel !== true;
     profile.textContent = stage?.profile_readiness?.status === 'ready' ? 'Заполнены' :
       stage?.profile_readiness?.status === 'blocked' ? 'Требуют уточнения' : 'Нет подтверждённых сведений';
-    start.textContent = stage?.start_readiness?.can_start === true || stage?.code === 'ready_to_start' ? 'Подтверждён' :
-      stage?.start_readiness?.can_start === false || stage?.code === 'start_blocked' ? 'Заблокирован' : 'Нет подтверждённых сведений';
+    start.textContent = stage?.start_accepted === true || stage?.start_readiness?.can_start === true || stage?.code === 'ready_to_start' ? 'Подтверждён' :
+      stage?.code === 'start_blocked' || (stage?.runtime_kind !== 'assessment' && stage?.start_readiness?.can_start === false) ? 'Заблокирован' : 'Нет подтверждённых сведений';
     technical.hidden = !model;
     if (model) renderPreparation(technical, model, { readError: organizationsReadStale });
   };

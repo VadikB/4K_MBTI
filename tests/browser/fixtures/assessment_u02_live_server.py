@@ -16,7 +16,8 @@ from psycopg.conninfo import conninfo_to_dict
 import pytest
 import uvicorn
 
-from Api import routes
+from Api import auth_service, routes
+from Api.config import settings
 from Api.assessment import routes as assessment_routes, storage
 from tests.assessment_assignment_fixtures import isolated_release_db
 from tests.integration.test_assessment_assignment_db import _controlled_as
@@ -27,7 +28,7 @@ from tests.integration.test_assessment_runtime_db import drain
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def build(scenario):
+def build(scenario, *, cabinet=False):
     app = FastAPI()
     app.include_router(routes.router)
     app.include_router(assessment_routes.router)
@@ -37,8 +38,10 @@ def build(scenario):
 
     @app.get('/', response_class=HTMLResponse)
     def index():
-        # The browser calls the real source entry point explicitly in a synthetic session.
         html = (ROOT / 'web/index.html').read_text(encoding='utf-8')
+        if cabinet:
+            return html
+        # The draft harness calls the real source entry point in a synthetic session.
         return re.sub(r'<script\b[^>]*>.*?</script>', '', html, flags=re.S | re.I)
 
     @app.get('/app-config.js')
@@ -49,22 +52,33 @@ def build(scenario):
     def ready():
         return {'ready': True}
 
+    @app.get('/__u02/cabinet')
+    def cabinet_scope():
+        if not cabinet:
+            return {}
+        with scenario.connect() as connection:
+            person = connection.execute('SELECT email FROM users WHERE id=%s', (scenario.participant,)).fetchone()
+        return {'assessment_id': scenario.identity, 'assignment_id': scenario.assignment, 'owner_id': scenario.participant,
+                'organization_id': scenario.organization, 'email': person['email']}
+
     @app.get('/__u02/session')
     def session(response: Response, actor: Literal['owner', 'other-admin'] = 'owner'):
         key = routes.SESSION_COOKIE_NAME
         account = scenario.owner if actor == 'owner' else scenario.admin
         response.set_cookie(key, account.cookies[key], httponly=True, samesite='strict')
         return {'assessment_id': scenario.identity, 'owner_id': scenario.participant,
-                'situation_id': scenario.current['situation_id']}
+                'situation_id': scenario.current['situation_id'] if scenario.current else None}
 
     @app.post('/__u02/control/{action}')
-    def control(action: Literal['fail-turn', 'drain', 'expire', 'revoke', 'stop']):
+    def control(action: Literal['fail-turn', 'drain', 'tick', 'expire', 'revoke', 'stop']):
         if action == 'fail-turn':
             work = _fail(scenario, _work(scenario, 0, 'dialogue'))
             return {'work_id': str(work['id']), 'failure_version': work['attempt']}
         if action == 'drain':
             return {'processed': drain(scenario.connect, provider=_controlled_as, at=scenario.clock.now)}
-        if action == 'expire':
+        if action == 'tick':
+            scenario.clock.now += timedelta(seconds=20)
+        elif action == 'expire':
             scenario.clock.now += timedelta(days=4)
         elif action == 'revoke':
             with scenario.connect() as connection:
@@ -80,14 +94,29 @@ def build(scenario):
             row = storage.assessment(connection, scenario.identity, lock=False)
             member = connection.execute('''SELECT role, is_participant FROM organization_memberships
                 WHERE organization_id=%s AND user_id=%s''', (scenario.organization, scenario.participant)).fetchone()
+            positions = connection.execute('''SELECT situation_id,position,case_id,state,presented_at,closed_at,close_reason
+                FROM assessment_situations WHERE assessment_id=%s ORDER BY position''', (scenario.identity,)).fetchall()
+            first_id = positions[0]['situation_id'] if positions else None
             first = connection.execute('''SELECT state,revision,draft_json,close_reason FROM assessment_situations
-                WHERE situation_id=%s''', (scenario.current['situation_id'],)).fetchone()
-            turns = [entry for entry in storage.history(connection, scenario.current['situation_id'])
-                     if entry['kind'] == 'turn' and entry['author'] == 'participant']
+                WHERE situation_id=%s''', (first_id,)).fetchone()
+            turns = [entry for entry in storage.history(connection, first_id)
+                     if entry['kind'] == 'turn' and entry['author'] == 'participant'] if first_id else []
             actions = connection.execute('''SELECT request_id,request_json->>'kind' AS kind,state FROM assessment_actions
                 WHERE assessment_id=%s ORDER BY created_at,id''', (scenario.identity,)).fetchall()
             receipts = connection.execute('''SELECT request_id,work_id,failure_version FROM assessment_recovery_receipts
                 WHERE assessment_id=%s ORDER BY created_at''', (scenario.identity,)).fetchall()
+            if cabinet:
+                return storage.encoded({
+                    'assessment_id': row['assessment_id'], 'assignment_id': row['assignment_id'], 'state': row['status'],
+                    'position': row['position'], 'positions': positions, 'started_at': row['started_at'],
+                    'actions': actions, 'receipts': receipts,
+                    'work': connection.execute('''SELECT kind,state,count(*) AS count FROM assessment_work
+                        WHERE assessment_id=%s GROUP BY kind,state ORDER BY kind,state''', (scenario.identity,)).fetchall(),
+                    'intervals': connection.execute('''SELECT kind,started_at,ended_at FROM assessment_clock_intervals
+                        WHERE assessment_id=%s ORDER BY started_at,id''', (scenario.identity,)).fetchall(),
+                    'legacy': connection.execute('''SELECT (SELECT count(*) FROM m5_cycles) AS cycles,
+                        (SELECT count(*) FROM m5_cycle_sessions) AS sessions''').fetchone(),
+                })
             return storage.encoded({'state': row['status'], 'position': row['position'], 'started_at': row['started_at'],
                                     'elapsed_seconds': row['elapsed_seconds'], 'first': first, 'turns': turns,
                                     'actions': actions, 'receipts': receipts,
@@ -99,7 +128,8 @@ def build(scenario):
 
 def main():
     actor = sys.argv[1] if len(sys.argv) > 1 else 'member'
-    if actor not in ('member', 'admin'):
+    program = sys.argv[2] if len(sys.argv) > 2 else None
+    if actor not in ('member', 'admin') or program not in (None, 'specialist', 'student'):
         raise RuntimeError('Expected a synthetic member or admin owner')
     dsn = os.environ['TEST_DATABASE_URL']
     target = conninfo_to_dict(dsn)
@@ -109,9 +139,17 @@ def main():
         raise RuntimeError('A separate loopback test/pytest database is required')
     with pytest.MonkeyPatch.context() as monkeypatch:
         with isolated_release_db(dsn, monkeypatch) as connect, recovery_scenario(
-            connect, monkeypatch, owner_role=actor,
+            connect, monkeypatch, owner_role=actor, program=program or 'specialist',
+            open_first=program is None, prepare_first=program is None,
         ) as scenario:
-            server = build(scenario)
+            if program:
+                monkeypatch.setattr(settings, 'auth_magic_link_dev_mode', False)
+                monkeypatch.setattr(routes.interviewer_agent, 'backfill_user_profile', lambda _user_id: None)
+                salt, password_hash = auth_service._hash_password('Cabinet-synthetic-03!')
+                with connect() as connection:
+                    connection.execute("""INSERT INTO auth_password_credentials (user_id,email,password_hash,password_salt)
+                        SELECT id,email,%s,%s FROM users WHERE id=%s""", (password_hash, salt, scenario.participant))
+            server = build(scenario, cabinet=program is not None)
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.bind(('127.0.0.1', 0))
                 port = listener.getsockname()[1]

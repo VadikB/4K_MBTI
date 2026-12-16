@@ -9,6 +9,9 @@ from fastapi.encoders import jsonable_encoder
 from Api.m5_case_runtime import checksum
 
 
+COMPLETED_AS_REASONS = ("explicit_submission", "clear_submission", "passport_alternative")
+
+
 def encoded(value):
     return jsonable_encoder(value)
 
@@ -202,7 +205,11 @@ def participant_receipt(c, identity, owner, request_id):
             AND recovery.actor_kind='participant' AND recovery.actor_user_id=assessment.owner_user_id
             AND recovery.request_id=%s
         WHERE assessment.assessment_id=%s AND assessment.owner_user_id=%s
-            AND assignment.status='active' AND assignment.revoked_at IS NULL''',
+            AND assignment.status='active' AND assignment.revoked_at IS NULL
+            AND assignment.recipient_user_id=assessment.owner_user_id
+            AND EXISTS (SELECT 1 FROM organization_memberships m
+                        JOIN organizations o ON o.id=m.organization_id AND o.is_active
+                        WHERE m.user_id=assessment.owner_user_id AND m.organization_id=assignment.organization_id)''',
         (request_id, request_id, identity, owner)).fetchone()
     if row is None:
         return None

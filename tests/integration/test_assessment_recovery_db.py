@@ -66,7 +66,8 @@ def s02_open_first():
 
 
 @contextmanager
-def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True, owner_role="member"):
+def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True, owner_role="member",
+                      prepare_first=True):
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
     monkeypatch.setattr(storage, "now", lambda connection: clock.now)
     monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)
@@ -120,8 +121,10 @@ def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_fir
         with release_db() as connection:
             _assert_frozen_mechanism(storage.assessment(connection, identity)["plan_json"])
         url = f"/users/assessment/{identity}"
-        prepared = payload(owner.post(url + "/runtime/prepare"))
-        assert prepared["state"] == "preparing"
+        prepared = None
+        if prepare_first:
+            prepared = payload(owner.post(url + "/runtime/prepare"))
+            assert prepared["state"] == "preparing"
         if open_first:
             assert drain(release_db, provider=_controlled_as, at=clock.now) == 2
             prepared = payload(owner.post(url + "/runtime/commands", json={
@@ -130,7 +133,7 @@ def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_fir
         yield SimpleNamespace(
             connect=release_db, clock=clock, identity=identity, organization=organization,
             assignment=assignment, admin=admin, owner=owner, platform=platform, operator=operator,
-            participant=participant, signed_in=signed_in, url=url, current=prepared["current_situation"],
+            participant=participant, signed_in=signed_in, url=url, current=prepared["current_situation"] if prepared else None,
         )
 
 

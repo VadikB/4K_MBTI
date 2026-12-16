@@ -98,17 +98,12 @@ def determine_cycle_next_action(
     return "show_dashboard"
 
 
-def get_or_create_onboarding_state(connection, user_id: int) -> dict:
+def read_onboarding_state(connection, user_id: int) -> dict:
     row = connection.execute(
-        """
-        INSERT INTO user_onboarding_state (user_id)
-        VALUES (%s)
-        ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id
-        RETURNING user_id, status, current_step, started_at, completed_at, skipped_at, updated_at
-        """,
-        (user_id,),
+        """SELECT status,current_step,started_at,completed_at,skipped_at,updated_at
+           FROM user_onboarding_state WHERE user_id=%s""", (user_id,),
     ).fetchone()
-    return dict(row)
+    return dict(row) if row else {"status": "not_started", "current_step": 0}
 
 
 def update_onboarding_state(connection, user_id: int, *, status: str, current_step: int | None = None) -> dict:

@@ -1,0 +1,416 @@
+{
+  "started_utc": "2026-12-16T19:05:19.868Z",
+  "finished_utc": "2026-12-16T19:06:40.924Z",
+  "mode": "Chromium plus actual HTTP and isolated PostgreSQL with controlled provider",
+  "node": "v22.23.5",
+  "browser": "153.0.8010.12",
+  "base": "2fe6994e112b3b53e126074fe41fce96da719700",
+  "results": [
+    {
+      "name": "adm03-specialist-between",
+      "started_utc": "2026-12-16T19:05:20.265Z",
+      "finished_utc": "2026-12-16T19:05:44.397Z",
+      "status": "PASS",
+      "assessment_id": "e77109d6-2bac-409e-aee5-9cc3dc26926d",
+      "assignment_id": 1,
+      "program": "specialist",
+      "planned": 9,
+      "completed": 2,
+      "between": {
+        "assessment_id": "e77109d6-2bac-409e-aee5-9cc3dc26926d",
+        "assignment_id": 1,
+        "state": "between",
+        "position": 2,
+        "positions": [
+          {
+            "situation_id": "0125e2de-be1d-453d-bdb8-4fb272e64874",
+            "position": 0,
+            "case_id": "CASE.SPEC.01",
+            "state": "closed",
+            "presented_at": "2026-12-16T22:05:27.454824+03:00",
+            "closed_at": "2026-12-16T22:05:47.454824+03:00",
+            "close_reason": "explicit_submission"
+          },
+          {
+            "situation_id": "f8c278c7-48ab-437a-8a22-8c4725b589c0",
+            "position": 1,
+            "case_id": "CASE.SPEC.02",
+            "state": "closed",
+            "presented_at": "2026-12-16T22:05:47.454824+03:00",
+            "closed_at": "2026-12-16T22:06:07.454824+03:00",
+            "close_reason": "explicit_submission"
+          },
+          {
+            "situation_id": "59831633-edf1-42da-b1d4-0696ba3ee0bf",
+            "position": 2,
+            "case_id": "CASE.SPEC.03",
+            "state": "ready",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null
+          }
+        ],
+        "started_at": "2026-12-16T22:05:27.454824+03:00",
+        "actions": [
+          {
+            "request_id": "1848c6e7-fca3-43f7-a0e8-fddde8ccbe29",
+            "kind": "start",
+            "state": "completed"
+          },
+          {
+            "request_id": "ad6ca14d-1d95-4188-a9bd-e14a61a0f956",
+            "kind": "submit",
+            "state": "completed"
+          },
+          {
+            "request_id": "c54fca92-ea18-4990-b241-1bcb43d61bd0",
+            "kind": "next",
+            "state": "completed"
+          },
+          {
+            "request_id": "2da10475-d86f-47f1-8cf3-344ad83e5864",
+            "kind": "submit",
+            "state": "completed"
+          }
+        ],
+        "receipts": [],
+        "work": [
+          {
+            "kind": "m6",
+            "state": "queued",
+            "count": 2
+          },
+          {
+            "kind": "prepare",
+            "state": "completed",
+            "count": 3
+          },
+          {
+            "kind": "review",
+            "state": "completed",
+            "count": 3
+          }
+        ],
+        "intervals": [
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:05:27.454824+03:00",
+            "ended_at": "2026-12-16T22:05:47.454824+03:00"
+          },
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:05:47.454824+03:00",
+            "ended_at": "2026-12-16T22:06:07.454824+03:00"
+          }
+        ],
+        "legacy": {
+          "cycles": 0,
+          "sessions": 0
+        }
+      },
+      "opened": {
+        "assessment_id": "e77109d6-2bac-409e-aee5-9cc3dc26926d",
+        "assignment_id": 1,
+        "state": "active",
+        "position": 2,
+        "positions": [
+          {
+            "situation_id": "0125e2de-be1d-453d-bdb8-4fb272e64874",
+            "position": 0,
+            "case_id": "CASE.SPEC.01",
+            "state": "closed",
+            "presented_at": "2026-12-16T22:05:27.454824+03:00",
+            "closed_at": "2026-12-16T22:05:47.454824+03:00",
+            "close_reason": "explicit_submission"
+          },
+          {
+            "situation_id": "f8c278c7-48ab-437a-8a22-8c4725b589c0",
+            "position": 1,
+            "case_id": "CASE.SPEC.02",
+            "state": "closed",
+            "presented_at": "2026-12-16T22:05:47.454824+03:00",
+            "closed_at": "2026-12-16T22:06:07.454824+03:00",
+            "close_reason": "explicit_submission"
+          },
+          {
+            "situation_id": "59831633-edf1-42da-b1d4-0696ba3ee0bf",
+            "position": 2,
+            "case_id": "CASE.SPEC.03",
+            "state": "active",
+            "presented_at": "2026-12-16T22:06:27.454824+03:00",
+            "closed_at": null,
+            "close_reason": null
+          },
+          {
+            "situation_id": "a9a80795-52da-4ed4-a6b6-41d195495691",
+            "position": 3,
+            "case_id": "CASE.SPEC.04",
+            "state": "preparing",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null
+          }
+        ],
+        "started_at": "2026-12-16T22:05:27.454824+03:00",
+        "actions": [
+          {
+            "request_id": "1848c6e7-fca3-43f7-a0e8-fddde8ccbe29",
+            "kind": "start",
+            "state": "completed"
+          },
+          {
+            "request_id": "ad6ca14d-1d95-4188-a9bd-e14a61a0f956",
+            "kind": "submit",
+            "state": "completed"
+          },
+          {
+            "request_id": "c54fca92-ea18-4990-b241-1bcb43d61bd0",
+            "kind": "next",
+            "state": "completed"
+          },
+          {
+            "request_id": "2da10475-d86f-47f1-8cf3-344ad83e5864",
+            "kind": "submit",
+            "state": "completed"
+          },
+          {
+            "request_id": "91924d5f-e3fa-4553-b707-596c22203d1d",
+            "kind": "next",
+            "state": "completed"
+          }
+        ],
+        "receipts": [],
+        "work": [
+          {
+            "kind": "m6",
+            "state": "queued",
+            "count": 2
+          },
+          {
+            "kind": "prepare",
+            "state": "completed",
+            "count": 3
+          },
+          {
+            "kind": "prepare",
+            "state": "queued",
+            "count": 1
+          },
+          {
+            "kind": "review",
+            "state": "completed",
+            "count": 3
+          }
+        ],
+        "intervals": [
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:05:27.454824+03:00",
+            "ended_at": "2026-12-16T22:05:47.454824+03:00"
+          },
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:05:47.454824+03:00",
+            "ended_at": "2026-12-16T22:06:07.454824+03:00"
+          },
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:06:27.454824+03:00",
+            "ended_at": null
+          }
+        ],
+        "legacy": {
+          "cycles": 0,
+          "sessions": 0
+        }
+      },
+      "commands": [
+        "prepare",
+        "start",
+        "submit",
+        "next",
+        "submit",
+        "next"
+      ],
+      "collection": "collection_closed"
+    },
+    {
+      "name": "adm03-student-resume",
+      "started_utc": "2026-12-16T19:05:44.397Z",
+      "finished_utc": "2026-12-16T19:06:01.911Z",
+      "status": "PASS",
+      "assessment_id": "1b642f08-cfcb-4af2-acdb-90eb2425866f",
+      "assignment_id": 1,
+      "program": "student",
+      "planned": 5,
+      "completed": 1,
+      "between": {
+        "assessment_id": "1b642f08-cfcb-4af2-acdb-90eb2425866f",
+        "assignment_id": 1,
+        "state": "between",
+        "position": 1,
+        "positions": [
+          {
+            "situation_id": "4ab90e2c-3482-4e6c-9336-6aed1735874a",
+            "position": 0,
+            "case_id": "CASE.STUD.01",
+            "state": "closed",
+            "presented_at": "2026-12-16T22:05:49.676246+03:00",
+            "closed_at": "2026-12-16T22:06:09.676246+03:00",
+            "close_reason": "explicit_submission"
+          },
+          {
+            "situation_id": "1923985e-9d23-4a2a-91b6-057590a3da93",
+            "position": 1,
+            "case_id": "CASE.STUD.02",
+            "state": "ready",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null
+          }
+        ],
+        "started_at": "2026-12-16T22:05:49.676246+03:00",
+        "actions": [
+          {
+            "request_id": "772fe61d-b5de-4ade-b5ba-0976a21bb032",
+            "kind": "start",
+            "state": "completed"
+          },
+          {
+            "request_id": "59e6c42c-0eb8-4337-a79f-64700ed35261",
+            "kind": "submit",
+            "state": "completed"
+          }
+        ],
+        "receipts": [],
+        "work": [
+          {
+            "kind": "m6",
+            "state": "queued",
+            "count": 1
+          },
+          {
+            "kind": "prepare",
+            "state": "completed",
+            "count": 2
+          },
+          {
+            "kind": "review",
+            "state": "completed",
+            "count": 2
+          }
+        ],
+        "intervals": [
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:05:49.676246+03:00",
+            "ended_at": "2026-12-16T22:06:09.676246+03:00"
+          }
+        ],
+        "legacy": {
+          "cycles": 0,
+          "sessions": 0
+        }
+      },
+      "opened": {
+        "assessment_id": "1b642f08-cfcb-4af2-acdb-90eb2425866f",
+        "assignment_id": 1,
+        "state": "active",
+        "position": 1,
+        "positions": [
+          {
+            "situation_id": "4ab90e2c-3482-4e6c-9336-6aed1735874a",
+            "position": 0,
+            "case_id": "CASE.STUD.01",
+            "state": "closed",
+            "presented_at": "2026-12-16T22:05:49.676246+03:00",
+            "closed_at": "2026-12-16T22:06:09.676246+03:00",
+            "close_reason": "explicit_submission"
+          },
+          {
+            "situation_id": "1923985e-9d23-4a2a-91b6-057590a3da93",
+            "position": 1,
+            "case_id": "CASE.STUD.02",
+            "state": "active",
+            "presented_at": "2026-12-16T22:06:29.676246+03:00",
+            "closed_at": null,
+            "close_reason": null
+          },
+          {
+            "situation_id": "a8c771aa-02b3-4f18-84b8-53ef12f73cbd",
+            "position": 2,
+            "case_id": "CASE.STUD.03",
+            "state": "preparing",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null
+          }
+        ],
+        "started_at": "2026-12-16T22:05:49.676246+03:00",
+        "actions": [
+          {
+            "request_id": "772fe61d-b5de-4ade-b5ba-0976a21bb032",
+            "kind": "start",
+            "state": "completed"
+          },
+          {
+            "request_id": "59e6c42c-0eb8-4337-a79f-64700ed35261",
+            "kind": "submit",
+            "state": "completed"
+          },
+          {
+            "request_id": "b7db3c43-3b8c-4280-a276-5af5702cb45a",
+            "kind": "next",
+            "state": "completed"
+          }
+        ],
+        "receipts": [],
+        "work": [
+          {
+            "kind": "m6",
+            "state": "queued",
+            "count": 1
+          },
+          {
+            "kind": "prepare",
+            "state": "completed",
+            "count": 2
+          },
+          {
+            "kind": "prepare",
+            "state": "queued",
+            "count": 1
+          },
+          {
+            "kind": "review",
+            "state": "completed",
+            "count": 2
+          }
+        ],
+        "intervals": [
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:05:49.676246+03:00",
+            "ended_at": "2026-12-16T22:06:09.676246+03:00"
+          },
+          {
+            "kind": "active",
+            "started_at": "2026-12-16T22:06:29.676246+03:00",
+            "ended_at": null
+          }
+        ],
+        "legacy": {
+          "cycles": 0,
+          "sessions": 0
+        }
+      },
+      "commands": [
+        "prepare",
+        "start",
+        "submit",
+        "next"
+      ],
+      "collection": "collection_closed"
+    }
+  ]
+}
