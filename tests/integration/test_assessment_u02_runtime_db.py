@@ -127,6 +127,46 @@ def test_matching_content_does_not_consume_newer_draft_edit_and_late_put_cannot_
     assert _read(scenario)["current_situation"]["draft"] == freshest
 
 
+def test_draft_conflict_and_repeated_cas_preserve_the_other_tab_and_do_not_accept_an_answer(scenario):
+    tab = scenario.signed_in(scenario.participant)
+    view = _read(scenario)
+    other_view = payload(tab.get(scenario.url + "/runtime"))
+    assert other_view["current_situation"] == view["current_situation"]
+    current = view["current_situation"]
+    revision, version = current["revision"], current["draft"].get("version", 0)
+    saved_choices = {"turn": ["customer"], "submit": ["participant"]}
+    local_choices = {"turn": ["participant"], "submit": ["customer"]}
+    local = {**_draft(scenario, revision, version, text="Вариант второй вкладки."),
+             "recipient_choices": local_choices, "recipients": local_choices["turn"]}
+    path = _draft_url(scenario)
+    _, _, *before = _current_snapshot(scenario)
+
+    def competing(text, expected_version):
+        return _save(scenario, {**_draft(scenario, revision, expected_version, text=text),
+                                "recipient_choices": saved_choices, "recipients": saved_choices["turn"]})
+
+    def reject(expected_version, stored):
+        response = tab.put(path, json={**local, "expected_version": expected_version})
+        assert payload(response, 409) == {"detail": "DRAFT_VERSION_CONFLICT"}
+        assert payload(tab.get(scenario.url + "/runtime"))["current_situation"]["draft"] == stored
+
+    first = competing("Первый сохранённый вариант.", version)
+    reject(version, first)
+    second = competing("Новая правка первой вкладки.", first["version"])
+    reject(first["version"], second)
+    resolved = payload(tab.put(path, json={**local, "expected_version": second["version"]}))
+    assert resolved == {"version": second["version"] + 1, "edit_id": local["edit_id"],
+                        "text": local["text"], "recipients": local["recipients"], "recipient_choices": local_choices}
+    after = _read(scenario)["current_situation"]
+    assert after["draft"] == resolved and after["revision"] == revision
+    _, _, *unchanged = _current_snapshot(scenario)
+    assert unchanged == before
+
+    denied = scenario.admin.put(path, json={**local, "expected_version": resolved["version"]})
+    assert denied.status_code == 404 and set(denied.json()) == {"detail"}
+    assert _read(scenario)["current_situation"]["draft"] == resolved
+
+
 def test_s02_participant_receipt_is_visible_and_operator_receipt_is_private(scenario):
     accepted = _accept_turn(scenario)
     _fail(scenario, _work(scenario, 0, "dialogue"))
