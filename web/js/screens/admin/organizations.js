@@ -844,6 +844,9 @@ const programConnectionForm = (organizationId) => adminOrganizationsList?.queryS
 );
 const connectedProgramId = (organizationId) => Number(state.adminOrganizations?.items
   ?.find((org) => Number(org.id) === Number(organizationId))?.assessment_program?.program_definition_id || 0);
+const readinessForProgram = (readiness, program) =>
+  Number(readiness?.program_definition_id || 0) === Number(program?.program_definition_id || 0) &&
+  (program?.program_definition_id == null || readiness?.program_version === program.program_version) ? readiness : null;
 const clearProgramConnectionFeedback = () => {
   programConnectionFeedbackGeneration += 1;
   if (programConnectionOutcome && adminOrganizationsStatus?.textContent === programConnectionOutcome.message) {
@@ -1255,7 +1258,8 @@ export const selectAdminOrganizationAssessment = (organizationId, form, assessme
     });
   card?.querySelectorAll('.admin-questionnaire-preview').forEach((preview) => preview.remove());
   card?.querySelectorAll('[data-admin-view="questionnaire"] .admin-readiness-panel').forEach((panel) => {
-    panel.outerHTML = readinessMarkup(nextRef, revision?.readiness || null);
+    panel.outerHTML = readinessMarkup(nextRef, readinessForProgram(revision?.readiness,
+      organizationById(organizationId)?.assessment_program));
   });
   updateOrganizationDataForm(organizationDataForm(organizationId));
 };
@@ -1890,6 +1894,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
         PROGRAM_ASSIGNMENT_REF_MISMATCH: 'Не удалось сопоставить сведения с доступной оценкой. Обновите данные.',
         PROGRAM_SOURCE_SELECTION_STALE: 'Сведения об оценке изменились. Обновите состояние и повторите выбор.',
         PROGRAM_CONFIGURATION_NOT_AVAILABLE: 'Настройка оценки не завершена. Обратитесь к суперадминистратору.',
+        ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN: 'У участника есть действующее назначение другой версии программы.',
         ASSIGNMENT_OPERATION_IDEMPOTENCY_CONFLICT: 'Операция уже относится к другому набору участников. Обновите список перед новой попыткой.',
       };
       const code = Object.keys(messages).find((item) => String(error?.message || '').includes(item));
@@ -1902,7 +1907,10 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
   }
 };
 
-export const cancelAdminOrganizationAssessment = async (organizationId, assignmentId, assessmentRefOverride = '') => {
+export const cancelAdminOrganizationAssessment = async (
+  organizationId, assignmentId, assessmentRefOverride = '', programDefinitionId = connectedProgramId(organizationId),
+) => {
+  if (connectedProgramId(organizationId) !== programDefinitionId) return false;
   const identityEpoch = state.identityEpoch;
   const identityKey = currentIdentityKey();
   const viewGeneration = assignmentViewGeneration;
@@ -1917,7 +1925,8 @@ export const cancelAdminOrganizationAssessment = async (organizationId, assignme
   const contextIsCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
     state.currentScreen === 'admin-organizations' && assignmentViewGeneration === viewGeneration &&
     Number(selectedOrganizationId) === selectedOrganization && selectedOrganization === Number(organizationId) &&
-    String(getSelectedAdminOrganizationAssessment(organizationId) || '').trim() === assessmentRef;
+    String(getSelectedAdminOrganizationAssessment(organizationId) || '').trim() === assessmentRef &&
+    connectedProgramId(organizationId) === programDefinitionId;
   const restoreButton = () => {
     if (!contextIsCurrent()) return;
     const button = adminOrganizationsList.querySelector(
@@ -1935,7 +1944,9 @@ export const cancelAdminOrganizationAssessment = async (organizationId, assignme
     if (!data || !contextIsCurrent()) return undefined;
     const organization = (data.items || []).find((item) => Number(item.id) === Number(organizationId));
     if (!organization) return null;
-    const stages = (organization.members || []).map((member) => member.assessment_stages?.[assessmentRef]).filter(Boolean);
+    if (Number(organization.assessment_program?.program_definition_id || 0) !== programDefinitionId) return null;
+    const stages = (organization.members || [])
+      .map((member) => assessmentStageForProgram(member, assessmentRef, organization.assessment_program)).filter(Boolean);
     return stages.find((stage) => Number(stage.assignment_id) === Number(assignmentId)) || null;
   };
   try {
@@ -2513,6 +2524,9 @@ const applyAdminOrganizationProgramReadback = (organizationId, connection) => {
   if (showsCard) captureAdminOrganizationsDraft();
   // An older collection GET must not replace this later exact readback.
   organizationsRequestGeneration += 1;
+  if (Number(organization.assessment_program?.program_definition_id || 0) !== Number(connection?.program_definition_id || 0)) {
+    assignmentViewGeneration += 1;
+  }
   organization.assessment_program = connection;
   persistAssessmentContext();
   if (showsCard) renderAdminOrganizations();
@@ -2521,7 +2535,16 @@ const applyAdminOrganizationProgramReadback = (organizationId, connection) => {
 
 const refreshAdminOrganizationQuestionnaireInBackground = (organizationId, identityEpoch, identityKey) => {
   if (!state.adminOrganizations?.is_superadmin) {
-    void loadQuestionnaireRevisions(organizationId, { identityEpoch, identityKey, render: false });
+    const programDefinitionId = connectedProgramId(organizationId);
+    void loadQuestionnaireRevisions(organizationId, { identityEpoch, identityKey, render: false,
+      isCurrent: () => connectedProgramId(organizationId) === programDefinitionId }).then((items) => {
+      if (items && state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
+          connectedProgramId(organizationId) === programDefinitionId &&
+          state.currentScreen === 'admin-organizations' && Number(selectedOrganizationId) === Number(organizationId)) {
+        captureAdminOrganizationsDraft();
+        renderAdminOrganizations();
+      }
+    });
   }
 };
 
@@ -2782,6 +2805,16 @@ const renderOrganizationAdmins = (org) => {
       '<button class="primary-button compact-primary" type="submit">Добавить</button></form>' : '') + '</section>';
 };
 
+const assessmentStageForProgram = (member, assessmentRef, program) => {
+  const stage = member?.assessment_stages?.[assessmentRef];
+  if (stage?.runtime_kind === 'assessment' || program?.runtime_kind === 'assessment') {
+    return stage?.runtime_kind === 'assessment' &&
+      Number(stage.program_definition_id) === Number(program?.program_definition_id) &&
+      stage.program_version === program?.program_version ? stage : null;
+  }
+  return stage || null;
+};
+
 const stageLabels = {
   assigned: 'Оценка назначена', acquaintance: 'Знакомство', acquaintance_complete: 'Знакомство завершено',
   preparing: 'Готовится оценка', preparation_failed: 'Подготовка заблокирована',
@@ -2838,7 +2871,8 @@ const assessmentStageView = (stage, hasAssignment) => {
     return { label: 'Не удалось подготовить оценку',
       description: firstFailure || 'Требуется проверка подготовки оценки.', critical: true };
   }
-  if (code === 'processing') return { label, description: 'Прохождение завершено. Готовится отчёт.', critical };
+  if (code === 'processing') return { label, description: stage.runtime_kind === 'assessment'
+    ? progress || 'Сбор ответов закрыт.' : 'Прохождение завершено. Готовится отчёт.', critical };
   if (preparation) {
     const detail = (model.kind === 'next' && continuation) || (!preparation.uncertain && preparation.explanation);
     const notice = preparation.notices[0];
@@ -2852,7 +2886,7 @@ const assessmentStageView = (stage, hasAssignment) => {
   }
   const result = stage?.result_summary?.label;
   const summary = [progress, result && result + '.', code === 'start_blocked' && stage.blocker?.reason, stage?.result_summary?.technical_failure &&
-    'Есть техническое ограничение обработки.'].filter(Boolean).join(' ');
+    'Есть техническое ограничение обработки.', stage?.runtime_kind === 'assessment' && stage.description].filter(Boolean).join(' ');
   const detail = {
     report_ready: 'Оценка завершена.', paused: 'Оценка поставлена на паузу.',
     interrupted: 'Для продолжения требуется восстановить сессию.',
@@ -2877,7 +2911,7 @@ const renderMemberReportButton = (stage, isSuperadmin) =>
 
 const renderMemberList = (items, {
   canAssign = false, activeOrganization = true,
-  selectedAssessmentRef = '', selectedAssessmentLabel = '', organizationId = selectedOrganizationId, appealsOnly = false,
+  selectedAssessmentRef = '', selectedAssessmentLabel = '', selectedProgram = null, organizationId = selectedOrganizationId, appealsOnly = false,
   assignmentHelp = '',
 } = {}) => {
   if (!items.length) {
@@ -2899,7 +2933,8 @@ const renderMemberList = (items, {
             (issueCount === 1 ? 'Есть обращение' : 'Обращения · ' + issueCount) + '</button>'
           : '';
         const details = item.raw_position || item.job_description || item.role_description || item.raw_duties || '';
-        const scopedStage = item.assessment_stages?.[selectedAssessmentRef] || null;
+        const scopedStage = assessmentStageForProgram(item, selectedAssessmentRef, selectedProgram);
+        const programId = Number(selectedProgram?.program_definition_id || 0);
         const preparationStatus = String(scopedStage?.code || '');
         const failedPreparation = preparationFailed(scopedStage);
         const invitation = invitationFor(organizationId, selectedAssessmentRef, item);
@@ -2907,16 +2942,29 @@ const renderMemberList = (items, {
         const invitationExpiry = localDateTime(invitation.expires_at || item.invitation_expires_at);
         const registrationLabel = item.registration_status === 'registered' ? 'Регистрация: завершена' : 'Регистрация: ожидается';
         const linkLabel = invitationLinkMessage(invitation.link_status || item.invitation_link_status, invitationExpiry);
-        const hasAssignment = (item.assessment_assignments || []).includes(selectedAssessmentRef);
-        const { label: currentStage, description: stageDescription, critical } = assessmentStageView(scopedStage, hasAssignment);
+        // The admission constraint spans active assignments sharing this ref.
+        const hasActiveAssignment = (item.assessment_assignments || []).includes(selectedAssessmentRef);
+        const otherVersion = Boolean(programId && (item.assessment_history || []).some((entry) =>
+          entry.assignment_ref === selectedAssessmentRef && entry.assignment_status === 'active' &&
+          entry.program_definition_id != null && Number(entry.program_definition_id) !== programId));
+        const hasAssignment = hasActiveAssignment && !otherVersion &&
+          (selectedProgram?.runtime_kind !== 'assessment' || Boolean(scopedStage));
+        const stageView = assessmentStageView(scopedStage, hasAssignment);
+        const { label: currentStage, critical } = stageView;
+        const stageDescription = otherVersion
+          ? 'У участника есть действующее назначение другой версии программы.' : stageView.description;
         const assignmentHistory = (item.assessment_history || [])
-          .filter((entry) => !selectedAssessmentRef || entry.assignment_ref === selectedAssessmentRef)
+          .filter((entry) => (!selectedAssessmentRef || entry.assignment_ref === selectedAssessmentRef) &&
+            (entry.program_definition_id != null ? Number(entry.program_definition_id) === programId
+              : selectedProgram?.runtime_kind !== 'assessment'))
           .map((entry) => {
             const status = entry.assignment_status === 'active' ? 'назначено' :
               entry.assignment_status === 'revoked' ? 'отменено' : entry.assignment_status || 'статус неизвестен';
             const created = localDateTime(entry.assignment_created_at);
             const revoked = localDateTime(entry.assignment_revoked_at);
-            const cycle = entry.cycle_id ? 'Cycle ' + entry.cycle_id +
+            const cycle = entry.assessment_status ? (entry.assessment_id
+              ? 'Assessment ' + entry.assessment_id + ' (' + entry.assessment_status + ')' : '')
+              : entry.cycle_id ? 'Cycle ' + entry.cycle_id +
               (entry.cycle_status ? ' (' + entry.cycle_status + ')' : '') : 'Cycle ещё не создан';
             return ['Назначение #' + entry.assignment_id + ': ' + status, created ? 'создано ' + created : '',
               revoked ? 'отменено ' + revoked : '', cycle].filter(Boolean).join(', ');
@@ -2937,7 +2985,7 @@ const renderMemberList = (items, {
             '" data-invitation-id="' + saved.invitation_id + '">Проверить отправку</button>' : '';
         const cancellableStage = ['assigned', 'acquaintance', 'acquaintance_complete', 'preparing', 'preparation_failed', 'preparation_complete', 'start_blocked', 'ready_to_start'].includes(preparationStatus);
         const cancelButton = scopedStage?.assignment_id && cancellableStage && scopedStage.can_cancel === true
-          ? '<button type="button" role="menuitem" data-action="cancel-member-assignment" data-assignment-id="' + Number(scopedStage.assignment_id) + '" data-participant-name="' + escapeHtml(participantName) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel || 'выбранная оценка') + '" data-value="' + escapeHtml(email) + '">Отменить назначение оценки</button>'
+          ? '<button type="button" role="menuitem" data-action="cancel-member-assignment" data-assignment-id="' + Number(scopedStage.assignment_id) + '" data-assessment-program-id="' + programId + '" data-participant-name="' + escapeHtml(participantName) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel || 'выбранная оценка') + '" data-value="' + escapeHtml(email) + '">Отменить назначение оценки</button>'
           : '';
         const reportButton = renderMemberReportButton(scopedStage, false);
         const checkPreparationButton = canCheckPreparation(scopedStage)
@@ -2960,7 +3008,7 @@ const renderMemberList = (items, {
           ? pendingCheck : '') || savedCheck;
         const resend = delivery === 'accepted' && link === 'active' && invitationId;
         const awaitingParticipant = !scopedStage || ['assigned', 'cancelled'].includes(preparationStatus);
-        const invitationCandidate = activeOrganization && !registered && awaitingParticipant &&
+        const invitationCandidate = activeOrganization && !registered && awaitingParticipant && !otherVersion &&
           !checkInvitation && !(separateReceipt && savedReceiptUnresolved && !linkClosed) &&
           (!['unknown', 'pending'].includes(delivery) || linkClosed);
         const canSend = invitationCandidate && selectedAssessmentRef;
@@ -2969,17 +3017,17 @@ const renderMemberList = (items, {
             delivery === 'failed' ? 'Повторить отправку' : 'Пригласить') + '</button>' : '';
         const acquaintanceStarted = scopedStage?.acquaintance_status &&
           !['not_started', 'unknown'].includes(scopedStage.acquaintance_status);
-        const revoke = !linkClosed && !acquaintanceStarted && invitationId &&
+        const revoke = !otherVersion && !linkClosed && !acquaintanceStarted && invitationId &&
           ['accepted', 'queued', 'sending'].includes(linkInvitation.delivery_status || invitationStatus)
           ? '<button type="button" data-action="revoke-member-invitation" data-participant-name="' + escapeHtml(participantName) +
             '" data-invitation-id="' + invitationId + '" data-value="' + escapeHtml(email) + '">Отозвать приглашение</button>' : '';
-        const assignmentCandidate = activeOrganization && !hasAssignment && (!scopedStage || preparationStatus === 'cancelled');
+        const assignmentCandidate = activeOrganization && !hasActiveAssignment && (!scopedStage || preparationStatus === 'cancelled');
         const canAssignMember = canAssign && assignmentCandidate;
         const assign = canAssignMember ? '<button type="button" data-action="open-member-assignment" data-user-id="' + Number(item.user_id) +
             '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '">Назначить оценку</button>' : '';
         const primary = checkPreparationButton || processingButton || checkInvitation || (resend ? assign : send || assign);
 
-        const invitationStage = !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
+        const invitationStage = !otherVersion && !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
           link === 'expired' ? 'Срок ссылки истёк' : delivery === 'accepted' ? 'Письмо отправлено' :
           delivery === 'failed' ? 'Не удалось отправить приглашение' : delivery === 'pending' ? 'Приглашение отправляется' :
           checkInvitation || delivery === 'unknown' ? 'Исход отправки уточняется' : !assign ? 'Не приглашён' : '');
@@ -3039,7 +3087,7 @@ const renderMemberList = (items, {
           '" data-invitation-assessment="' + escapeHtml(priorInvitationInCard ? receiptRef : selectedAssessmentRef) +
           '" data-invitation-registration="' + escapeHtml(unboundRegistration) +
           '" data-assignment-id="' + escapeHtml(scopedStage?.assignment_id) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) +
-          '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel) +
+          '" data-assessment-program-id="' + programId + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel) +
           '">' + escapeHtml(participantName) + '</button>';
         return (
           '<article class="admin-organization-member" data-member-user-id="' + Number(item.user_id) + '">' +
@@ -3059,14 +3107,16 @@ const findOrganizationMember = (organizationId, userId) =>
   organizationById(organizationId)?.members?.find((item) => Number(item.user_id) === Number(userId));
 
 export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { checkOnOpen, confirmCancellation }) => {
-  const { userId, assignmentId, assessmentRef } = trigger.dataset;
+  const { userId, assignmentId, assessmentRef, assessmentProgramId } = trigger.dataset;
+  const programId = Number(assessmentProgramId || 0);
   const member = () => findOrganizationMember(organizationId, userId);
-  const stageFor = (item) => item?.assessment_stages?.[assessmentRef];
+  const stageFor = (item) => assessmentStageForProgram(item, assessmentRef, organizationById(organizationId)?.assessment_program);
   const epoch = state.identityEpoch;
   const viewGeneration = assignmentViewGeneration;
   const isViewCurrent = () => dialog.open && epoch === state.identityEpoch && state.currentScreen === 'admin-organizations' &&
     Number(selectedOrganizationId) === organizationId && assignmentViewGeneration === viewGeneration;
-  const isCurrent = () => isViewCurrent() && getSelectedAdminOrganizationAssessment(organizationId) === assessmentRef;
+  const isCurrent = () => isViewCurrent() && getSelectedAdminOrganizationAssessment(organizationId) === assessmentRef &&
+    connectedProgramId(organizationId) === programId;
   const isOriginalAssignment = (item) => item && String(stageFor(item)?.assignment_id ?? '') === assignmentId;
   const incident = dialog.querySelector('[data-card-incident]');
   const lastStage = incident.querySelector('[data-card-last-stage]');
@@ -3099,8 +3149,8 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
     cancel.hidden = !assignmentId || !failed || stage?.can_cancel !== true;
     profile.textContent = stage?.profile_readiness?.status === 'ready' ? 'Заполнены' :
       stage?.profile_readiness?.status === 'blocked' ? 'Требуют уточнения' : 'Нет подтверждённых сведений';
-    start.textContent = stage?.start_readiness?.can_start === true || stage?.code === 'ready_to_start' ? 'Подтверждён' :
-      stage?.start_readiness?.can_start === false || stage?.code === 'start_blocked' ? 'Заблокирован' : 'Нет подтверждённых сведений';
+    start.textContent = stage?.start_accepted === true || stage?.start_readiness?.can_start === true || stage?.code === 'ready_to_start' ? 'Подтверждён' :
+      stage?.code === 'start_blocked' || (stage?.runtime_kind !== 'assessment' && stage?.start_readiness?.can_start === false) ? 'Заблокирован' : 'Нет подтверждённых сведений';
     technical.hidden = !model;
     if (model) renderPreparation(technical, model, { readError: organizationsReadStale });
   };
@@ -3141,7 +3191,7 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
       return;
     }
     const stage = stageFor(current);
-    const view = assessmentStageView(stage, current.assessment_assignments?.includes(assessmentRef));
+    const view = assessmentStageView(stage, Boolean(stage) && current.assessment_assignments?.includes(assessmentRef));
     const focusWasOnCheck = document.activeElement === check;
     stageLabel.textContent = view.label;
     description.textContent = view.description;
@@ -3161,7 +3211,7 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
       if (checking || cancel.hidden || stageFor(current)?.can_cancel !== true) return;
       dialog.close();
       operationAnchor = { identity: currentIdentityKey(), organizationId, selector: '[data-admin-view="people"]' };
-      return cancelAdminOrganizationAssessment(organizationId, Number(assignmentId), assessmentRef);
+      return cancelAdminOrganizationAssessment(organizationId, Number(assignmentId), assessmentRef, programId);
     });
   });
   if (checkOnOpen) void checkState();
@@ -3288,7 +3338,7 @@ const mountOrganizationAccountActions = (root, org, available, previousHistory) 
     .map((person) => [person.email.toLowerCase(), person]));
   const support = (person) => {
     const email = escapeHtml(person.email);
-    const stage = person.assessment_stages?.[org.assessment_program?.assignment_ref];
+    const stage = assessmentStageForProgram(person, org.assessment_program?.assignment_ref, org.assessment_program);
     return (person.has_password === true ? '<button type="button" class="ghost-button compact-ghost" ' +
       'data-action="reset-member-password" data-value="' + email + '">Сбросить пароль</button>' : '') +
       (Number(person.issue_count) > 0 ? '<button type="button" class="ghost-button compact-ghost" ' +
@@ -3640,7 +3690,8 @@ export const renderAdminOrganizations = () => {
       const questionnairePreview = questionnairePreviews.get(assessmentKey(orgId, selectedRef));
       const savedRevision = (selectedRef ? revisions.find((item) => item.assignment_ref === selectedRef) : revisions[0]) || null;
       const currentRevision = questionnairePreview || savedRevision;
-      const readiness = currentRevision?.readiness || savedRevision?.readiness || null;
+      const readiness = readinessForProgram(currentRevision?.readiness, currentProgram) ||
+        readinessForProgram(savedRevision?.readiness, currentProgram);
       const currentReadinessMarkup = programConfirmed ? readinessMarkup(selectedRef, readiness) : '';
       const questionnaireLoadState = questionnaireLoadStates.get(organizationKey(orgId));
       const questionnaireLoadMarkup = questionnaireLoadState?.status === 'error'
@@ -3866,6 +3917,7 @@ export const renderAdminOrganizations = () => {
         activeOrganization: isActive,
         canAssign: isActive && !assignmentBlockers.length,
         selectedAssessmentRef: selectedRef,
+        selectedProgram: currentProgram,
         selectedAssessmentLabel: currentProgram
           ? programIdentity(currentProgram) + ' · ' + roleIdentity(allowedRoles)
           : 'выбранная оценка',

@@ -313,7 +313,11 @@ def assessment_scope(c, identity, *, owner=None):
         a.status,a.position,aa.organization_id
         FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
         WHERE a.assessment_id=%s AND (%s::bigint IS NULL OR a.owner_user_id=%s)
-          AND (%s::bigint IS NULL OR aa.status='active' AND aa.revoked_at IS NULL)""",
+          AND (%s::bigint IS NULL OR (aa.status='active' AND aa.revoked_at IS NULL
+            AND a.owner_user_id=aa.recipient_user_id
+            AND EXISTS (SELECT 1 FROM organization_memberships m
+                        JOIN organizations o ON o.id=m.organization_id AND o.is_active
+                        WHERE m.user_id=a.owner_user_id AND m.organization_id=aa.organization_id)))""",
         (identity, owner, owner, owner)).fetchone()
 
 

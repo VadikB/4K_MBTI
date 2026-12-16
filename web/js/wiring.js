@@ -641,7 +641,10 @@ const applyAuthResponse = async (data) => {
   hideLoader();
   try {
     const { loadUserJourneyState } = await import('./session.js');
+    const ownerId = state.pendingUser?.id;
+    const epoch = state.identityEpoch;
     const journey = await loadUserJourneyState();
+    if (state.pendingUser?.id !== ownerId || state.identityEpoch !== epoch) return;
     applyJourneyAssessmentContext(journey);
     if (journey?.next_action === 'wait_for_acquaintance_data') {
       const { openAcquaintanceWaiting } = await import('./router.js');
@@ -2180,11 +2183,12 @@ if (adminOrganizationsList) {
       const participantName = button.dataset.participantName || value;
       const assessmentRef = button.dataset.assessmentRef || 'выбранная оценка';
       const assessmentLabel = button.dataset.assessmentLabel || 'выбранная оценка';
+      const programDefinitionId = Number(button.dataset.assessmentProgramId || 0);
       if (!assignmentId) return;
       confirmAdminMemberCancellation(returnControl, participantName, assessmentLabel, () => {
         button.disabled = true;
         withScreen(loadAdminOrganizations, (module) => module.cancelAdminOrganizationAssessment(
-          organizationId, assignmentId, assessmentRef,
+          organizationId, assignmentId, assessmentRef, programDefinitionId,
         ));
       });
       return;

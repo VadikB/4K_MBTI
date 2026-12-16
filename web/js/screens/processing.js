@@ -157,7 +157,9 @@ export const finishProcessingSequence = () => {
   tryOpenReportAfterProcessing();
 };
 
-export const openProcessing = ({ cycleId = state.productCycleId, confirmedCollection = null, completion = null } = {}) => {
+export const openProcessing = ({ assessmentId, cycleId = state.productCycleId, confirmedCollection = null, completion = null } = {}) => {
+  // The existing M8 processing route accepts Assessment IDs through its cycles transport.
+  if (assessmentId) cycleId = assessmentId;
   cycleView?.request?.abort();
   const previous = cycleView && isCycleSelected(cycleView) && cycleView.cycleId === cycleId ? cycleView : null;
   cycleView = null;

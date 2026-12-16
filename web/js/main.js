@@ -221,7 +221,7 @@ const bootApp = async () => {
       state.activeArea = 'management';
       state.isAdmin = true;
     } else if (
-      ['auth-complete', 'onboarding', 'dashboard', 'ai-welcome', 'prechat', 'interview', 'profile', 'reports', 'processing', 'chat'].includes(screen)
+      ['auth-complete', 'onboarding', 'dashboard', 'ai-welcome', 'prechat', 'interview', 'profile', 'reports', 'processing', 'chat', 'assessment-run'].includes(screen)
       || (screen === 'report' && params.get('report_access') !== 'customer')
     ) {
       state.activeArea = 'assessment';

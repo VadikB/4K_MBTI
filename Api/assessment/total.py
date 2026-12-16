@@ -101,7 +101,7 @@ def register(c,identity):
 
 def _partial(row,route,result,template):
     planned=len(route);presented=sum(bool(x['presented_at']) for x in route);closed=sum(bool(x['closed_at']) for x in route)
-    completed=sum(bool(x['closed_at']) and x['reason'] in {'explicit_submission','clear_submission','passport_alternative'} for x in route)
+    completed=sum(bool(x['closed_at']) and x['reason'] in db.COMPLETED_AS_REASONS for x in route)
     complete=planned>0 and completed==planned
     full=result['coverage']['full_m2']['indicator_assessments'];plan=result['coverage']['cycle_plan']['indicator_assessments']
     codes=[]

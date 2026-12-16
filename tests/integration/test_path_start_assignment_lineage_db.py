@@ -81,7 +81,16 @@ def test_cancellation_availability_uses_the_exact_cycle_and_rejects_unbound_lega
     assert project(lineage_db)['B']['can_cancel'] is True
     lineage_db.execute("""INSERT INTO assessments(assignment_id,owner_user_id,status)
         VALUES(42,99,'ready')""")
-    assert project(lineage_db)['B']['can_cancel'] is False
+    from Api.assessment_assignment_cancellation import ASSIGNMENT_CANCELLATION_BLOCK_SQL
+
+    # An Assessment removes this assignment from the legacy stage reader.
+    # ADM01's shared authorization still rejects the inconsistent owner.
+    assert 'B' not in project(lineage_db)
+    protection = lineage_db.execute(f"""
+        SELECT ({ASSIGNMENT_CANCELLATION_BLOCK_SQL}) AS reason
+        FROM organization_assessment_assignments assignment WHERE assignment.id=42
+    """).fetchone()
+    assert protection['reason'] == 'ASSIGNMENT_LINK_UNKNOWN'
 
 
 def test_exact_product_operation_overrides_legacy_job_not_foreign_scope(lineage_db):

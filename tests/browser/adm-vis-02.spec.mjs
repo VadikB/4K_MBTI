@@ -359,7 +359,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       expect(readback().cancellations).toEqual([{ assignment_id: fixture.assignments.unknown_failure, count: 1 }]);
     });
 
-    await test.step('Начатый Assessment скрывает отмену в строке и карточке', async () => {
+    await test.step('Assessment с неподтверждённым планом скрывает отмену в строке и карточке', async () => {
       const rowCancel = row('running').locator('[data-action="cancel-member-assignment"]');
       const cardCancel = dialog.locator('[data-card-cancel-assignment]');
       await expect(rowCancel).toHaveCount(1);
@@ -371,10 +371,12 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       await open(page);
       const projection = await (await page.request.get(listUrl)).json();
       expect(project(projection, 'running')).toMatchObject({
-        assignment_id: fixture.assignments.running, code: 'preparing', can_cancel: false,
+        assignment_id: fixture.assignments.running, runtime_kind: 'assessment', assessment_id: null,
+        code: 'unknown', can_cancel: false,
       });
       expect(project(projection, 'assessment_failed')).toMatchObject({
-        assignment_id: fixture.assignments.assessment_failed, code: 'preparation_failed', can_cancel: false,
+        assignment_id: fixture.assignments.assessment_failed, runtime_kind: 'assessment', assessment_id: null,
+        code: 'unknown', can_cancel: false,
       });
       await expect(rowCancel).toHaveCount(0);
       await name('assessment_failed').click();

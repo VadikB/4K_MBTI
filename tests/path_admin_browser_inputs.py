@@ -201,15 +201,6 @@ def seed_cabinet(scope, *, visual_states=False):
                 if key == 'first_failed':
                     _, cycle = seed_cabinet_cycle(c, scope, member_id, assignment_id, profile_id, 'prepared')
                     seed_preparation_plan(c, member_id, cycle, planned=8)
-                if visual_states and key in {'running', 'assessment_failed'}:
-                    # The cabinet checks eligibility even if the preparation summary predates start.
-                    plan = {'schema_version': 1}
-                    c.execute("""INSERT INTO assessments
-                        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
-                         catalog_version_id,profile_id,plan_json,plan_checksum,status)
-                        SELECT %s,%s,%s,id,definition_checksum,catalog_version_id,%s,%s,%s,'planned'
-                        FROM assessment_program_definitions WHERE id=%s""",
-                        (uuid4(), assignment_id, member_id, profile_id, Jsonb(plan), checksum(plan), scope['program']))
             else:
                 cycle_status = {'failed': 'paused', 'active': 'active', 'profile_ready': 'prepared',
                                 'processing_failed': 'calculation_pending'}.get(key, 'calculated')
@@ -505,6 +496,7 @@ def main():
             state['path_admin'] = scope
             if args.action == 'visual-states':
                 state['cabinet_assignments'] = cabinet['assignments']
+                state['cabinet_program_id'] = cabinet['program_id']
             args.state.write_text(json.dumps(state, default=str))
             # Short-lived synthetic session goes via private child stdout only;
             # caller never writes it into evidence or browser trace.
@@ -524,10 +516,25 @@ def main():
                 c.commit()
         elif args.action == 'cabinet-assessment-start':
             assignments = [state['cabinet_assignments'][key] for key in ('running', 'assessment_failed')]
+            from Api.m5_case_runtime import checksum
+            from psycopg.types.json import Jsonb
+            # Deliberately incomplete snapshot for the fail-closed read test.
+            # The legacy fixtures above still exercise their own presentation.
+            plan = {'schema_version': 1}
             with get_connection() as c:
-                changed = c.execute("""UPDATE assessments SET status='active', started_at=NOW()
-                    WHERE assignment_id=ANY(%s) AND status='planned'""", (assignments,))
-                assert changed.rowcount == len(assignments)
+                for assignment_id in assignments:
+                    inserted = c.execute("""INSERT INTO assessments
+                        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
+                         catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at)
+                        SELECT %s,a.id,a.recipient_user_id,p.id,p.definition_checksum,p.catalog_version_id,
+                               (job.request_json->>'personalized_profile_id')::bigint,%s,%s,'active',NOW()
+                        FROM organization_assessment_assignments a
+                        JOIN assessment_program_definitions p ON p.id=%s
+                        JOIN product_cycle_preparation_operations job
+                          ON job.user_id=a.recipient_user_id AND job.request_json->>'assignment_id'=a.id::text
+                        WHERE a.id=%s""", (uuid4(), Jsonb(plan), checksum(plan), state['cabinet_program_id'],
+                                           assignment_id))
+                    assert inserted.rowcount == 1
                 c.commit()
         elif args.action == 'cabinet-state':
             saved = snapshot()

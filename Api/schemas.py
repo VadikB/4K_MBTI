@@ -377,6 +377,16 @@ class ParticipantAdminContact(BaseModel):
 
 
 class ParticipantAssessmentCard(BaseModel):
+    program_definition_id: int | None = None
+    program_version: str | None = None
+    assessment_id: str | None = None
+    assignment_id: int | None = None
+    runtime_kind: str | None = None
+    presented_cases: int | None = None
+    closed_cases: int | None = None
+    elapsed_seconds: int | None = None
+    remaining_seconds: int | None = None
+    close_reason: str | None = None
     preparation: dict | None = None
     cycle_id: str | None = None
     title: str
@@ -1564,6 +1574,9 @@ class AcquaintanceIssueRequest(BaseModel):
 
 class JourneyAssessmentState(BaseModel):
     status: str
+    assessment_id: str | None = None
+    assignment_id: int | None = None
+    action: str | None = None
     session_id: int | None = None
     session_code: str | None = None
     runtime_kind: str | None = None

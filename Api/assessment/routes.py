@@ -181,6 +181,8 @@ def invoke_recovery(request, assessment_id, request_id, value, *, problem_refere
                     if (str(user.email or '').strip().lower() != ADMIN_EMAIL.lower()
                             and not has_superadmin_access(c, user)):
                         raise HTTPException(403, detail='Superadmin access required')
+                if problem_reference is None and not incidents.assessment_scope(c, assessment_id, owner=int(user.id)):
+                    raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
                 result = recovery.retry(c, assessment_id, int(user.id), request_id, value,
                                         problem_reference=problem_reference, path_work_id=path_work_id)
     except recovery.Conflict as exc:

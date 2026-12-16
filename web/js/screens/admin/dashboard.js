@@ -83,17 +83,24 @@ export const openAdminAssessmentDashboard = async () => {
   if (!state.pendingUser?.id) {
     return;
   }
+  const ownerId = state.pendingUser.id;
+  const epoch = state.identityEpoch;
+  const screen = state.currentScreen;
+  const current = () => state.pendingUser?.id === ownerId && state.identityEpoch === epoch && state.currentScreen === screen;
   const { saveAdminOrganizationsNavigation } = await import('./organizations.js');
+  if (!current()) return;
   saveAdminOrganizationsNavigation();
-  const response = await fetch('/users/' + state.pendingUser.id + '/session-bootstrap', { credentials: 'same-origin' });
+  const response = await fetch('/users/' + ownerId + '/session-bootstrap', { credentials: 'same-origin' });
   const bootstrap = await readApiResponse(response, 'Не удалось открыть собственную оценку.');
+  if (!current()) return;
   if (!bootstrap.is_admin || bootstrap.admin_dashboard?.is_superadmin) {
     throw new Error('Личная оценка доступна только администратору организации.');
   }
+  const journey = await loadUserJourneyState({ allowAdmin: true });
+  if (!current()) return;
   state.pendingUser = bootstrap.user;
   state.dashboard = bootstrap.dashboard;
   state.adminDashboard = bootstrap.admin_dashboard || state.adminDashboard;
-  const journey = await loadUserJourneyState({ allowAdmin: true });
   applyJourneyAssessmentContext(journey);
   state.canAdmin = true;
   state.activeArea = 'assessment';

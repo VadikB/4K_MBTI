@@ -400,6 +400,10 @@ def public_program(value: dict | None) -> dict | None:
         return None
     if not allows_new_assignment(value):
         value = {**value, 'available_for_new_assignments': False}
+    from Api.assessment.assignment import supports_program
+
+    if supports_program(value):
+        value = {**value, 'runtime_kind': 'assessment'}
     sources = dict(value.get('source_refs_json') or {})
     snapshot = sources.get('pilot_plan_admission')
     if not isinstance(snapshot, dict):

@@ -1,0 +1,584 @@
+{
+  "baseline_http": {
+    "base": "f7c770e37029739fe559922ac4a7ecf74a0338e5",
+    "results": [
+      {
+        "program": "specialist",
+        "assignment_ref": "specialist-pilot",
+        "name": "Baseline",
+        "pinned_version": {
+          "id": 2,
+          "version": "2.3"
+        },
+        "connected_version": {
+          "id": 3,
+          "version": "2.3.903"
+        },
+        "administrative_stage": {
+          "assessment_id": "39143252-8380-4062-b204-29b32238752e",
+          "assignment_id": 1,
+          "status": "active"
+        },
+        "assessment_states": {
+          "active": 1
+        },
+        "ready_roles": 1,
+        "assign_b_existing": {
+          "http_status": 200,
+          "body": {
+            "items": [
+              {
+                "user_id": 2,
+                "status": "already_assigned",
+                "assignment_id": 1,
+                "error": null,
+                "reason_code": null
+              }
+            ]
+          }
+        }
+      },
+      {
+        "program": "student",
+        "assignment_ref": "student-pilot",
+        "name": "Студенты · 5 кейсов",
+        "pinned_version": {
+          "id": 2,
+          "version": "1.0"
+        },
+        "connected_version": {
+          "id": 3,
+          "version": "1.0.903"
+        },
+        "administrative_stage": {
+          "assessment_id": "3fdff91a-457e-4f8d-9d9c-399af8836db7",
+          "assignment_id": 1,
+          "status": "active"
+        },
+        "assessment_states": {
+          "active": 1
+        },
+        "ready_roles": 1,
+        "assign_b_existing": {
+          "http_status": 200,
+          "body": {
+            "items": [
+              {
+                "user_id": 2,
+                "status": "already_assigned",
+                "assignment_id": 1,
+                "error": null,
+                "reason_code": null
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "browser": {
+    "mode": "Chromium plus actual HTTP and isolated PostgreSQL with controlled provider",
+    "node": "v22.23.5",
+    "browser": "153.0.8010.12",
+    "started_utc": "2026-12-16T19:38:30.844Z",
+    "finished_utc": "2026-12-16T19:39:04.981Z",
+    "web_dist_main_sha256": "6d9bb469fec1da63d5b7cb1893cd43ac291b443d13c9726ac9579e6e7e4bca0e"
+  },
+  "scenarios": [
+    {
+      "name": "adm03-specialist-between",
+      "status": "PASS",
+      "assessment_id": "8d378270-e054-4be7-9e99-d67acbca2cda",
+      "assignment_id": 1,
+      "program": "specialist",
+      "planned": 9,
+      "completed": 2,
+      "versions": {
+        "initial": {
+          "id": 2,
+          "name": "Baseline",
+          "version": "2.3",
+          "assignment_ref": "specialist-pilot"
+        },
+        "alternate": {
+          "id": 3,
+          "name": "Baseline",
+          "version": "2.3.903",
+          "assignment_ref": "specialist-pilot"
+        },
+        "initial_stage": {
+          "code": "between",
+          "label": "Между ситуациями",
+          "status": "between",
+          "runtime_kind": "assessment",
+          "assessment_id": "8d378270-e054-4be7-9e99-d67acbca2cda",
+          "assignment_id": 1,
+          "program_definition_id": 2,
+          "program_version": "2.3",
+          "action": null,
+          "description": "Следующая ситуация готова к открытию.",
+          "can_cancel": false,
+          "progress": {
+            "planned": 9,
+            "presented": 2,
+            "closed": 2,
+            "completed": 2
+          },
+          "profile_readiness": {
+            "personalized_profile_id": 2,
+            "status": "ready"
+          },
+          "start_readiness": null,
+          "start_accepted": true
+        },
+        "initial_readiness": {
+          "status": "ready",
+          "assessment_states": {
+            "between": 1
+          },
+          "assignment_ref": "specialist-pilot",
+          "program_definition_id": 2,
+          "program_version": "2.3",
+          "early": {
+            "status": "ready",
+            "message": "Ранний минимум подтверждён. Участников можно приглашать.",
+            "missing": []
+          },
+          "context": {
+            "status": "ready",
+            "message": "Контекст выбранной оценки подтверждён и закреплён сервером."
+          },
+          "roles": {
+            "status": "ready",
+            "message": "Сведения для оценки подтверждены у всех участников: 1.",
+            "ready": 1,
+            "total": 1,
+            "reasons": {},
+            "action_view": null
+          },
+          "preparation": {
+            "status": "idle",
+            "message": "Активной подготовки сейчас нет."
+          }
+        },
+        "alternate_readiness": {
+          "status": "incomplete",
+          "assessment_states": {},
+          "assignment_ref": "specialist-pilot",
+          "program_definition_id": 3,
+          "program_version": "2.3.903",
+          "early": {
+            "status": "ready",
+            "message": "Ранний минимум подтверждён. Участников можно приглашать.",
+            "missing": []
+          },
+          "context": {
+            "status": "ready",
+            "message": "Контекст выбранной оценки подтверждён и закреплён сервером."
+          },
+          "roles": {
+            "status": "not_started",
+            "message": "Для выбранной оценки ещё нет назначенных участников.",
+            "ready": 0,
+            "total": 0,
+            "reasons": {},
+            "action_view": "people"
+          },
+          "preparation": {
+            "status": "idle",
+            "message": "Активной подготовки сейчас нет."
+          }
+        },
+        "alternate_stage": null
+      },
+      "commands": [
+        "prepare",
+        "start",
+        "submit",
+        "next",
+        "submit",
+        "next"
+      ],
+      "collection": "collection_closed",
+      "postgresql": {
+        "between": {
+          "program_definition_id": 2,
+          "plan_checksum": "eb0901027d7eaa4dd9bd3ee3cd6a3e9562e6d96c87dea221bf24f75dfe0f4f90",
+          "state": "between",
+          "position": 2,
+          "positions": [
+            {
+              "situation_id": "79702075-f5be-46c2-8292-d13ac6d23d05",
+              "position": 0,
+              "case_id": "CASE.SPEC.01",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:35.131981+03:00",
+              "closed_at": "2026-12-16T22:38:55.131981+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "a5436c0597bc9bfd12abc2db6475a08b74c54c12c3eaa28ba75fe18d1525c88f",
+              "submission_checksum": "c53ab7311452e6041431937ec608608f970c2c260474911d99a900642c3f29e6",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "a69a9355-1f93-4b83-8c6f-ab320532d3f7",
+              "position": 1,
+              "case_id": "CASE.SPEC.02",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:55.131981+03:00",
+              "closed_at": "2026-12-16T22:39:15.131981+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "1bcd94e3552ad586b04a1609a98aa98fc11155a55de5a435b821905cde931330",
+              "submission_checksum": "7379468561a86f724106f71d36e2d674df6ce146d45cc20a3c153c1b722e841e",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "3195aee4-7e6c-4fee-aa38-200d19a8cb11",
+              "position": 2,
+              "case_id": "CASE.SPEC.03",
+              "state": "ready",
+              "presented_at": null,
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            }
+          ],
+          "legacy": {
+            "cycles": 0,
+            "sessions": 0
+          }
+        },
+        "reloaded": {
+          "program_definition_id": 2,
+          "plan_checksum": "eb0901027d7eaa4dd9bd3ee3cd6a3e9562e6d96c87dea221bf24f75dfe0f4f90",
+          "state": "between",
+          "position": 2,
+          "positions": [
+            {
+              "situation_id": "79702075-f5be-46c2-8292-d13ac6d23d05",
+              "position": 0,
+              "case_id": "CASE.SPEC.01",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:35.131981+03:00",
+              "closed_at": "2026-12-16T22:38:55.131981+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "a5436c0597bc9bfd12abc2db6475a08b74c54c12c3eaa28ba75fe18d1525c88f",
+              "submission_checksum": "c53ab7311452e6041431937ec608608f970c2c260474911d99a900642c3f29e6",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "a69a9355-1f93-4b83-8c6f-ab320532d3f7",
+              "position": 1,
+              "case_id": "CASE.SPEC.02",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:55.131981+03:00",
+              "closed_at": "2026-12-16T22:39:15.131981+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "1bcd94e3552ad586b04a1609a98aa98fc11155a55de5a435b821905cde931330",
+              "submission_checksum": "7379468561a86f724106f71d36e2d674df6ce146d45cc20a3c153c1b722e841e",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "3195aee4-7e6c-4fee-aa38-200d19a8cb11",
+              "position": 2,
+              "case_id": "CASE.SPEC.03",
+              "state": "ready",
+              "presented_at": null,
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            }
+          ],
+          "legacy": {
+            "cycles": 0,
+            "sessions": 0
+          }
+        },
+        "opened": {
+          "program_definition_id": 2,
+          "plan_checksum": "eb0901027d7eaa4dd9bd3ee3cd6a3e9562e6d96c87dea221bf24f75dfe0f4f90",
+          "state": "active",
+          "position": 2,
+          "positions": [
+            {
+              "situation_id": "79702075-f5be-46c2-8292-d13ac6d23d05",
+              "position": 0,
+              "case_id": "CASE.SPEC.01",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:35.131981+03:00",
+              "closed_at": "2026-12-16T22:38:55.131981+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "a5436c0597bc9bfd12abc2db6475a08b74c54c12c3eaa28ba75fe18d1525c88f",
+              "submission_checksum": "c53ab7311452e6041431937ec608608f970c2c260474911d99a900642c3f29e6",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "a69a9355-1f93-4b83-8c6f-ab320532d3f7",
+              "position": 1,
+              "case_id": "CASE.SPEC.02",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:55.131981+03:00",
+              "closed_at": "2026-12-16T22:39:15.131981+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "1bcd94e3552ad586b04a1609a98aa98fc11155a55de5a435b821905cde931330",
+              "submission_checksum": "7379468561a86f724106f71d36e2d674df6ce146d45cc20a3c153c1b722e841e",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "3195aee4-7e6c-4fee-aa38-200d19a8cb11",
+              "position": 2,
+              "case_id": "CASE.SPEC.03",
+              "state": "active",
+              "presented_at": "2026-12-16T22:39:35.131981+03:00",
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            },
+            {
+              "situation_id": "e065cb6e-d2b9-4512-9173-c11c6e5a632f",
+              "position": 3,
+              "case_id": "CASE.SPEC.04",
+              "state": "preparing",
+              "presented_at": null,
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            }
+          ],
+          "legacy": {
+            "cycles": 0,
+            "sessions": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "adm03-student-resume",
+      "status": "PASS",
+      "assessment_id": "4b5b5aa2-b662-4dd0-8ec4-e3cf41613b9a",
+      "assignment_id": 1,
+      "program": "student",
+      "planned": 5,
+      "completed": 1,
+      "versions": {
+        "initial": {
+          "id": 2,
+          "name": "Студенты · 5 кейсов",
+          "version": "1.0",
+          "assignment_ref": "student-pilot"
+        },
+        "alternate": {
+          "id": 3,
+          "name": "Студенты · 5 кейсов",
+          "version": "1.0.903",
+          "assignment_ref": "student-pilot"
+        },
+        "initial_stage": {
+          "code": "between",
+          "label": "Между ситуациями",
+          "status": "between",
+          "runtime_kind": "assessment",
+          "assessment_id": "4b5b5aa2-b662-4dd0-8ec4-e3cf41613b9a",
+          "assignment_id": 1,
+          "program_definition_id": 2,
+          "program_version": "1.0",
+          "action": null,
+          "description": "Следующая ситуация готова к открытию.",
+          "can_cancel": false,
+          "progress": {
+            "planned": 5,
+            "presented": 1,
+            "closed": 1,
+            "completed": 1
+          },
+          "profile_readiness": {
+            "personalized_profile_id": 2,
+            "status": "ready"
+          },
+          "start_readiness": null,
+          "start_accepted": true
+        },
+        "initial_readiness": {
+          "status": "ready",
+          "assessment_states": {
+            "between": 1
+          },
+          "assignment_ref": "student-pilot",
+          "program_definition_id": 2,
+          "program_version": "1.0",
+          "early": {
+            "status": "ready",
+            "message": "Ранний минимум подтверждён. Участников можно приглашать.",
+            "missing": []
+          },
+          "context": {
+            "status": "ready",
+            "message": "Контекст выбранной оценки подтверждён и закреплён сервером."
+          },
+          "roles": {
+            "status": "ready",
+            "message": "Сведения для оценки подтверждены у всех участников: 1.",
+            "ready": 1,
+            "total": 1,
+            "reasons": {},
+            "action_view": null
+          },
+          "preparation": {
+            "status": "idle",
+            "message": "Активной подготовки сейчас нет."
+          }
+        },
+        "alternate_readiness": {
+          "status": "incomplete",
+          "assessment_states": {},
+          "assignment_ref": "student-pilot",
+          "program_definition_id": 3,
+          "program_version": "1.0.903",
+          "early": {
+            "status": "ready",
+            "message": "Ранний минимум подтверждён. Участников можно приглашать.",
+            "missing": []
+          },
+          "context": {
+            "status": "ready",
+            "message": "Контекст выбранной оценки подтверждён и закреплён сервером."
+          },
+          "roles": {
+            "status": "not_started",
+            "message": "Для выбранной оценки ещё нет назначенных участников.",
+            "ready": 0,
+            "total": 0,
+            "reasons": {},
+            "action_view": "people"
+          },
+          "preparation": {
+            "status": "idle",
+            "message": "Активной подготовки сейчас нет."
+          }
+        },
+        "alternate_stage": null
+      },
+      "commands": [
+        "prepare",
+        "start",
+        "submit",
+        "next"
+      ],
+      "collection": "collection_closed",
+      "postgresql": {
+        "between": {
+          "program_definition_id": 2,
+          "plan_checksum": "a762055e6bcdeb512fe7a71b252279cf4b2b0d715942701b1ae3dcdebffcf30d",
+          "state": "between",
+          "position": 1,
+          "positions": [
+            {
+              "situation_id": "a59fddb0-31b3-4277-8d34-b9fafe3d08ca",
+              "position": 0,
+              "case_id": "CASE.STUD.01",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:52.382076+03:00",
+              "closed_at": "2026-12-16T22:39:12.382076+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "60821e6def013b9ee2ab4938b8bd917e51bb4796add5cab7a9473b44c98c0f62",
+              "submission_checksum": "c19c9d2a3fa2d6ec039a6d374a863b1083f2e9412b082a33b0b7a5d84d69e729",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "0b35a919-7009-42b5-a6c6-9cb7f96f597d",
+              "position": 1,
+              "case_id": "CASE.STUD.02",
+              "state": "ready",
+              "presented_at": null,
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            }
+          ],
+          "legacy": {
+            "cycles": 0,
+            "sessions": 0
+          }
+        },
+        "reloaded": {
+          "program_definition_id": 2,
+          "plan_checksum": "a762055e6bcdeb512fe7a71b252279cf4b2b0d715942701b1ae3dcdebffcf30d",
+          "state": "between",
+          "position": 1,
+          "positions": [
+            {
+              "situation_id": "a59fddb0-31b3-4277-8d34-b9fafe3d08ca",
+              "position": 0,
+              "case_id": "CASE.STUD.01",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:52.382076+03:00",
+              "closed_at": "2026-12-16T22:39:12.382076+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "60821e6def013b9ee2ab4938b8bd917e51bb4796add5cab7a9473b44c98c0f62",
+              "submission_checksum": "c19c9d2a3fa2d6ec039a6d374a863b1083f2e9412b082a33b0b7a5d84d69e729",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "0b35a919-7009-42b5-a6c6-9cb7f96f597d",
+              "position": 1,
+              "case_id": "CASE.STUD.02",
+              "state": "ready",
+              "presented_at": null,
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            }
+          ],
+          "legacy": {
+            "cycles": 0,
+            "sessions": 0
+          }
+        },
+        "opened": {
+          "program_definition_id": 2,
+          "plan_checksum": "a762055e6bcdeb512fe7a71b252279cf4b2b0d715942701b1ae3dcdebffcf30d",
+          "state": "active",
+          "position": 1,
+          "positions": [
+            {
+              "situation_id": "a59fddb0-31b3-4277-8d34-b9fafe3d08ca",
+              "position": 0,
+              "case_id": "CASE.STUD.01",
+              "state": "closed",
+              "presented_at": "2026-12-16T22:38:52.382076+03:00",
+              "closed_at": "2026-12-16T22:39:12.382076+03:00",
+              "close_reason": "explicit_submission",
+              "final_checksum": "60821e6def013b9ee2ab4938b8bd917e51bb4796add5cab7a9473b44c98c0f62",
+              "submission_checksum": "c19c9d2a3fa2d6ec039a6d374a863b1083f2e9412b082a33b0b7a5d84d69e729",
+              "submission_count": 1
+            },
+            {
+              "situation_id": "0b35a919-7009-42b5-a6c6-9cb7f96f597d",
+              "position": 1,
+              "case_id": "CASE.STUD.02",
+              "state": "active",
+              "presented_at": "2026-12-16T22:39:32.382076+03:00",
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            },
+            {
+              "situation_id": "2b1ff3af-46e4-41aa-b1bd-4c96c4630594",
+              "position": 2,
+              "case_id": "CASE.STUD.03",
+              "state": "preparing",
+              "presented_at": null,
+              "closed_at": null,
+              "close_reason": null,
+              "final_checksum": null
+            }
+          ],
+          "legacy": {
+            "cycles": 0,
+            "sessions": 0
+          }
+        }
+      }
+    }
+  ],
+  "candidate_commit": "86fbb1b1469d17690fa61379e674df3aa5c297a8"
+}
