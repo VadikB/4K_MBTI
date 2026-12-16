@@ -1347,7 +1347,7 @@ for (const action of ['card', 'cancel-dialog']) {
       assessment_program: { program_definition_id: 7, program_name: 'Synthetic PATH program',
         program_version: '1.0', assignment_ref: 'competencies_4k', roles: [] },
       members: [{ ...adminOrganization.members[0], assessment_assignments: ['competencies_4k'],
-        assessment_stages: { competencies_4k: { code: 'assigned', assignment_id: 41 } } }] };
+        assessment_stages: { competencies_4k: { code: 'assigned', assignment_id: 41, can_cancel: true } } }] };
     await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
     let mutations = 0;
     page.on('request', (request) => {
@@ -1486,7 +1486,7 @@ test('ADM-STATUS-01 excludes a pending invitation from bulk and separates invita
     assessment_program: { program_definition_id: 7, program_name: 'Специалист 4К', program_version: '1.0', assignment_ref: 'competencies_4k', roles: [] },
     members: [{ ...adminOrganization.members[0], full_name: 'Иван Иванов', raw_position: 'Руководитель',
       assessment_assignments: ['competencies_4k'], assessment_stages: {
-        competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41 },
+        competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41, can_cancel: true },
       } }],
   };
   let cancelled = false;
@@ -1566,7 +1566,7 @@ test('PROGRAM01 R06 marks a confirmed cancellation stale when readback fails and
     assessment_program: { program_definition_id: 7, program_name: 'Специалист 4К', program_version: '1.0', assignment_ref: 'competencies_4k', roles: [] },
     members: [{ ...adminOrganization.members[0], full_name: 'Иван Иванов',
       assessment_assignments: ['competencies_4k'], assessment_stages: {
-        competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41 },
+        competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41, can_cancel: true },
       } }],
   };
   await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
@@ -1591,7 +1591,7 @@ test('PROGRAM01 R06 marks a confirmed cancellation stale when readback fails and
 test('PROGRAM01 R06 refreshes an exact assignment after 409 and removes an invalid cancellation', async ({ page }) => {
   const member = { ...adminOrganization.members[0], full_name: 'Иван Иванов',
     assessment_assignments: ['competencies_4k'], assessment_stages: {
-      competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41 },
+      competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41, can_cancel: true },
     } };
   const organization = {
     ...adminOrganization,
@@ -1601,9 +1601,9 @@ test('PROGRAM01 R06 refreshes an exact assignment after 409 and removes an inval
   await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
   await page.route('**/users/admin/organizations/3/assessment-assignments/41/cancel', (route) => {
     member.assessment_stages.competencies_4k = {
-      code: 'active', label: 'Оценка выполняется', assignment_id: 41,
+      code: 'active', label: 'Оценка выполняется', assignment_id: 41, can_cancel: false,
     };
-    return fulfillJson(route, { detail: 'ASSESSMENT_ALREADY_STARTED' }, 409);
+    return fulfillJson(route, { detail: 'ASSIGNMENT_ALREADY_STARTED' }, 409);
   });
   await page.locator('.admin-organization-member-menu summary').click();
   await page.getByRole('menuitem', { name: 'Отменить назначение оценки' }).click();
@@ -1617,7 +1617,7 @@ test('PROGRAM01 R06 refreshes an exact assignment after 409 and removes an inval
 test('PROGRAM01 R06 resolves a lost cancellation response by exact readback without a new intent', async ({ page }) => {
   const member = { ...adminOrganization.members[0], full_name: 'Иван Иванов',
     assessment_assignments: ['competencies_4k'], assessment_stages: {
-      competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41 },
+      competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41, can_cancel: true },
     } };
   const organization = {
     ...adminOrganization,
@@ -1631,7 +1631,7 @@ test('PROGRAM01 R06 resolves a lost cancellation response by exact readback with
     posts += 1;
     operationId = route.request().postDataJSON().operation_id;
     member.assessment_stages.competencies_4k = {
-      code: 'cancelled', label: 'Назначение отменено', assignment_id: 41,
+      code: 'cancelled', label: 'Назначение отменено', assignment_id: 41, can_cancel: false,
     };
     return route.abort('connectionreset');
   });
@@ -1650,7 +1650,7 @@ test('PROGRAM01 R06 does not render an old cancellation result after identity ch
     assessment_program: { program_definition_id: 7, program_name: 'Специалист 4К', program_version: '1.0', assignment_ref: 'competencies_4k', roles: [] },
     members: [{ ...adminOrganization.members[0], full_name: 'Иван Иванов',
       assessment_assignments: ['competencies_4k'], assessment_stages: {
-        competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41 },
+        competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41, can_cancel: true },
       } }],
   };
   await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
@@ -1679,7 +1679,7 @@ for (const [status, detail] of [[403, 'Недостаточно прав.'], [50
       assessment_program: { program_definition_id: 7, program_name: 'Специалист 4К', program_version: '1.0', assignment_ref: 'competencies_4k', roles: [] },
       members: [{ ...adminOrganization.members[0], full_name: 'Иван Иванов',
         assessment_assignments: ['competencies_4k'], assessment_stages: {
-          competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41 },
+          competencies_4k: { code: 'assigned', label: 'Оценка назначена', assignment_id: 41, can_cancel: true },
         } }],
     };
     await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
