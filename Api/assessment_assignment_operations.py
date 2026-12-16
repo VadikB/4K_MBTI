@@ -6,11 +6,13 @@ import json
 
 
 def command_request(*, assignment_ref, user_ids, role_profile_version_id=None,
-                    assessment_configuration_id=None, situation_review_mode=None) -> dict:
+                    assessment_configuration_id=None, situation_review_mode=None,
+                    program_definition_id=None) -> dict:
     return {'assignment_ref': str(assignment_ref).strip(),
             'user_ids': sorted(set(int(value) for value in user_ids)),
             'role_profile_version_id': role_profile_version_id,
             'assessment_configuration_id': assessment_configuration_id,
+            **({'program_definition_id': program_definition_id} if program_definition_id is not None else {}),
             **({'situation_review_mode': situation_review_mode} if situation_review_mode is not None else {})}
 
 

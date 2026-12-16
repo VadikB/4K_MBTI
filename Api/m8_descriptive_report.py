@@ -66,6 +66,14 @@ def load_package(package: Path = PACKAGE) -> dict:
             "schema": json.loads(files["schema.json"]), "package_checksum": package_checksum}
 
 
+def load_wire_package(package: Path = WIRE_PACKAGE) -> tuple[dict, dict]:
+    manifest = json.loads((package / "manifest.json").read_bytes())
+    if (manifest["id"], manifest["version"]) != ("m8-descriptive-wire", "1.0.0"):
+        raise ValueError("M8_DESCRIPTION_WIRE_PACKAGE_INVALID")
+    files, signature = _checked_artifacts(package, manifest, ("prompt.md", "schema.json"))
+    return files, {"id": manifest["id"], "version": manifest["version"], "checksum": signature}
+
+
 def load_semantic_package(package: Path = SEMANTIC_PACKAGE) -> dict:
     manifest = json.loads((package / "manifest.json").read_bytes())
     keys = ("schema_version", "id", "version", "status", "scope", "owner",
@@ -393,7 +401,8 @@ def _expand_wire(output, quotes, limits, allowed):
                      allowed, source_quotes=True)
 
 
-def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE, addressed=False) -> dict:
+def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE,
+             wire_package: tuple[dict, dict] | None = None) -> dict:
     package = load_package(package_path)
     contract_version = f"m8-descriptive-report/{package['manifest']['version']}"
     model_input, allowed = build_input(results, resolved, contract_version=contract_version)
@@ -439,12 +448,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         schema = package["schema"] if independent_validation else None
         def validate_generation(raw):
             return _validate(json.loads(raw), allowed)
-        if addressed and independent_validation:
-            manifest = json.loads((WIRE_PACKAGE / "manifest.json").read_bytes())
-            if (manifest["id"], manifest["version"]) != ("m8-descriptive-wire", "1.0.0"):
-                raise ValueError("M8_DESCRIPTION_WIRE_PACKAGE_INVALID")
-            files, signature = _checked_artifacts(WIRE_PACKAGE, manifest, ("prompt.md", "schema.json"))
-            metadata["wire"] = {"id": manifest["id"], "version": manifest["version"], "checksum": signature}
+        if wire_package is not None:
+            files, metadata["wire"] = wire_package
             quotes, limits = _wire_sources(model_input, allowed)
             request_input = {**model_input, "limitation_catalog": limits}
             prompt = files["prompt.md"].decode()

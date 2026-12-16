@@ -88,7 +88,7 @@ export async function openAssessmentRun(identity) {
       model.retry_target.situation_id === model.current_situation?.situation_id));
   const audienceOptions = (as, kind) => as?.recipient_options?.[kind] ?? emptyAudience;
   const invalidAudience = (kind) => editor?.choices[kind].some((id) => !audienceOptions(model.current_situation, kind).allowed.includes(id));
-  const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'finish', 'skip'].includes(kind);
+  const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'finish'].includes(kind);
   const canSend = (kind) => allowed(kind) && !busy && !pending && !conflictBlocks(kind) &&
     (!answerKinds.includes(kind) || Boolean(editor && !invalidAudience(kind)));
   const canResolve = () => editor?.issue === 'conflict' && !busy && !editor.inFlight;
@@ -171,8 +171,7 @@ export async function openAssessmentRun(identity) {
     const active = model.state === 'active' && as?.state === 'active';
     const opening = model.position === 0 ? 'start' : 'next';
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
-      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' +
-          (model.research ? '<a href="/users/assessment/' + encodeURIComponent(identity) + '/research-export" download>Скачать разбор (HTML и JSON)</a>' : '') :
+      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
         active ? '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
           '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
           '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>' +
@@ -181,11 +180,9 @@ export async function openAssessmentRun(identity) {
           conflictMarkup() + '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>' +
           '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
-          (allowed(opening) ? '<button data-command="' + opening + '">' +
-            (model.research && opening === 'start' ? 'Начать оценку' : 'Открыть ситуацию') + '</button>' : '')) +
+          (allowed(opening) ? '<button data-command="' + opening + '">Открыть ситуацию</button>' : '')) +
       (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
       (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
-      (allowed('skip') ? '<button data-command="skip">Пропустить ситуацию и перейти дальше</button>' : '') +
       '<section class="hidden assessment-pending-command" data-pending-command aria-label="Предыдущая отправка">' +
       '<div data-pending-preview><h3>Предыдущая отправка</h3><p data-pending-text></p>' +
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
@@ -228,7 +225,7 @@ export async function openAssessmentRun(identity) {
     }
   };
   const contentKey = (value) => JSON.stringify([
-    value.research, value.state, value.position, value.pending_action,
+    value.state, value.position, value.pending_action,
     value.allowed_actions, value.status_message, value.retry_target,
     value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
     value.current_situation?.draft?.version, value.current_situation?.recipient_options,
@@ -579,7 +576,6 @@ export async function openAssessmentRun(identity) {
   };
   const command = async (kind) => {
     if (!current() || !canSend(kind)) return;
-    if (kind === 'skip' && !window.confirm('Пропустить эту ситуацию? Введённое сохранится, но ситуация не будет считаться сданной.')) return;
     if (kind === 'finish') {
       const confirmation = 'Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.';
       const unsaved = editor?.dirty ? ' Несохранённые изменения черновика будут потеряны.' : '';
