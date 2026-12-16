@@ -5,6 +5,8 @@ import { hideAllPanels } from '../router.js';
 import { readApiResponse, fetchWithDeadline as fetch } from '../api.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const answerKinds = ['turn', 'submit'];
+const emptyAudience = { allowed: [], default: [] };
 let generation = 0;
 
 export async function openAssessmentRun(identity) {
@@ -41,10 +43,16 @@ export async function openAssessmentRun(identity) {
   const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
     (kind !== 'retry' || Boolean(model.retry_target &&
       model.retry_target.situation_id === model.current_situation?.situation_id));
-  const canSend = (kind) => allowed(kind) && !busy && (!pending || pending.request.kind === kind);
+  const audienceOptions = (as, kind) => as?.recipient_options?.[kind] ?? emptyAudience;
+  const invalidAudience = (kind) => editor?.choices[kind].some((id) => !audienceOptions(model.current_situation, kind).allowed.includes(id));
+  const canSend = (kind) => allowed(kind) && !busy && (!pending || pending.request.kind === kind) &&
+    (!answerKinds.includes(kind) || Boolean(editor && !invalidAudience(kind)));
   const syncControls = () => {
     if (!current()) return;
     for (const button of panel.querySelectorAll('[data-command]')) button.disabled = !canSend(button.dataset.command);
+    for (const kind of answerKinds) {
+      panel.querySelector(`[data-audience="${kind}"] [data-audience-warning]`)?.classList.toggle('hidden', !invalidAudience(kind));
+    }
     const receiptButton = panel.querySelector('[data-receipt]');
     if (receiptButton) {
       receiptButton.classList.toggle('hidden', !pending);
@@ -55,6 +63,18 @@ export async function openAssessmentRun(identity) {
   const timer = () => {
     panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' +
       (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
+  };
+  const renderAudience = (as, kind, legend) => {
+    const options = audienceOptions(as, kind).allowed;
+    if (!options.length && !invalidAudience(kind)) return '';
+    const fields = options.map((id) => {
+      const name = id === 'participant' ? (kind === 'turn' ? 'Себе' : 'Письменный итог') : as.actors.find((item) => item.id === id)?.name || id;
+      return '<label><input type="checkbox" value="' + escape(id) + '" ' +
+        (editor.choices[kind].includes(id) ? 'checked' : '') + '>' + escape(name) + '</label>';
+    }).join('');
+    return '<fieldset data-audience="' + kind + '"><legend>' + legend + '</legend>' + fields +
+      '<div class="hidden" data-audience-warning><p>Прежний список недоступен. Выберите получателей заново.</p>' +
+      '<button class="ghost-button" data-clear-audience>Очистить прежний выбор</button></div></fieldset>';
   };
   const render = () => {
     if (!current()) return;
@@ -69,8 +89,8 @@ export async function openAssessmentRun(identity) {
         active ? '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
           '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
           '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>' +
-          '<label>Ваш ответ<textarea rows="6" maxlength="100000">' + escape(editor.text) + '</textarea></label><fieldset><legend>Адресаты</legend>' +
-          [...as.actors, { id: 'participant', name: 'Письменный итог' }].map((a) => '<label><input type="checkbox" value="' + escape(a.id) + '" ' + (editor.recipients.includes(a.id) ? 'checked' : '') + '>' + escape(a.name) + '</label>').join('') + '</fieldset>' +
+          '<label>Ваш ответ<textarea rows="6" maxlength="100000">' + escape(editor.text) + '</textarea></label>' +
+          renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога') +
           '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>' +
           '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
@@ -96,14 +116,21 @@ export async function openAssessmentRun(identity) {
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
     panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt(true)); };
     panel.querySelectorAll('[data-command]').forEach((button) => { button.onclick = () => { void command(button.dataset.command); }; });
-    panel.querySelector('textarea')?.addEventListener('input', save);
-    panel.querySelectorAll('input[type=checkbox]').forEach((x) => x.addEventListener('change', save));
+    panel.querySelector('textarea')?.addEventListener('input', () => save());
+    for (const group of panel.querySelectorAll('[data-audience]')) {
+      const kind = group.dataset.audience;
+      group.addEventListener('change', () => save(kind));
+      group.querySelector('[data-clear-audience]').onclick = () => {
+        for (const field of group.querySelectorAll('input[type=checkbox]:checked')) field.checked = false;
+        save(kind);
+      };
+    }
   };
   const contentKey = (value) => JSON.stringify([
     value.research, value.state, value.position, value.pending_action,
     value.allowed_actions, value.status_message, value.retry_target,
     value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
-    value.current_situation?.draft?.version,
+    value.current_situation?.draft?.version, value.current_situation?.recipient_options,
     value.current_situation?.history.map((x) => x.id), value.current_situation?.materials,
   ]);
   const showUnavailable = (error) => {
@@ -149,10 +176,12 @@ export async function openAssessmentRun(identity) {
     try { await readModel(); }
     catch (error) { feedback(error.message); }
   };
-  const readInput = () => ({ text: panel.querySelector('textarea')?.value || '', recipients: [...panel.querySelectorAll('input[type=checkbox]:checked')].map((x) => x.value) });
+  const readText = () => panel.querySelector('textarea')?.value ?? '';
+  const readRecipients = (kind) => [...panel.querySelectorAll(`[data-audience="${kind}"] input[type=checkbox]:checked`)].map((field) => field.value);
   const queueDraft = (draft) => {
     const revision = draft.revision;
-    const value = { text: draft.text, recipients: draft.recipients, edit_id: draft.editId, expected_revision: revision };
+    const value = { text: draft.text, recipients: draft.choices.turn, recipient_choices: draft.choices,
+      edit_id: draft.editId, expected_revision: revision };
     const sameScope = () => current() && editor === draft && draft.revision === revision;
     saving = saving.then(async () => {
       if (!sameScope() || !draft.dirty || draft.editId !== value.edit_id) return;
@@ -179,7 +208,9 @@ export async function openAssessmentRun(identity) {
   };
   const syncEditor = (as) => {
     const stored = as.draft ?? {};
-    const value = { text: stored.text ?? '', recipients: stored.recipients ?? as.default_recipients, editId: stored.edit_id ?? null };
+    const choices = Object.fromEntries(answerKinds.map((kind) => [kind,
+      stored.recipient_choices?.[kind] ?? stored.recipients ?? audienceOptions(as, kind).default]));
+    const value = { text: stored.text ?? '', choices, editId: stored.edit_id ?? null };
     const version = stored.version ?? 0;
     if (editor?.situationId !== as.situation_id) {
       editor = { ...value, situationId: as.situation_id, revision: as.revision, version, dirty: false, confirmedRevision: null };
@@ -195,9 +226,11 @@ export async function openAssessmentRun(identity) {
     editor.version = Math.max(editor.version, version);
     if (revisionChanged && editor.dirty) queueDraft(editor);
   };
-  const save = () => {
+  const save = (kind) => {
     if (!editor) return;
-    Object.assign(editor, readInput(), { editId: crypto.randomUUID(), dirty: true });
+    if (kind) editor.choices = { ...editor.choices, [kind]: readRecipients(kind) };
+    Object.assign(editor, { text: readText(), editId: crypto.randomUUID(), dirty: true });
+    syncControls();
     queueDraft(editor);
   };
   const accepted = async (sent) => {
@@ -214,6 +247,7 @@ export async function openAssessmentRun(identity) {
   const conflictMessage = (kind, code) => {
     if (code === 'ASSESSMENT_COLLECTION_CLOSED') return 'Сбор ответов завершён.';
     if (kind === 'retry') return 'Условия повтора изменились.';
+    if (code === 'ASSESSMENT_AUDIENCE_INVALID') return 'Некоторые получатели недоступны. Выберите получателей заново.';
     if (code === 'ASSESSMENT_ACTION_PENDING') return 'Предыдущая команда уже принята.';
     if (code === 'ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT') return 'Этот ключ уже связан с другой командой.';
     return 'Команда отклонена. Проверьте текущее состояние.';
@@ -223,7 +257,7 @@ export async function openAssessmentRun(identity) {
     if (showUnavailable(error)) return;
     if (sent.request.text && editor && editor === sent.editor) editor.dirty = true;
     if (error.status === 409) {
-      notice = conflictMessage(sent.request.kind, error.code);
+      notice = conflictMessage(sent.request.kind, error.code ?? error.message);
       await readModel();
     } else {
       notice = 'Не удалось выполнить команду.';
@@ -286,11 +320,13 @@ export async function openAssessmentRun(identity) {
     if (kind === 'retry') {
       const { work_id, action_id, failure_version } = model.retry_target;
       Object.assign(request, { work_id, action_id, failure_version });
-    } else if (kind === 'turn' || kind === 'submit') {
-      const input = readInput();
-      if (input.text !== editor.text || input.recipients.length !== editor.recipients.length ||
-          input.recipients.some((id) => !editor.recipients.includes(id))) {
-        Object.assign(editor, input, { editId: crypto.randomUUID(), dirty: true });
+    } else if (answerKinds.includes(kind)) {
+      const input = { text: readText(), recipients: readRecipients(kind) };
+      const selected = editor.choices[kind];
+      if (input.text !== editor.text || input.recipients.length !== selected.length ||
+          input.recipients.some((id) => !selected.includes(id))) {
+        Object.assign(editor, { text: input.text, choices: { ...editor.choices, [kind]: input.recipients },
+          editId: crypto.randomUUID(), dirty: true });
       }
       Object.assign(request, input, { turn_id: crypto.randomUUID(), draft_version: editor.version });
       if (editor.editId) request.draft_edit_id = editor.editId;
