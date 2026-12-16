@@ -3,7 +3,7 @@ from difflib import SequenceMatcher
 import re
 from Api.assessment.text_span import extract
 
-from Api.assessment import addressing, runtime, storage as db
+from Api.assessment import addressing, m6_observation, runtime, storage as db
 from Api.assessment.validation import evidence, require
 
 
@@ -313,6 +313,10 @@ def context(source, situation, history, payload):
         available[key] = {'rule': rule_texts[key], 'mode': rule['mode'], 'condition': rule.get('condition'),
                           'after_any': rule.get('after_any', [])}
         fields = _dialogue_fields(rule) if modern else {}
+        if m6_observation.observes_reply(source, key):
+            fields['trial'] = ('{turn_id, quote} только для фактически выполненной проверки из текущей '
+                               'принятой реплики, с дословной цитатой действия. Для плана, обещания, '
+                               'прогноза или обычного обсуждения это поле опусти.')
         if fields:
             available[key]['action_fields'] = fields
         if modern and rule['mode']=='transfer':
@@ -431,9 +435,11 @@ def apply(c, row, situation, job, value, at, finish):
                 and action['rule_id'] in rules, 'AS_COMPILED_ACTION_UNKNOWN')
         transfer = transfers_enabled and rules[action['rule_id']]['mode']=='transfer'
         base_fields = {'rule_id', 'basis'}
+        extensions = set(_dialogue_fields(rules[action['rule_id']])) if transfers_enabled else set()
+        if m6_observation.observes_reply(situation['input_json'], action['rule_id']):
+            extensions.add('trial')
         require(set(action) in ({'rule_id','transfers'}, {'rule_id','basis','transfers'}) if transfer
-                else base_fields <= action.keys() <= base_fields | (
-                    _dialogue_fields(rules[action['rule_id']]).keys() if transfers_enabled else set()),
+                else base_fields <= action.keys() <= base_fields | extensions,
                 'AS_COMPILED_ACTION_UNKNOWN')
     own = next(event for event in reversed(history) if event['kind']=='turn' and event['author']=='participant')
     responded = set(payload.get('responded', []))
@@ -536,6 +542,10 @@ def apply(c, row, situation, job, value, at, finish):
                 reply = {'rule': key, 'audience': recipients, 'mode': mode}
                 if transfers_enabled and rule.get('delivery_status_rule'):
                     reply['delivery_status_rule'] = rule['delivery_status_rule']
+                if m6_observation.observes_reply(situation['input_json'], key):
+                    trial = m6_observation.trial_fact(action.get('trial'), own)
+                    if trial:
+                        reply['trial'] = trial
                 replies[actor] = reply
     if submission:
         situation['runtime_json'] = {'events': applied}
@@ -635,6 +645,10 @@ def save_character(c,row,situation,job,value,at):
         value = {'text':requests['transfer_confirmed' if confirmed else 'transfer_unconfirmed'], 'refs':[]}
     elif reply['mode']=='forward':
         value = {'text': requests['forward'], 'refs': []}
+    observation = None
+    if isinstance(value, dict) and m6_observation.observes_reply(situation['input_json'], reply['rule']):
+        observation = value.get('observation')
+        value = {key: item for key, item in value.items() if key != 'observation'}
     require(isinstance(value,dict) and set(value)=={'text','refs'} and isinstance(value['text'],str)
             and bool(value['text'].strip()) and isinstance(value['refs'],list), 'AS_CHARACTER_RESPONSE_INVALID')
     history, items = character_context(c,situation,payload)
@@ -652,8 +666,16 @@ def save_character(c,row,situation,job,value,at):
         response_payload['information_transfer_id'] = transfer['id']
     db.event(c,situation['situation_id'],'turn',at,author=actor,recipients=payload['recipients'],text=value['text'],
              payload=response_payload)
+    receipt = {'id': reply['rule'], 'mode': reply['mode'], 'operation_id': str(job['action_id'])}
+    if reply.get('trial'):
+        trigger = next((entry for entry in history if entry['author'] == 'participant'
+                        and entry.get('sequence_no') == payload.get('trigger_sequence')), None)
+        trial = m6_observation.trial_fact(reply['trial'], trigger)
+        fact = m6_observation.reply_fact(observation, value['text'])
+        if trial and fact:
+            receipt.update(trigger_turn_id=trigger['id'], trial=trial, observation=fact)
     db.event(c,situation['situation_id'],'event',at,author=actor,recipients=payload['recipients'],
-             payload={'id':reply['rule'],'mode':reply['mode'],'operation_id':str(job['action_id'])})
+             payload=receipt)
     responded=[*payload['responded'],actor]
     if payload['remaining']:
         next_actor,*remaining = payload['remaining']

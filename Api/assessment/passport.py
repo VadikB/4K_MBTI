@@ -123,6 +123,13 @@ def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,vi
             payload.update(passport=source['passport'],situation=candidate,history=history,action=action)
     else:
         payload.update(actor=actor,history=history,items=visible_items,action=action)
+        if kind == 'character' and action and action.get('observation_turn_ref'):
+            payload['instruction'] += (' Дополнительно укажи observation с полями kind и quote. '
+                                       'Для состоявшейся пробы из observation_turn_ref и фактического '
+                                       'отклика используй trial_feedback. Если именно отклик на эту '
+                                       'пробу выявил конкретное ограничение варианта, укажи limitation. '
+                                       'Обещание, прогноз, запрос и нерелевантный отклик помечай other. '
+                                       'Поле quote должно дословно встречаться в твоей реплике text.')
     if previous_error:payload['previous_attempt_error']=previous_error
     request_kind = 'generation_patch' if kind=='generation' and content_patch else kind
     if kind=='dialogue' and action and action.get('repair_transfer_rules'):
