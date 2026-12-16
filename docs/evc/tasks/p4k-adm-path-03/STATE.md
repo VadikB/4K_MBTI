@@ -6,6 +6,61 @@
 Продуктовый коммит `2cbef73f90a1d90d9b59667c26f17617f9e52921`
 в `codex/p4k-adm-path-03`. Сводка и diff проверяются относительно этой базы.
 
+## Повторная приёмка точной версии программы
+
+Основание — замечание AC-1/AC-4 к Draft [#377](https://github.com/VadikB/4K_MBTI/pull/377), head
+`f7c770e37029739fe559922ac4a7ecf74a0338e5`. Работа ведётся в той же ветке и PR.
+
+Через штатный `PUT /assessment-program` подключена новая опубликованная версия
+с теми же названием, `assignment_ref`, конфигурацией и каталогом. В Specialist
+проверены 2.3 → 2.3.903, в Student 1.0 → 1.0.903. На `f7c770e3` административная
+проекция B показывала активный Assessment и `assignment_id` A, считала профиль A
+готовым и отвечала на повторную выдачу B как `already_assigned` с идентификатором A.
+
+В административной проекции, истории назначений и личной карточке используются
+`program_definition_id` и `program_version` закреплённого Assessment.
+Строка и карточка B не получают стадию, прогресс и действия A. Готовность
+участников для Assessment-программы считается по точной опубликованной версии.
+Организационные сведения анкеты продолжают жить в существующем контуре
+`assignment_ref`. Действующее назначение A занимает прежний допуск к выдаче.
+POST B с тем же участником возвращает `409 ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN`.
+Новому участнику B назначается по обычному контракту. Личная карточка A сохраняет
+точную версию, исходное назначение, план и путь к текущей ситуации.
+
+В проверке «Тест 27» браузер открывает SPEC.03 того же Assessment после возврата
+и reload. Для SPEC.01 и SPEC.02 сравниваются `final_checksum` и хеш записей сдачи
+из сохранённого `final_json` до возврата, после reload и после открытия SPEC.03.
+Тест пересчитывает `final_checksum` из фактического JSON и сверяет его с БД.
+Student повторяет проверку с STUD.01. Содержимое ответов в отчёт не выгружается.
+[HTTP до исправления и доказательства двух новых прогонов](version-evidence.json)
+
+Быстрые проверки повторяются на новом head. Полный CI запускается после
+независимой приёмки и перевода Draft в Ready. Рабочее дерево сохраняется для PR.
+
+Код повторной приёмки закреплён в `86fbb1b1469d17690fa61379e674df3aa5c297a8`.
+`Api/assessment/current.py` отдаёт идентичность закреплённой версии.
+`Api/routes.py` и `Api/questionnaire_sources.py` связывают стадию и готовность
+с выбранной версией. `web/js/screens/admin/organizations.js` сверяет версию
+строки, карточки и прочитанной готовности перед показом и действиями.
+Откат повторного изменения выполняется revert этого коммита вместе с его
+`web/dist`. Схема, сохранённые Assessment и квитанции предыдущих операций совместимы.
+
+| Проверка повторной приёмки | Результат |
+| --- | --- |
+| `pytest --run-integration -q tests/integration/test_assessment_cabinets_db.py -k connected_successor` на `f7c770e3` с новой регрессией | Воспроизведено, 2 FAIL. Сервер возвращал стадию A после подтверждённого подключения B для обеих программ |
+| `npm run lint:js`, `npm run build:web`, `git diff --exit-code -- web/dist`, `git diff --check` | PASS. Повторная сборка Node.js 22.23.5 из lock-файла совпала с версией кандидата |
+| `node --test tests/frontend/*.test.mjs` | PASS, 301 |
+| `npm run test:backend:http` | PASS, 206 |
+| Chromium + FastAPI + PostgreSQL, `adm03-specialist-between adm03-student-resume` | PASS, 2. Сравнение версий, готовности и хешей на штатном пути |
+| Playwright `assessment-run.spec.mjs`, `adm-ui-01.spec.mjs`, `adm-vis-02.spec.mjs`, `adm28-real.spec.mjs` | PASS, 62 |
+| ADM02 Chromium + FastAPI + PostgreSQL, `resolved-answer-*` и `receipt-after-draft-choice` | PASS, 5 |
+| `npm run test:backend` | PASS, 1417 |
+| `npm run test:backend:integration` | PASS, 394. Изолированная локальная PostgreSQL 15, согласованные `TEST_DATABASE_URL` и `STAND_ADMIN_URL` |
+| [Быстрый CI продуктового коммита](https://github.com/VadikB/4K_MBTI/actions/runs/49887911586) | `frontend` и `pytest` PASS на `86fbb1b1`. Обновление отчёта содержит только Markdown и JSON доказательств |
+
+
+## Первичная приёмка ADM03
+
 | Критерий | Результат |
 | --- | --- |
 | AC-1 | Проекция читает привязки назначения, участника, организации, закреплённой версии и профиля. При неопределённой связке команды недоступны. SQL guard в интеграционном тесте исключает старые таблицы в новом читателе. Посторонний Cycle не меняет точную карточку. |
