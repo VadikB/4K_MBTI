@@ -202,7 +202,7 @@ for (const point of ['before', 'after']) {
     if (point === 'after') {
       expect(readback.current_situation.draft).toMatchObject({ edit_id: sent.edit_id, text: recentText,
         recipient_choices: sent.recipient_choices });
-      await expect(ui.panel.getByRole('status')).not.toContainText('Черновик пока не сохранён.');
+      await expect(ui.panel.locator('[role="status"]')).not.toContainText('Черновик пока не сохранён.');
     } else {
       expect(readback.current_situation.draft).not.toHaveProperty('edit_id');
     }
