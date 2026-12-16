@@ -61,7 +61,12 @@ def _assign_student(admin, base, participant):
 
 
 @pytest.fixture
-def scenario(release_db, monkeypatch, request):
+def s02_open_first():
+    return True
+
+
+@pytest.fixture
+def scenario(release_db, monkeypatch, request, s02_open_first):
     program = getattr(request, "param", "specialist")
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
     monkeypatch.setattr(storage, "now", lambda connection: clock.now)
@@ -113,15 +118,17 @@ def scenario(release_db, monkeypatch, request):
         with release_db() as connection:
             _assert_frozen_mechanism(storage.assessment(connection, identity)["plan_json"])
         url = f"/users/assessment/{identity}"
-        assert payload(owner.post(url + "/runtime/prepare"))["state"] == "preparing"
-        assert drain(release_db, provider=_controlled_as, at=clock.now) == 2
-        opened = payload(owner.post(url + "/runtime/commands", json={
-            "request_id": "s02-start", "kind": "start", "expected_position": 0,
-        }))
+        prepared = payload(owner.post(url + "/runtime/prepare"))
+        assert prepared["state"] == "preparing"
+        if s02_open_first:
+            assert drain(release_db, provider=_controlled_as, at=clock.now) == 2
+            prepared = payload(owner.post(url + "/runtime/commands", json={
+                "request_id": "s02-start", "kind": "start", "expected_position": 0,
+            }))
         yield SimpleNamespace(
             connect=release_db, clock=clock, identity=identity, organization=organization,
             assignment=assignment, admin=admin, owner=owner, platform=platform, operator=operator,
-            participant=participant, signed_in=signed_in, url=url, current=opened["current_situation"],
+            participant=participant, signed_in=signed_in, url=url, current=prepared["current_situation"],
         )
 
 

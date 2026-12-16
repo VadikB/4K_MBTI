@@ -20,6 +20,28 @@ test.afterAll(async () => { await new Promise((resolve) => server.close(resolve)
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 const identity = '349922ba-831b-4b93-91fe-86f7160bbd4e';
 const situation = '012e7529-2673-473e-ab0b-0c7d093d3ed4';
+const nextSituation = '012e7529-2673-473e-ab0b-0c7d093d3ed5';
+const failedTurn = {
+  work_id: '012e7529-2673-473e-ab0b-0c7d093d3ed6', situation_id: situation,
+  action_id: '012e7529-2673-473e-ab0b-0c7d093d3ed7', failure_version: 3,
+};
+const failedPreparation = {
+  work_id: '012e7529-2673-473e-ab0b-0c7d093d3ed8', situation_id: nextSituation,
+  action_id: null, failure_version: 2,
+};
+const savedTurnMessage = 'Синтетический ответ сохранён и ожидает обработки.';
+const backgroundMessage = 'Синтетическая подготовка второй ситуации остановлена.';
+const pendingMessage = 'Ответ сохранён. Ожидаем ответ собеседников.';
+const ordinaryActions = ['turn', 'submit', 'finish'];
+
+function expectRetry(command, target, position) {
+  expect(command).toMatchObject({
+    kind: 'retry', expected_position: position, request_id: expect.any(String), ...target,
+  });
+  expect(command).not.toHaveProperty('text');
+  expect(command).not.toHaveProperty('recipients');
+  expect(command).not.toHaveProperty('turn_id');
+}
 
 for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and submits partial work at ${width}`, async ({ page }, info) => {
   await page.setViewportSize({width,height:900});
@@ -32,7 +54,8 @@ for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and 
     state:{answers_json:{answer_1:'A',answer_2:'B',answer_3:'C'},consent_accepted_at:'synthetic',answers_confirmed_at:'synthetic',consent_version:1},mandatory_complete:true,onboarding:{status:'completed',current_step:8},late_readiness:{status:'ready_to_prepare',personalized_profile_id:4},assigned_assessment:assigned};
   const view = () => ({ assessment_id: identity, assignment_id: 1, state: submitted ? 'collection_closed' : 'active', position: 0,
     planned_total: 1, remaining_seconds: timer, calendar_deadline: '2026-12-14T10:00:00Z', waiting_for_result: submitted,
-    pending_action: null, current_situation: { situation_id: situation, position: 0, case_id: 'CASE.SPEC.03', case_version: 'v0.7', state: submitted ? 'closed' : 'active',
+    pending_action: null, allowed_actions: submitted ? [] : ordinaryActions, status_message: null, retry_target: null,
+    current_situation: { situation_id: situation, position: 0, case_id: 'CASE.SPEC.03', case_version: 'v0.7', state: submitted ? 'closed' : 'active',
       revision, scene: 'Синтетическая сцена', assignment: 'Рабочее поручение', actors: [{ id: 'C1', name: 'Коллега', active: true }],
       default_recipients: ['C1'], materials: { P00: 'Вводная', M01: 'Исходный материал' }, history: [], draft } });
   await page.route('**/users/**', async (route) => {
@@ -97,12 +120,21 @@ test('Исследовательское назначение: самостоя�
   let status = 'planned'; let revision = 0; let position = 0;
   let draft = {version: 0, text: '', recipients: ['C1']};
   const commands = [];
-  const view = () => ({ assessment_id: identity, assignment_id: 1, state: status, position,
-    research: true, planned_total: 9, remaining_seconds: 7200, waiting_for_result: status === 'collection_closed',
-    pending_action: status === 'active' && revision === 1 ? {state:'failed'} : null,
-    current_situation: {situation_id: situation, position, state: status === 'active' ? 'active' : 'ready', revision,
-      scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{id:'C1',name:'Коллега',active:true}],
-      default_recipients: ['C1'], materials: { M03: 'Показанный абзац' }, history: [], draft} });
+  const view = () => {
+    const failed = status === 'active' && revision === 1;
+    const allowedActions = {
+      planned: ['start', 'finish'], active: failed ? ['retry', 'skip', 'finish'] : ordinaryActions,
+      between: ['next', 'finish'], collection_closed: [],
+    };
+    return { assessment_id: identity, assignment_id: 1, state: status, position,
+      research: true, planned_total: 9, remaining_seconds: 7200, waiting_for_result: status === 'collection_closed',
+      pending_action: failed ? { id: failedTurn.action_id, state: 'failed' } : null,
+      allowed_actions: allowedActions[status], retry_target: failed ? failedTurn : null,
+      status_message: failed ? 'Введённые ответы сохранены. Таймер ответов остановлен.' : null,
+      current_situation: {situation_id: position ? nextSituation : situation, position, state: status === 'active' ? 'active' : 'ready', revision,
+        scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{id:'C1',name:'Коллега',active:true}],
+        default_recipients: ['C1'], materials: { M03: 'Показанный абзац' }, history: [], draft} };
+  };
   await page.route('**/users/**', async (route) => {
     const request = route.request(); const pathname = new URL(request.url()).pathname;
     if (pathname === '/users/session/restore') return json(route,{authenticated:true,user,is_admin:false,dashboard:{}});
@@ -116,7 +148,9 @@ test('Исследовательское назначение: самостоя�
       return json(route,draft);
     }
     if (pathname.endsWith('/runtime/commands')) {
-      const {kind} = request.postDataJSON(); commands.push(kind);
+      const command = request.postDataJSON();
+      const {kind} = command; commands.push(kind);
+      if (kind === 'retry') expectRetry(command, failedTurn, 0);
       if (kind === 'start' || kind === 'next') status = 'active';
       if (kind === 'turn' || kind === 'retry') revision += 1;
       if (kind === 'submit') { status = 'between'; position += 1; }
@@ -160,7 +194,10 @@ test('S02 сохраняет запрос участника при тайм-а�
   const view = () => ({
     assessment_id: identity, assignment_id: 1, state: submitted ? 'collection_closed' : 'active', position: 0,
     planned_total: 1, remaining_seconds: 6600, waiting_for_result: submitted,
-    pending_action: actionState ? { state: actionState } : null,
+    pending_action: actionState ? { id: failedTurn.action_id, state: actionState } : null,
+    allowed_actions: submitted ? [] : actionState === 'failed' ? ['retry', 'finish'] : actionState ? ['finish'] : ordinaryActions,
+    status_message: actionState === 'failed' ? savedTurnMessage : actionState === 'pending' ? pendingMessage : null,
+    retry_target: actionState === 'failed' ? failedTurn : null,
     current_situation: { situation_id: situation, position: 0, state: submitted ? 'closed' : 'active', revision: 1,
       scene: 'Сцена', assignment: 'Рабочее поручение', actors: [{ id: 'C1', name: 'Коллега', active: true }],
       default_recipients: ['C1'], materials: {}, history: [], draft },
@@ -215,7 +252,7 @@ test('S02 сохраняет запрос участника при тайм-а�
   await expect(submit).toBeDisabled();
   await expect(panel.getByRole('textbox', { name: 'Ваш ответ' })).toHaveValue(draft.text);
   expect(commands).toHaveLength(2);
-  expect(commands[0].kind).toBe('retry');
+  expectRetry(commands[0], failedTurn, 0);
   expect(commands[1]).toEqual(commands[0]);
   expect(draftWrites).toBe(0);
   actionState = null;
@@ -224,3 +261,237 @@ test('S02 сохраняет запрос участника при тайм-а�
   await expect(panel.getByRole('heading', { name: 'Ответы сохранены' })).toBeVisible();
   expect(commands[2].request_id).not.toBe(commands[0].request_id);
 });
+
+const savedTurnText = 'Синтетический сохранённый ход';
+const draftText = 'Несохранённый итог не входит в повтор хода';
+const preparingMessage = 'Готовим материалы первой ситуации.';
+
+function participantView({ position = 0, attempt = null, background = false, presented = true,
+  state = 'active', situationState = state, closeReason = null, revision = 2,
+  actions = ordinaryActions, message = null, target = null, savedTurn = Boolean(attempt) } = {}) {
+  return {
+    assessment_id: identity, assignment_id: 1, position, state, planned_total: 2,
+    remaining_seconds: closeReason === 'time_budget' ? 0 : 6600,
+    waiting_for_result: state === 'collection_closed', close_reason: closeReason,
+    allowed_actions: actions, status_message: message, retry_target: target,
+    pending_action: attempt ? { id: failedTurn.action_id, state: attempt } : null,
+    problems: background ? [{ stage: 'review', position_number: 2,
+      message: backgroundMessage, allowed_actions: ['retry_saved_step'] }] : [],
+    current_situation: {
+      situation_id: position ? nextSituation : situation, position, state: situationState, revision,
+      admission_status: presented || situationState === 'ready' ? 'admitted' : null,
+      scene: presented ? `Синтетическая сцена ${position + 1}` : null,
+      assignment: presented ? 'Рабочее поручение' : null,
+      actors: presented ? [{ id: 'C1', name: 'Коллега', active: true }] : [],
+      default_recipients: presented ? ['C1'] : [],
+      materials: presented ? { P00: `Синтетический материал ${position + 1}` } : {},
+      draft: presented ? { version: 1, text: draftText, recipients: ['C1'] } : {},
+      history: presented && savedTurn ? [{
+        id: 'saved-turn', kind: 'turn', author: 'participant', recipients: ['C1'], text: savedTurnText,
+      }] : [],
+    },
+  };
+}
+
+async function openParticipant(page, initial, onCommand = () => {}) {
+  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
+  let view = initial;
+  let nextRead;
+  const commands = [];
+  const runtimePath = `/users/assessment/${identity}/runtime`;
+  await page.route('**/users/**', async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard: {} });
+    if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard: {} });
+    if (pathname === '/users/8/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
+    if (pathname === `${runtimePath}/prepare`) return json(route, view);
+    if (pathname === runtimePath && request.method() === 'GET') {
+      if (!nextRead) return json(route, view);
+      const { started, release, sent, snapshot } = nextRead;
+      nextRead = null;
+      started.resolve();
+      try {
+        await release.promise;
+        await json(route, snapshot);
+      } finally {
+        sent.resolve();
+      }
+      return;
+    }
+    if (pathname === `${runtimePath}/commands` && request.method() === 'POST') {
+      const command = request.postDataJSON();
+      commands.push(command);
+      view = onCommand(command) ?? view;
+      return json(route, { accepted: true, request_id: command.request_id });
+    }
+    if (pathname.endsWith('/draft') && request.method() === 'PUT') {
+      const { text, recipients, expected_version } = request.postDataJSON();
+      return json(route, { text, recipients, version: expected_version + 1 });
+    }
+    return json(route, {}, 404);
+  });
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+  const panel = page.locator('#assessment-run-panel');
+  const refresh = panel.getByRole('button', { name: 'Проверить состояние', exact: true });
+  await expect(refresh).toBeVisible();
+  return {
+    panel, commands, refresh,
+    setView(newView) { view = newView; },
+    holdNextRead(snapshot) {
+      const started = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const sent = Promise.withResolvers();
+      nextRead = { snapshot, started, release, sent };
+      return { started: started.promise, release: release.resolve, sent: sent.promise };
+    },
+  };
+}
+
+test('U01 скрывает материалы первой AS до допуска и предъявления', async ({ page }) => {
+  const active = participantView();
+  const participant = await openParticipant(page, participantView({
+    state: 'preparing', presented: false, actions: ['finish'], message: preparingMessage, revision: 1,
+  }), () => active);
+  const { panel, commands } = participant;
+  await expect(panel.getByRole('status')).toHaveText(preparingMessage);
+  await expect(panel.locator('[data-assessment-material]')).toHaveCount(0);
+  await expect(panel.getByRole('textbox', { name: 'Ваш ответ' })).toHaveCount(0);
+
+  participant.setView(participantView({ state: 'ready', presented: false, actions: ['start', 'finish'], revision: 1 }));
+  await participant.refresh.click();
+  const open = panel.getByRole('button', { name: 'Открыть ситуацию', exact: true });
+  await expect(open).toBeVisible();
+  await expect(panel.locator('[data-assessment-material]')).toHaveCount(0);
+  await expect(panel.getByRole('textbox', { name: 'Ваш ответ' })).toHaveCount(0);
+  expect(commands).toEqual([]);
+
+  await open.click();
+  await expect(panel.getByRole('heading', { name: 'Ситуация 1' })).toBeVisible();
+  await expect(panel.getByText('Синтетический материал 1')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Отправить', exact: true })).toBeEnabled();
+  expect(commands.map(({ kind }) => kind)).toEqual(['start']);
+});
+
+test('U01 применяет разрешения сервера, а фоновая проблема отсутствует в статусе', async ({ page }) => {
+  const pending = participantView({ attempt: 'pending', background: true, actions: ['finish'], message: pendingMessage });
+  const participant = await openParticipant(page, participantView({ background: true, actions: ['submit', 'finish'] }),
+    () => pending);
+  const { panel, commands } = participant;
+  const turn = panel.getByRole('button', { name: 'Отправить', exact: true });
+  const submit = panel.getByRole('button', { name: 'Сдать итог ситуации', exact: true });
+  await expect(turn).toBeDisabled();
+  await expect(submit).toBeEnabled();
+  await expect(panel.locator('[role=status]')).toBeEmpty();
+
+  participant.setView(participantView({ background: true }));
+  await participant.refresh.click();
+  await expect(turn).toBeEnabled();
+  await expect(panel.locator('[role=status]')).toBeEmpty();
+  await expect(panel.locator('[data-command=retry]')).toHaveCount(0);
+  await turn.click();
+  await expect(panel.getByRole('status')).toHaveText(pendingMessage);
+  expect(commands.map(({ kind }) => kind)).toEqual(['turn']);
+
+  await expect(turn).toBeDisabled();
+  await expect(submit).toBeDisabled();
+  await panel.getByRole('textbox', { name: 'Ваш ответ' }).press('Enter');
+  participant.setView({ ...pending, remaining_seconds: 6500 });
+  await participant.refresh.click();
+  await expect(panel.locator('[data-timer]')).toContainText('109 мин.');
+  expect(commands.map(({ kind }) => kind)).toEqual(['turn']);
+});
+
+for (const backgroundFirst of [true, false]) {
+  test(`U01 адресно восстанавливает две AS, сначала ${backgroundFirst ? 'фоновая' : 'текущая'}`, async ({ page }) => {
+    const failed = participantView({ background: true, attempt: 'failed', actions: ['retry', 'finish'],
+      message: savedTurnMessage, target: failedTurn });
+    const recovered = participantView({ background: !backgroundFirst, savedTurn: true });
+    const transitionFailure = participantView({ position: 1, state: 'between', situationState: 'failed', presented: false,
+      background: true, actions: ['retry', 'finish'], message: backgroundMessage, target: failedPreparation });
+    const second = participantView({ position: 1 });
+    const participant = await openParticipant(page, failed, (command) => {
+      if (command.kind === 'submit') return transitionFailure;
+      return command.work_id === failedTurn.work_id ? recovered : second;
+    });
+    const { panel, commands } = participant;
+    const retry = panel.getByRole('button', { name: 'Повторить обработку сохранённого шага', exact: true });
+    const turn = panel.getByRole('button', { name: 'Отправить', exact: true });
+    const submit = panel.getByRole('button', { name: 'Сдать итог ситуации', exact: true });
+    const editor = panel.getByRole('textbox', { name: 'Ваш ответ' });
+    const savedTurn = panel.getByText(savedTurnText, { exact: true });
+    await expect(retry).toBeEnabled();
+    await expect(turn).toBeDisabled();
+    await expect(submit).toBeDisabled();
+    await expect(panel.getByRole('status')).toHaveText(savedTurnMessage);
+    await expect(savedTurn).toHaveCount(1);
+    await expect(editor).toHaveValue(draftText);
+    await editor.press('Enter');
+
+    if (backgroundFirst) {
+      participant.setView({ ...failed, problems: [], remaining_seconds: 6500 });
+      await participant.refresh.click();
+      await expect(panel.locator('[data-timer]')).toContainText('109 мин.');
+      await expect(panel.getByRole('heading', { name: 'Ситуация 1' })).toBeVisible();
+      await expect(panel.getByRole('status')).toHaveText(savedTurnMessage);
+      await expect(turn).toBeDisabled();
+      await expect(submit).toBeDisabled();
+    }
+    expect(commands).toEqual([]);
+
+    await retry.click();
+    await expect(turn).toBeEnabled();
+    await expect(submit).toBeEnabled();
+    await expect(retry).toHaveCount(0);
+    await expect(panel.locator('[role=status]')).toBeEmpty();
+    await expect(savedTurn).toHaveCount(1);
+    expect(commands).toHaveLength(1);
+    expectRetry(commands[0], failedTurn, 0);
+
+    if (!backgroundFirst) {
+      await submit.click();
+      await expect(panel.getByRole('status')).toHaveText(backgroundMessage);
+      await expect(panel.locator('[data-assessment-material]')).toHaveCount(0);
+      await expect(turn).toHaveCount(0);
+      await retry.click();
+      await expect(panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+      await expect(panel.getByText('Синтетический материал 2')).toBeVisible();
+      expect(commands.map(({ kind }) => kind)).toEqual(['retry', 'submit', 'retry']);
+      expectRetry(commands[2], failedPreparation, 1);
+    }
+  });
+}
+
+test('U01 не возвращает предыдущую AS после запоздалого GET', async ({ page }) => {
+  const old = participantView();
+  const participant = await openParticipant(page, old);
+  const { panel, commands } = participant;
+  const held = participant.holdNextRead(old);
+  try {
+    await participant.refresh.click();
+    await held.started;
+    participant.setView(participantView({ position: 1 }));
+    await participant.refresh.click();
+    await expect(panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+  } finally {
+    held.release();
+  }
+  await held.sent;
+  // Give the browser a rendering cycle after receiving the stale response.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(panel.getByRole('heading', { name: 'Ситуация 2' })).toBeVisible();
+  await expect(panel.getByText('Синтетический материал 2')).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'Ситуация 1' })).toHaveCount(0);
+  expect(commands).toEqual([]);
+});
+
+for (const closeReason of ['time_budget', 'calendar_deadline', 'assignment_revoked']) {
+  test(`U01 закрывает действия при завершении ${closeReason}`, async ({ page }) => {
+    const { panel, commands } = await openParticipant(page, participantView({
+      state: 'collection_closed', situationState: 'closed', closeReason, actions: [],
+    }));
+    await expect(panel.getByRole('heading', { name: 'Ответы сохранены' })).toBeVisible();
+    await expect(panel.locator('[data-command]')).toHaveCount(0);
+    expect(commands).toEqual([]);
+  });
+}
