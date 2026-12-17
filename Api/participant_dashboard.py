@@ -32,6 +32,8 @@ def preparation_state(model: dict, *, has_assessment: bool = True) -> tuple[str,
     if early["status"] == "waiting_for_assignment" or (early["status"] == "ready" and not has_assessment):
         return ("unassigned", "Оценка пока не назначена",
                 "Когда вам назначат оценку, она появится здесь.", None, None)
+    if early.get("reason") == "assessment_execution_unavailable":
+        return ("organization_preparing", early["title"], early["message"], None, None)
     if str(early.get("reason", "")).startswith("participant_fields:"):
         return ("participant_details_required", "Нужно уточнить сведения участника",
                 "Организация дополняет необходимые сведения для вашей оценки.", None, None)

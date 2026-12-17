@@ -11,10 +11,6 @@ def unbound_admin_rows(connection, organization_ids):
                assignment.revoked_at
         FROM organization_assessment_assignments assignment
         WHERE assignment.organization_id=ANY(%s) AND assignment.assignment_ref<>%s
-          AND EXISTS (
-              SELECT 1 FROM organization_assessment_source_bindings binding
-              WHERE binding.assignment_id=assignment.id
-          )
           AND NOT EXISTS (SELECT 1 FROM assessments a WHERE a.assignment_id=assignment.id)
         ORDER BY assignment.id DESC
     """, (organization_ids, research.ASSIGNMENT_REF)).fetchall()

@@ -19,7 +19,7 @@ def seed(state_path, state):
         _, release_reference = load_release_reference(state['path29_release_receipt'])
     if not full_path:
         from scripts.test_stand_seed import seed as source_seed
-        source_seed(state)
+        source_seed({**state, 'browser_case': 'specialist'})
     from Api.database import get_connection
     from Api.auth_service import _hash_password
     from Api.assessment_authoring_service import assessment_authoring_service
@@ -30,6 +30,7 @@ def seed(state_path, state):
     from scripts.build_m5_functional_package import OUTPUT as FUNCTIONAL_OUTPUT
     from scripts.build_m5_sales_package import build_execution_rules
     from Api import assessment_programs
+    from tests.assessment_assignment_fixtures import synthetic_catalog_execution
     second_org_id = None
     second_admin_email = None
     with get_connection() as c:
@@ -160,6 +161,8 @@ def seed(state_path, state):
             'methodology_version_id': int(other['methodology_version_id']),
             'scenario_version_id': int(other['scenario_version_id']),
             'prompt_bundle_checksum': other['prompt_bundle_checksum'],
+            'assessment_execution': synthetic_catalog_execution(
+                c, other['catalog_version_id'], role_code='specialist_expert'),
         }
         program_checksum = assessment_programs.definition_checksum(
             code='path29-browser-specialist', version='1.0', name='PATH29 browser Specialist',

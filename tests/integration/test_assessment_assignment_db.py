@@ -62,27 +62,36 @@ product_cycle_preparation_operations internal_cycle_review_runs
 """.split()) + r")\b", re.IGNORECASE)
 
 
-@pytest.fixture
-def guard_assessment_sql():
-    seen = []
-    violations = []
-
+def assessment_sql_cursor(observe):
     class AssessmentCursor(Cursor):
         def execute(self, query, *args, **kwargs):
             statement = query.as_string(self) if hasattr(query, "as_string") else query
             if isinstance(statement, bytes):
                 statement = statement.decode()
-            if match := _RETIRED_RELATIONS.search(statement):
-                violations.append(match[0])
-                raise AssertionError(f"Assessment accessed historical relation {match[0]}")
-            seen.append(statement)
+            observe(statement, set(_RETIRED_RELATIONS.findall(statement)))
             return super().execute(query, *args, **kwargs)
+
+    return AssessmentCursor
+
+
+@pytest.fixture
+def guard_assessment_sql():
+    seen = []
+    violations = set()
+
+    def observe(statement, relations):
+        if relations:
+            violations.update(relations)
+            raise AssertionError(f"Assessment accessed historical relations {sorted(relations)}")
+        seen.append(statement)
+
+    cursor = assessment_sql_cursor(observe)
 
     def wrap(connect):
         @contextmanager
         def guarded_connection():
             with connect() as connection:
-                connection.cursor_factory = AssessmentCursor
+                connection.cursor_factory = cursor
                 yield connection
         return guarded_connection
 
@@ -792,7 +801,7 @@ def test_specialist_published_assignment_freezes_plan_after_m4(
                                   (assignment_id,)).fetchone() == saved
 
 
-@pytest.mark.parametrize("registry_recovery", [False, True])
+@pytest.mark.parametrize("registry_recovery", [False, True, "dispatcher"])
 def test_student_existing_publication_uses_same_assignment_and_plan(
     release_db, monkeypatch, registry_recovery, guard_assessment_sql,
 ):
@@ -800,7 +809,9 @@ def test_student_existing_publication_uses_same_assignment_and_plan(
     from scripts.student_pilot_test_bundle import load_test_release, publish_test_release
 
     monkeypatch.setattr(settings, "superadmin_emails_raw", LOCAL_SUPERADMIN_EMAIL)
-    _set_legacy_flags(monkeypatch, registry_recovery)
+    autonomous = registry_recovery == "dispatcher"
+    recovery = registry_recovery is True
+    _set_legacy_flags(monkeypatch, recovery)
     bundle = load_test_release()
     with release_db() as connection:
         publisher, participant, organization, _, _ = seed_baseline(connection)
@@ -825,7 +836,8 @@ def test_student_existing_publication_uses_same_assignment_and_plan(
     app.include_router(assessment_routes.router)
     with TestClient(app) as admin, TestClient(app) as client, TestClient(app) as superadmin:
         admin.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(administrator))
-        client.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(participant))
+        owner_session = sessions.web_session_service.create_session(participant)
+        client.cookies.set(routes.SESSION_COOKIE_NAME, owner_session)
         superadmin.cookies.set(routes.SESSION_COOKIE_NAME, sessions.web_session_service.create_session(publisher))
         base = f"/users/admin/organizations/{organization}"
         connected = superadmin.put(base + "/assessment-program", json={
@@ -876,8 +888,8 @@ def test_student_existing_publication_uses_same_assignment_and_plan(
         assert before_confirmation.status_code == 409, before_confirmation.text
         acquaintance = confirm_profile(client, participant, {
             "answer_5": "Стажировка в библиотеке, сверял списки."
-        }, resolve=not registry_recovery)
-        if registry_recovery:
+        }, resolve=not recovery)
+        if recovery:
             _verify_profile_problem(release_db, monkeypatch, client, admin, superadmin, organization,
                                     pending['assessment_id'], acquaintance + '/resolve-profile')
         prepared = client.post(path.removesuffix('/assessment') + '/prepare')
@@ -886,11 +898,12 @@ def test_student_existing_publication_uses_same_assignment_and_plan(
         assert client.post(path.removesuffix('/assessment') + '/prepare').json() == planned
         assert admin.post(path.removesuffix('/assessment') + '/prepare').status_code == 404
         assert client.get(path).json() == planned
-        with release_db() as connection:
-            connection.execute("UPDATE assessments SET elapsed_seconds=17 WHERE assignment_id=%s", (assignment_id,))
-        resumed = client.post(path.removesuffix('/assessment') + '/prepare')
-        assert resumed.status_code == 200, resumed.text
-        assert resumed.json() == {**planned, "elapsed_seconds": 17}
+        if not autonomous:
+            with release_db() as connection:
+                connection.execute("UPDATE assessments SET elapsed_seconds=17 WHERE assignment_id=%s", (assignment_id,))
+            resumed = client.post(path.removesuffix('/assessment') + '/prepare')
+            assert resumed.status_code == 200, resumed.text
+            assert resumed.json() == {**planned, "elapsed_seconds": 17}
         assert planned["assessment_id"] == pending["assessment_id"]
         assert planned["status"] == "planned"
         assert planned["program"]["code"] == "student_pilot"
@@ -905,5 +918,10 @@ def test_student_existing_publication_uses_same_assignment_and_plan(
         assert plan["role"]["code"] == "student"
         assert all(item["targets"] for item in plan["route"])
         _assert_frozen_mechanism(plan)
-    _run_controlled_assessment(release_db, planned['assessment_id'], participant, plan,
-                               recovery=registry_recovery, monkeypatch=monkeypatch)
+    if autonomous:
+        from tests.assessment_dispatcher_fixture import run_autonomous_student
+
+        run_autonomous_student(release_db, planned, plan, owner_session)
+    else:
+        _run_controlled_assessment(release_db, planned['assessment_id'], participant, plan,
+                                   recovery=recovery, monkeypatch=monkeypatch)

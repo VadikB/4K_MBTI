@@ -37,7 +37,6 @@ test('IT questionnaire: actual preview, confirmation, reload and PostgreSQL read
   cli('create');
   try {
     cli('bootstrap');
-    cli('seed');
     run('scripts/adm28_browser_fixture.py', ['--state', statePath]);
     const readDb = (id = 0) => JSON.parse(run('tests/questionnaire_it_readback.py',
       ['--state', statePath, '--revision-id', String(id)]));

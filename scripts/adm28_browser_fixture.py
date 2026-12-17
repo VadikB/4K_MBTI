@@ -16,6 +16,9 @@ def seed(state, *, admin_only=False):
     from Api.assessment_authoring_service import assessment_authoring_service
     from Api import assessment_programs, routes
     from Api.m5_catalog_integrity import publish_catalog
+    from scripts.test_stand_seed import seed as source_seed
+    from tests.assessment_assignment_fixtures import synthetic_catalog_execution
+    source_seed({**state, 'browser_case': 'specialist'})
     with get_connection() as connection:
         organization_id = connection.execute("""INSERT INTO organizations(code,name)
             VALUES('adm28_synthetic','Синтетическая организация ADM28') RETURNING id""").fetchone()['id']
@@ -72,6 +75,8 @@ def seed(state, *, admin_only=False):
             'methodology_version_id': int(configuration['methodology_version_id']),
             'scenario_version_id': int(configuration['scenario_version_id']),
             'prompt_bundle_checksum': configuration['prompt_bundle_checksum'],
+            'assessment_execution': synthetic_catalog_execution(
+                connection, configuration['catalog_version_id'], role_code='specialist_expert'),
         }
         program_checksum = assessment_programs.definition_checksum(
             code='adm28-specialist-pilot', version='1.0', name='ADM28 synthetic Specialist pilot',

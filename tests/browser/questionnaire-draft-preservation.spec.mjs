@@ -43,7 +43,7 @@ for (const scenario of [
   });
   cli('create');
   try {
-    cli('bootstrap'); cli('seed');
+    cli('bootstrap');
     run('scripts/adm28_browser_fixture.py', ['--state', statePath]);
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     const sources = ['web/js/screens/admin/organizations.js', 'tests/browser/questionnaire-draft-preservation.spec.mjs',

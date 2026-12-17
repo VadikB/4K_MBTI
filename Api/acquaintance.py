@@ -92,6 +92,21 @@ def early_readiness(connection, *, user_id: int) -> dict:
         (user_id, organization["id"], user_id, organization["id"]),
     ).fetchall()
     managed = assignment_sources.schema_available(connection)
+    if managed and assignment_rows:
+        from Api.assessment.assignment import schema_available as assessment_schema
+
+        if assessment_schema(connection):
+            active = connection.execute("""SELECT oa.assignment_ref, a.assessment_id
+                FROM organization_assessment_assignments oa
+                LEFT JOIN assessments a ON a.assignment_id=oa.id AND a.owner_user_id=oa.recipient_user_id
+                WHERE oa.recipient_user_id=%s AND oa.organization_id=%s
+                  AND oa.status='active' AND oa.revoked_at IS NULL
+                  AND oa.assignment_ref<>'specialist-23-research-06'""", (user_id, organization["id"])).fetchall()
+            current_refs = {row["assignment_ref"] for row in active if row["assessment_id"] is not None}
+            if current_refs:
+                assignment_rows = [row for row in assignment_rows if row["assignment_ref"] in current_refs]
+            elif active:
+                return _waiting('assessment_execution_unavailable', university=False, organization=organization)
     if managed and len(assignment_rows) > 1:
         from Api.assessment.current import completed_assignment_refs
 
@@ -241,6 +256,10 @@ def _waiting(reason: str, *, university: bool, organization: dict | None = None)
     elif reason == 'early_minimum':
         title = 'Нужно дополнить анкету назначения'
         message = ('В анкете назначенной оценки отсутствуют обязательные сведения. '
+                   'Обратитесь к администратору организации.')
+    elif reason == 'assessment_execution_unavailable':
+        title = 'Прохождение оценки недоступно'
+        message = ('Сохранено прежнее назначение без действующей оценки. '
                    'Обратитесь к администратору организации.')
     elif reason == 'assessment_assignment':
         title = 'Нужно уточнить назначение оценки'

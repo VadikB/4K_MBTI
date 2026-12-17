@@ -21,7 +21,6 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
   cli('create');
   try {
     cli('bootstrap');
-    cli('seed');
     const fixture = spawnSync(python, ['scripts/adm28_browser_fixture.py', '--state', statePath, '--admin-only'], { encoding: 'utf8' });
     if (fixture.status !== 0) throw new Error(fixture.stderr);
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -263,7 +262,14 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
     await expect(card.locator('[data-operation-status]')).toContainText('Синтетический admin: оценка назначена');
     await expect(card.locator('[data-operation-status]')).toContainText('Синтетический member: оценка назначена');
     await expect(card.locator('.admin-organization-member')).toHaveCount(2);
-    await expect(card.locator('.admin-organization-member').first().locator('.admin-organization-current-stage')).toHaveText('Оценка назначена');
+    await expect(card.locator('.admin-organization-member').first().locator('.admin-organization-current-stage')).toHaveText('Ожидаются сведения участника');
+    const [assignedOrg] = (await (await page.request.get(organizationsUrl)).json()).items;
+    const assignedStages = assignedOrg.members.map((member) => member.assessment_stages['ADM28 isolated']);
+    expect(assignedStages).toHaveLength(2);
+    expect(new Set(assignedStages.map((stage) => stage.assessment_id)).size).toBe(2);
+    for (const stage of assignedStages) {
+      expect(stage).toMatchObject({ runtime_kind: 'assessment', status: 'awaiting_profile', assessment_id: expect.any(String) });
+    }
     const revisions = await (await page.request.get(`${base}/users/admin/organizations/${organizationId}/questionnaire`)).json();
     expect(revisions.items[0].readiness.roles.total).toBe(2);
     expect(revisions.items[0].readiness.roles.status).toBe('incomplete');

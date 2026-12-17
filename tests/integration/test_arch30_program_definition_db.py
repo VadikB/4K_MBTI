@@ -4,12 +4,23 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 import pytest
 
 from Api import assessment_programs
 
 
 pytestmark = pytest.mark.integration
+_SOURCE_REFS = {
+    'methodology_version_id': 1,
+    'scenario_version_id': 1,
+    'assessment_execution': {
+        'schema_version': 1,
+        'route': [{'id': 'CASE.FIXTURE.01', 'version': '1.0', 'checksum': 'fixture-case'}],
+        'timing': {'time_budget_seconds': 600, 'calendar_window_seconds': 3600},
+        'catalog_checksum': 'fixture-catalog',
+    },
+}
 
 
 @pytest.fixture
@@ -22,7 +33,7 @@ def program_db(test_database_url):
         connection.execute('CREATE TABLE organizations(id BIGINT PRIMARY KEY)')
         connection.execute("""CREATE TABLE assessment_configurations(
             id BIGINT PRIMARY KEY,code TEXT,status TEXT,catalog_version_id BIGINT,
-            methodology_version_id BIGINT,scenario_version_id BIGINT,prompt_bundle_checksum TEXT)""")
+            methodology_version_id BIGINT,scenario_version_id BIGINT,prompt_bundle_checksum TEXT,name TEXT)""")
         connection.execute("""CREATE TABLE m5_catalogs(
             id BIGINT PRIMARY KEY,status TEXT,usage_scope TEXT,organization_id BIGINT)""")
         connection.execute("""CREATE TABLE assessment_role_profiles(
@@ -34,20 +45,20 @@ def program_db(test_database_url):
         connection.execute('INSERT INTO users VALUES(1),(2)')
         connection.execute('INSERT INTO organizations VALUES(10)')
         connection.execute("INSERT INTO m5_catalogs VALUES(20,'published','assessment',NULL)")
-        connection.execute("INSERT INTO assessment_configurations VALUES(30,'nine-cases','published',20,1,1,'prompt-checksum')")
+        connection.execute("INSERT INTO assessment_configurations VALUES(30,'nine-cases','published',20,1,1,'prompt-checksum','Synthetic configuration')")
         connection.execute("INSERT INTO assessment_role_profiles VALUES(40,'specialist_expert')")
         connection.execute("""INSERT INTO assessment_role_profile_versions
             VALUES(50,40,'1.0','published','1.1','{"description":{"name":"Специалист"}}')""")
         checksum = assessment_programs.definition_checksum(code='4k-pilot', version='1.0',
             name='4K Pilot', assignment_ref='competencies_4k', mode='dialogue',
             configuration_id=30, role_version_ids=[50], catalog_version_id=20,
-            source_refs={'methodology_version_id': 1, 'scenario_version_id': 1})
+            source_refs=_SOURCE_REFS)
         program_id = connection.execute("""INSERT INTO assessment_program_definitions
             (code,version,name,assignment_ref,mode,status,assessment_configuration_id,
              catalog_version_id,source_refs_json,definition_checksum,published_by_user_id,published_at)
             VALUES('4k-pilot','1.0','4K Pilot','competencies_4k','dialogue','draft',30,20,
-                '{"methodology_version_id":1,"scenario_version_id":1}',%s,1,NOW())
-            RETURNING id""", (checksum,)).fetchone()['id']
+                %s,%s,1,NOW())
+            RETURNING id""", (Jsonb(_SOURCE_REFS), checksum)).fetchone()['id']
         connection.execute('INSERT INTO assessment_program_allowed_roles VALUES(%s,50,0)', (program_id,))
         connection.execute("UPDATE assessment_program_definitions SET status='published' WHERE id=%s", (program_id,))
         connection.commit()
@@ -68,6 +79,10 @@ def test_program_connect_resolve_and_immutability(program_db):
         program_definition_id=program_id, actor_user_id=1, operation_id='connect-program-0001')
     connection.commit()
     assert connected['program_version'] == '1.0'
+    assert [program['id'] for program in assessment_programs.list_assignable(connection)] == [program_id]
+    options = assessment_programs.assignment_options(connection, organization_id=10)
+    assert [item['id'] for item in options['configurations']] == [30]
+    assert [item['version_id'] for item in options['roles']] == [50]
     assert [item['code'] for item in connected['role_capabilities']] == [
         'operational_employee', 'specialist_expert', 'team_lead',
         'project_product_process_manager', 'direction_system_leader', 'student',
@@ -171,25 +186,25 @@ def test_a_to_b_connection_replay_keeps_exact_history_and_other_organization(pro
     checksum = assessment_programs.definition_checksum(code='4k-pilot', version='2.0',
         name='4K Pilot B', assignment_ref='competencies_4k', mode='dialogue',
         configuration_id=30, role_version_ids=[50], catalog_version_id=20,
-        source_refs={'methodology_version_id': 1, 'scenario_version_id': 1})
+        source_refs=_SOURCE_REFS)
     program_b = connection.execute("""INSERT INTO assessment_program_definitions
         (code,version,name,assignment_ref,mode,status,assessment_configuration_id,
          catalog_version_id,source_refs_json,definition_checksum,published_by_user_id)
         VALUES('4k-pilot','2.0','4K Pilot B','competencies_4k','dialogue','draft',30,20,
-            '{"methodology_version_id":1,"scenario_version_id":1}',%s,1) RETURNING id""",
-        (checksum,)).fetchone()['id']
+            %s,%s,1) RETURNING id""",
+        (Jsonb(_SOURCE_REFS), checksum)).fetchone()['id']
     connection.execute('INSERT INTO assessment_program_allowed_roles VALUES(%s,50,0)', (program_b,))
     connection.execute("UPDATE assessment_program_definitions SET status='published' WHERE id=%s", (program_b,))
     unavailable_checksum = assessment_programs.definition_checksum(code='4k-pilot', version='3.0',
         name='4K Pilot C', assignment_ref='competencies_4k', mode='dialogue',
         configuration_id=30, role_version_ids=[50], catalog_version_id=20,
-        source_refs={'methodology_version_id': 1, 'scenario_version_id': 1})
+        source_refs=_SOURCE_REFS)
     unavailable = connection.execute("""INSERT INTO assessment_program_definitions
         (code,version,name,assignment_ref,mode,status,assessment_configuration_id,
          catalog_version_id,source_refs_json,definition_checksum,published_by_user_id)
         VALUES('4k-pilot','3.0','4K Pilot C','competencies_4k','dialogue','draft',30,20,
-            '{"methodology_version_id":1,"scenario_version_id":1}',%s,1) RETURNING id""",
-        (unavailable_checksum,)).fetchone()['id']
+            %s,%s,1) RETURNING id""",
+        (Jsonb(_SOURCE_REFS), unavailable_checksum)).fetchone()['id']
     connection.execute('INSERT INTO assessment_program_allowed_roles VALUES(%s,50,0)', (unavailable,))
     connection.commit()
 

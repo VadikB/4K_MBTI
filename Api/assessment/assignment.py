@@ -91,29 +91,43 @@ def schema_available(connection) -> bool:
 
 
 def supports_program(program: dict) -> bool:
-    refs = program.get("source_refs_json") or {}
-    return refs.get("assessment_execution") is not None or (
-        program.get("assignment_ref") == "student-pilot"
-        and (refs.get("pilot_plan_admission") or {}).get("contract") == PUBLISHER_CONTRACT
-    )
+    refs = program.get("source_refs_json")
+    if not isinstance(refs, dict):
+        return False
+    if "assessment_execution" not in refs:
+        snapshot = refs.get("pilot_plan_admission")
+        if (program.get("assignment_ref") != "student-pilot" or not isinstance(snapshot, dict)
+                or snapshot.get("contract") != PUBLISHER_CONTRACT):
+            return False
+    try:
+        execution = _execution(program)
+        route = execution["route"]
+        if not isinstance(route, list) or not route or not isinstance(execution["catalog_checksum"], str):
+            return False
+        if not execution["catalog_checksum"].strip() or not all(
+            isinstance(item, dict) and all(isinstance(item.get(key), str) and item[key].strip()
+                                          for key in ("id", "version", "checksum")) for item in route
+        ):
+            return False
+        timing = execution["timing"]
+        return (len({(item["id"], item["version"]) for item in route}) == len(route)
+                and all(type(timing[key]) is int and timing[key] > 0
+                        for key in ("time_budget_seconds", "calendar_window_seconds")))
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def record_assignment(connection, assignment: dict, program: dict | None) -> None:
-    """Assign the program in the same transaction as the ordinary assignment."""
+    """Record the Assessment in the transaction that creates its assignment."""
     if assignment["assignment_ref"] == research.ASSIGNMENT_REF:
         raise ValueError("ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED")
-    if program and supports_program(program):
-        connection.execute("""INSERT INTO assessments
-            (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
-            VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (assignment_id) DO NOTHING""",
-            (uuid4(), assignment["id"], assignment["recipient_user_id"], program["program_definition_id"],
-             program["definition_checksum"], program["catalog_version_id"]))
-    elif not schema_available(connection):
-        return
-    pinned = connection.execute("SELECT program_definition_id FROM assessments WHERE assignment_id=%s",
-                                (assignment["id"],)).fetchone()
-    if pinned and (not program or pinned["program_definition_id"] != program.get("program_definition_id")):
-        raise ValueError("ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN")
+    if not program or not supports_program(program):
+        raise ValueError("PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS")
+    connection.execute("""INSERT INTO assessments
+        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
+        VALUES (%s,%s,%s,%s,%s,%s)""",
+        (uuid4(), assignment["id"], assignment["recipient_user_id"], program["program_definition_id"],
+         program["definition_checksum"], program["catalog_version_id"]))
 
 
 def _verified_program(connection, assessment: dict, binding: dict) -> dict:
@@ -143,7 +157,8 @@ def _execution(program: dict) -> dict:
     refs = program["source_refs_json"]
     if "assessment_execution" in refs:
         execution = refs["assessment_execution"]
-        if execution["schema_version"] != 1:
+        if (not isinstance(execution, dict) or type(execution.get("schema_version")) is not int
+                or execution["schema_version"] != 1):
             raise ValueError("ASSESSMENT_PLAN_VERSION_UNSUPPORTED")
         return execution
     # The current Student publication already has an immutable ordered route

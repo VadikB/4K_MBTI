@@ -1263,7 +1263,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                     "report_id": row["outcome"]["report_id"] if customer_access and row["outcome"] else None,
                     "results_revision_id": (row["outcome"]["results_revision_id"]
                                             if customer_access and row["outcome"] else None)}
-                   if modern else {}),
+                   if modern else {"execution_available": False}),
             })
             program = programs_by_org.get(member_key[0])
             if modern:
@@ -4533,11 +4533,13 @@ def assign_organization_assessment(
                     readiness.get("questionnaire_revision_id"), payload.operation_id, fingerprint,
                 ),
             ).fetchone()
-            if row is None:
+            new_assignment = row is not None
+            if not new_assignment:
                 row = connection.execute(
                     """SELECT assignment.id, pinned.program_definition_id
                        FROM organization_assessment_assignments assignment
                        LEFT JOIN assessments pinned ON pinned.assignment_id=assignment.id
+                         AND pinned.owner_user_id=assignment.recipient_user_id
                        WHERE assignment.organization_id=%s AND assignment.recipient_user_id=%s
                          AND assignment.assignment_ref=%s AND assignment.status='active'
                          AND assignment.revoked_at IS NULL FOR UPDATE OF assignment""",
@@ -4545,8 +4547,14 @@ def assign_organization_assessment(
                 ).fetchone()
                 if row is None:
                     raise HTTPException(409, detail='ASSIGNMENT_STATE_STALE')
-                if (row["program_definition_id"] is not None
-                        and row["program_definition_id"] != program_binding["program_definition_id"]):
+                if row["program_definition_id"] is None:
+                    results.append(AssessmentAssignmentResultItem(
+                        user_id=user_id, status="not_assigned", assignment_id=int(row["id"]),
+                        reason_code="ASSIGNMENT_EXECUTION_UNAVAILABLE",
+                        error="У участника есть прежнее назначение без действующей оценки. Обратитесь к суперадминистратору.",
+                    ))
+                    continue
+                if row["program_definition_id"] != program_binding["program_definition_id"]:
                     raise HTTPException(409, detail="ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN")
                 if payload.situation_review_mode is not None and (
                     assessment_assignment_operations.situation_review_mode(connection, assignment_id=int(row["id"]))
@@ -4574,7 +4582,7 @@ def assign_organization_assessment(
                         role_version_id=int(program_binding['role_profile_version_id']),
                         questionnaire_revision_id=readiness['questionnaire_revision_id'],
                         actor_user_id=int(current_user.id), operation_id=payload.operation_id,
-                        program_binding=program_binding)
+                        program_binding=program_binding, new_assignment=new_assignment)
                 except ValueError as exc:
                     raise HTTPException(409, detail=str(exc)) from exc
         response = AssessmentAssignmentBatchResponse(items=results)

@@ -35,10 +35,13 @@ def _setup(connection, name: str) -> None:
         ON organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref)
         WHERE status='active' AND revoked_at IS NULL""")
     connection.execute("""CREATE TABLE assessments(
+        assessment_id UUID NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
         assignment_id BIGINT NOT NULL UNIQUE REFERENCES organization_assessment_assignments(id),
         owner_user_id BIGINT NOT NULL REFERENCES users(id), program_definition_id BIGINT NOT NULL,
-        status TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, profile_id BIGINT,
-        started_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, continue_requested BOOLEAN NOT NULL DEFAULT FALSE)""")
+        program_checksum TEXT, catalog_version_id BIGINT,
+        status TEXT NOT NULL DEFAULT 'awaiting_profile', position INTEGER NOT NULL DEFAULT 0,
+        profile_id BIGINT, started_at TIMESTAMPTZ, closed_at TIMESTAMPTZ,
+        continue_requested BOOLEAN NOT NULL DEFAULT FALSE)""")
     connection.execute("""CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY,
         user_id bigint,organization_id bigint,assessment_configuration_id bigint,role_profile_version_id bigint)""")
     connection.execute("""CREATE TABLE m5_cycles(
@@ -94,11 +97,23 @@ def test_reassignment_clones_immutable_sources_into_new_generation(test_database
         connection.execute("INSERT INTO questionnaire_response_revisions VALUES(71,10,'assessment-a','confirmed'),(72,10,'assessment-a','confirmed')")
         monkeypatch.setattr(assessment_assignment_sources, 'options', lambda *a, **kw: {
             'configurations': [{'id': 81}], 'roles': [{'version_id': 91}, {'version_id': 92}]})
+        program_binding = {
+            'organization_id': 10, 'assignment_ref': 'assessment-a', 'assessment_configuration_id': 81,
+            'role_profile_version_id': 91, 'program_definition_id': 61,
+            'definition_checksum': 'synthetic-program', 'catalog_version_id': 80,
+            'source_refs_json': {'assessment_execution': {
+                'schema_version': 1,
+                'route': [{'id': 'CASE.FIXTURE.01', 'version': '1.0', 'checksum': 'fixture-case'}],
+                'timing': {'time_budget_seconds': 600, 'calendar_window_seconds': 3600},
+                'catalog_checksum': 'fixture-catalog',
+            }},
+        }
         first_id = _assignment(connection, "assessment-a")
+        assessment_assignment_sources.bind(connection, assignment_id=first_id, organization_id=10,
+            configuration_id=81, role_version_id=91, questionnaire_revision_id=71,
+            actor_user_id=1, operation_id='bind-first', program_binding=program_binding, new_assignment=True)
         connection.execute('INSERT INTO assessment_personalized_profiles VALUES(501,2,10,81,91)')
-        connection.execute("""INSERT INTO organization_assessment_source_bindings
-            (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
-             assigned_by_user_id,operation_id) VALUES(%s,71,81,91,1,'bind-first')""", (first_id,))
+        connection.execute("UPDATE assessments SET profile_id=501,status='planned' WHERE assignment_id=%s", (first_id,))
         connection.execute("""INSERT INTO participant_acquaintance_confirmations
             (user_id,organization_id,assignment_ref,questionnaire_revision_id,personalized_profile_id)
             VALUES(2,10,'assessment-a',71,501)""")
@@ -106,19 +121,27 @@ def test_reassignment_clones_immutable_sources_into_new_generation(test_database
         with pytest.raises(ValueError, match='ASSIGNMENT_SOURCES_FROZEN'):
             assessment_assignment_sources.bind(connection, assignment_id=first_id, organization_id=10,
                 configuration_id=81, role_version_id=92, questionnaire_revision_id=72,
-                actor_user_id=1, operation_id='cannot-change-frozen-A')
+                actor_user_id=1, operation_id='cannot-change-frozen-A',
+                program_binding={**program_binding, 'role_profile_version_id': 92})
         assert connection.execute('SELECT * FROM organization_assessment_source_bindings').fetchall() == frozen
         cancellation.cancel(connection, organization_id=10, assignment_id=first_id,
                             actor_user_id=1, operation_id="cancel-before-rebind")
         second_id = _assignment(connection, "assessment-a", 2)
+        selected_program = {**program_binding, 'role_profile_version_id': role_id}
         rebound = assessment_assignment_sources.bind(
             connection, assignment_id=second_id, organization_id=10,
             configuration_id=81, role_version_id=role_id, questionnaire_revision_id=revision_id,
-            actor_user_id=1, operation_id="bind-second",
+            actor_user_id=1, operation_id="bind-second", program_binding=selected_program, new_assignment=True,
         )
         assert rebound["assignment_id"] == second_id
         assert rebound['questionnaire_revision_id'] == revision_id
         assert rebound['role_profile_version_id'] == role_id
+        assessments = connection.execute("""SELECT assessment_id,assignment_id,program_definition_id,
+            program_checksum,catalog_version_id FROM assessments ORDER BY assignment_id""").fetchall()
+        assert [row['assignment_id'] for row in assessments] == [first_id, second_id]
+        assert assessments[0]['assessment_id'] != assessments[1]['assessment_id']
+        assert all((row['program_definition_id'], row['program_checksum'], row['catalog_version_id'])
+                   == (61, 'synthetic-program', 80) for row in assessments)
         assert connection.execute('SELECT * FROM organization_assessment_source_bindings WHERE assignment_id=%s', (first_id,)).fetchall() == frozen
         # Reusing an existing binding still requires sources admitted for a new command.
         monkeypatch.setattr(assessment_assignment_sources, 'options', lambda *a, **kw: {
@@ -126,7 +149,12 @@ def test_reassignment_clones_immutable_sources_into_new_generation(test_database
         with pytest.raises(ValueError, match='ASSIGNMENT_CONFIGURATION_NOT_AVAILABLE'):
             assessment_assignment_sources.bind(connection, assignment_id=second_id, organization_id=10,
                 configuration_id=81, role_version_id=role_id, questionnaire_revision_id=revision_id,
-                actor_user_id=1, operation_id='reuse-retired-configuration')
+                actor_user_id=1, operation_id='reuse-retired-configuration', program_binding=selected_program)
+        replay = assessment_assignment_sources.bind(connection, assignment_id=second_id, organization_id=10,
+            configuration_id=81, role_version_id=role_id, questionnaire_revision_id=revision_id,
+            actor_user_id=1, operation_id='bind-second')
+        assert replay == rebound
+        assert connection.execute("SELECT count(*) AS n FROM assessments").fetchone()['n'] == 2
         assert connection.execute("SELECT status FROM organization_assessment_assignments WHERE id=%s", (first_id,)).fetchone()["status"] == "revoked"
         assert connection.execute("SELECT status FROM organization_assessment_assignments WHERE id=%s", (second_id,)).fetchone()["status"] == "active"
         connection.rollback()

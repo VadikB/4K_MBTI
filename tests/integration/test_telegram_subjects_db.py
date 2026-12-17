@@ -1,11 +1,14 @@
 from contextlib import contextmanager
 from uuid import uuid4
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 import pytest
 
-from Api import telegram_subjects as subjects, telegram_channel as channel
+from Api import telegram_subjects as subjects, telegram_channel as channel, telegram_channel_routes as routes
 
 pytestmark = pytest.mark.integration
 
@@ -40,6 +43,11 @@ def db(test_database_url):
     c.execute(
         "CREATE TABLE assessment_program_allowed_roles(program_definition_id BIGINT,role_profile_version_id BIGINT)"
     )
+    c.execute("""CREATE TABLE organization_assessment_program_connections(
+        organization_id BIGINT,operation_id TEXT,request_fingerprint TEXT)""")
+    c.execute("""CREATE TABLE assessments(assessment_id UUID PRIMARY KEY,assignment_id BIGINT UNIQUE,
+        owner_user_id BIGINT,program_definition_id BIGINT,program_checksum TEXT,status TEXT DEFAULT 'awaiting_profile',
+        position INTEGER DEFAULT 0,elapsed_seconds INTEGER DEFAULT 0,plan_json JSONB,plan_checksum TEXT)""")
     c.execute("CREATE TABLE user_identities(user_id BIGINT,provider TEXT)")
     c.execute("CREATE TABLE web_user_sessions(user_id BIGINT)")
     c.execute("INSERT INTO organizations VALUES(17,TRUE),(18,TRUE)")
@@ -132,6 +140,12 @@ def test_channel_replay_returns_committed_result_without_reapplying(db, monkeypa
         "revision": 2,
     }
     channel._complete_channel_operation(c, operation_id=operation["id"], result=saved)
+    channel._reserve_channel_operation(
+        c, assignment_ref="synthetic-ref", idempotency_key="pending-old-profile",
+        request=request, request_checksum=request_hash,
+        execution={"action_type": "personalized_profile_resolve", "runtime_assignment_ref": "canonical",
+                   "user_id": owner, "cycle_id": None},
+    )
     c.commit()
 
     def forbidden(*args, **kwargs):
@@ -139,6 +153,7 @@ def test_channel_replay_returns_committed_result_without_reapplying(db, monkeypa
 
     monkeypatch.setattr(channel, "_require_current_action", forbidden)
     monkeypatch.setattr(channel, "refresh", forbidden)
+    monkeypatch.setattr(channel.acquaintance, "resolve_confirmed_profile", forbidden)
     assert (
         channel.apply_channel_action(
             factory,
@@ -158,6 +173,11 @@ def test_channel_replay_returns_committed_result_without_reapplying(db, monkeypa
             expected_revision=1,
             action_input={"kind": "text", "text": "different"},
             idempotency_key="key",
+        )
+    with pytest.raises(ValueError, match="^ASSIGNMENT_EXECUTION_UNAVAILABLE$"):
+        channel.apply_channel_action(
+            factory, assignment_ref="synthetic-ref", action_id="old", expected_revision=1,
+            action_input={"kind": "confirm"}, idempotency_key="pending-old-profile",
         )
 
 
@@ -200,14 +220,21 @@ def test_legacy_program_is_hidden_but_its_exact_connection_receipt_can_replay(db
         )
 
 
-def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
-    db, monkeypatch
-):
-    c, _, _ = db
+_EXECUTION = {"assessment_execution": {
+    "schema_version": 1,
+    "route": [{"id": "CASE.SYN", "version": "1.0", "checksum": "a" * 64}],
+    "timing": {"time_budget_seconds": 600, "calendar_window_seconds": 3600},
+    "catalog_checksum": "b" * 64,
+}}
+
+
+def _context_fixture(c, monkeypatch, *, source_refs):
     subject = str(uuid4())
     subjects.resolve(c, external_subject_ref=subject, organization_id=17)
     c.execute(
-        "INSERT INTO assessment_program_definitions VALUES(1,'synthetic','1','Synthetic','published',11,'canonical-ref','program-checksum')"
+        """INSERT INTO assessment_program_definitions
+        VALUES(1,'synthetic','1','Synthetic','published',11,'canonical-ref','program-checksum',%s)""",
+        (Jsonb(source_refs),),
     )
     c.execute("INSERT INTO assessment_program_allowed_roles VALUES(1,2)")
     monkeypatch.setattr(
@@ -226,11 +253,12 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
             }
         ],
     )
-    snapshot = {
+    return {
         "schema_version": 1,
         "kind": "educational_project_assessment_context",
         "assignment_ref": "external-bot-ref",
         "participant": {"external_subject_ref": subject},
+        "project": {"code": "SYNTH-TG"},
         "role": {
             "agent4k_role_profile_version_id": 2,
             "agent4k_role_profile_checksum": "role-checksum",
@@ -240,6 +268,11 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
             "assessment_configuration_checksum": "config-checksum",
         },
     }
+
+
+def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(db, monkeypatch):
+    c, _, _ = db
+    snapshot = _context_fixture(c, monkeypatch, source_refs=_EXECUTION)
 
     def no_program(*args, **kwargs):
         assert kwargs["assignment_ref"] == "canonical-ref"
@@ -269,7 +302,7 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
     monkeypatch.setattr(
         channel.assessment_programs,
         "resolve",
-        lambda *args, **kwargs: {"assessment_configuration_id": 11},
+        lambda *args, **kwargs: {"assessment_configuration_id": 11, "definition_checksum": "program-checksum"},
     )
     monkeypatch.setattr(
         channel.questionnaire_sources,
@@ -277,11 +310,16 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
         lambda *args, **kwargs: {"status": "ready", "questionnaire_revision_id": 21},
     )
     bound = []
-    monkeypatch.setattr(
-        channel.assessment_assignment_sources,
-        "bind",
-        lambda c, **kwargs: bound.append(kwargs),
-    )
+
+    def bind(connection, *, assignment_id, **kwargs):
+        bound.append(kwargs)
+        connection.execute("""INSERT INTO assessments
+            (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum)
+            SELECT %s,id,recipient_user_id,1,'program-checksum' FROM organization_assessment_assignments WHERE id=%s
+            ON CONFLICT (assignment_id) DO NOTHING""",
+            (uuid4(), assignment_id))
+
+    monkeypatch.setattr(channel.assessment_assignment_sources, "bind", bind)
 
     def no_profile(c, **kwargs):
         raise ValueError("W02_MANDATORY_STEPS_REQUIRED")
@@ -302,7 +340,14 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
         "SELECT * FROM organization_assessment_assignments"
     ).fetchone()
     assert assignment["assignment_ref"] == "canonical-ref"
+    assessment = c.execute("SELECT assessment_id,assignment_id FROM assessments").fetchone()
+    assert assessment["assignment_id"] == assignment["id"]
+    assert bound[0]["new_assignment"] is True
     assert channel.context(c, "external-bot-ref")["snapshot_json"] == snapshot
+    assert channel.program_options(c, channel.context(c, "external-bot-ref"))[0]["id"] == 1
+    assert channel.prepare(c, snapshot=snapshot, snapshot_checksum=channel.checksum(snapshot), organization_id=17) == value
+    assert bound[1]["new_assignment"] is False
+    assert c.execute("SELECT assessment_id,assignment_id FROM assessments").fetchall() == [assessment]
     changed = {**snapshot, "extra": "new"}
     with pytest.raises(ValueError, match="ASSIGNMENT_REF_CONFLICT"):
         channel.prepare(
@@ -311,3 +356,89 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
             snapshot_checksum=channel.checksum(changed),
             organization_id=17,
         )
+
+
+def test_prepare_does_not_adopt_historical_assignment_with_same_ref(db, monkeypatch):
+    c, _, _ = db
+    snapshot = _context_fixture(c, monkeypatch, source_refs=_EXECUTION)
+    owner = subjects.load(c, snapshot["participant"]["external_subject_ref"], 17)["runtime_owner_id"]
+    row = c.execute("""INSERT INTO organization_assessment_assignments
+        (organization_id,recipient_user_id,assignment_ref,status,operation_id,request_fingerprint)
+        VALUES(17,%s,'canonical-ref','active','old','old') RETURNING *""", (owner,)).fetchone()
+    c.commit()
+    monkeypatch.setattr(channel.assessment_programs, "resolve",
+                        lambda *args, **kwargs: {"assessment_configuration_id": 11})
+    monkeypatch.setattr(channel.questionnaire_sources, "assignment_readiness",
+                        lambda *args, **kwargs: {"status": "ready", "questionnaire_revision_id": 21})
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Historical assignment must not be bound or given an acquaintance action")
+
+    monkeypatch.setattr(channel.assessment_assignment_sources, "bind", forbidden)
+    monkeypatch.setattr(channel.acquaintance, "read_state", forbidden)
+    with pytest.raises(ValueError, match="^ASSIGNMENT_EXECUTION_UNAVAILABLE$"), c.transaction():
+        channel.prepare(c, snapshot=snapshot, snapshot_checksum=channel.checksum(snapshot), organization_id=17)
+    assert c.execute("SELECT * FROM organization_assessment_assignments").fetchall() == [row]
+    assert c.execute("SELECT * FROM assessments").fetchall() == []
+    assert c.execute("SELECT * FROM external_educational_contexts").fetchall() == []
+    assert c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] == 1
+
+    c.execute("""INSERT INTO external_educational_contexts(source_system,assignment_ref,organization_id,
+        recipient_user_id,external_subject_ref,runtime_assignment_ref,status,snapshot_json,snapshot_checksum,
+        assessment_assignment_id)
+        VALUES('4k_tg_bot',%s,17,%s,%s,'canonical-ref','awaiting_admission',%s,%s,%s)""",
+        (snapshot["assignment_ref"], owner, snapshot["participant"]["external_subject_ref"],
+         Jsonb(snapshot), channel.checksum(snapshot), row["id"]))
+    state = channel.read_channel_state(c, assignment_ref=snapshot["assignment_ref"])
+    assert state["state"] == "awaiting_admission" and state["next_action"] is None
+    assert state["reasons"] == ["ASSIGNMENT_EXECUTION_UNAVAILABLE"]
+
+
+def test_unsupported_program_cannot_be_chosen_connected_or_assigned_by_telegram_http(db, monkeypatch):
+    c, url, schema = db
+    snapshot = _context_fixture(c, monkeypatch, source_refs={})
+    ref = snapshot["assignment_ref"]
+    subject = snapshot["participant"]["external_subject_ref"]
+    owner = subjects.load(c, subject, 17)["runtime_owner_id"]
+    c.commit()
+
+    @contextmanager
+    def factory():
+        with psycopg.connect(url, row_factory=dict_row) as connection:
+            connection.execute(psycopg.sql.SQL("SET search_path TO {}").format(psycopg.sql.Identifier(schema)))
+            yield connection
+
+    token = "synthetic-service-token-at-least-32-characters"
+    monkeypatch.setattr(routes, "get_connection", factory)
+    monkeypatch.setattr(routes.settings, "tg_bot_integration_token", token)
+    monkeypatch.setattr(routes.settings, "tg_student_channel_enabled", True)
+    monkeypatch.setattr(routes.settings, "tg_student_organization_id", 17)
+    monkeypatch.setattr(routes.settings, "tg_student_allowed_subjects", frozenset({subject}))
+    monkeypatch.setattr(routes.settings, "tg_student_allowed_project_code", "SYNTH-TG")
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app, headers={"Authorization": "Bearer " + token}) as http:
+        prepared = http.post("/integration/v1/educational-contexts/prepare", json={
+            "snapshot": snapshot, "checksum": channel.checksum(snapshot),
+        })
+        assert prepared.status_code == 409
+        assert prepared.json()["detail"] == "EDUCATIONAL_PROGRAM_SCOPE_SELECTION_REQUIRED"
+        assert c.execute("SELECT 1 FROM external_educational_contexts").fetchall() == []
+
+        # A context saved before the gate must obey the same admission rule.
+        c.execute("""INSERT INTO external_educational_contexts(source_system,assignment_ref,organization_id,
+            recipient_user_id,external_subject_ref,runtime_assignment_ref,status,snapshot_json,snapshot_checksum)
+            VALUES('4k_tg_bot',%s,17,%s,%s,'canonical-ref','awaiting_admission',%s,%s)""",
+            (ref, owner, subject, Jsonb(snapshot), channel.checksum(snapshot)))
+        c.commit()
+        options = http.post("/integration/v1/educational-contexts/program-options", json={"assignment_ref": ref})
+        assert options.status_code == 200 and options.json() == []
+        connected = http.post("/integration/v1/educational-contexts/connect-program", json={
+            "assignment_ref": ref, "program_definition_id": 1, "operation_id": "connect-unsupported",
+        })
+        assert connected.status_code == 409
+        assert connected.json()["detail"] == "PROGRAM_NOT_AVAILABLE"
+    assert c.execute("SELECT * FROM organization_assessment_program_connections").fetchall() == []
+    assert c.execute("SELECT * FROM organization_assessment_assignments").fetchall() == []
+    assert c.execute("SELECT * FROM assessments").fetchall() == []
+    assert c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] == 1
