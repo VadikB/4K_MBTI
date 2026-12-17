@@ -35,7 +35,6 @@ export const state = {
   adminMethodologyRiskUi: {
     skillGaps: { collapsed: true, page: 1 },
     singlePoints: { collapsed: true, page: 1 },
-    caseQuality: { collapsed: true, page: 1 },
   },
   adminMethodologySearch: '',
   adminMethodologyTab: 'library',
@@ -102,7 +101,7 @@ export const state = {
   profileAvatarDraft: null,
   profileSelectedSessionId: null,
   profileHistoryPage: 1,
-  reportHistoryCycles: [],
+  reportHistoryAssessments: [],
   profileSkillAssessments: [],
   profileSkillsBySession: {},
   currentScreen: 'auth',
@@ -442,7 +441,7 @@ export const clearAssessmentContext = () => {
   state.pendingUser = null;
   state.dashboard = null;
   state.profileSummary = null;
-  state.reportHistoryCycles = [];
+  state.reportHistoryAssessments = [];
   state.profileAvatarDraft = null;
   state.profileSelectedSessionId = null;
   state.profileSkillAssessments = [];

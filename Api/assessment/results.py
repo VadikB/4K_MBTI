@@ -147,16 +147,43 @@ def resolve_basis(c, result):
 CLOSED_ASSESSMENT_SQL = """a.status='collection_closed' AND a.closed_at IS NOT NULL
     AND a.started_at IS NOT NULL AND a.close_reason IS DISTINCT FROM 'assignment_revoked'
     AND a.plan_json->>'test_research' IS NULL"""
+_VALID_FROZEN_ROUTE_SQL = f"""EXISTS (
+    SELECT 1 FROM jsonb_array_elements({assignment.PLAN_ROUTE_SQL}) AS route(item)
+    HAVING count(*) > 0 AND bool_and({assignment.PLAN_CASE_VALID_SQL})
+)"""
 # Publication belongs to the frozen Assessment, including after the recipient leaves.
 _ARCHIVED_ASSESSMENT_SQL = f"""({CLOSED_ASSESSMENT_SQL}) AND ({assignment.CABINET_BINDING_SQL})
     AND assignment.status IN ('active','archived') AND assignment.revoked_at IS NULL
     AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
-    AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements({assignment.PLAN_ROUTE_SQL}) AS route(item)
-        HAVING count(*) > 0 AND bool_and({assignment.PLAN_CASE_VALID_SQL})
-    )"""
+    AND {_VALID_FROZEN_ROUTE_SQL}"""
 PUBLISHED_REPORT_SQL = """p.audience='assessee' AND p.status IN ('ready','limited','no_result')
     AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed'"""
+
+# The shared M8 tables keep their original rows. Resolve the saved payload and
+# its revision within the one frozen Assessment named by the foreign keys.
+_RESULT_BINDING_SQL = """registered.cycle_db_id IS NULL
+    AND rr.calculation_id IS NULL AND rr.c46_revision_id IS NULL
+    AND rr.payload_json->>'results_version'='assessment-results/1.0.0'
+    AND rr.payload_json->>'assessment_id'=a.assessment_id::text
+    AND rr.payload_json->>'subject_user_id'=a.owner_user_id::text
+    AND rr.payload_json->>'organization_id'=assignment.organization_id::text
+    AND rr.payload_json->>'plan_checksum'=a.plan_checksum
+    AND rr.payload_json->>'composition_checksum'=rr.composition_checksum
+    AND rr.payload_json->'result_ref'->>'assessment_id'=a.assessment_id::text
+    AND rr.payload_json->'result_ref'->>'id'=rr.id::text"""
+_REPORT_BINDING_SQL = """p.c67_json->>'cycle_id'=a.assessment_id::text
+    AND (NOT (p.c67_json ? 'assessment_id') OR p.c67_json->>'assessment_id'=a.assessment_id::text)
+    AND p.c67_json->>'report_id'=p.id::text
+    AND p.c67_json->>'report_revision_no'=p.revision_no::text
+    AND p.c67_json->>'results_id'=registered.id::text
+    AND p.c67_json->>'results_revision_id'=rr.id::text
+    AND p.c67_json->>'results_revision_no'=rr.revision_no::text
+    AND p.c67_json->>'template_version'=p.template_version
+    AND p.c67_json->>'audience'=p.audience
+    AND p.c67_json->'profile_ref'=rr.payload_json->'profile_ref'
+    AND p.c67_json->'role_ref'=rr.payload_json->'role_ref'
+    AND p.c67_json->'provenance'->'result_ref'=rr.payload_json->'result_ref'
+    AND p.c67_json->'provenance'->>'composition_checksum'=rr.composition_checksum"""
 
 # Prefer the newest eligible publication, even while a later Results revision
 # has no Report or its generation failed. The selected C-67 owns its summary.
@@ -165,7 +192,8 @@ _REPORT_SELECTION_SQL = f"""SELECT p.id, p.status, p.created_at, p.revision_no,
            rr.payload_json->'partial_result' AS partial_result,
            jsonb_path_query_array(rr.payload_json, '$.assessed_skill_profile[*].outcome') AS outcomes
     FROM m8_result_revisions rr JOIN m8_reports p ON p.result_revision_id=rr.id
-    WHERE rr.results_id=registered.id AND {PUBLISHED_REPORT_SQL}
+    WHERE rr.results_id=registered.id
+      AND ({_RESULT_BINDING_SQL}) AND ({_REPORT_BINDING_SQL}) AND ({PUBLISHED_REPORT_SQL})
     ORDER BY rr.revision_no DESC,p.revision_no DESC,p.id DESC LIMIT 1"""
 
 CABINET_RESULT_FIELDS_SQL = """
@@ -188,7 +216,8 @@ CABINET_RESULT_JOINS_SQL = f"""
     LEFT JOIN m8_results registered ON registered.assessment_id=a.assessment_id AND completion.confirmed
     LEFT JOIN LATERAL (
         SELECT rr.id,rr.revision_no FROM m8_result_revisions rr
-        WHERE rr.results_id=registered.id ORDER BY rr.revision_no DESC LIMIT 1
+        WHERE rr.results_id=registered.id AND ({_RESULT_BINDING_SQL})
+        ORDER BY rr.revision_no DESC LIMIT 1
     ) latest_result ON TRUE
     LEFT JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE
     LEFT JOIN LATERAL (
@@ -203,24 +232,25 @@ CABINET_RESULT_JOINS_SQL = f"""
 
 
 def organization_metrics(connection, organization_ids=None):
-    """Count ordinary Assessments and their latest authorized C-67 per organization."""
+    """Count publications across generations and progress on active assignments."""
     if organization_ids is not None and not organization_ids:
         return []
     scope = " AND assignment.organization_id=ANY(%s)" if organization_ids is not None else ""
     params = (list(organization_ids),) if organization_ids is not None else ()
     return connection.execute(f"""SELECT assignment.organization_id,
-            COUNT(*) FILTER (WHERE a.started_at IS NOT NULL)::int AS started,
-            COUNT(*) FILTER (WHERE completion.confirmed)::int AS closed,
-            COUNT(published.id)::int AS ready,
-            COUNT(published.id) FILTER (WHERE published.status='ready')::int AS full_status
+            COUNT(*) FILTER (WHERE active.scope AND a.started_at IS NOT NULL)::int AS started,
+            COUNT(*) FILTER (WHERE active.scope AND completion.confirmed)::int AS closed,
+            COUNT(DISTINCT a.assessment_id) FILTER (WHERE published.id IS NOT NULL)::int AS published_reports,
+            COUNT(DISTINCT a.assessment_id) FILTER (WHERE published.status='ready')::int AS full_status
         FROM assessments a
         {assignment.CABINET_BINDING_JOINS_SQL}
-        JOIN organizations organization ON organization.id=assignment.organization_id AND organization.is_active
+        JOIN organizations organization ON organization.id=assignment.organization_id
+        CROSS JOIN LATERAL (SELECT organization.is_active AND assignment.status='active' AS scope) active
         CROSS JOIN LATERAL (SELECT COALESCE(({_ARCHIVED_ASSESSMENT_SQL}), FALSE) AS confirmed) completion
         LEFT JOIN m8_results registered ON registered.assessment_id=a.assessment_id AND completion.confirmed
         LEFT JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE
         WHERE ({assignment.CABINET_BINDING_SQL})
-          AND assignment.status='active' AND assignment.revoked_at IS NULL
+          AND assignment.status IN ('active','archived') AND assignment.revoked_at IS NULL
           AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
           AND a.plan_json->>'test_research' IS NULL
           {scope}
@@ -252,6 +282,8 @@ def latest_report(c, identity, audience='assessee'):
     require(logical_result is not None, 'M8_REPORT_NOT_FOUND')
     if audience == 'assessee':
         row = c.execute(f"""SELECT published.id FROM m8_results registered
+            JOIN assessments a ON a.assessment_id=registered.assessment_id
+            {assignment.CABINET_BINDING_JOINS_SQL}
             JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE WHERE registered.id=%s""",
             (logical_result['id'],)).fetchone()
     else:
@@ -260,8 +292,7 @@ def latest_report(c, identity, audience='assessee'):
             ORDER BY rr.revision_no DESC,p.revision_no DESC,p.id DESC LIMIT 1""",
             (logical_result['id'], audience)).fetchone()
     require(row is not None, 'M8_REPORT_NOT_FOUND')
-    from Api.m8_results import read_report as read_m8_report
-    return read_m8_report(c, row['id'])
+    return read_report(c, row['id'])
 
 
 def cabinet_outcome(row):
@@ -307,11 +338,17 @@ def cabinet_outcome(row):
 
 def read_report(c, identity):
     from Api.m8_results import _integrity,_present_report
-    row=c.execute('''SELECT p.*,a.assessment_id,a.owner_user_id,a.closed_at,u.full_name
-        FROM m8_reports p JOIN m8_result_revisions r ON r.id=p.result_revision_id
-        JOIN m8_results x ON x.id=r.results_id JOIN assessments a ON a.assessment_id=x.assessment_id
-        JOIN users u ON u.id=a.owner_user_id WHERE p.id=%s''',(UUID(str(identity)),)).fetchone()
+    row=c.execute(f'''SELECT p.*,a.assessment_id,a.owner_user_id,a.closed_at,u.full_name,
+               rr.payload_json,rr.payload_checksum
+        FROM m8_reports p JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
+        JOIN m8_results registered ON registered.id=rr.results_id
+        JOIN assessments a ON a.assessment_id=registered.assessment_id
+        {assignment.CABINET_BINDING_JOINS_SQL}
+        JOIN users u ON u.id=a.owner_user_id
+        WHERE p.id=%s AND ({_RESULT_BINDING_SQL}) AND ({_REPORT_BINDING_SQL})''',
+        (UUID(str(identity)),)).fetchone()
     require(row is not None,'M8_REPORT_NOT_FOUND')
+    _integrity(row['payload_json'],row['payload_checksum'])
     _integrity(row['c67_json'],row['c67_checksum'])
     if row['target_profile_json'] is not None:
         _integrity(row['target_profile_json'],row['target_profile_checksum'])
@@ -322,11 +359,14 @@ def read_report(c, identity):
         'collection_closed_at':row['closed_at'],'participant_name':row['full_name'],'c67':_present_report(row['c67_json'])}
 
 
-def owned_history(c, user_id):
-    from Api.assessment.current import owned
+def owned_history(c, user_id, *, assessments=None):
+    if assessments is None:
+        from Api.assessment.current import owned
+
+        assessments = owned(c, user_id)
 
     items = []
-    for row in owned(c, user_id):
+    for row in assessments:
         outcome = row["outcome"]
         if not outcome:
             continue
@@ -338,7 +378,8 @@ def owned_history(c, user_id):
                    "results_revision_no": outcome["results_revision_no"]}
         items.append({
             **outcome, "assessment_id": identity, "cycle_id": identity, "cycle_status": row["status"],
-            "assignment_id": row["assignment_id"], "program_definition_id": row["program_definition_id"],
+            "assignment_id": row["assignment_id"], "organization_id": row["organization_id"],
+            "program_definition_id": row["program_definition_id"],
             "program_version": row["program_version"], "program_name": row["title"],
             "cycle_created_at": row["assignment_created_at"], "created_at": row["assignment_created_at"],
             "started_at": row["started_at"], "collection_closed_at": row["closed_at"],
@@ -380,11 +421,44 @@ def report_scope(c, report_id):
         return None
     return c.execute(f"""SELECT p.audience,a.owner_user_id,a.assessment_id AS cycle_id,
         a.assessment_id,assignment.organization_id,a.closed_at AS collection_closed_at,
-        COALESCE((({_ARCHIVED_ASSESSMENT_SQL}) AND ({PUBLISHED_REPORT_SQL})), FALSE) AS publishable
+        COALESCE((({_ARCHIVED_ASSESSMENT_SQL}) AND ({_RESULT_BINDING_SQL})
+          AND ({_REPORT_BINDING_SQL}) AND ({PUBLISHED_REPORT_SQL})), FALSE) AS publishable
         FROM m8_reports p JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-        JOIN m8_results r ON r.id=rr.results_id JOIN assessments a ON a.assessment_id=r.assessment_id
+        JOIN m8_results registered ON registered.id=rr.results_id
+        JOIN assessments a ON a.assessment_id=registered.assessment_id
         {assignment.CABINET_BINDING_JOINS_SQL}
         WHERE p.id=%s""", (UUID(str(report_id)),)).fetchone()
+
+
+def owner_scope(c, identity):
+    """Identity for direct owner reads, with the same affiliation as the cabinet."""
+    if not assignment.schema_available(c):
+        return None
+    from Api.assessment.current import _ACTIVE_AFFILIATION_SQL
+
+    return c.execute(f"""SELECT a.owner_user_id,
+        COALESCE(({_ARCHIVED_ASSESSMENT_SQL}) OR (
+            a.status<>'collection_closed' AND ({assignment.CABINET_BINDING_SQL})
+            AND assignment.status='active' AND assignment.revoked_at IS NULL
+            AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
+            AND a.plan_json->>'test_research' IS NULL
+            AND ({_ACTIVE_AFFILIATION_SQL})
+            AND (a.status='awaiting_profile' OR {_VALID_FROZEN_ROUTE_SQL})
+        ), FALSE) AS readable
+        FROM assessments a {assignment.CABINET_BINDING_JOINS_SQL}
+        JOIN organizations organization ON organization.id=assignment.organization_id
+        WHERE a.assessment_id=%s""", (UUID(str(identity)),)).fetchone()
+
+
+def latest_public_result(c, identity):
+    row = c.execute(f"""SELECT rr.id FROM assessments a
+        {assignment.CABINET_BINDING_JOINS_SQL}
+        JOIN m8_results registered ON registered.assessment_id=a.assessment_id
+        JOIN m8_result_revisions rr ON rr.results_id=registered.id
+        WHERE a.assessment_id=%s AND ({_ARCHIVED_ASSESSMENT_SQL}) AND ({_RESULT_BINDING_SQL})
+        ORDER BY rr.revision_no DESC LIMIT 1""", (UUID(str(identity)),)).fetchone()
+    require(row is not None, 'ASSESSMENT_RESULTS_NOT_FOUND')
+    return public_result(read(c, row['id']))
 
 
 def public_result(saved):

@@ -64,12 +64,22 @@ def test_different_roles_never_get_a_shared_delta():
 @pytest.mark.parametrize("pair,expected", [("normal", "+0,50"), ("partial", "+0,25")])
 def test_real_pdf_keeps_exact_pair_numbers_and_both_partial_results(pair, expected):
     reports = saved_reports()
-    value = compare_reports(reports[pair + "-current"], reports[pair + "-previous"])
+    current, previous = reports[pair + "-current"], reports[pair + "-previous"]
+    for report, side in ((current, "Текущая"), (previous, "Предыдущая")):
+        info = next(claim for claim in report["c67"]["descriptive"]["claims"] if claim["kind"] == "quote")
+        info.update(text=f"{side} цитата участника.", limitations=[f"{side} цитата описывает один случай."])
+    value = compare_reports(current, previous)
     text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(render_comparison_pdf(value))).pages)
     assert "Программа 4К · октябрь" in text and "Программа 4К · ноябрь" in text
     assert "2026-10-01" in text and "2026-11-17" in text
+    collapsed = "".join(text.split())
+    for report, side in ((current, "Текущая"), (previous, "Предыдущая")):
+        assert report["id"] in collapsed and report["results_revision_id"] in collapsed
+        assert f"{side} цитата участника." in text
+        assert f"{side} цитата описывает один случай." in " ".join(text.split())
     assert expected in text
     assert "0,00" in text
+    assert "+0,00" not in text
     if pair == "partial":
         assert text.count("Результат по части навыка") == 2
         assert text.count("Оценена часть обязательных проявлений") == 2

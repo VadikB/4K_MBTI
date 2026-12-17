@@ -528,7 +528,9 @@ def test_unsupported_program_cannot_be_chosen_connected_or_assigned_by_telegram_
     assert c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] == 1
 
 
-def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(release_db, guard_assessment_sql, monkeypatch):
+@pytest.mark.parametrize('first_report_state', ['published', 'pending', 'failed'])
+def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
+        release_db, guard_assessment_sql, monkeypatch, first_report_state):
     from contextlib import ExitStack
     from datetime import datetime, timezone
 
@@ -537,7 +539,8 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
     from Api.org_access import LOCAL_SUPERADMIN_EMAIL
     from scripts.student_pilot_test_bundle import load_test_release, publish_test_release
     from tests.assessment_assignment_fixtures import ROOT, confirm_profile, payload, seed_baseline
-    from tests.assessment_report_fixture import publish_controlled_result
+    from tests.assessment_report_fixture import (process_registered_report, publish_controlled_result,
+        publish_registered_result, register_controlled_result)
     from tests.integration.test_assessment_assignment_db import _controlled_as
     from tests.integration.test_assessment_runtime_db import drain
 
@@ -706,22 +709,36 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
                 profile_ref_json,selected_role_ref_json,target_set_json,target_set_checksum,time_budget_seconds,calendar_window_seconds,
                 parameter_sources_json,usage_scope,status,created_by,started_at,collection_closed_at)
                 VALUES(%s,%s,%s,%s,%s,'{}','{}','[]','synthetic',7200,259200,'{}','assessment','calculated',%s,NOW(),NOW())
-                RETURNING *""", (uuid4(), participant, organization, old_id, profile, publisher)).fetchone()
+                RETURNING *""", (runtime.split('/')[3], participant, organization, old_id, profile, publisher)).fetchone()
         wrong_project = {**successor, "project": {**snapshot["project"], "local_ref": "project:18"}}
         cannot_repeat(snapshot["assignment_ref"], wrong_project, "EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
         cannot_repeat(snapshot["assignment_ref"], successor)
         old_identity = close(runtime, current)
         cannot_repeat(snapshot["assignment_ref"], successor)
-        saved, report = publish_controlled_result(connect, old_identity, at=datetime.now(timezone.utc))
-        report_id = report["id"]
-        owned_report = f"/users/assessment/m8/reports/{report_id}"
-        customer_report = f"/users/admin/m8-access/reports/{report_id}"
+        saved = register_controlled_result(connect, old_identity, at=datetime.now(timezone.utc))
+        report_id = None
+        if first_report_state == 'published':
+            report_id = publish_registered_result(connect, saved, at=datetime.now(timezone.utc))['id']
+        if first_report_state == 'failed':
+            class FailedReportGateway:
+                enabled = True
+
+                def chat(self, *_args, **_kwargs):
+                    raise OSError('synthetic report provider unavailable')
+
+            for _ in range(3):
+                process_registered_report(connect, saved, at=datetime.now(timezone.utc), gateway=FailedReportGateway())
+            with connect() as c:
+                assert c.execute("SELECT state FROM assessment_work WHERE assessment_id=%s AND kind='report'",
+                                 (old_identity,)).fetchone()['state'] == 'failed'
 
         results_url = f"/users/assessment/m8/cycles/{old_identity}/results"
         owned_results = payload(owner.get(results_url))
         assert owned_results["revision_id"] == saved["revision_id"]
 
         def check_saved_output_access():
+            owned_report = f"/users/assessment/m8/reports/{report_id}"
+            customer_report = f"/users/admin/m8-access/reports/{report_id}"
             assert payload(owner.get(results_url)) == owned_results
             for client in (admin, platform, foreign):
                 assert client.get(results_url).status_code == 403
@@ -740,7 +757,8 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
                 assert foreign.get(customer_report + path).status_code == 403
                 assert foreign.get(owned_report + path).status_code == 403
 
-        check_saved_output_access()
+        if report_id:
+            check_saved_output_access()
         before = footprint()
         incompatible = {**successor, "role": {**snapshot["role"], "agent4k_role_profile_checksum": "incorrect"}}
         cannot_repeat(snapshot["assignment_ref"], incompatible, "EDUCATIONAL_CONTEXT_ROLE_CHECKSUM_MISMATCH")
@@ -767,7 +785,8 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
         assert (event["assignment_id"], event["previous_status"], event["new_status"]) == (old_id, "active", "archived")
         with connect() as c:
             assert c.execute("SELECT 1 FROM web_user_sessions WHERE user_id=%s", (event["actor_user_id"],)).fetchone() is None
-        check_saved_output_access()
+        if report_id:
+            check_saved_output_access()
         archived_channel = f"/integration/v1/educational-assignments/{snapshot['assignment_ref']}"
         state = payload(telegram.get(archived_channel + "/channel-state"))
         assert state["state"] == "historical" and state["next_action"] is None
@@ -792,13 +811,40 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
         for listed in (history, registry):
             assert any(row["assessment_id"] == old_identity and row["report_id"] == report_id for row in listed)
         assert payload(owner.get(f"/users/assessment/m8/cycles/{old_identity}/status"))["report_id"] == report_id
-        assert payload(admin.get(f"/users/admin/m8-access/assessments/{old_identity}/reports/latest"))["id"] == report_id
+        previous_latest = f"/users/admin/m8-access/assessments/{old_identity}/reports/latest"
+        if report_id:
+            assert payload(admin.get(previous_latest))["id"] == report_id
+        else:
+            assert admin.get(previous_latest).status_code == 403
 
         cannot_repeat(snapshot["assignment_ref"], newer, "EDUCATIONAL_CONTEXT_ARCHIVED")
         cannot_repeat(successor["assignment_ref"], newer)
+        if first_report_state == 'failed':
+            retry_path = f'/users/assessment/{old_identity}/report/retry'
+            assert owner.post(retry_path).status_code == 403
+            assert payload(platform.post(retry_path))['queued']
+            assert platform.post(retry_path).status_code == 409
+        if not report_id:
+            report_id = publish_registered_result(connect, saved, at=datetime.now(timezone.utc))['id']
+            assert payload(admin.get(previous_latest))['id'] == report_id
+        [previous_publication] = footprint()['publications']
+        assert str(previous_publication['results_revision_id']) == saved['revision_id']
         next_runtime, next_current = start(next_id)
         next_identity = close(next_runtime, next_current)
-        publish_controlled_result(connect, next_identity, at=datetime.now(timezone.utc))
+        next_saved, next_report = publish_controlled_result(connect, next_identity, at=datetime.now(timezone.utc))
+        assert next_saved['id'] != saved['id'] and next_saved['revision_id'] != saved['revision_id']
+        assert footprint()['publications'][0] == previous_publication
+        assert report_id != next_report['id']
+        check_saved_output_access()
+        comparison_url = f"/users/assessment/m8/reports/{next_report['id']}/comparison"
+        comparison = payload(owner.get(comparison_url, params={'previous_report_id': report_id}))
+        assert comparison['previous']['report_id'] == report_id
+        assert comparison['current']['report_id'] == next_report['id']
+        assert all(skill['difference'] is None for skill in comparison['skills'])
+        assert payload(owner.get(f'/users/assessment/m8/assessments/{next_identity}/results'))['revision_id'] == next_saved['revision_id']
+        assert [row['report_id'] for row in payload(owner.get('/users/assessment/m8/history'))['assessments']] == [
+            next_report['id'], report_id,
+        ]
         before_replay = footprint()
         assert repeat(snapshot["assignment_ref"], successor)["assignment_id"] == next_id
         assert footprint() == before_replay

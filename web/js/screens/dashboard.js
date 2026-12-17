@@ -149,27 +149,6 @@ const performCardAction = async (card, _event) => {
       return;
     }
   }
-  if (card.cycle_id) {
-    state.productCycleId = card.cycle_id;
-    state.assessmentRuntimeKind = 'cycle';
-    persistAssessmentContext();
-  }
-  if (card.action === 'open_report') {
-    const { openReportScreen } = await import('../screen-loaders.js');
-    await openReportScreen({ returnTarget: 'home', m8CycleId: card.cycle_id, m8ReportId: card.report_id });
-    return;
-  }
-  if (card.action === 'open_processing') {
-    const ownerId = state.pendingUser?.id;
-    const identityEpoch = state.identityEpoch;
-    const { loadProcessing } = await import('../screen-loaders.js');
-    const module = await loadProcessing();
-    if (state.currentScreen === 'dashboard' && state.pendingUser?.id === ownerId
-        && state.identityEpoch === identityEpoch && state.productCycleId === card.cycle_id) {
-      module.openProcessing({ cycleId: card.cycle_id });
-    }
-    return;
-  }
   if (['acquaintance', 'open_readiness'].includes(card.action)) {
     const { openOnboardingScreen } = await import('../screen-loaders.js');
     await openOnboardingScreen({ readOnlyEntry: true, expectedAssignmentId: card.assignment_id });

@@ -215,7 +215,7 @@ for (const org of lifecycleCases) {
       await page.reload();
       await expect(badge(page)).toHaveText(org.after);
       await page.getByRole('link', { name: 'Обзор' }).click();
-      await expect(page.getByText('Готовые отчёты:')).toContainText(String(org.reports));
+      await expect(page.getByText('Опубликованные отчёты за всё время:')).toContainText(String(org.reports));
     });
   }
 

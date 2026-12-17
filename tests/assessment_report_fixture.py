@@ -23,7 +23,12 @@ class ControlledReportGateway:
 
 def publish_controlled_result(connect, identity, *, at):
     """Run actual M6, calculation and Report workers with controlled transports."""
-    from Api.assessment import m6, report, results, total, worker
+    saved = register_controlled_result(connect, identity, at=at)
+    return saved, publish_registered_result(connect, saved, at=at)
+
+
+def register_controlled_result(connect, identity, *, at):
+    from Api.assessment import m6, total, worker
     from tests.integration.test_assessment_assignment_db import _controlled_m6
 
     with connect() as connection:
@@ -41,14 +46,26 @@ def publish_controlled_result(connect, identity, *, at):
     with connect() as connection:
         packet = m6.collection(connection, identity)
         assert packet["ready_for_total"] and packet["accepted_pairs"] == packet["expected_pairs"]
-        saved = total.register(connection, identity)
+        return total.register(connection, identity)
+
+
+def process_registered_report(connect, saved, *, at, gateway):
+    from Api.assessment import report, worker
+
+    with connect() as connection:
         candidate = connection.execute("""SELECT id FROM assessment_work
-            WHERE assessment_id=%s AND kind='report' AND state='queued'""", (identity,)).fetchone()
-        assert saved and candidate
+            WHERE assessment_id=%s AND kind='report' AND state='queued'""", (saved['assessment_id'],)).fetchone()
+        assert candidate
         job = worker.claim(connection, candidate["id"], at=at)
         assert job is not None
-    report.process(connect, job, gateway=ControlledReportGateway())
+    report.process(connect, job, gateway=gateway)
+
+
+def publish_registered_result(connect, saved, *, at):
+    from Api.assessment import results
+
+    process_registered_report(connect, saved, at=at, gateway=ControlledReportGateway())
     with connect() as connection:
-        published = results.latest_report(connection, identity)
+        published = results.latest_report(connection, saved['assessment_id'])
         assert published["results_revision_id"] == saved["revision_id"]
-        return saved, published
+        return published

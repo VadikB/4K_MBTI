@@ -465,7 +465,7 @@ for (const width of [1440, 390, 320]) {
     await capture('absent');
     await registry(page);
     await open(page, 3);
-    await expect(card(page)).toContainText('Готовые отчёты: 8');
+    await expect(card(page)).toContainText('Опубликованные отчёты за всё время: 8');
     await expect(connect(page)).toContainText('Пилот 4К · 9 кейсов · 1.2');
     await expect(connect(page).locator('option:checked')).toHaveText(/^Версия 1\.2 · /u);
     await capture('connected');

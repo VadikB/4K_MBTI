@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from Api import routes
+from Api.assessment import incidents
 
 
 pytestmark = pytest.mark.e2e
@@ -25,10 +26,10 @@ def test_customer_direct_report_and_pdf_recheck_access(monkeypatch):
                         lambda token: SimpleNamespace(id={"selected": 20, "other": 21}[token]) if token in {"selected", "other"} else None)
     monkeypatch.setattr(routes.m8_report_access, "customer_can_read_report",
                         lambda _connection, report_id, user_id: user_id == 20)
-    monkeypatch.setattr(routes.m8_results, "read_report", lambda *_: report)
+    monkeypatch.setattr(routes.assessment_results, "read_report", lambda *_: report)
     monkeypatch.setattr(routes.m8_report_access, "customer_projection",
                         lambda value: {**value, "audience": "customer"})
-    monkeypatch.setattr(routes.m8_report_corrections, "public_notice", lambda *_args: None)
+    monkeypatch.setattr(incidents, "report_delivery", lambda *_args: None)
     monkeypatch.setattr(routes.m8_report_access, "record_access", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(routes.m8_results, "render_pdf", lambda value: b"%PDF-synthetic")
     app = FastAPI(); app.include_router(routes.router)
@@ -106,8 +107,8 @@ def test_public_api_and_pdf_share_compatible_copy_without_rewriting_c67(monkeypa
     monkeypatch.setattr(routes, "_owned_saved_report", lambda *_args, **_kwargs: report)
     monkeypatch.setattr(routes.web_session_service, "get_user_by_token", lambda _token: SimpleNamespace(id=20))
     monkeypatch.setattr(routes.m8_report_access, "customer_can_read_report", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(routes.m8_results, "read_report", lambda *_args: report)
-    monkeypatch.setattr(routes.m8_report_corrections, "public_notice", lambda *_args: None)
+    monkeypatch.setattr(routes.assessment_results, "read_report", lambda *_args: report)
+    monkeypatch.setattr(incidents, "report_delivery", lambda *_args: None)
     monkeypatch.setattr(routes.m8_report_access, "record_access", lambda *_args, **_kwargs: None)
     report["correction"] = None
     original["correction"] = None

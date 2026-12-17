@@ -1,6 +1,6 @@
 import { participantFailureMessage } from '../assessment-processing-status.js';
 import { downloadReportPdf, resetReportDownload, withReportDeadline } from '../utils/report-download.js';
-import { state, persistAssessmentContext, setCurrentScreen } from '../state.js';
+import { state, setCurrentScreen } from '../state.js';
 import {
   reportPanel,
   reportOverallScore,
@@ -36,7 +36,7 @@ import {
 } from '../utils/format.js';
 import { getLevelPercent } from '../utils/competency.js';
 import { readApiResponse } from '../api.js';
-import { hideAllPanels, syncUrlState, navigateToScreen } from '../router.js';
+import { hideAllPanels, syncUrlState } from '../router.js';
 import { projectReportRadar, radarPoint, summarizeReportScores } from '../utils/report-radar.js';
 import { reportHeader } from '../components/report-header.js';
 import { mountReportComparison } from '../utils/report-comparison.js';
@@ -1418,12 +1418,12 @@ export const downloadSelectedReportPdf = () => {
 export const openReport = (options = {}) => {
   const { returnTarget = 'home', returnToManagement = false, m8AssessmentId = null, m8ReportId = null, customerAccess = false,
     previousReportId = '', comparisonView = false } = options;
-  const m8CycleId = m8AssessmentId || options.m8CycleId;
+  const assessmentId = m8AssessmentId || options.m8CycleId;
   const managementNavigation = customerAccess
     ? options.managementNavigation ?? window.history.state?.managementNavigation : null;
   const adminReportsView = customerAccess && returnTarget === 'admin-reports' ? window.history.state?.adminReportsView : null;
   const comparisonState = new URLSearchParams(window.location.search);
-  if (!m8CycleId) {
+  if (!assessmentId) {
     void openReports();
     return;
   }
@@ -1437,8 +1437,8 @@ export const openReport = (options = {}) => {
   syncUrlState('report');
   hideAllPanels();
   reportPanel.classList.remove('hidden');
-  reportPanel.classList.toggle('is-m8-report', Boolean(m8CycleId));
-  if (m8CycleId) {
+  reportPanel.classList.toggle('is-m8-report', Boolean(assessmentId));
+  if (assessmentId) {
     m8FreshnessController?.abort();
     m8FreshnessController = new AbortController();
     m8SelectedSkillId = null;
@@ -1467,7 +1467,7 @@ export const openReport = (options = {}) => {
     for (const id of ['m8-report-detail', 'm8-report-summary', 'm8-report-partial', 'm8-report-update', 'report-download-status', 'm8-report-metadata', 'm8-report-tabs', 'm8-report-tab-select', 'm8-report-chart', 'm8-report-chart-note', 'm8-report-skills', 'm8-report-coverage', 'm8-report-limitations', 'm8-report-recommendations', 'm8-report-recommendation-notices']) {
       document.getElementById(id)?.replaceChildren();
     }
-    document.querySelector('.m8-comparison')?.classList.toggle('hidden', customerAccess || Boolean(m8AssessmentId));
+    document.querySelector('.m8-comparison')?.classList.toggle('hidden', customerAccess);
     const comparisonButton = document.getElementById('m8-comparison-open');
     if (comparisonButton) { comparisonButton.disabled = true; comparisonButton.onclick = null; }
     const comparisonSelect = document.getElementById('m8-comparison-select');
@@ -1491,13 +1491,15 @@ export const openReport = (options = {}) => {
     const url = new URL(window.location.href);
     url.searchParams.set('screen', 'report');
     url.searchParams.delete('cycle_id');
-    url.searchParams.set(m8AssessmentId ? 'assessment_id' : 'cycle_id', m8CycleId);
+    url.searchParams.set('assessment_id', assessmentId);
     if (m8ReportId) url.searchParams.set('report_id', m8ReportId);
     else url.searchParams.delete('report_id');
     if (customerAccess) url.searchParams.set('report_access', 'customer');
     else url.searchParams.delete('report_access');
     if (previousReportId) url.searchParams.set('previous_report_id', previousReportId);
+    else url.searchParams.delete('previous_report_id');
     if (comparisonView && !customerAccess) url.searchParams.set('report_view', 'comparison');
+    else url.searchParams.delete('report_view');
     window.history.replaceState({ reportReturnTarget: state.reportReturnTarget, returnToManagement,
       managementNavigation, adminReportsView }, '',
       url.pathname + '?' + url.searchParams.toString());
@@ -1518,9 +1520,9 @@ export const openReport = (options = {}) => {
           target?.focus({ preventScroll: true });
         }
       };
-      void loadM8Report(m8CycleId, selectedReportId, isCurrent, ownerId, customerAccess,
-        { assessmentId: m8AssessmentId, previousReportId,
-          comparisonView: comparisonView && !customerAccess && !m8AssessmentId, comparisonState, selectReport }).then(
+      void loadM8Report(assessmentId, selectedReportId, isCurrent, ownerId, customerAccess,
+        { previousReportId,
+          comparisonView: comparisonView && !customerAccess, comparisonState, selectReport }).then(
         () => refocus(document.getElementById('m8-report-title')), (error) => {
           if (!isCurrent()) return;
           if ([401, 403].includes(error.status)) {
@@ -1829,6 +1831,8 @@ const comparisonReasonLabels = {
   skill_absent_in_current_cycle: 'В текущей оценке навык отсутствует.',
   skill_composition_not_confirmed: 'Состав показателя по навыку не подтверждён.',
   skill_composition_changed: 'Обязательный или включённый состав показателя изменился.',
+  score_completeness_conflict: 'Сохранённые сведения о полноте результата противоречат друг другу.',
+  score_completeness_not_confirmed: 'Полнота результата не подтверждена.',
   score_completeness_changed: 'Полный и частичный результаты не являются одним показателем.',
 };
 
@@ -1841,7 +1845,7 @@ const comparisonAddress = (active, previousId) => {
   if (previousId) url.searchParams.set('previous_report_id', previousId);
   if (active) url.searchParams.set('report_view', 'comparison');
   else url.searchParams.delete('report_view');
-  window.history.replaceState({}, '', url.pathname + '?' + url.searchParams.toString());
+  window.history.replaceState(window.history.state, '', url.pathname + '?' + url.searchParams.toString());
 };
 
 const closeM8Comparison = () => {
@@ -1864,7 +1868,7 @@ const renderM8Comparison = (comparison, isCurrent, initialState) => {
   });
 };
 
-const loadM8Comparison = async (reportId, previousReportId, isCurrent, initialState) => {
+const loadM8Comparison = async (assessmentId, reportId, previousReportId, isCurrent, initialState) => {
   const node = document.getElementById('m8-comparison-content');
   if (!node || !isCurrent()) return;
   comparisonUnmount?.(); comparisonUnmount = null;
@@ -1881,7 +1885,9 @@ const loadM8Comparison = async (reportId, previousReportId, isCurrent, initialSt
       return readApiResponse(response, 'Не удалось загрузить сравнение оценок.');
     });
     if (!isCurrent()) return;
-    if (String(comparison.current?.report_id) !== String(reportId)
+    if (comparison.current?.assessment_id !== assessmentId
+      || !comparison.previous?.assessment_id || comparison.previous.assessment_id === assessmentId
+      || String(comparison.current.report_id) !== String(reportId)
       || (previousReportId && String(comparison.previous?.report_id) !== String(previousReportId))) {
       throw new Error('Выбранную пару оценок не удалось подтвердить.');
     }
@@ -1890,12 +1896,12 @@ const loadM8Comparison = async (reportId, previousReportId, isCurrent, initialSt
   } catch (_error) {
     if (!isCurrent()) return;
     node.innerHTML = '<p role="alert">Сравнение временно недоступно.</p><button type="button" class="ghost-button compact-ghost" data-compare-retry>Повторить</button><button type="button" class="ghost-button compact-ghost" data-compare-back>К отчёту</button>';
-    node.querySelector('[data-compare-retry]').onclick = () => void loadM8Comparison(reportId, previousReportId, isCurrent, initialState);
+    node.querySelector('[data-compare-retry]').onclick = () => void loadM8Comparison(assessmentId, reportId, previousReportId, isCurrent, initialState);
     node.querySelector('[data-compare-back]').onclick = closeM8Comparison;
   }
 };
 
-const setupM8ComparisonOptions = async (cycleId, reportId, isCurrent, options = {}) => {
+const setupM8ComparisonOptions = async (assessmentId, reportId, isCurrent, options = {}) => {
   const select = document.getElementById('m8-comparison-select');
   const button = document.getElementById('m8-comparison-open');
   if (!select || !button) return;
@@ -1904,18 +1910,21 @@ const setupM8ComparisonOptions = async (cycleId, reportId, isCurrent, options = 
     const history = await readApiResponse(await fetch('/users/assessment/m8/history'), 'Не удалось загрузить историю оценок.');
     if (!isCurrent()) return;
     historyLoaded = true;
-    const current = history.cycles.find((item) => String(item.cycle_id) === String(cycleId));
-    const candidates = history.cycles.filter((item) => String(item.cycle_id) !== String(cycleId)
-      && item.report_id && item.collection_closed_at && item.status !== 'failed'
-      && current?.collection_closed_at && new Date(item.collection_closed_at) < new Date(current.collection_closed_at));
+    const current = history.assessments.find((item) => item.assessment_id === assessmentId);
+    const candidates = history.assessments.filter((item) => item.assessment_id !== assessmentId
+      && item.organization_id === current?.organization_id
+      && item.report_id && item.collection_closed_at && item.status === 'report_ready' && current);
+    // Prefer the closest earlier assessment. Explicit selection also allows reversing a pair.
+    const firstEarlier = candidates.find((item) => new Date(item.collection_closed_at) < new Date(current.collection_closed_at));
     select.innerHTML = candidates.map((item) => `<option value="${escapeHtml(item.report_id)}">${escapeHtml(item.program_name || 'Оценка 4К')} · ${escapeHtml(formatParticipantDate(item.collection_closed_at))}</option>`).join('') || '<option value="">Других завершённых оценок нет</option>';
+    if (firstEarlier) select.value = firstEarlier.report_id;
     select.disabled = candidates.length === 0;
   } catch (_error) {
     if (!isCurrent()) return;
     select.innerHTML = '<option value="">История временно недоступна</option>';
     select.disabled = true;
   }
-  if (options.previousReportId) {
+  if (historyLoaded && options.previousReportId && options.previousReportId !== reportId) {
     if (![...select.options].some((option) => option.value === options.previousReportId)) {
       select.add(new Option('Выбранная сохранённая оценка', options.previousReportId));
     }
@@ -1927,12 +1936,12 @@ const setupM8ComparisonOptions = async (cycleId, reportId, isCurrent, options = 
     const content = document.getElementById('m8-comparison-content');
     content.innerHTML = historyLoaded ? '<p>Предыдущей завершённой оценки пока нет.</p>'
       : '<p>Не удалось загрузить список предыдущих оценок.</p><button class="ghost-button compact-ghost" type="button">Повторить</button>';
-    content.querySelector('button')?.addEventListener('click', () => void setupM8ComparisonOptions(cycleId, reportId, isCurrent, options));
+    content.querySelector('button')?.addEventListener('click', () => void setupM8ComparisonOptions(assessmentId, reportId, isCurrent, options));
   }
   const openPair = () => {
     const selectedId = select.value;
     const epoch = ++comparisonSelectionEpoch;
-    void loadM8Comparison(reportId, selectedId,
+    void loadM8Comparison(assessmentId, reportId, selectedId,
       () => isCurrent() && epoch === comparisonSelectionEpoch && select.value === selectedId,
       options.comparisonState);
   };
@@ -1943,7 +1952,7 @@ const setupM8ComparisonOptions = async (cycleId, reportId, isCurrent, options = 
     else document.getElementById('m8-comparison-content').innerHTML = '<p>Выберите «Сравнить оценки», чтобы открыть эту пару.</p>';
   };
   button.onclick = openPair;
-  if (options.comparisonView) openPair();
+  if (options.comparisonView && !select.disabled) openPair();
 };
 
 const buildSkillNarrative = (claims) => [
@@ -2050,14 +2059,14 @@ const setupM8CompetencyNavigation = (c67) => {
   });
 };
 
-const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAccess = false, comparisonOptions = {}) => {
+const loadM8Report = async (assessmentId, reportId, isCurrent, ownerId, customerAccess = false, comparisonOptions = {}) => {
   const stateNode = document.getElementById('m8-report-state');
   if (!reportId) {
     const status = await withReportDeadline(async (signal) => readApiResponse(
-      await fetch(`/users/assessment/m8/cycles/${encodeURIComponent(cycleId)}/status`, { cache: 'no-store', signal }),
+      await fetch(`/users/assessment/m8/assessments/${encodeURIComponent(assessmentId)}/status`, { cache: 'no-store', signal }),
       'Не удалось обновить состояние'));
     if (!isCurrent()) return;
-    if (status.cycle_id && String(status.cycle_id) !== String(cycleId)) throw new Error('Получен статус другой оценки.');
+    if (String(status.assessment_id) !== String(assessmentId)) throw new Error('Получен статус другой оценки.');
     if (!['ready', 'limited', 'no_result'].includes(status.report_status) || !status.report_id) {
       const collectionOpen = ['active', 'paused', 'interrupted'].includes(status.collection_status);
       stateNode.textContent = status.results_status === 'failed' || status.report_status === 'failed'
@@ -2076,8 +2085,7 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
   if (!isCurrent()) return;
   if (
     (!customerAccess && Number(report.owner_user_id) !== Number(ownerId))
-    || String(report.assessment_id || report.cycle_id) !== String(cycleId)
-    || (comparisonOptions.assessmentId && String(report.assessment_id) !== String(comparisonOptions.assessmentId))
+    || String(report.assessment_id) !== String(assessmentId)
     || (reportId && String(report.id) !== String(reportId))
   ) throw new Error('Сессия или выбранный отчёт изменились.');
   const c67 = report.c67;
@@ -2086,10 +2094,9 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
     const checkFreshness = async () => {
       if (!isCurrent() || document.visibilityState === 'hidden') return;
       try {
-        const customerSource = report.assessment_id ? 'assessments' : 'cycles';
         const response = await fetch(customerAccess
-          ? `/users/admin/m8-access/${customerSource}/${encodeURIComponent(cycleId)}/reports/latest`
-          : `/users/assessment/m8/cycles/${encodeURIComponent(cycleId)}/reports/latest`);
+          ? `/users/admin/m8-access/assessments/${encodeURIComponent(assessmentId)}/reports/latest`
+          : `/users/assessment/m8/assessments/${encodeURIComponent(assessmentId)}/reports/latest`);
         const latest = await readApiResponse(response, 'Не удалось проверить актуальность отчёта.');
         if (!isCurrent() || String(latest.id) === String(report.id)
           || (report.assessment_id && String(latest.assessment_id) !== String(report.assessment_id))) return;
@@ -2097,7 +2104,7 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
         update.innerHTML = '<h3>Отчёт обновлён</h3><p>Откройте актуальный отчёт, чтобы увидеть исправление.</p><button class="ghost-button compact-ghost" type="button">Открыть актуальный отчёт</button>';
         update.classList.remove('hidden');
         update.querySelector('button')?.addEventListener('click', () => openReport({
-          m8CycleId: cycleId, m8AssessmentId: report.assessment_id, m8ReportId: latest.id,
+          m8AssessmentId: report.assessment_id, m8ReportId: latest.id,
           returnTarget: state.reportReturnTarget, customerAccess,
           returnToManagement: window.history.state?.returnToManagement === true,
         }), { once: true });
@@ -2160,32 +2167,7 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
   download.dataset.m8ReportId = report.id;
   download.dataset.m8ReportAccess = customerAccess ? 'customer' : 'owner';
   download.disabled = false;
-  document.querySelector('.m8-comparison')?.classList.toggle('hidden', customerAccess || Boolean(report.assessment_id));
-  if (!customerAccess && !report.assessment_id) void setupM8ComparisonOptions(cycleId, report.id, isCurrent, comparisonOptions);
-};
-
-export const resolveAssessmentSessionIdByCode = async () => {
-  const ownerId = state.pendingUser?.id; const epoch = state.identityEpoch;
-  if (!state.pendingUser?.id || !state.assessmentSessionCode) {
-    return null;
-  }
-
-  const response = await fetch(
-    '/users/' + state.pendingUser.id + '/assessment/by-code/' + encodeURIComponent(state.assessmentSessionCode),
-  );
-  const data = await readApiResponse(response, 'Не удалось восстановить assessment-сессию.');
-  if (state.identityEpoch !== epoch || state.pendingUser?.id !== ownerId) return null;
-  const resolvedSessionId = Number(data?.session_id);
-  if (!resolvedSessionId) {
-    return null;
-  }
-
-  state.assessmentSessionId = resolvedSessionId;
-  if (data?.session_code) {
-    state.assessmentSessionCode = data.session_code;
-  }
-  persistAssessmentContext();
-  return resolvedSessionId;
+  if (!customerAccess) void setupM8ComparisonOptions(report.assessment_id, report.id, isCurrent, comparisonOptions);
 };
 
 export const handleReportBack = () => {
@@ -2204,78 +2186,6 @@ export const handleReportBack = () => {
   }
 
   void openHomePage();
-};
-
-export const loadSkillAssessments = async () => {
-  const ownerId = state.pendingUser?.id; const epoch = state.identityEpoch;
-  const isCurrent = () => state.identityEpoch === epoch && state.pendingUser?.id === ownerId;
-  if (!state.pendingUser?.id) {
-    state.reportInterpretation = null;
-    return;
-  }
-
-  if (!state.assessmentSessionId && state.assessmentSessionCode) {
-    await resolveAssessmentSessionIdByCode();
-    if (!isCurrent()) return;
-  }
-
-  if (!state.assessmentSessionId) {
-    state.reportInterpretation = null;
-    return;
-  }
-
-  const profileSummaryPromise = fetch('/users/' + state.pendingUser.id + '/profile-summary')
-    .then((response) => readApiResponse(response, 'Не удалось загрузить данные ассессмента.'))
-    .catch((error) => {
-      console.warn('Failed to load report metadata', error);
-      return null;
-    });
-
-  let [skillsResponse, interpretationResponse, profileSummary] = await Promise.all([
-    fetch('/users/' + state.pendingUser.id + '/assessment/' + state.assessmentSessionId + '/skill-assessments'),
-    fetch('/users/' + state.pendingUser.id + '/assessment/' + state.assessmentSessionId + '/report-interpretation'),
-    profileSummaryPromise,
-  ]);
-  if (!isCurrent()) return;
-  if (profileSummary) {
-    state.profileSummary = profileSummary;
-  }
-
-  if ((skillsResponse.status === 404 || interpretationResponse.status === 404) && state.assessmentSessionCode) {
-    const previousSessionId = state.assessmentSessionId;
-    const resolvedSessionId = await resolveAssessmentSessionIdByCode();
-    if (!isCurrent()) return;
-    if (resolvedSessionId && resolvedSessionId !== previousSessionId) {
-      [skillsResponse, interpretationResponse, profileSummary] = await Promise.all([
-        fetch('/users/' + state.pendingUser.id + '/assessment/' + state.assessmentSessionId + '/skill-assessments'),
-        fetch('/users/' + state.pendingUser.id + '/assessment/' + state.assessmentSessionId + '/report-interpretation'),
-        profileSummaryPromise,
-      ]);
-      if (!isCurrent()) return;
-      if (profileSummary) {
-        state.profileSummary = profileSummary;
-      }
-    }
-  }
-
-  const data = await readApiResponse(skillsResponse, 'Не удалось загрузить профиль компетенций.');
-  const interpretation = await readApiResponse(
-    interpretationResponse,
-    'Не удалось загрузить интерпретацию результатов.',
-  );
-  if (!isCurrent()) return;
-  state.skillAssessments = data;
-  state.reportInterpretation = interpretation;
-  persistAssessmentContext();
-};
-
-export const tryOpenReportAfterProcessing = () => {
-  if (state.processingAnimationDone && state.processingDataLoaded && !state.processingAutoTransitionStarted) {
-    state.processingAutoTransitionStarted = true;
-    window.setTimeout(() => {
-      navigateToScreen('report');
-    }, 280);
-  }
 };
 
 export const initReport = () => {

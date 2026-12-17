@@ -6,23 +6,6 @@ from uuid import UUID
 
 ACCESS_CONTRACT_VERSION = "m8-report-access/1.1.0"
 
-# Keep the customer registry and the participant row on the same saved publication.
-CUSTOMER_REPORT_SELECTION_SQL = """
-    SELECT p.id,p.status,p.c67_json,rr.payload_json,
-           p.status IN ('ready','limited','no_result')
-             AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed' AS can_open
-    FROM m8_results r JOIN m8_result_revisions rr ON rr.results_id=r.id
-    JOIN m8_reports p ON p.result_revision_id=rr.id AND p.audience='assessee'
-    WHERE r.cycle_db_id=cycle.id
-"""
-CUSTOMER_REPORT_FOR_CYCLE_SQL = CUSTOMER_REPORT_SELECTION_SQL + """
-    ORDER BY (p.id=(SELECT current.report_id FROM m8_published_reports current
-                    WHERE current.cycle_db_id=cycle.id)) DESC NULLS LAST,
-             rr.revision_no DESC,p.revision_no DESC
-    LIMIT 1
-"""
-
-
 def ensure_schema(connection) -> None:
     connection.execute("""CREATE TABLE IF NOT EXISTS m8_report_access_events (
         id BIGSERIAL PRIMARY KEY,
@@ -42,24 +25,11 @@ def customer_can_read_report(connection, *, report_id: str, user_id: int) -> boo
     from Api.assessment.results import report_scope
 
     scope = report_scope(connection, report_id)
-    if scope is not None:
-        return bool(scope["publishable"] and connection.execute("""SELECT 1
-            FROM organization_memberships membership JOIN organizations organization
-                ON organization.id=membership.organization_id AND organization.is_active=TRUE
-            WHERE membership.organization_id=%s AND membership.user_id=%s AND membership.role='admin'""",
-            (scope["organization_id"], user_id)).fetchone())
-    row = connection.execute("""SELECT 1 FROM m8_reports p
-        JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-        JOIN m8_results r ON r.id=rr.results_id
-        JOIN m5_cycles cycle ON cycle.id=r.cycle_db_id
-        JOIN organization_memberships membership ON membership.organization_id=cycle.organization_id
-            AND membership.user_id=%s AND membership.role='admin'
-        JOIN organizations organization ON organization.id=cycle.organization_id AND organization.is_active=TRUE
-        WHERE p.id=%s AND p.audience='assessee' AND p.status IN ('ready','limited','no_result')
-          AND cycle.collection_closed_at IS NOT NULL
-          AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed'""",
-        (user_id, UUID(str(report_id)))).fetchone()
-    return bool(row)
+    return bool(scope and scope["publishable"] and connection.execute("""SELECT 1
+        FROM organization_memberships membership JOIN organizations organization
+            ON organization.id=membership.organization_id AND organization.is_active=TRUE
+        WHERE membership.organization_id=%s AND membership.user_id=%s AND membership.role='admin'""",
+        (scope["organization_id"], user_id)).fetchone())
 
 
 def record_access(connection, *, report_id: str, user_id: int, channel: str) -> None:

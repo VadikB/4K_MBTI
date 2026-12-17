@@ -39,14 +39,14 @@ export const mountReportComparison = ({ node, comparison, isCurrent, buildRadar,
     if (selectedId) url.searchParams.set('cmp_skill', selectedId);
     if (expanded.size) url.searchParams.set('cmp_evidence', [...expanded].join(','));
     else url.searchParams.delete('cmp_evidence');
-    window.history.replaceState({}, '', url.pathname + '?' + url.searchParams.toString());
+    window.history.replaceState(window.history.state, '', url.pathname + '?' + url.searchParams.toString());
   };
   const evidence = (row, key) => {
     const result = side(row, key);
     const claims = result?.claims || [];
     const ref = result?.skill_ref;
     const link = ref && result.present ? `/?${new URLSearchParams({ screen: 'report', report_id: ref.report_id,
-      cycle_id: ref.cycle_id, skill_id: ref.skill_id })}` : null;
+      assessment_id: ref.assessment_id, skill_id: ref.skill_id })}` : null;
     return `<section class="m8-comparison-basis" data-result-side="${key}"><h5>${key === 'previous' ? 'Предыдущая' : 'Текущая'} · ${escapeHtml(dates[key])}</h5>${status(row, key)}
       ${limitations(row, key, true).map((text) => `<p class="m8-local-limitation">${escapeHtml(text)}</p>`).join('')}
       ${result?.completeness == null && row[key] != null ? '<p class="m8-local-limitation">Сведения о полноте отдельно не сохранены.</p>' : ''}

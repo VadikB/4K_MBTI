@@ -170,11 +170,13 @@ def test_admin_dashboard_counts_assessment_and_publishable_reports(test_database
                 checksum TEXT,frozen_at TIMESTAMPTZ);
             CREATE TABLE assessments(assessment_id UUID PRIMARY KEY,assignment_id BIGINT,
                 owner_user_id BIGINT,program_definition_id BIGINT,program_checksum TEXT,catalog_version_id BIGINT,
-                profile_id BIGINT,status TEXT,plan_json JSONB,started_at TIMESTAMPTZ,closed_at TIMESTAMPTZ,close_reason TEXT);
-            CREATE TABLE m8_results(id UUID PRIMARY KEY,assessment_id UUID);
-            CREATE TABLE m8_result_revisions(id UUID PRIMARY KEY,results_id UUID,revision_no INTEGER,payload_json JSONB);
+                profile_id BIGINT,status TEXT,plan_json JSONB,started_at TIMESTAMPTZ,closed_at TIMESTAMPTZ,close_reason TEXT,
+                plan_checksum TEXT,collection_checksum TEXT);
+            CREATE TABLE m8_results(id UUID PRIMARY KEY,assessment_id UUID,cycle_db_id BIGINT);
+            CREATE TABLE m8_result_revisions(id UUID PRIMARY KEY,results_id UUID,revision_no INTEGER,payload_json JSONB,
+                calculation_id UUID,c46_revision_id UUID,composition_checksum TEXT);
             CREATE TABLE m8_reports(id UUID PRIMARY KEY,result_revision_id UUID,audience TEXT,
-                status TEXT,c67_json JSONB,created_at TIMESTAMPTZ,revision_no INTEGER);
+                status TEXT,c67_json JSONB,created_at TIMESTAMPTZ,revision_no INTEGER,template_version TEXT);
             INSERT INTO organizations VALUES(10,TRUE),(20,TRUE),(30,FALSE);
             INSERT INTO organization_memberships VALUES(10,81,'admin'),(20,81,'admin'),(30,81,'admin');
             INSERT INTO assessment_program_definitions VALUES(11,'specialist','specialist_pilot','2.2',
@@ -187,13 +189,20 @@ def test_admin_dashboard_counts_assessment_and_publishable_reports(test_database
             ('full', 10, 'collection_closed', 'ready', 'completed', 'full_score'),
             ('partial', 10, 'collection_closed', 'limited', 'completed', 'partial_score'),
             ('failed', 10, 'collection_closed', 'ready', 'failed', 'full_score'),
+            ('pending', 10, 'collection_closed', None, 'pending', 'full_score'),
+            ('no_c56', 10, 'collection_closed', None, None, None),
             ('in_progress', 10, 'active', None, None, None),
+            ('not_started', 10, 'waiting', None, None, None),
+            ('archived', 10, 'collection_closed', 'ready', 'completed', 'full_score'),
+            ('revoked', 10, 'collection_closed', 'ready', 'completed', 'full_score'),
+            ('wrong_frozen_profile', 10, 'collection_closed', 'ready', 'completed', 'full_score'),
+            ('wrong_c67', 10, 'collection_closed', 'ready', 'completed', 'full_score'),
             ('research', 10, 'collection_closed', 'ready', 'completed', 'full_score'),
             ('insufficient', 20, 'collection_closed', 'no_result', 'completed', 'no_result'),
             ('inactive', 30, 'collection_closed', 'ready', 'completed', 'full_score'),
         ), start=1):
             identity, result, revision, report = uuid4(), uuid4(), uuid4(), uuid4()
-            profile_id = {10: 4, 20: 5, 30: 6}[organization]
+            profile_id = {10: 4, 20: 5, 30: 6}[organization] if kind != 'wrong_frozen_profile' else 5
             plan = {
                 'program': {'id': 11, 'code': 'specialist_pilot', 'version': '2.2', 'checksum': 'program-hash'},
                 'catalog': {'db_id': 13}, 'profile': {'id': profile_id, 'checksum': 'profile-hash'},
@@ -202,40 +211,76 @@ def test_admin_dashboard_counts_assessment_and_publishable_reports(test_database
             if kind == "research":
                 plan["test_research"] = True
             connection.execute("""INSERT INTO organization_assessment_assignments
-                VALUES(%s,%s,8,'specialist','active',NULL)""", (index, organization))
+                VALUES(%s,%s,8,'specialist',%s, CASE WHEN %s='revoked' THEN NOW() END)""",
+                (index, organization, kind if kind in {'archived', 'revoked'} else 'active', kind))
             connection.execute("""INSERT INTO assessments
-                VALUES(%s,%s,8,11,'program-hash',13,%s,%s,%s,NOW()-INTERVAL '1 day',
-                       CASE WHEN %s='collection_closed' THEN NOW() END,NULL)""",
-                (identity, index, profile_id, status, Jsonb(plan), status))
+                VALUES(%s,%s,8,11,'program-hash',13,%s,%s,%s,CASE WHEN %s<>'waiting' THEN NOW()-INTERVAL '1 day' END,
+                       CASE WHEN %s='collection_closed' THEN NOW() END,NULL,'plan-hash','composition-hash')""",
+                (identity, index, profile_id, status, Jsonb(plan), status, status))
+            if outcome:
+                result_ref = {'id': str(revision), 'assessment_id': str(identity)}
+                c56 = {'assessed_skill_profile': [{'outcome': outcome}], 'assessment_id': str(identity),
+                       'subject_user_id': 8, 'organization_id': organization, 'plan_checksum': 'plan-hash',
+                       'results_version': 'assessment-results/1.0.0', 'composition_checksum': 'composition-hash',
+                       'profile_ref': {'id': profile_id}, 'role_ref': {'id': 14}, 'result_ref': result_ref}
+                connection.execute("INSERT INTO m8_results VALUES(%s,%s,NULL)", (result, identity))
+                connection.execute("INSERT INTO m8_result_revisions VALUES(%s,%s,1,%s,NULL,NULL,'composition-hash')",
+                                   (revision, result, Jsonb(c56)))
             if report_status:
                 report_ids[kind] = report
-                connection.execute("INSERT INTO m8_results VALUES(%s,%s)", (result, identity))
-                connection.execute("INSERT INTO m8_result_revisions VALUES(%s,%s,1,%s)",
-                    (revision, result, Jsonb({'assessed_skill_profile': [{'outcome': outcome}]})))
-                connection.execute("INSERT INTO m8_reports VALUES(%s,%s,'assessee',%s,%s,NOW(),1)",
-                    (report, revision, report_status, Jsonb({'processing': {'status': processing}})))
+                c67 = {'cycle_id': str(identity), 'report_id': str(report), 'report_revision_no': 1,
+                       'results_id': str(result), 'results_revision_id': str(revision), 'results_revision_no': 1,
+                       'template_version': '1', 'audience': 'assessee', 'profile_ref': c56['profile_ref'],
+                       'role_ref': c56['role_ref'], 'processing': {'status': processing},
+                       'provenance': {'result_ref': result_ref, 'composition_checksum': 'composition-hash'}}
+                if kind == 'wrong_c67':
+                    c67['results_revision_id'] = str(uuid4())
+                connection.execute("INSERT INTO m8_reports VALUES(%s,%s,'assessee',%s,%s,NOW(),1,'1')",
+                                   (report, revision, report_status, Jsonb(c67)))
+                if kind == 'full':
+                    # A second valid publication for the same Assessment and a later unpublished C56.
+                    second_report = uuid4()
+                    second_revision = uuid4()
+                    connection.execute("INSERT INTO m8_reports VALUES(%s,%s,'assessee','ready',%s,NOW(),2,'1')",
+                                       (second_report, revision, Jsonb({**c67, 'report_id': str(second_report),
+                                                                       'report_revision_no': 2})))
+                    connection.execute("INSERT INTO m8_result_revisions VALUES(%s,%s,2,%s,NULL,NULL,'composition-hash')",
+                                       (second_revision, result, Jsonb({**c56, 'result_ref': {
+                                           **result_ref, 'id': str(second_revision)}})))
+
+        legacy_result, legacy_revision, legacy_report = uuid4(), uuid4(), uuid4()
+        connection.execute("INSERT INTO m8_results VALUES(%s,NULL,888)", (legacy_result,))
+        connection.execute("INSERT INTO m8_result_revisions VALUES(%s,%s,1,'{}',NULL,NULL,'legacy')",
+                           (legacy_revision, legacy_result))
+        connection.execute("INSERT INTO m8_reports VALUES(%s,%s,'assessee','ready','{}',NOW(),1,'1')",
+                           (legacy_report, legacy_revision))
 
         rows = {row['organization_id']: row for row in organization_metrics(connection)}
         assert rows == {
-            10: {'organization_id': 10, 'started': 4, 'closed': 3, 'ready': 2, 'full_status': 1},
-            20: {'organization_id': 20, 'started': 1, 'closed': 1, 'ready': 1, 'full_status': 0},
+            10: {'organization_id': 10, 'started': 7, 'closed': 6, 'published_reports': 3, 'full_status': 2},
+            20: {'organization_id': 20, 'started': 1, 'closed': 1, 'published_reports': 1, 'full_status': 0},
+            30: {'organization_id': 30, 'started': 0, 'closed': 0, 'published_reports': 1, 'full_status': 1},
         }
-        assert organization_metrics(connection, (30,)) == []
+        assert organization_metrics(connection, (30,)) == [rows[30]]
+        assert organization_metrics(connection, (99,)) == []
+        assert report_scope(connection, legacy_report) is None
         assert {kind for kind, report_id in report_ids.items()
-                if report_scope(connection, report_id)['publishable']} == {'full', 'partial', 'insufficient', 'inactive'}
+                if report_scope(connection, report_id)['publishable']} == {
+            'full', 'partial', 'insufficient', 'archived', 'inactive',
+        }
         assert {kind for kind, report_id in report_ids.items()
                 if m8_report_access.customer_can_read_report(connection, report_id=report_id, user_id=81)} == {
-            'full', 'partial', 'insufficient',
+            'full', 'partial', 'insufficient', 'archived',
         }
         assert not m8_report_access.customer_can_read_report(connection, report_id=report_ids['full'], user_id=99)
 
         organization = routes._build_admin_dashboard(connection, AdminScope(organization_ids=(10,)), "30d")
         assert {item.label: item.value for item in organization.metrics} == {
-            "Готовых отчётов": "2", "Прохождение оценки": "Завершено 3 из 4",
+            "Опубликованные отчёты": "3", "Прохождение оценки": "Завершено 6 из 7",
         }
         platform = routes._build_admin_dashboard(connection, AdminScope(is_superadmin=True), "30d")
         assert {item.label: item.value for item in platform.metrics} == {
-            "Готовых отчётов": "3", "Прохождение оценки": "Завершено 4 из 5",
+            "Опубликованные отчёты": "5", "Прохождение оценки": "Завершено 7 из 8",
         }
         assert platform.competency_average == []
         connection.rollback()

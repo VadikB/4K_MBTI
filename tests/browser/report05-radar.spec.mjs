@@ -23,7 +23,7 @@ const skills = [
 }));
 
 const report = {
-  id: 'r05', cycle_id: 'c05', owner_user_id: 18, status: 'ready',
+  id: 'r05', assessment_id: 'c05', owner_user_id: 18, status: 'ready',
   program_name: 'Сохранённая программа', collection_closed_at: '2026-11-15T12:00:00Z',
   c67: {
     skills,
@@ -44,7 +44,7 @@ const report = {
 
 async function openReport(page, payload = report) {
   await page.route(`**/users/assessment/m8/reports/${payload.id}`, (route) => route.fulfill({ json: payload }));
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { assessments: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport: open }] = await Promise.all([
@@ -53,8 +53,8 @@ async function openReport(page, payload = report) {
     state.pendingUser = { id: 18 };
     window.__report05Open = open;
   });
-  await page.evaluate(({ id, cycleId }) => window.__report05Open({ m8CycleId: cycleId, m8ReportId: id }),
-    { id: payload.id, cycleId: payload.cycle_id });
+  await page.evaluate(({ id, cycleId }) => window.__report05Open({ m8AssessmentId: cycleId, m8ReportId: id }),
+    { id: payload.id, cycleId: payload.assessment_id });
   await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
 }
 

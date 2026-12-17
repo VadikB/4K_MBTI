@@ -57,27 +57,34 @@ def test_owner_can_read_and_update_profile(profile_client):
     client, db = profile_client
     client.cookies.set(routes.SESSION_COOKIE_NAME, 'owner')
     assert client.get('/users/91').status_code == 200
-    assert client.get('/users/91/profile-summary').status_code == 200
+    summary = client.get('/users/91/profile-summary')
+    assert summary.status_code == 200
+    assert summary.json()['total_assessments'] == summary.json()['completed_assessments'] == 0
+    assert summary.json()['current_assessments'] == summary.json()['completed_assessment_history'] == []
+    assert not {'average_score_percent', 'history', 'cycle_history'}.intersection(summary.json())
+    assert not any('user_sessions' in query or 'm5_cycles' in query for query in db.queries)
     assert client.patch('/users/91/profile', json={'telegram':'@updated'}).status_code == 200
     assert db.updates == 1
 
 
 def test_saved_report_owner_and_audience(profile_client, monkeypatch):
-    client, db = profile_client
+    from Api.assessment import incidents
+
+    client, _ = profile_client
     report = {'owner_user_id':91, 'audience':'assessee', 'id':str(uuid4()),
               'c67': {'contract': 'C-67', 'skills': [], 'descriptive': {'status': 'ready'}}}
-    db.report_scope = {'cycle_id':str(uuid4()),'audience':'assessee','owner_user_id':91}
-    monkeypatch.setattr(routes.m8_results,'owner_can_read_cycle',lambda connection,cycle,user:user==91)
-    monkeypatch.setattr(routes.m8_results, 'read_report', lambda *_: report)
+    monkeypatch.setattr(routes.assessment_results, 'report_scope', lambda *_: {
+        'owner_user_id': 91, 'publishable': report['audience'] == 'assessee',
+    })
+    monkeypatch.setattr(routes.assessment_results, 'read_report', lambda *_: report)
+    monkeypatch.setattr(incidents, 'report_delivery', lambda *_: None)
     url = '/users/assessment/m8/reports/' + report['id']
     assert client.get(url).status_code == 401
     client.cookies.set(routes.SESSION_COOKIE_NAME, 'owner')
     assert client.get(url).json()['c67']['contract'] == 'C-67'
     report['audience'] = 'organization'
-    db.report_scope['audience'] = 'organization'
     assert client.get(url).status_code == 403
     report['audience'] = 'assessee'
-    db.report_scope['audience'] = 'assessee'
     for token in ('same-org','other-org'):
         client.cookies.set(routes.SESSION_COOKIE_NAME, token)
         assert client.get(url).status_code == 403
@@ -119,12 +126,34 @@ def test_history_and_profile_summary_share_datetime_encoding(profile_client, mon
     from datetime import timedelta
     client, _ = profile_client
     stamp = datetime(2026, 10, 5, 12, 34, 56, tzinfo=timezone(timedelta(hours=offset_hours)))
-    cycle = {'cycle_id':str(uuid4()), 'report_id':str(uuid4()),
-             'cycle_created_at':stamp, 'collection_closed_at':stamp,
-             'versions':[{'created_at':stamp}]}
-    monkeypatch.setattr(routes.m8_results, 'list_owned_cycles', lambda *_: [cycle])
+    completed = {'assessment_id': str(uuid4()), 'assignment_id': 44, 'organization_id': 8, 'status': 'collection_closed',
+                 'program_definition_id': 2, 'program_version': '2.2.3', 'title': 'Синтетическая оценка',
+                 'assignment_created_at': stamp, 'started_at': stamp, 'closed_at': stamp,
+                 'outcome': {'report_id': str(uuid4()), 'report_revision': 2, 'report_created_at': stamp,
+                             'results_revision_id': str(uuid4()), 'results_revision_no': 2,
+                             'state': 'report_ready', 'pipeline_stage': 'report_ready'}}
+    current = {'assessment_id': str(uuid4()), 'assignment_id': 45, 'status': 'waiting', 'outcome': None}
+    invalid = {'assessment_id': None, 'assignment_id': 46, 'status': 'unknown', 'outcome': None}
+    monkeypatch.setattr(routes.current_assessment, 'owned', lambda *_: [completed, current, invalid])
     client.cookies.set(routes.SESSION_COOKIE_NAME, 'owner')
     history = client.get('/users/assessment/m8/history')
     summary = client.get('/users/91/profile-summary')
     assert history.status_code == summary.status_code == 200
-    assert history.json()['cycles'] == summary.json()['cycle_history']
+    body = summary.json()
+    assert body['total_assessments'] == 2 and body['completed_assessments'] == 1
+    assert body['current_assessments'] == [current]
+    assert history.json()['assessments'] == body['completed_assessment_history']
+    assert body['completed_assessment_history'][0]['report_id'] == completed['outcome']['report_id']
+
+
+def test_legacy_session_result_urls_return_gone_after_owner_check(profile_client):
+    client, db = profile_client
+    paths = ('by-code/synthetic-old', '676/skill-assessments', '676/report-interpretation',
+             '676/structured-analysis', '676/report.pdf')
+    client.cookies.set(routes.SESSION_COOKIE_NAME, 'owner')
+    for path in paths:
+        assert client.get('/users/91/assessment/' + path).status_code == 410
+    client.cookies.set(routes.SESSION_COOKIE_NAME, 'same-org')
+    for path in paths:
+        assert client.get('/users/91/assessment/' + path).status_code == 403
+    assert not db.queries

@@ -27,9 +27,6 @@ from Api import assessment_assignment_operations
 from Api.m5_situation_review_policy import ReviewMode
 from Api.admin_assignment_projection import unbound_admin_rows
 from Api.assessment import current as current_assessment
-from Api.assessment_processing_status import (
-    PARTICIPANT_MESSAGES, read_processing_status,
-)
 from Api.invitation_outcomes import InvitationRefusal
 from Api.app_version import get_app_version
 from Api.auth_service import AuthAccessDeniedError, AuthRateLimitError, auth_service, normalize_email
@@ -39,7 +36,6 @@ from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
 from Api import m5_storage
-from Api.assessment import history as assessment_history
 from Api.assessment import results as assessment_results
 from Api.profile_access import require_unchanged_email
 from Api import participant_profile
@@ -51,7 +47,6 @@ from Api.public_origin import build_public_link
 from Api import questionnaire_sources
 from Api import m8_results
 from Api import m8_report_access
-from Api import m8_report_corrections
 from Api import m8_report_comparison
 from Api.typst_pdf_renderer import TypstRenderError
 from scripts.build_m5_case_package import OUTPUT as M5_PACKAGE_DIR
@@ -62,10 +57,9 @@ from Api.assessment_role_profiles import (
     publish_base_roles,
     select_role_profile_for_user,
 )
-from Api import preparation_observation as preparation_observation, support_invitations, support_preparation
+from Api import support_invitations, support_preparation
 from Api.assessment_authoring_service import assessment_authoring_service, ENTITY_CONFIG
 from Api.assessment_methodology_publication import publish_m2_qa_configuration
-from Api.assessment_shadow_repository import assessment_shadow_repository
 
 from Api.platform_access import has_platform_permission, require_platform_permission
 from Api.agent import interviewer_agent
@@ -99,13 +93,6 @@ from scripts.purge_test_organization import (
     require_account_plan_organization_scope,
 )
 from Api.deletion_ledger import append_intent, read_receipt, record_receipt
-from Api.report_growth_logic import (
-    WEAK_SIGNAL_RECOMMENDATIONS,
-    build_ai_insight_copy,
-    build_competency_growth_recommendation,
-    build_interpretation_basis_items,
-    build_response_pattern_text,
-)
 from Api.regression_tests import (
     get_regression_status,
     run_technical_regression,
@@ -126,7 +113,6 @@ from Api.schemas import (
     AdminMethodologyChangeLogItem,
     AdminMethodologyChecklistItem,
     AdminMethodologyCaseItem,
-    AdminMethodologyCaseQualityItem,
     AdminMethodologyCoverageRow,
     AdminMethodologyPassportItem,
     AdminMethodologyPersonalizationOption,
@@ -137,7 +123,6 @@ from Api.schemas import (
     AdminMethodologyResponse,
     AdminMethodologySkillOption,
     AdminMethodologySkillSignalItem,
-    AdminShadowComparisonResponse,
     AdminShadowBatchRequest,
     AdminShadowBatchResponse,
     AdminMetricCard,
@@ -212,21 +197,16 @@ from Api.schemas import (
     AssessmentPreparationEnqueueResponse,
     AssessmentPreparationStatusResponse,
     AssessmentTimerControlRequest,
-    AssessmentSessionLookupResponse,
     AssessmentCard,
-    AssessmentReportInterpretationResponse,
     AssessmentReport,
     ParticipantAssessmentCard,
     AssessmentStartResponse,
     AvailableAssessment,
     CheckOrCreateUserRequest,
     CheckOrCreateUserResponse,
-    SkillAssessmentResponse,
     UserDashboard,
-    UserAssessmentHistoryItem,
     OperationProgressResponse,
     OperationProgressStep,
-    SessionCaseStructuredAnalysisResponse,
     UserProfileUpdateRequest,
     UserProfileSummaryResponse,
     M8HistoryResponse,
@@ -351,143 +331,6 @@ def _normalize_methodology_status(value: str | None) -> str:
         return "retired"
     return "draft"
 
-
-def _parse_json_array_field(value) -> list:
-    if not value:
-        return []
-    if isinstance(value, list):
-        return value
-    try:
-        parsed = json.loads(value)
-        return parsed if isinstance(parsed, list) else []
-    except Exception:
-        return []
-
-
-def _calculate_competency_insight_score(item: dict) -> int:
-    return round(
-        int(item["value"]) * 0.5
-        + float(item.get("evidence_hit_rate", 0)) * 100 * 0.2
-        + float(item.get("avg_block_coverage", 0)) * 0.15
-        + float(item.get("avg_artifact_compliance", 0)) * 0.15
-        - min(float(item.get("avg_red_flag_count", 0)) * 10, 40)
-    )
-
-
-def _select_strongest_competency(competency_average: list[dict]) -> tuple[dict | None, bool]:
-    if not competency_average:
-        return None, False
-    ranked = sorted(
-        competency_average,
-        key=lambda item: (_calculate_competency_insight_score(item), int(item["value"])),
-        reverse=True,
-    )
-    strongest = ranked[0]
-    second = ranked[1] if len(ranked) > 1 else None
-    gap = _calculate_competency_insight_score(strongest) - _calculate_competency_insight_score(second) if second else 999
-    is_confident = _calculate_competency_insight_score(strongest) >= 35 and gap >= 5
-    return strongest, is_confident
-
-
-def _build_report_interpretation_payload(skill_rows: list[dict], competency_average: list[dict]) -> dict:
-    has_manifested_results = any(int(item.get("value", 0)) > 0 for item in competency_average)
-    evidence_hit_rate = (
-        sum(1 for row in skill_rows if _parse_json_array_field(row.get("found_evidence"))) / len(skill_rows)
-        if skill_rows
-        else 0
-    )
-    block_values = [float(row["block_coverage_percent"]) for row in skill_rows if row.get("block_coverage_percent") is not None]
-    artifact_values = [float(row["artifact_compliance_percent"]) for row in skill_rows if row.get("artifact_compliance_percent") is not None]
-    red_flag_avg = (
-        sum(len(_parse_json_array_field(row.get("red_flags"))) for row in skill_rows) / len(skill_rows)
-        if skill_rows
-        else 0
-    )
-    has_interpretation_signal = (
-        has_manifested_results
-        and evidence_hit_rate >= 0.2
-        and (sum(block_values) / len(block_values) if block_values else 0) >= 25
-        and (sum(artifact_values) / len(artifact_values) if artifact_values else 0) >= 25
-        and red_flag_avg <= 4
-    )
-    overall_metrics = {
-        "evidence_hit_rate": evidence_hit_rate,
-        "avg_block_coverage": (sum(block_values) / len(block_values) if block_values else 0),
-        "avg_artifact_compliance": (sum(artifact_values) / len(artifact_values) if artifact_values else 0),
-        "avg_red_flag_count": red_flag_avg,
-    }
-    response_pattern = build_response_pattern_text(
-        overall_metrics,
-        has_interpretation_signal=has_interpretation_signal,
-    )
-    basis_items = build_interpretation_basis_items(overall_metrics)
-    strongest_item, has_confident_strongest = _select_strongest_competency(competency_average)
-    insight_title, insight_text = build_ai_insight_copy(
-        str(strongest_item["name"]) if strongest_item else None,
-        strongest_item["value"] if strongest_item else None,
-        has_manifested_results=has_manifested_results,
-        has_interpretation_signal=has_interpretation_signal,
-        has_confident_strongest=has_confident_strongest,
-        response_pattern=response_pattern,
-    )
-    if has_interpretation_signal:
-        weakest = sorted(competency_average, key=lambda item: int(item["value"]))[:2]
-        growth_areas = [
-            build_competency_growth_recommendation(str(item["name"]), item)
-            for item in weakest
-        ] or ["Зоны роста будут определены после появления оценок по сессии."]
-    else:
-        growth_areas = [*WEAK_SIGNAL_RECOMMENDATIONS]
-
-    return {
-        "insight_title": insight_title,
-        "insight_text": insight_text,
-        "growth_areas": growth_areas,
-        "basis_items": basis_items,
-        "has_interpretation_signal": has_interpretation_signal,
-        "has_confident_strongest": has_confident_strongest,
-        "response_pattern": response_pattern,
-    }
-
-
-def _is_meaningful_quote_candidate(text: str) -> bool:
-    normalized = " ".join((text or "").split()).strip().lower()
-    if not normalized:
-        return False
-    if normalized in {"нет", "none", "n/a", "na", "-", "—"}:
-        return False
-    if set(normalized.split()) == {"нет"}:
-        return False
-    return len(normalized) >= 12
-
-
-def _normalize_found_evidence_items(value) -> list[str]:
-    items = _parse_json_array_field(value)
-    normalized: list[str] = []
-    for item in items:
-        if isinstance(item, str):
-            text = item.strip()
-            if text:
-                normalized.append(text)
-            continue
-        if isinstance(item, dict):
-            parts = [
-                str(item.get("evidence_description") or "").strip(),
-                str(item.get("expected_signal") or "").strip(),
-                str(item.get("reason") or "").strip(),
-            ]
-            text = " — ".join(part for part in parts if part)
-            if not text:
-                block_code = str(item.get("related_response_block_code") or "").strip()
-                if block_code:
-                    text = f"Сигнал по блоку {block_code}"
-            if text:
-                normalized.append(text)
-            continue
-        text = str(item or "").strip()
-        if text:
-            normalized.append(text)
-    return normalized
 
 LOOKUP_USER_STEPS = [
     {"label": "Ищем профиль пользователя", "description": "Проверяем наличие пользователя по номеру телефона."},
@@ -1413,7 +1256,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             members_by_org[int(row["organization_id"])] = int(row["member_count"] or 0)
 
         for row in assessment_results.organization_metrics(connection, org_ids):
-            reports_by_org[int(row["organization_id"])] = int(row["full_status"])
+            reports_by_org[int(row["organization_id"])] = int(row["published_reports"])
 
     return AdminOrganizationsResponse(
         title="Организации",
@@ -1818,15 +1661,15 @@ def _build_admin_dashboard(connection, scope: AdminScope, period_key: str = "30d
     )
     started = sum(row["started"] for row in rows)
     closed = sum(row["closed"] for row in rows)
-    ready = sum(row["ready"] for row in rows)
+    published_reports = sum(row["published_reports"] for row in rows)
     return AdminDashboard(
         title="Сводный отчет",
         subtitle="Современные оценки организации и готовность результатов.",
         is_superadmin=scope.is_superadmin,
         metrics=[
-            AdminMetricCard(label="Готовых отчётов", value=str(ready), delta="За всё время"),
+            AdminMetricCard(label="Опубликованные отчёты", value=str(published_reports), delta="За всё время"),
             AdminMetricCard(label="Прохождение оценки", value=(f"Завершено {closed} из {started}"
-                if started else "Оценки ещё не начинались"), delta="За всё время"),
+                if started else "Оценки ещё не начинались"), delta="Активные организации и назначения"),
         ],
         competency_average=[],
         insights=[],
@@ -2090,70 +1933,6 @@ def _build_admin_methodology(connection) -> AdminMethodologyResponse:
         """
     ).fetchall()
 
-    case_quality_rows = connection.execute(
-        """
-        WITH skill_case_quality AS (
-            SELECT
-                sc.case_registry_id,
-                cr.case_id_code,
-                cr.title,
-                ctp.type_code,
-                COUNT(*)::int AS assessments_count,
-                AVG(
-                    CASE
-                        WHEN ssa.red_flags ~ '^\\s*\\[' THEN jsonb_array_length(ssa.red_flags::jsonb)::numeric
-                        ELSE 0::numeric
-                    END
-                ) AS avg_red_flag_count,
-                AVG(
-                    CASE
-                        WHEN ssa.missing_required_blocks ~ '^\\s*\\[' THEN jsonb_array_length(ssa.missing_required_blocks::jsonb)::numeric
-                        ELSE 0::numeric
-                    END
-                ) AS avg_missing_blocks_count,
-                AVG(ssa.block_coverage_percent::numeric) FILTER (WHERE ssa.block_coverage_percent IS NOT NULL) AS avg_block_coverage_percent,
-                ROUND(
-                    AVG(
-                        CASE
-                            WHEN ssa.assessed_level_code IN ('N/A', 'L1') THEN 100::numeric
-                            ELSE 0::numeric
-                        END
-                    )
-                )::int AS low_level_rate_percent
-            FROM session_skill_assessments ssa
-            JOIN session_cases sc ON sc.session_id = ssa.session_id
-            JOIN cases_registry cr ON cr.id = sc.case_registry_id
-            JOIN case_type_passports ctp ON ctp.id = cr.case_type_passport_id
-            GROUP BY sc.case_registry_id, cr.case_id_code, cr.title, ctp.type_code
-        )
-        SELECT
-            case_id_code,
-            title,
-            type_code,
-            assessments_count,
-            ROUND(COALESCE(avg_red_flag_count, 0), 2) AS avg_red_flag_count,
-            ROUND(COALESCE(avg_missing_blocks_count, 0), 2) AS avg_missing_blocks_count,
-            ROUND(avg_block_coverage_percent, 2) AS avg_block_coverage_percent,
-            low_level_rate_percent,
-            CASE
-                WHEN COALESCE(avg_red_flag_count, 0) >= 2 THEN 'Часто срабатывают red flags'
-                WHEN COALESCE(avg_missing_blocks_count, 0) >= 1 THEN 'Часто не добираются обязательные блоки'
-                WHEN low_level_rate_percent >= 70 THEN 'Кейс часто дает низкие уровни'
-                WHEN avg_block_coverage_percent IS NOT NULL AND avg_block_coverage_percent < 50 THEN 'Низкое покрытие структуры ответа'
-                ELSE 'Требует наблюдения'
-            END AS issue_label
-        FROM skill_case_quality
-        WHERE assessments_count > 0
-        ORDER BY
-            COALESCE(avg_red_flag_count, 0) DESC,
-            COALESCE(avg_missing_blocks_count, 0) DESC,
-            low_level_rate_percent DESC,
-            assessments_count DESC,
-            case_id_code ASC
-        LIMIT 8
-        """
-    ).fetchall()
-
     total_cases = int(metrics_row["total_cases"] or 0)
     ready_cases = int(metrics_row["ready_cases"] or 0)
     draft_cases = int(metrics_row["draft_cases"] or 0)
@@ -2247,21 +2026,6 @@ def _build_admin_methodology(connection) -> AdminMethodologyResponse:
         )
         for row in single_point_rows
     ]
-    methodology_case_quality_hotspots = [
-        AdminMethodologyCaseQualityItem(
-            case_id_code=row["case_id_code"],
-            title=row["title"] or "Без названия",
-            type_code=row["type_code"] or "—",
-            assessments_count=int(row["assessments_count"] or 0),
-            avg_red_flag_count=float(row["avg_red_flag_count"] or 0),
-            avg_missing_blocks_count=float(row["avg_missing_blocks_count"] or 0),
-            avg_block_coverage_percent=float(row["avg_block_coverage_percent"]) if row["avg_block_coverage_percent"] is not None else None,
-            low_level_rate_percent=int(row["low_level_rate_percent"] or 0),
-            issue_label=row["issue_label"] or "Требует наблюдения",
-        )
-        for row in case_quality_rows
-    ]
-
     return AdminMethodologyResponse(
         title="Управление кейсами",
         subtitle="Библиотека кейсов, ветки тестирования и методическая готовность базы.",
@@ -2275,7 +2039,6 @@ def _build_admin_methodology(connection) -> AdminMethodologyResponse:
         coverage=methodology_coverage,
         skill_gaps=methodology_skill_gaps,
         single_point_skills=methodology_single_point_skills,
-        case_quality_hotspots=methodology_case_quality_hotspots,
         passports=methodology_passports,
         cases=methodology_cases,
     )
@@ -6350,22 +6113,14 @@ def get_admin_methodology(request: Request) -> AdminMethodologyResponse:
         return _build_admin_methodology(connection)
 
 
-@router.get(
-    "/admin/assessment-shadow-comparisons",
-    response_model=AdminShadowComparisonResponse,
-)
-def get_admin_assessment_shadow_comparisons(request: Request) -> AdminShadowComparisonResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
+@router.get("/admin/assessment-shadow-comparisons", deprecated=True)
+def retired_admin_assessment_shadow_comparisons(request: Request):
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     if user is None:
-        raise HTTPException(status_code=401, detail="Admin session not found")
+        raise HTTPException(401, detail="Admin session not found")
     with get_connection() as connection:
         _require_superadmin(connection, user)
-        return AdminShadowComparisonResponse(
-            **assessment_shadow_repository.aggregate_comparisons(connection=connection)
-        )
-
-
+    raise HTTPException(410, detail="Сводка старых сравнений Session закрыта.")
 
 
 @router.get("/admin/methodology/cases/{case_id_code}", response_model=AdminMethodologyCaseDetailResponse)
@@ -6832,81 +6587,16 @@ def get_user_profile_summary(user_id: int, request: Request) -> UserProfileSumma
 
         user = UserResponse(**dict(user_row))
 
-        history_rows = connection.execute(
-            """
-            SELECT
-                us.id AS session_id,
-                us.session_code,
-                us.status,
-                us.started_at,
-                us.finished_at,
-                us.expert_comment,
-                COALESCE(case_stats.total_cases, 0)::int AS total_cases,
-                COALESCE(case_stats.completed_cases, 0)::int AS completed_cases,
-                score_stats.overall_score_percent
-            FROM user_sessions us
-            LEFT JOIN (
-                SELECT
-                    session_id,
-                    COUNT(*)::int AS total_cases,
-                    COUNT(*) FILTER (WHERE status IN ('answered', 'assessed'))::int AS completed_cases
-                FROM session_cases
-                GROUP BY session_id
-            ) AS case_stats ON case_stats.session_id = us.id
-            LEFT JOIN (
-                SELECT
-                    session_id,
-                    user_id,
-                    ROUND(AVG(COALESCE(alw.percent_value, 0)))::int AS overall_score_percent
-                FROM session_skill_assessments ssa
-                LEFT JOIN assessment_level_weights alw ON alw.level_code = ssa.assessed_level_code
-                GROUP BY ssa.session_id, ssa.user_id
-            ) AS score_stats ON score_stats.session_id = us.id AND score_stats.user_id = us.user_id
-            WHERE us.user_id = %s
-              AND us.assessment_code = 'competencies_4k'
-              AND us.status = 'completed'
-            ORDER BY us.started_at DESC NULLS LAST, us.id DESC
-            """,
-            (user_id,),
-        ).fetchall()
-
-        history: list[UserAssessmentHistoryItem] = []
-        score_values: list[int] = []
-        for row in history_rows:
-            total_cases = int(row["total_cases"] or 0)
-            completed_cases = int(row["completed_cases"] or 0)
-            progress_percent = int(round((completed_cases / total_cases) * 100)) if total_cases else 0
-            overall_score = int(row["overall_score_percent"]) if row["overall_score_percent"] is not None else None
-            if overall_score is not None:
-                score_values.append(overall_score)
-            history.append(
-                UserAssessmentHistoryItem(
-                    session_id=row["session_id"],
-                    session_code=row["session_code"],
-                    status=row["status"],
-                    started_at=row["started_at"],
-                    finished_at=row["finished_at"],
-                    completed_cases=completed_cases,
-                    total_cases=total_cases,
-                    progress_percent=progress_percent,
-                    overall_score_percent=overall_score,
-                    expert_comment=(str(row["expert_comment"]).strip() if row["status"] == "completed" and row["expert_comment"] else None),
-                )
-            )
-
-        cycle_history = m8_results.list_owned_cycles(connection, user_id)
-        cycle_reports = [item for item in cycle_history if item["report_id"]]
+        assessments = current_assessment.owned(connection, user_id)
+        current = [item for item in assessments if item["assessment_id"] and item["outcome"] is None]
+        completed = assessment_results.owned_history(connection, user_id, assessments=assessments)
 
     return UserProfileSummaryResponse(
         user=user,
-        total_assessments=len(cycle_history),
-        completed_assessments=sum(bool(item["collection_closed_at"]) for item in cycle_history),
-        average_score_percent=round(sum(score_values) / len(score_values)) if score_values else None,
-        latest_session_id=history[0].session_id if history else None,
-        history=history,
-        cycle_reports=cycle_reports,
-        cycle_history=cycle_history,
-        legacy_assessments_total=len(history),
+        total_assessments=len(current) + len(completed),
+        completed_assessments=len(completed),
+        current_assessments=current,
+        completed_assessment_history=completed,
     )
 
 
@@ -7147,254 +6837,18 @@ def confirm_agent_profile(payload: AgentProfileConfirmRequest, request: Request,
 
 
 
-@router.get("/{user_id}/assessment/{session_id}/skill-assessments", response_model=list[SkillAssessmentResponse])
-def get_skill_assessments(user_id: int, session_id: int, request: Request) -> list[SkillAssessmentResponse]:
+@router.get("/{user_id}/assessment/{session_id}/skill-assessments", deprecated=True)
+@router.get("/{user_id}/assessment/{session_id}/report-interpretation", deprecated=True)
+@router.get("/{user_id}/assessment/{session_id}/structured-analysis", deprecated=True)
+def retired_session_results(user_id: int, session_id: int, request: Request):
     _require_matching_session_user(request, user_id)
-    with get_connection() as connection:
-        user_row = connection.execute(
-            "SELECT id FROM users WHERE id = %s",
-            (user_id,),
-        ).fetchone()
-        if user_row is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        session_row = connection.execute(
-            """
-            SELECT id
-            FROM user_sessions
-            WHERE id = %s
-              AND user_id = %s
-            """,
-            (session_id, user_id),
-        ).fetchone()
-        if session_row is None:
-            raise HTTPException(status_code=404, detail="Assessment session not found")
-
-        rows = connection.execute(
-            """
-            SELECT
-                id, session_id, user_id, skill_id, competency_skill_id, competency_name,
-                skill_code, skill_name, assessed_level_code, assessed_level_name,
-                rubric_match_scores, structural_elements, red_flags, found_evidence,
-                detected_required_blocks, missing_required_blocks, block_coverage_percent,
-                (
-                    SELECT STRING_AGG(DISTINCT scsa.expected_artifact_name, ', ')
-                    FROM session_case_skill_analysis scsa
-                    WHERE scsa.session_id = session_skill_assessments.session_id
-                      AND scsa.user_id = session_skill_assessments.user_id
-                      AND scsa.skill_id = session_skill_assessments.skill_id
-                      AND COALESCE(scsa.expected_artifact_name, '') <> ''
-                ) AS expected_artifact_names,
-                (
-                    SELECT ROUND(AVG(scsa.artifact_compliance_percent))::int
-                    FROM session_case_skill_analysis scsa
-                    WHERE scsa.session_id = session_skill_assessments.session_id
-                      AND scsa.user_id = session_skill_assessments.user_id
-                      AND scsa.skill_id = session_skill_assessments.skill_id
-                      AND scsa.artifact_compliance_percent IS NOT NULL
-                ) AS artifact_compliance_percent,
-                rationale,
-                evidence_excerpt, source_session_case_ids, created_at, updated_at
-            FROM session_skill_assessments
-            WHERE user_id = %s
-              AND session_id = %s
-            ORDER BY competency_name ASC, skill_code ASC NULLS LAST, skill_name ASC
-            """,
-            (user_id, session_id),
-        ).fetchall()
-
-    return [SkillAssessmentResponse(**dict(row)) for row in rows]
+    raise HTTPException(410, detail="Результаты старой сессии закрыты. Откройте «Мои оценки».")
 
 
-@router.get(
-    "/{user_id}/assessment/by-code/{session_code}",
-    response_model=AssessmentSessionLookupResponse,
-)
-def get_assessment_session_by_code(user_id: int, session_code: str, request: Request) -> AssessmentSessionLookupResponse:
+@router.get("/{user_id}/assessment/by-code/{session_code}", deprecated=True)
+def retired_assessment_session_lookup(user_id: int, session_code: str, request: Request):
     _require_matching_session_user(request, user_id)
-    with get_connection() as connection:
-        user_row = connection.execute(
-            "SELECT id FROM users WHERE id = %s",
-            (user_id,),
-        ).fetchone()
-        if user_row is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        session_row = connection.execute(
-            """
-            SELECT id, session_code
-            FROM user_sessions
-            WHERE user_id = %s
-              AND session_code = %s
-            """,
-            (user_id, session_code),
-        ).fetchone()
-        if session_row is None:
-            raise HTTPException(status_code=404, detail="Assessment session not found")
-
-    return AssessmentSessionLookupResponse(
-        user_id=user_id,
-        session_id=int(session_row["id"]),
-        session_code=str(session_row["session_code"]),
-    )
-
-
-@router.get(
-    "/{user_id}/assessment/{session_id}/report-interpretation",
-    response_model=AssessmentReportInterpretationResponse,
-)
-def get_report_interpretation(
-    user_id: int,
-    session_id: int,
-    request: Request,
-) -> AssessmentReportInterpretationResponse:
-    _require_matching_session_user(request, user_id)
-    with get_connection() as connection:
-        user_row = connection.execute(
-            "SELECT id FROM users WHERE id = %s",
-            (user_id,),
-        ).fetchone()
-        if user_row is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        session_row = connection.execute(
-            """
-            SELECT id
-            FROM user_sessions
-            WHERE id = %s
-              AND user_id = %s
-            """,
-            (session_id, user_id),
-        ).fetchone()
-        if session_row is None:
-            raise HTTPException(status_code=404, detail="Assessment session not found")
-
-        rows = connection.execute(
-            """
-            SELECT
-                competency_name,
-                skill_code,
-                skill_name,
-                assessed_level_code,
-                red_flags,
-                found_evidence,
-                block_coverage_percent,
-                (
-                    SELECT ROUND(AVG(scsa.artifact_compliance_percent))::int
-                    FROM session_case_skill_analysis scsa
-                    WHERE scsa.session_id = session_skill_assessments.session_id
-                      AND scsa.user_id = session_skill_assessments.user_id
-                      AND scsa.skill_id = session_skill_assessments.skill_id
-                      AND scsa.artifact_compliance_percent IS NOT NULL
-                ) AS artifact_compliance_percent
-            FROM session_skill_assessments
-            WHERE user_id = %s
-              AND session_id = %s
-            ORDER BY competency_name ASC, skill_code ASC NULLS LAST, skill_name ASC
-            """,
-            (user_id, session_id),
-        ).fetchall()
-        skill_rows = [dict(row) for row in rows]
-        level_percent_map = get_level_percent_map(connection)
-        grouped: dict[str, list[dict]] = {}
-        for row in skill_rows:
-            grouped.setdefault(row["competency_name"] or "Без категории", []).append(row)
-        competency_average = []
-        for competency_name, skills in grouped.items():
-            avg_percent = round(
-                sum(level_percent_map.get(skill["assessed_level_code"], 0) for skill in skills) / len(skills)
-            )
-            evidence_hits = sum(1 for skill in skills if _parse_json_array_field(skill.get("found_evidence")))
-            block_values = [float(skill["block_coverage_percent"]) for skill in skills if skill.get("block_coverage_percent") is not None]
-            artifact_values = [float(skill["artifact_compliance_percent"]) for skill in skills if skill.get("artifact_compliance_percent") is not None]
-            red_flag_total = sum(len(_parse_json_array_field(skill.get("red_flags"))) for skill in skills)
-            competency_average.append(
-                {
-                    "name": competency_name,
-                    "value": avg_percent,
-                    "evidence_hit_rate": round(evidence_hits / len(skills), 2),
-                    "avg_block_coverage": round(sum(block_values) / len(block_values), 2) if block_values else 0,
-                    "avg_artifact_compliance": round(sum(artifact_values) / len(artifact_values), 2) if artifact_values else 0,
-                    "avg_red_flag_count": round(red_flag_total / len(skills), 2),
-                }
-            )
-        competency_average.sort(key=lambda item: str(item["name"]))
-        interpretation = _build_report_interpretation_payload(skill_rows, competency_average)
-
-    return AssessmentReportInterpretationResponse(**interpretation)
-
-
-@router.get(
-    "/{user_id}/assessment/{session_id}/structured-analysis",
-    response_model=list[SessionCaseStructuredAnalysisResponse],
-)
-def get_session_case_structured_analysis(
-    user_id: int,
-    session_id: int,
-    request: Request,
-) -> list[SessionCaseStructuredAnalysisResponse]:
-    _require_matching_session_user(request, user_id)
-    with get_connection() as connection:
-        user_row = connection.execute(
-            "SELECT id FROM users WHERE id = %s",
-            (user_id,),
-        ).fetchone()
-        if user_row is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        session_row = connection.execute(
-            """
-            SELECT id
-            FROM user_sessions
-            WHERE id = %s
-              AND user_id = %s
-            """,
-            (session_id, user_id),
-        ).fetchone()
-        if session_row is None:
-            raise HTTPException(status_code=404, detail="Assessment session not found")
-
-        rows = connection.execute(
-            """
-            SELECT
-                scsa.id,
-                scsa.session_id,
-                scsa.user_id,
-                scsa.session_case_id,
-                scsa.case_registry_id,
-                cr.case_id_code,
-                cr.title AS case_title,
-                scsa.skill_id,
-                s.skill_code,
-                s.skill_name,
-                scsa.competency_name,
-                scsa.expected_artifact_code,
-                scsa.expected_artifact_name,
-                scsa.detected_artifact_parts,
-                scsa.missing_artifact_parts,
-                scsa.artifact_compliance_percent,
-                scsa.structural_elements,
-                scsa.detected_required_blocks,
-                scsa.missing_required_blocks,
-                scsa.block_coverage_percent,
-                scsa.red_flags,
-                scsa.found_evidence,
-                scsa.detected_signals,
-                scsa.evidence_excerpt,
-                scsa.source_message_count,
-                scsa.analyzed_at,
-                scsa.updated_at
-            FROM session_case_skill_analysis scsa
-            JOIN skills s ON s.id = scsa.skill_id
-            LEFT JOIN cases_registry cr ON cr.id = scsa.case_registry_id
-            WHERE scsa.user_id = %s
-              AND scsa.session_id = %s
-            ORDER BY scsa.session_case_id ASC, scsa.competency_name ASC, s.skill_code ASC NULLS LAST, s.skill_name ASC
-            """,
-            (user_id, session_id),
-        ).fetchall()
-
-    return [SessionCaseStructuredAnalysisResponse(**dict(row)) for row in rows]
+    raise HTTPException(410, detail="Поиск старой сессии закрыт. Откройте «Мои оценки».")
 
 
 @router.get('/{user_id}/assessment/{session_id}/report.pdf')
@@ -7416,253 +6870,158 @@ from fastapi import BackgroundTasks
 
 
 
-# PM-06/PM-07 M8: versioned Results and C-67. Creation remains an explicit
-# authorized operation until the Task 10 orchestration path is accepted.
+# PM-06/PM-07 M8: reads of the publication pinned to an Assessment.
+
+
+def _read_platform_assessment_report(report_id: UUID, request: Request):
+    _m5_superadmin(request)
+    with get_connection() as connection:
+        scope = assessment_results.report_scope(connection, report_id)
+        if not scope or not scope['publishable']:
+            raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
+        return _open_assessment_report(connection, report_id)
 
 
 @router.get('/admin/m8-reports/{report_id}')
 def read_admin_m8_report(report_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection: return m8_results.read_report(connection, str(report_id))
-    except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
+    return _read_platform_assessment_report(report_id, request)
 
 
 @router.get('/admin/m8-reports/{report_id}/pdf')
 def download_admin_m8_report(report_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            report = m8_results.read_report(connection, str(report_id))
-            report['correction'] = m8_report_corrections.public_notice(connection, report)
-    except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
+    report = _read_platform_assessment_report(report_id, request)
     pdf = _render_saved_report_pdf(report)
     return Response(content=pdf, media_type='application/pdf',
                     headers={'Content-Disposition': f'attachment; filename="4k-report-{report_id}.pdf"'})
 
 
-def _m8_owned_cycle(request: Request, cycle_id: str) -> bool:
-    """Authorize the report route and identify whether its key belongs to Assessment."""
-    from Api.assessment.assignment import schema_available
-    from Api.qa_orchestration import permits
-
+def _require_m8_user(request: Request):
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     if user is None:
         raise HTTPException(401, detail='Требуется авторизация')
-    with get_connection() as connection:
-        if schema_available(connection):
-            assessment = connection.execute('SELECT owner_user_id FROM assessments WHERE assessment_id=%s',
-                                            (UUID(cycle_id),)).fetchone()
-            if assessment:
-                if assessment['owner_user_id'] != user.id:
-                    raise HTTPException(403, detail='Нет доступа к этой оценке.')
-                return True
-        cycle = connection.execute('SELECT owner_user_id,usage_scope FROM m5_cycles WHERE cycle_id=%s',
-                                   (UUID(cycle_id),)).fetchone()
-        if not cycle:
-            raise HTTPException(404, detail='M7_CYCLE_NOT_FOUND')
-        if cycle['owner_user_id'] != user.id or not permits(cycle['usage_scope']):
-            raise HTTPException(403, detail='Нет доступа к Cycle этой организации.')
-        return False
+    return user
+
+
+def _require_owned_report_assessment(connection, assessment_id: UUID, user_id: int):
+    scope = assessment_results.owner_scope(connection, assessment_id)
+    if not scope:
+        raise HTTPException(404, detail='ASSESSMENT_NOT_FOUND')
+    if scope['owner_user_id'] != user_id or not scope['readable']:
+        raise HTTPException(403, detail='Нет доступа к этой оценке.')
 
 
 @router.get('/assessment/m8/history', response_model=M8HistoryResponse)
-def read_owned_m8_history(request: Request, assessment_only: bool = False):
-    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
-    if user is None:
-        raise HTTPException(401, detail='Требуется авторизация')
+def read_owned_m8_history(request: Request):
+    user = _require_m8_user(request)
     with get_connection() as connection:
-        if assessment_only:
-            from Api.assessment.results import owned_history
-            cycles = owned_history(connection, user.id)
-        else:
-            cycles = m8_results.list_owned_cycles(connection, user.id)
-    return {'owner_user_id':user.id, 'cycles':cycles, 'assessments_total':len(cycles),
-            'reports_total':sum(bool(c['report_id']) for c in cycles),
-            'completed_assessments':sum(bool(c['collection_closed_at']) for c in cycles)}
+        assessments = assessment_results.owned_history(connection, user.id)
+    return {'owner_user_id': user.id, 'assessments': assessments, 'cycles': assessments,
+            'assessments_total': len(assessments), 'reports_total': sum(bool(row['report_id']) for row in assessments),
+            'completed_assessments': len(assessments)}
 
 
-@router.get('/assessment/m8/cycles/{cycle_id}/status')
-def read_owned_m8_status(cycle_id: UUID, request: Request):
-    assessment = _m8_owned_cycle(request, str(cycle_id))
+# Temporary /cycles aliases accept the same Assessment UUID as the canonical route.
+@router.get('/assessment/m8/assessments/{assessment_id}/status')
+@router.get('/assessment/m8/cycles/{assessment_id}/status', include_in_schema=False)
+def read_owned_m8_status(assessment_id: UUID, request: Request):
+    user = _require_m8_user(request)
     with get_connection() as connection:
-        if assessment:
-            return assessment_results.status(connection, cycle_id)
-        cycle = assessment_history.read_status(connection, str(cycle_id))
-        pipeline, failure, _ = read_processing_status(connection, str(cycle_id))
-        cycle = {**cycle, 'failure_stage': failure,
-                 'preparation': preparation_observation.report_status(connection, str(cycle_id))
-                 if pipeline and not failure else None}
-        if failure:
-            try:
-                report = m8_results.read_latest_report(connection, str(cycle_id), 'assessee')
-            except ValueError:
-                report = None
-            if not report or report.get('c67', {}).get('processing', {}).get('status', 'failed') == 'failed':
-                return {**cycle,'results_status':'failed',
-                    'report_status':'limited' if report else 'not_created',
-                    'report_id':report['id'] if report else None,
-                    'pipeline_stage':pipeline['stage'] if pipeline else None,
-                    'processing_error':pipeline['error_code'] if pipeline else None,
-                    'processing':{'contract_version':'m10-processing-recovery/1.0.0','status':'failed',
-                        'message':PARTICIPANT_MESSAGES[failure],
-                        'allowed_actions':[]}}
+        _require_owned_report_assessment(connection, assessment_id, user.id)
+        return assessment_results.status(connection, assessment_id)
+
+
+@router.get('/assessment/m8/assessments/{assessment_id}/results')
+@router.get('/assessment/m8/cycles/{assessment_id}/results', include_in_schema=False)
+def read_owned_m8_results(assessment_id: UUID, request: Request):
+    user = _require_m8_user(request)
+    with get_connection() as connection:
+        _require_owned_report_assessment(connection, assessment_id, user.id)
         try:
-            report = m8_results.read_latest_report(connection, str(cycle_id), 'assessee')
-            partial = report['c67'].get('partial_result')
-            skills = report['c67'].get('skills')
-            no_result = isinstance(skills, list) and all(
-                isinstance(skill, dict) and skill.get('outcome') == 'no_result' for skill in skills)
-            return {**cycle, 'results_status': 'ready', 'report_status': report['status'], 'report_id': report['id'],
-                    'report_has_no_skill_results': no_result,
-                    'pipeline_stage': pipeline['stage'] if pipeline else 'report_ready', 'processing_error': None,
-                    'processing':{'contract_version':'m10-processing-recovery/1.0.0',
-                        'status':'recovered' if pipeline and pipeline['stage']=='recovered_report_ready' else 'completed',
-                        'message':'Обработка восстановлена.' if pipeline and pipeline['stage']=='recovered_report_ready' else 'Обработка завершена.',
-                        'allowed_actions':[]},
-                    'partial_result':partial,'new_cycle':None}
-        except ValueError:
-            try:
-                m8_results.read_latest_results(connection, str(cycle_id))
-                return {**cycle, 'results_status': 'ready', 'report_status': 'not_created', 'report_id': None,
-                        'pipeline_stage':pipeline['stage'] if pipeline else 'results_ready','processing_error':None,
-                        'processing':{'contract_version':'m10-processing-recovery/1.0.0','status':'processing',
-                                      'message':'Готовится представление результата.','allowed_actions':[]}}
-            except ValueError:
-                pass
-            result_status = 'processing' if cycle['collection_status'] in {'collection_closed','calculation_pending'} else cycle['collection_status']
-            return {**cycle, 'results_status': result_status, 'report_status': 'not_created', 'report_id': None,
-                    'pipeline_stage':pipeline['stage'] if pipeline else None,'processing_error':None,
-                    'processing':{'contract_version':'m10-processing-recovery/1.0.0','status':'processing',
-                                  'message':'Результат обрабатывается.','allowed_actions':[]}}
+            return assessment_results.latest_public_result(connection, assessment_id)
+        except ValueError as exc:
+            raise HTTPException(404, detail='ASSESSMENT_RESULTS_NOT_FOUND') from exc
 
 
-@router.get('/assessment/m8/cycles/{cycle_id}/results')
-def read_owned_m8_results(cycle_id: UUID, request: Request):
-    assessment = _m8_owned_cycle(request, str(cycle_id))
-    try:
-        with get_connection() as connection:
-            if assessment:
-                return assessment_results.public_result(assessment_results.latest(connection, cycle_id))
-            return m8_results.read_latest_results(connection, str(cycle_id))
-    except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
-
-
-@router.get('/assessment/m8/cycles/{cycle_id}/reports/latest')
-def read_owned_m8_report(cycle_id: UUID, request: Request):
-    assessment = _m8_owned_cycle(request, str(cycle_id))
-    try:
-        with get_connection() as connection:
-            if assessment:
-                report_id = assessment_results.latest_report_id(connection, cycle_id)
-                if report_id is None:
-                    raise ValueError("M8_REPORT_NOT_FOUND")
-                report = assessment_results.read_report(connection, report_id)
-                return {**m8_report_access.public_projection(report), "correction": None}
-            report = m8_results.read_latest_report(connection, str(cycle_id), 'assessee')
-            return {**m8_report_access.public_projection(report),
-                    "correction": m8_report_corrections.public_notice(connection, report)}
-    except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
-
-
-def _owned_saved_report(request: Request, report_id: UUID, *, include_correction: bool = False):
-    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
-    if user is None:
-        raise HTTPException(401, detail='Требуется авторизация')
+@router.get('/assessment/m8/assessments/{assessment_id}/reports/latest')
+@router.get('/assessment/m8/cycles/{assessment_id}/reports/latest', include_in_schema=False)
+def read_owned_m8_report(assessment_id: UUID, request: Request):
+    user = _require_m8_user(request)
     with get_connection() as connection:
-        from Api.assessment.results import report_scope
-        scope = report_scope(connection, report_id)
-        if scope is None:
-            scope = connection.execute("""SELECT c.cycle_id,c.owner_user_id,p.audience FROM m8_reports p
-                JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-                JOIN m8_results r ON r.id=rr.results_id JOIN m5_cycles c ON c.id=r.cycle_db_id
-                WHERE p.id=%s""", (report_id,)).fetchone()
-        if not scope:
+        _require_owned_report_assessment(connection, assessment_id, user.id)
+        report_id = assessment_results.latest_report_id(connection, assessment_id)
+        if not report_id:
             raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
-        if (scope['audience'] != 'assessee' or scope['owner_user_id'] != user.id
-                or (scope.get("assessment_id") and not scope["publishable"])
-                or (not scope.get('assessment_id') and not m8_results.owner_can_read_cycle(connection,str(scope['cycle_id']),user.id))):
-            raise HTTPException(403, detail='Нет доступа к этому Report.')
-        from Api.assessment import incidents
-        try:
-            with connection.transaction():
-                report=m8_results.read_report(connection,str(report_id))
-                if include_correction:
-                    report['correction'] = (None if report.get("assessment_id")
-                                            else m8_report_corrections.public_notice(connection, report))
-        except (ValueError,KeyError,OSError) as exc:
-            if scope.get('assessment_id'):
-                incidents.report_delivery(connection,report_id,'report_access',True)
-                connection.commit()
-            raise HTTPException(409,detail='Сохранённый Report временно недоступен.') from exc
-        if scope.get('assessment_id'):
-            incidents.report_delivery(connection,report_id,'report_access',False)
-        return report
+        report = _open_assessment_report(connection, report_id)
+        return {**m8_report_access.public_projection(report), 'correction': None}
+
+
+def _open_assessment_report(connection, report_id: UUID, *, access_user_id: int | None = None,
+                            channel: str = 'api'):
+    from Api.assessment import incidents
+
+    try:
+        with connection.transaction():
+            report = assessment_results.read_report(connection, report_id)
+            if access_user_id is not None:
+                m8_report_access.record_access(connection, report_id=report_id, user_id=access_user_id,
+                                               channel=channel)
+    except (ValueError, KeyError, OSError) as exc:
+        incidents.report_delivery(connection, report_id, 'report_access', True)
+        connection.commit()
+        raise HTTPException(409, detail='Сохранённый Report временно недоступен.') from exc
+    incidents.report_delivery(connection, report_id, 'report_access', False)
+    return {**report, 'correction': None}
+
+
+def _require_owned_report_scope(connection, report_id, owner_id):
+    scope = assessment_results.report_scope(connection, report_id)
+    if not scope:
+        raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
+    if not scope['publishable'] or scope['owner_user_id'] != owner_id:
+        raise HTTPException(403, detail='Нет доступа к этому Report.')
+    return scope
+
+
+def _owned_saved_report(request: Request, report_id: UUID):
+    user = _require_m8_user(request)
+    with get_connection() as connection:
+        _require_owned_report_scope(connection, report_id, user.id)
+        return _open_assessment_report(connection, report_id)
 
 
 @router.get('/assessment/m8/reports/{report_id}')
 def read_owned_saved_m8_report(report_id: UUID, request: Request):
-    report = _owned_saved_report(request, report_id, include_correction=True)
-    return {**m8_report_access.public_projection(report), "correction": report['correction']}
+    report = _owned_saved_report(request, report_id)
+    return {**m8_report_access.public_projection(report), 'correction': None}
 
 
 @router.get('/assessment/m8/reports/{report_id}/comparison')
 def compare_owned_saved_m8_report(report_id: UUID, request: Request, previous_report_id: UUID | None = None):
-    """Compare exact saved reports; omission selects the latest earlier completed Cycle."""
-    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
-    if user is None:
-        raise HTTPException(401, detail='Требуется авторизация')
+    """Use exact published reports. With no explicit pair, select the latest earlier Assessment."""
+    user = _require_m8_user(request)
     with get_connection() as connection:
-        current_scope = connection.execute("""SELECT p.id,c.id AS cycle_db_id,c.cycle_id,c.organization_id,
-                c.owner_user_id,c.created_at AS cycle_created_at,c.collection_closed_at
-            FROM m8_reports p
-            JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-            JOIN m8_results r ON r.id=rr.results_id JOIN m5_cycles c ON c.id=r.cycle_db_id
-            WHERE p.id=%s AND p.audience='assessee'""", (report_id,)).fetchone()
-        if not current_scope:
-            raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
-        if not current_scope['collection_closed_at'] or not m8_results.owner_can_read_cycle(
-            connection, str(current_scope['cycle_id']), user.id
-        ):
-            raise HTTPException(403, detail='Нет доступа к текущему Report.')
-        if previous_report_id:
-            previous_scope = connection.execute("""SELECT p.id,c.cycle_id,c.organization_id,c.owner_user_id,
-                    c.created_at AS cycle_created_at,c.collection_closed_at
-                FROM m8_reports p
-                JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-                JOIN m8_results r ON r.id=rr.results_id JOIN m5_cycles c ON c.id=r.cycle_db_id
-                WHERE p.id=%s AND p.audience='assessee'""", (previous_report_id,)).fetchone()
-        else:
-            previous_scope = connection.execute("""SELECT p.id,c.cycle_id,c.organization_id,c.owner_user_id,
-                    c.created_at AS cycle_created_at,c.collection_closed_at
-                FROM m5_cycles c JOIN m8_results r ON r.cycle_db_id=c.id
-                JOIN m8_result_revisions rr ON rr.results_id=r.id
-                JOIN m8_reports p ON p.result_revision_id=rr.id AND p.audience='assessee'
-                WHERE c.owner_user_id=%s AND c.organization_id=%s AND c.id<>%s
-                  AND c.collection_closed_at IS NOT NULL AND c.collection_closed_at<%s
-                ORDER BY c.collection_closed_at DESC,c.id DESC,
-                  (p.id=(SELECT current.report_id FROM m8_published_reports current
-                         WHERE current.cycle_db_id=c.id)) DESC NULLS LAST,
-                  rr.revision_no DESC,p.revision_no DESC LIMIT 1""",
-                (user.id, current_scope['organization_id'], current_scope['cycle_db_id'], current_scope['collection_closed_at'])).fetchone()
-        if not previous_scope:
-            raise HTTPException(404, detail='PREVIOUS_COMPLETED_REPORT_NOT_FOUND')
-        valid_pair = (
-            int(previous_scope['owner_user_id']) == int(user.id)
-            and previous_scope['organization_id'] == current_scope['organization_id']
-            and str(previous_scope['cycle_id']) != str(current_scope['cycle_id'])
-            and previous_scope['collection_closed_at'] is not None
-            and previous_scope['collection_closed_at'] < current_scope['collection_closed_at']
-            and m8_results.owner_can_read_cycle(connection, str(previous_scope['cycle_id']), user.id)
-        )
-        if not valid_pair:
-            raise HTTPException(403, detail='Предыдущий Report недоступен или не относится к допустимой паре.')
+        current_scope = _require_owned_report_scope(connection, report_id, user.id)
+        if previous_report_id is None:
+            earlier = next((
+                item for item in assessment_results.owned_history(connection, user.id)
+                if item['report_id'] and item['organization_id'] == current_scope['organization_id']
+                and str(item['assessment_id']) != str(current_scope['assessment_id'])
+                and item['collection_closed_at'] < current_scope['collection_closed_at']
+            ), None)
+            if earlier is None:
+                raise HTTPException(404, detail='PREVIOUS_COMPLETED_REPORT_NOT_FOUND')
+            previous_report_id = UUID(str(earlier['report_id']))
+        previous_scope = _require_owned_report_scope(connection, previous_report_id, user.id)
+        if previous_scope['organization_id'] != current_scope['organization_id']:
+            raise HTTPException(403, detail='Отчёты относятся к разным организациям.')
+        if previous_scope['assessment_id'] == current_scope['assessment_id']:
+            raise HTTPException(409, detail='COMPARISON_REQUIRES_DISTINCT_ASSESSMENTS')
         try:
-            current = m8_results.read_report(connection, report_id)
-            previous = m8_results.read_report(connection, previous_scope['id'])
+            current = assessment_results.read_report(connection, report_id)
+            previous = assessment_results.read_report(connection, previous_report_id)
             return m8_report_comparison.compare_reports(current, previous)
-        except ValueError as exc:
-            raise HTTPException(409, detail=str(exc)) from exc
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(409, detail='Сохранённый Report временно недоступен.') from exc
 
 
 @router.get('/assessment/m8/reports/{report_id}/comparison.pdf')
@@ -7695,65 +7054,31 @@ def _render_saved_report_pdf(report: dict) -> bytes:
 
 @router.get('/assessment/m8/reports/{report_id}/pdf')
 def download_owned_m8_report(report_id: UUID, request: Request):
-    report = _owned_saved_report(request, report_id, include_correction=True)
+    report = _owned_saved_report(request, report_id)
     pdf = _render_saved_report_pdf(report)
     return Response(content=pdf, media_type='application/pdf', headers={'Content-Disposition': f'attachment; filename="4k-report-{report_id}.pdf"'})
 
 
-def _customer_saved_report(request: Request, report_id: UUID, *, channel: str = 'api', project: bool = True):
-    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
-    if user is None:
-        raise HTTPException(401, detail='Требуется авторизация')
+def _customer_saved_report(request: Request, report_id: UUID, *, channel: str = 'api'):
+    user = _require_m8_user(request)
     with get_connection() as connection:
-        if not m8_report_access.customer_can_read_report(connection, report_id=str(report_id), user_id=int(user.id)):
+        if not m8_report_access.customer_can_read_report(connection, report_id=report_id, user_id=user.id):
             raise HTTPException(403, detail='Готовый Report недоступен текущему пользователю.')
-        from Api.assessment import incidents
-        try:
-            with connection.transaction():
-                saved = m8_results.read_report(connection, str(report_id))
-                notice = None if saved.get("assessment_id") else m8_report_corrections.public_notice(connection, saved)
-                report = ({**m8_report_access.customer_projection(saved),
-                           "correction": notice} if project else {**saved, "correction": notice})
-                m8_report_access.record_access(connection, report_id=str(report_id), user_id=int(user.id), channel=channel)
-        except (ValueError, KeyError, OSError) as exc:
-            incidents.report_delivery(connection, report_id, 'report_access', True)
-            connection.commit()
-            raise HTTPException(409, detail='Сохранённый Report временно недоступен.') from exc
-        if saved.get('assessment_id'):
-            incidents.report_delivery(connection, report_id, 'report_access', False)
-        connection.commit()
-        return report
+        return _open_assessment_report(connection, report_id, access_user_id=user.id, channel=channel)
 
 
 @router.get('/admin/m8-access/assessments/{assessment_id}/reports/latest')
+@router.get('/admin/m8-access/cycles/{assessment_id}/reports/latest', include_in_schema=False)
 def current_customer_assessment_report(assessment_id: UUID, request: Request):
-    from Api.assessment import assignment, results
+    from Api.assessment.assignment import schema_available
 
-    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
-    if user is None:
-        raise HTTPException(401, detail='Требуется авторизация')
+    user = _require_m8_user(request)
     with get_connection() as connection:
-        report_id = results.latest_report_id(connection, assessment_id) if assignment.schema_available(connection) else None
+        report_id = assessment_results.latest_report_id(connection, assessment_id) if schema_available(connection) else None
         if not report_id or not m8_report_access.customer_can_read_report(
-                connection, report_id=report_id, user_id=int(user.id)):
+                connection, report_id=report_id, user_id=user.id):
             raise HTTPException(403, detail='Готовый Report недоступен текущему пользователю.')
-        return {"assessment_id": str(assessment_id), "id": report_id}
-
-
-@router.get('/admin/m8-access/cycles/{cycle_id}/reports/latest')
-def current_customer_m8_report(cycle_id: UUID, request: Request):
-    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
-    if user is None:
-        raise HTTPException(401, detail='Требуется авторизация')
-    with get_connection() as connection:
-        cycle = connection.execute('SELECT id FROM m5_cycles WHERE cycle_id=%s', (cycle_id,)).fetchone()
-        if not cycle:
-            raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
-        report_id = m8_report_corrections.current_report_id(connection, cycle['id'])
-        if not report_id or not m8_report_access.customer_can_read_report(
-            connection, report_id=report_id, user_id=int(user.id)):
-            raise HTTPException(403, detail='Готовый Report недоступен текущему пользователю.')
-        return {'id': report_id}
+        return {'assessment_id': str(assessment_id), 'id': report_id}
 
 
 @router.get('/admin/m8-access/reports')
@@ -7781,12 +7106,13 @@ def list_customer_m8_reports(request: Request, organization_id: int | None = Non
 
 @router.get('/admin/m8-access/reports/{report_id}')
 def read_customer_m8_report(report_id: UUID, request: Request):
-    return _customer_saved_report(request, report_id)
+    report = _customer_saved_report(request, report_id)
+    return {**m8_report_access.customer_projection(report), 'correction': None}
 
 
 @router.get('/admin/m8-access/reports/{report_id}/pdf')
 def download_customer_m8_report(report_id: UUID, request: Request):
-    report = _customer_saved_report(request, report_id, channel='pdf', project=False)
+    report = _customer_saved_report(request, report_id, channel='pdf')
     return Response(content=_render_saved_report_pdf(report), media_type='application/pdf',
                     headers={'Content-Disposition': f'attachment; filename="4k-report-{report_id}.pdf"'})
 

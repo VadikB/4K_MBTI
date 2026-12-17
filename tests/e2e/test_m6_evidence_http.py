@@ -52,7 +52,7 @@ def test_m8_admin_reports_remain_authorized(client, token, expected):
     def forbidden(*args, **kwargs):
         pytest.fail('M8 storage accessed before authorization')
 
-    monkeypatch.setattr(routes.m8_results, 'read_report', forbidden)
+    monkeypatch.setattr(routes.assessment_results, 'read_report', forbidden)
     if token:
         http.cookies.set(routes.SESSION_COOKIE_NAME, token)
     identity = uuid4()
@@ -75,10 +75,7 @@ def test_admin_cannot_start_m8_generation_outside_the_assessment_worker(client):
 
 def test_owner_regeneration_is_not_available(client):
     http,monkeypatch=client;http.cookies.set(routes.SESSION_COOKIE_NAME,'admin')
-    cycle_id=str(uuid4());results_revision=str(uuid4());report_id=str(uuid4());calls=[]
-    monkeypatch.setattr(routes,'_m8_owned_cycle',lambda request,cycle:False)
-    monkeypatch.setattr(routes.m8_results,'read_latest_results',lambda *_args:{'revision_id':results_revision})
-    monkeypatch.setattr(routes.m8_results,'read_latest_report',lambda *_args:{'c67':{'target_profile':None}})
+    cycle_id=str(uuid4());report_id=str(uuid4());calls=[]
     def create(*_args,**kwargs):
         calls.append(kwargs);return {'id':report_id,'revision_no':2,'c67':{'recommendations':[]}}
     monkeypatch.setattr(routes.m8_results,'create_report_detached',create)

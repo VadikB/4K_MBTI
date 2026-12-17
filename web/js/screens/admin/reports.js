@@ -63,7 +63,7 @@ export const renderAdminReports = () => {
         ? 'Открыть пояснение' : 'Открыть';
       open.addEventListener('click', async () => {
         const module = await import('../report.js');
-        module.openReport({ m8CycleId: item.cycle_id, m8AssessmentId: item.assessment_id, m8ReportId: item.report_id,
+        module.openReport({ m8AssessmentId: item.assessment_id, m8ReportId: item.report_id,
           customerAccess: true, returnTarget: 'admin-reports',
           returnToManagement: window.history.state?.returnToManagement === true });
       });

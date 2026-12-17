@@ -47,11 +47,79 @@ def published_report(scenario):
     return publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
 
 
+def test_profile_and_qa_keep_assessment_facts_and_ignore_session_decoys(scenario, published_report, monkeypatch):
+    from contextlib import contextmanager
+
+    from Api import routes
+    from tests.integration.test_assessment_assignment_db import assessment_sql_cursor
+
+    legacy_code = 'LEGACY03.SYNTHETIC'
+    with scenario.connect() as connection:
+        case = connection.execute("""INSERT INTO cases_registry (case_id_code,case_type_passport_id,title)
+            SELECT %s,id,'Синтетический кейс QA' FROM case_type_passports ORDER BY id LIMIT 1 RETURNING id""",
+            (legacy_code,)).fetchone()['id']
+        legacy_only = connection.execute("""INSERT INTO users (email)
+            VALUES ('legacy-only@example.test') RETURNING id""").fetchone()['id']
+        connection.execute("""INSERT INTO organization_memberships (organization_id,user_id,role,admission_source)
+            VALUES (%s,%s,'member','admin_add')""", (scenario.organization, legacy_only))
+        sessions = connection.execute("""INSERT INTO user_sessions (session_code,user_id,assessment_code,status)
+            VALUES ('mixed-decoy',%s,'competencies_4k','completed'),
+                   ('legacy-only-decoy',%s,'competencies_4k','completed') RETURNING id,user_id""",
+            (scenario.participant, legacy_only)).fetchall()
+        skill = connection.execute("""INSERT INTO skills (skill_code,skill_name,competency_name)
+            VALUES ('LEGACY03-QA-SKILL','Синтетический навык QA','Компетенция QA') RETURNING id""").fetchone()['id']
+        for session in sessions:
+            connection.execute("""INSERT INTO session_cases (session_id,user_id,case_registry_id,status)
+                VALUES (%s,%s,%s,'assessed')""", (session['id'], session['user_id'], case))
+            connection.execute("""INSERT INTO session_skill_assessments (session_id,user_id,skill_id,assessed_level_code)
+                VALUES (%s,%s,%s,'L3')""", (session['id'], session['user_id'], skill))
+        connection.execute("""UPDATE organization_memberships SET role='admin',is_participant=TRUE
+            WHERE organization_id=%s AND user_id=%s""", (scenario.organization, scenario.participant))
+
+    def reject_legacy(statement, relations):
+        assert not relations, (statement, relations)
+
+    @contextmanager
+    def guarded_connection():
+        with scenario.connect() as connection:
+            connection.cursor_factory = assessment_sql_cursor(reject_legacy)
+            yield connection
+
+    with monkeypatch.context() as guarded:
+        guarded.setattr(routes, 'get_connection', guarded_connection)
+        endpoint = f'/users/{scenario.participant}/profile-summary'
+        profile = payload(scenario.owner.get(endpoint))
+        assert profile['total_assessments'] == profile['completed_assessments'] == 1
+        [completed] = profile['completed_assessment_history']
+        assert (completed['assessment_id'], completed['report_id'], completed['results_revision_id']) == (
+            scenario.identity, published_report[1]['id'], published_report[0]['revision_id'],
+        )
+        assert profile['current_assessments'] == []
+        assert 'average_score_percent' not in profile and 'history' not in profile
+        assert scenario.admin.get(endpoint).status_code == 403
+        with scenario.signed_in(legacy_only) as legacy_client:
+            legacy_profile = payload(legacy_client.get(f'/users/{legacy_only}/profile-summary'))
+            assert legacy_profile['total_assessments'] == legacy_profile['completed_assessments'] == 0
+            assert legacy_profile['current_assessments'] == legacy_profile['completed_assessment_history'] == []
+
+        qa = payload(scenario.platform.get('/users/admin/methodology'))
+        assert any(item['case_id_code'] == legacy_code for item in qa['cases'])
+        assert 'case_quality_hotspots' not in qa
+        case_url = '/users/admin/methodology/cases/' + legacy_code
+        assert payload(scenario.platform.get(case_url))['title'] == 'Синтетический кейс QA'
+        assert scenario.admin.get('/users/admin/methodology').status_code == 403
+        assert scenario.owner.get(case_url).status_code == 403
+
+    with scenario.connect() as connection:
+        assert connection.execute("SELECT id,user_id FROM user_sessions ORDER BY id").fetchall() == sessions
+        assert connection.execute("SELECT count(*) AS total FROM session_skill_assessments").fetchone()['total'] == 2
+
+
 def test_organization_summary_distinguishes_report_status_completeness_and_access(scenario, published_report, monkeypatch):
     from uuid import uuid4
 
     from psycopg.types.json import Jsonb
-    from Api import m8_results
+    from Api.assessment import results
     from Api.m5_case_runtime import checksum
 
     def platform_counts():
@@ -65,7 +133,7 @@ def test_organization_summary_distinguishes_report_status_completeness_and_acces
     [card] = _cabinet(scenario)["completed_assessments"]
     assert card["report_id"] == report_id
     assert card["result_summary"]["limited"]
-    completed = {"Готовых отчётов": "1", "Прохождение оценки": "Завершено 1 из 1"}
+    completed = {"Опубликованные отчёты": "1", "Прохождение оценки": "Завершено 1 из 1"}
     assert platform_counts() == (1, completed)
 
     # A supported stored "limited" edition shares the same partial C56.
@@ -79,7 +147,7 @@ def test_organization_summary_distinguishes_report_status_completeness_and_acces
              request_key,request_hash,created_by)
             SELECT %s,result_revision_id,2,audience,template_version,%s,%s,'limited','ac-r3-limited',%s,created_by
             FROM m8_reports WHERE id=%s""", (limited_id, Jsonb(content), checksum(content), checksum(content), report_id))
-    assert platform_counts() == (0, completed)
+    assert platform_counts() == (1, completed)
     latest, _, pdf = _report_paths(scenario, limited_id)
     assert payload(scenario.admin.get(latest))["id"] == str(limited_id)
     assert scenario.platform.get(pdf).status_code == 403
@@ -88,17 +156,24 @@ def test_organization_summary_distinguishes_report_status_completeness_and_acces
         raise OSError("Синтетический временный сбой чтения C67")
 
     with monkeypatch.context() as unavailable:
-        unavailable.setattr(m8_results, "read_report", temporarily_unavailable)
+        unavailable.setattr(results, "read_report", temporarily_unavailable)
         failed_read = scenario.admin.get(pdf)
         assert failed_read.status_code == 409 and "временно недоступен" in failed_read.json()["detail"]
-        assert platform_counts() == (0, completed)
+        assert platform_counts() == (1, completed)
     retry = scenario.admin.get(pdf)
     assert retry.status_code == 200 and retry.content.startswith(b"%PDF")
 
     with scenario.connect() as connection:
+        connection.execute("UPDATE organization_assessment_assignments SET status='archived' WHERE id=%s",
+                           (scenario.assignment,))
+    assert platform_counts() == (1, {
+        "Опубликованные отчёты": "1", "Прохождение оценки": "Оценки ещё не начинались",
+    })
+
+    with scenario.connect() as connection:
         connection.execute("UPDATE organizations SET is_active=FALSE WHERE id=%s", (scenario.organization,))
-    assert platform_counts() == (0, {
-        "Готовых отчётов": "0", "Прохождение оценки": "Оценки ещё не начинались",
+    assert platform_counts() == (1, {
+        "Опубликованные отчёты": "1", "Прохождение оценки": "Оценки ещё не начинались",
     })
     assert scenario.admin.get(pdf).status_code == 401
 
@@ -150,7 +225,7 @@ def test_archived_report_remains_available_after_participant_changes_organizatio
     ]
     [item] = registry["items"]
     [owned] = payload(scenario.owner.get(_OWNER_HISTORY))["cycles"]
-    status = payload(scenario.owner.get(f"/users/assessment/m8/cycles/{scenario.identity}/status"))
+    status = payload(scenario.owner.get(f"/users/assessment/m8/assessments/{scenario.identity}/status"))
     for entry in (item, owned, status):
         assert (entry["assessment_id"], entry["report_id"], entry["results_revision_id"]) == (
             scenario.identity, report_id, saved["revision_id"],
@@ -202,14 +277,14 @@ def test_conflicting_pinned_assignment_hides_report_from_both_cabinets(scenario,
             WHERE id=%s""", (scenario.assignment,))
     registry = payload(scenario.admin.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}))
     history = payload(scenario.owner.get(_OWNER_HISTORY))
-    status = payload(scenario.owner.get(f"/users/assessment/m8/cycles/{scenario.identity}/status"))
+    read_prefix = f"/users/assessment/m8/assessments/{scenario.identity}"
     customer = [scenario.admin.get(path).status_code for path in _report_paths(scenario, report_id)]
     owner = [scenario.owner.get(path).status_code for path in _report_paths(scenario, report_id, owner=True)]
     assert registry["items"] == history["cycles"] == []
-    assert status["report_id"] is None and status["report_status"] == "not_created"
-    assert status["latest_results_revision_id"] is None and status["partial_result"] is None
+    assert scenario.owner.get(read_prefix + "/status").status_code == 403
+    assert scenario.owner.get(read_prefix + "/results").status_code == 403
     assert customer == [403, 403, 403]
-    assert owner == [404, 403, 403]
+    assert owner == [403, 403, 403]
     assert _report_reads(scenario, report_id) == []
 
 
@@ -265,6 +340,11 @@ def test_selected_publication_survives_unpublished_revision_and_rechecks_access(
     assert payload(scenario.admin.get(latest))["id"] == report_id
     assert scenario.owner.get(owner_report + str(unavailable_id)).status_code == 403
     assert scenario.admin.get(customer_report + str(unavailable_id) + "/pdf").status_code == 403
+    platform_report = "/users/admin/m8-reports/"
+    assert payload(scenario.platform.get(platform_report + report_id))["results_revision_id"] == saved["revision_id"]
+    assert scenario.platform.get(platform_report + report_id + "/pdf").content.startswith(b"%PDF")
+    assert scenario.platform.get(platform_report + str(unavailable_id)).status_code == 404
+    assert scenario.platform.get(platform_report + str(unavailable_id) + "/pdf").status_code == 404
     assert scenario.admin.get(owner_report + report_id).status_code == 403
     assert scenario.owner.get(customer_report + report_id).status_code == 403
     assert scenario.platform.get(latest).status_code == 403
@@ -275,6 +355,7 @@ def test_selected_publication_survives_unpublished_revision_and_rechecks_access(
     with scenario.connect() as connection:
         content["processing"] = deepcopy(report["c67"]["processing"])
         eligible_id = uuid4()
+        content.update(report_id=str(eligible_id), report_revision_no=2, results_revision_no=2)
         connection.execute("""INSERT INTO m8_reports
             (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,
              request_key,request_hash,created_by)
@@ -328,6 +409,34 @@ def test_selected_publication_survives_unpublished_revision_and_rechecks_access(
     assert archive["assessment_id"] == scenario.identity and archive["report_id"] == str(eligible_id)
     assert scenario.owner.get(owner_report + report_id).status_code == 200
     assert scenario.admin.get(customer_report + report_id).status_code in {401, 403}
+
+
+@pytest.mark.parametrize("foreign_field", ["results_revision_id", "assessment_id"])
+def test_current_report_with_cross_binding_is_never_selected(scenario, published_report, foreign_field):
+    from copy import deepcopy
+    from uuid import uuid4
+
+    from psycopg.types.json import Jsonb
+    from Api.m5_case_runtime import checksum
+
+    saved, original = published_report
+    inconsistent_id = uuid4()
+    content = deepcopy(original['c67'])
+    content.update(report_id=str(inconsistent_id), report_revision_no=2)
+    content[foreign_field] = str(uuid4())
+    with scenario.connect() as connection:
+        connection.execute("""INSERT INTO m8_reports
+            (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,
+             request_key,request_hash,created_by)
+            SELECT %s,result_revision_id,2,audience,template_version,%s,%s,status,'l03-cross-revision',%s,created_by
+            FROM m8_reports WHERE id=%s""",
+            (inconsistent_id, Jsonb(content), checksum(content), checksum(content), original['id']))
+    for own, client in ((True, scenario.owner), (False, scenario.admin)):
+        latest, report, pdf = _report_paths(scenario, inconsistent_id, owner=own)
+        assert payload(client.get(latest))['id'] == original['id']
+        assert client.get(report).status_code == client.get(pdf).status_code == 403
+    assert payload(scenario.owner.get(f'/users/assessment/m8/assessments/{scenario.identity}/results'))['revision_id'] == saved['revision_id']
+    assert _report_reads(scenario, inconsistent_id) == []
 
 
 def test_revoked_before_start_does_not_become_a_completion(release_db, monkeypatch):
@@ -443,5 +552,5 @@ def test_processing_failure_is_not_a_ready_or_restarted_assessment(scenario, fai
     assert item["assessment_id"] == scenario.identity and item["report_id"] is None
     summary = payload(scenario.platform.get("/users/admin/dashboard"))
     assert {item["label"]: item["value"] for item in summary["metrics"]} == {
-        "Готовых отчётов": "0", "Прохождение оценки": "Завершено 1 из 1",
+        "Опубликованные отчёты": "0", "Прохождение оценки": "Завершено 1 из 1",
     }
