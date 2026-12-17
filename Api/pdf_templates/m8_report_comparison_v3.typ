@@ -11,11 +11,7 @@
 Разность расчётных показателей не доказывает развитие навыка и не означает процент роста. Шкала 0–3. Площадь фигуры не является общим баллом 4К. Пропуски не заменяются нулями.
 
 #for (key, name) in (("previous", "Предыдущая оценка"), ("current", "Текущая оценка")) [
-  #let report = data.at(key)
-  #if report.at("assessment_id", default: none) != none [
-    #text(size: 8pt)[#name · отчёт #report.report_id, редакция #report.report_revision_no · редакция результата #report.results_revision_id] \
-  ]
-  #for limitation in report.at("limitations", default: ()) [#name: #limitation \ ]
+  #for limitation in data.at(key).at("limitations", default: ()) [#name: #limitation \ ]
 ]
 
 #if data.radars.len() > 0 [

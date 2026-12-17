@@ -40,8 +40,8 @@ def logical(c, identity):
 
 
 def read(c, revision_id):
-    row = c.execute('''SELECT r.*,x.assessment_id,x.id AS logical_id FROM m8_result_revisions r
-        JOIN m8_results x ON x.id=r.results_id WHERE r.id=%s AND x.assessment_id IS NOT NULL''',
+    row = c.execute(f'''SELECT rr.*,a.assessment_id,registered.id AS logical_id
+        {_RESULT_SOURCE_SQL} WHERE rr.id=%s AND ({_RESULT_BINDING_SQL})''',
         (UUID(str(revision_id)),)).fetchone()
     if row is None:
         raise ValueError('ASSESSMENT_RESULTS_NOT_FOUND')
@@ -53,11 +53,11 @@ def read(c, revision_id):
 
 
 def latest(c, identity):
-    item = logical(c,identity)
-    if not item:
+    if not assignment.schema_available(c):
         raise ValueError('ASSESSMENT_RESULTS_NOT_FOUND')
-    row = c.execute('SELECT id FROM m8_result_revisions WHERE results_id=%s ORDER BY revision_no DESC LIMIT 1',
-                    (item['id'],)).fetchone()
+    row = c.execute(f'''SELECT rr.id {_RESULT_SOURCE_SQL}
+        WHERE a.assessment_id=%s AND ({_RESULT_BINDING_SQL}) ORDER BY rr.revision_no DESC LIMIT 1''',
+        (UUID(str(identity)),)).fetchone()
     require(row is not None,'ASSESSMENT_RESULTS_NOT_FOUND')
     return read(c,row['id'])
 
@@ -157,7 +157,11 @@ _ARCHIVED_ASSESSMENT_SQL = f"""({CLOSED_ASSESSMENT_SQL}) AND ({assignment.CABINE
     AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
     AND {_VALID_FROZEN_ROUTE_SQL}"""
 PUBLISHED_REPORT_SQL = """p.audience='assessee' AND p.status IN ('ready','limited','no_result')
-    AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed'"""
+    AND p.c67_json->'processing'->>'status' IN ('completed','recovered')"""
+
+_RESULT_SOURCE_SQL = f"""FROM assessments a {assignment.CABINET_BINDING_JOINS_SQL}
+    JOIN m8_results registered ON registered.assessment_id=a.assessment_id
+    JOIN m8_result_revisions rr ON rr.results_id=registered.id"""
 
 # The shared M8 tables keep their original rows. Resolve the saved payload and
 # its revision within the one frozen Assessment named by the foreign keys.
@@ -167,8 +171,21 @@ _RESULT_BINDING_SQL = """registered.cycle_db_id IS NULL
     AND rr.payload_json->>'assessment_id'=a.assessment_id::text
     AND rr.payload_json->>'subject_user_id'=a.owner_user_id::text
     AND rr.payload_json->>'organization_id'=assignment.organization_id::text
+    AND jsonb_typeof(a.plan_json->'profile'->'checksum')='string'
+    AND rr.payload_json->'profile_ref'=jsonb_build_object(
+        'id',a.profile_id,'checksum',a.plan_json->'profile'->'checksum')
+    AND rr.payload_json->'personalized_profile_snapshot'->'ref'=rr.payload_json->'profile_ref'
+    AND rr.payload_json->'personalized_profile_snapshot'->'content'=a.plan_json->'profile'->'content'
+    AND jsonb_typeof(a.plan_json->'role')='object'
+    AND rr.payload_json->'role_ref'=a.plan_json->'role'
     AND rr.payload_json->>'plan_checksum'=a.plan_checksum
+    AND rr.payload_json->'plan'=a.plan_json
+    AND rr.payload_json->'collection_snapshot'=a.collection_json
+    AND a.collection_json->'plan'=a.plan_json
+    AND a.collection_json->>'plan_checksum'=a.plan_checksum
     AND rr.payload_json->>'composition_checksum'=rr.composition_checksum
+    AND rr.composition_checksum=a.collection_checksum
+    AND rr.payload_json->'processing'->>'status'='completed'
     AND rr.payload_json->'result_ref'->>'assessment_id'=a.assessment_id::text
     AND rr.payload_json->'result_ref'->>'id'=rr.id::text"""
 _REPORT_BINDING_SQL = """p.c67_json->>'cycle_id'=a.assessment_id::text
@@ -258,13 +275,11 @@ def organization_metrics(connection, organization_ids=None):
 
 
 def has_saved_completion(c, identity):
-    """Check that the frozen Assessment has a saved Results revision for history."""
-    return c.execute(f"""SELECT EXISTS (
-        SELECT 1 FROM assessments a {assignment.CABINET_BINDING_JOINS_SQL}
-        JOIN m8_results registered ON registered.assessment_id=a.assessment_id
-        JOIN m8_result_revisions revision ON revision.results_id=registered.id
-        WHERE a.assessment_id=%s AND ({_ARCHIVED_ASSESSMENT_SQL})
-    ) AS saved""", (UUID(str(identity)),)).fetchone()["saved"]
+    """A closed Assessment can be repeated after any verified C56 revision."""
+    rows = c.execute(f"""SELECT rr.payload_json,rr.payload_checksum {_RESULT_SOURCE_SQL}
+        WHERE a.assessment_id=%s AND ({_ARCHIVED_ASSESSMENT_SQL}) AND ({_RESULT_BINDING_SQL})
+        ORDER BY rr.revision_no DESC""", (UUID(str(identity)),)).fetchall()
+    return any(checksum(row['payload_json']) == row['payload_checksum'] for row in rows)
 
 
 def latest_report_id(c, identity):
@@ -451,10 +466,7 @@ def owner_scope(c, identity):
 
 
 def latest_public_result(c, identity):
-    row = c.execute(f"""SELECT rr.id FROM assessments a
-        {assignment.CABINET_BINDING_JOINS_SQL}
-        JOIN m8_results registered ON registered.assessment_id=a.assessment_id
-        JOIN m8_result_revisions rr ON rr.results_id=registered.id
+    row = c.execute(f"""SELECT rr.id {_RESULT_SOURCE_SQL}
         WHERE a.assessment_id=%s AND ({_ARCHIVED_ASSESSMENT_SQL}) AND ({_RESULT_BINDING_SQL})
         ORDER BY rr.revision_no DESC LIMIT 1""", (UUID(str(identity)),)).fetchone()
     require(row is not None, 'ASSESSMENT_RESULTS_NOT_FOUND')

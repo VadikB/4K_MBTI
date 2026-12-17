@@ -135,3 +135,77 @@ test('REPORT-06 direct link and reload keep the selected Assessment after member
   await expect(page.locator('#reports-panel')).toContainText('Старая ссылка не указывает на прохождение');
   await expect(page.locator('#reports-panel')).toContainText('Программа 11');
 });
+
+test('R1 restores an eligible comparison revision and rejects arbitrary report links', async ({ page }) => {
+  const inactiveMain = (route) => route.fulfill({ body: '', contentType: 'application/javascript' });
+  await page.route('**/web/dist/main.js*', inactiveMain);
+  await page.goto(`${preview.base}/demo/admin/confirmed/`);
+  await page.unroute('**/web/dist/main.js*', inactiveMain);
+  const current = { ...history[0], organization_id: 7 };
+  const previous = { ...history[1], organization_id: 7 };
+  const checks = [];
+  let assessments = [current];
+  let olderEditionAvailable = true;
+  await page.route('**/users/**', (route) => {
+    const url = new URL(route.request().url());
+    const { pathname } = url;
+    if (pathname === '/users/version') return route.fulfill({ json: { version: '2.2.29' } });
+    if (pathname === '/users/session/restore' || pathname === '/users/18/session-bootstrap') {
+      return route.fulfill({ json: { authenticated: true, user: { id: 18, full_name: 'Участник' }, dashboard: {} } });
+    }
+    if (pathname === '/users/assessment/m8/reports/report-0') return route.fulfill({ json: savedReport(0) });
+    if (pathname === '/users/assessment/m8/history') return route.fulfill({ json: { assessments } });
+    if (pathname === '/users/assessment/m8/reports/report-0/comparison') {
+      const id = url.searchParams.get('previous_report_id');
+      checks.push(id);
+      if (id === 'old-1' && !olderEditionAvailable) return route.fulfill({ status: 503, json: {} });
+      if (['report-1', 'old-1'].includes(id)) {
+        return route.fulfill({ json: { mode: 'separate', skills: [],
+          current: { assessment_id: current.assessment_id, report_id: current.report_id },
+          previous: { assessment_id: previous.assessment_id, report_id: id, program_name: previous.program_name },
+        } });
+      }
+      const status = { foreign: 403, missing: 404, legacy: 404, 'old-0': 409 }[id] || 500;
+      return route.fulfill({ status, json: { detail: 'Пара недоступна' } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  const direct = (id) => `${preview.base}/?screen=report&assessment_id=cycle-0&report_id=report-0&report_view=comparison&previous_report_id=${id}`;
+  const select = page.locator('#m8-comparison-select');
+  const open = page.locator('#m8-comparison-open');
+  const content = page.locator('#m8-comparison-content');
+  await page.goto(direct('missing'));
+  await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
+  await expect(select).toContainText('Других завершённых оценок нет');
+  await expect(open).toBeDisabled();
+  await expect(select.locator('option[value="missing"]')).toHaveCount(0);
+  expect(checks).toEqual([]);
+
+  assessments = [current, previous];
+  for (const id of ['foreign', 'missing', 'legacy', 'old-0', 'report-0']) {
+    await page.goto(direct(id));
+    await expect(content).toContainText('Пара из ссылки недоступна');
+    await expect(select.locator('option')).toHaveCount(1);
+    await expect(select).toHaveValue('report-1');
+    await expect(open).toBeEnabled();
+    expect(new URL(page.url()).searchParams.has('previous_report_id')).toBe(false);
+  }
+  await open.click();
+  await expect(content).toContainText(previous.program_name);
+  expect(new URL(page.url()).searchParams.get('previous_report_id')).toBe('report-1');
+
+  olderEditionAvailable = false;
+  await page.goto(direct('old-1'));
+  const retry = content.getByRole('button', { name: 'Повторить проверку' });
+  await expect(retry).toBeVisible();
+  await expect(select.locator('option[value="old-1"]')).toHaveCount(0);
+  olderEditionAvailable = true;
+  await retry.click();
+  await expect(select).toHaveValue('old-1');
+  await expect(content).toContainText(previous.program_name);
+  expect(new URL(page.url()).searchParams.get('previous_report_id')).toBe('old-1');
+  await page.reload();
+  await expect(select).toHaveValue('old-1');
+  await expect(content).toContainText(previous.program_name);
+  expect(checks.filter((id) => id === 'old-1')).toHaveLength(3);
+});

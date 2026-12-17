@@ -2,7 +2,8 @@
 -- Только SELECT. Запускать на изолированной копии в READ ONLY транзакции.
 WITH result_source AS (
     SELECT r.id, r.assessment_id, r.cycle_db_id, c.cycle_id,
-           a.owner_user_id, assignment.organization_id, a.plan_checksum,
+           a.owner_user_id, assignment.organization_id, a.profile_id, a.plan_json, a.plan_checksum,
+           a.collection_json, a.collection_checksum,
            md5(to_jsonb(r)::text) AS fingerprint,
            CASE
                WHEN r.assessment_id IS NOT NULL AND r.cycle_db_id IS NULL
@@ -40,8 +41,21 @@ WITH result_source AS (
                     AND v.payload_json->>'assessment_id' = r.assessment_id::text
                     AND v.payload_json->>'subject_user_id' = r.owner_user_id::text
                     AND v.payload_json->>'organization_id' = r.organization_id::text
+                    AND jsonb_typeof(r.plan_json->'profile'->'checksum') = 'string'
+                    AND v.payload_json->'profile_ref' = jsonb_build_object(
+                        'id', r.profile_id, 'checksum', r.plan_json->'profile'->'checksum')
+                    AND v.payload_json->'personalized_profile_snapshot'->'ref' = v.payload_json->'profile_ref'
+                    AND v.payload_json->'personalized_profile_snapshot'->'content' = r.plan_json->'profile'->'content'
+                    AND jsonb_typeof(r.plan_json->'role') = 'object'
+                    AND v.payload_json->'role_ref' = r.plan_json->'role'
+                    AND v.payload_json->'plan' = r.plan_json
                     AND v.payload_json->>'plan_checksum' = r.plan_checksum
+                    AND v.payload_json->'collection_snapshot' = r.collection_json
+                    AND r.collection_json->'plan' = r.plan_json
+                    AND r.collection_json->>'plan_checksum' = r.plan_checksum
                     AND v.payload_json->>'composition_checksum' = v.composition_checksum
+                    AND v.composition_checksum = r.collection_checksum
+                    AND v.payload_json->'processing'->>'status' = 'completed'
                     AND v.payload_json->'result_ref'->>'assessment_id' = r.assessment_id::text
                     AND v.payload_json->'result_ref'->>'id' = v.id::text THEN 'KEEP'
                WHEN r.ownership = 'LEGACY' AND calc.cycle_db_id = r.cycle_db_id
@@ -71,6 +85,8 @@ WITH result_source AS (
                         p.c67_json->'profile_ref' = v.profile_ref AND p.c67_json->'role_ref' = v.role_ref
                         AND p.c67_json->'provenance'->'result_ref' = v.result_ref
                         AND p.c67_json->'provenance'->>'composition_checksum' = v.composition_checksum
+                        AND (p.status NOT IN ('ready', 'limited', 'no_result')
+                             OR p.c67_json->'processing'->>'status' IN ('completed', 'recovered'))
                     )) THEN v.ownership
                ELSE 'UNKNOWN'
            END AS ownership

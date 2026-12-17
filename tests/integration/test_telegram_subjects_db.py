@@ -533,9 +533,14 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         release_db, guard_assessment_sql, monkeypatch, first_report_state):
     from contextlib import ExitStack
     from datetime import datetime, timezone
+    from io import BytesIO
+
+    from psycopg.types.json import Jsonb
+    from pypdf import PdfReader
 
     from Api import auth_service, database, questionnaire_sources, routes as user_routes, web_session_service as sessions
     from Api.assessment import routes as assessment_routes, worker
+    from Api.m5_case_runtime import checksum
     from Api.org_access import LOCAL_SUPERADMIN_EMAIL
     from scripts.student_pilot_test_bundle import load_test_release, publish_test_release
     from tests.assessment_assignment_fixtures import ROOT, confirm_profile, payload, seed_baseline
@@ -716,6 +721,27 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         old_identity = close(runtime, current)
         cannot_repeat(snapshot["assignment_ref"], successor)
         saved = register_controlled_result(connect, old_identity, at=datetime.now(timezone.utc))
+        if first_report_state == 'pending':
+            previous = footprint()
+            for field in ('composition_checksum', 'role_ref', 'payload_checksum'):
+                with connect() as c, c.transaction(force_rollback=True):
+                    # Damage only a synthetic row inside this rolled-back fixture transaction.
+                    c.execute("SET LOCAL session_replication_role = replica")
+                    corrupted = dict(saved['results'])
+                    if field == 'composition_checksum':
+                        corrupted['composition_checksum'] = 'f' * 64
+                    if field == 'role_ref':
+                        corrupted['role_ref'] = {**corrupted['role_ref'], 'checksum': 'f' * 64}
+                    digest = '0' * 64 if field == 'payload_checksum' else checksum(corrupted)
+                    c.execute("""UPDATE m8_result_revisions SET payload_json=%s, payload_checksum=%s,
+                        composition_checksum=%s WHERE id=%s""",
+                        (Jsonb(corrupted), digest, corrupted['composition_checksum'], saved['revision_id']))
+                    c.execute("SET LOCAL session_replication_role = origin")
+                    before_attempt = read_footprint(c)
+                    with pytest.raises(ValueError, match='^EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED$'):
+                        repeat_in(c, snapshot['assignment_ref'], successor)
+                    assert read_footprint(c) == before_attempt
+            assert footprint() == previous
         report_id = None
         if first_report_state == 'published':
             report_id = publish_registered_result(connect, saved, at=datetime.now(timezone.utc))['id']
@@ -840,7 +866,18 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         comparison = payload(owner.get(comparison_url, params={'previous_report_id': report_id}))
         assert comparison['previous']['report_id'] == report_id
         assert comparison['current']['report_id'] == next_report['id']
-        assert all(skill['difference'] is None for skill in comparison['skills'])
+        assert comparison['previous']['assessment_id'] == old_identity
+        assert comparison['current']['assessment_id'] == next_identity
+        assert comparison['previous']['results_revision_id'] == saved['revision_id']
+        assert comparison['current']['results_revision_id'] == next_saved['revision_id']
+        assert comparison['skills'] and all(skill['difference'] is None for skill in comparison['skills'])
+        comparison_pdf = owner.get(comparison_url + '.pdf', params={'previous_report_id': report_id})
+        assert comparison_pdf.status_code == 200 and comparison_pdf.content.startswith(b'%PDF')
+        pdf_text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(comparison_pdf.content)).pages)
+        assert 'Сравнение' in pdf_text
+        condensed_text = ''.join(pdf_text.split())
+        for private_id in (report_id, next_report['id'], saved['revision_id'], next_saved['revision_id']):
+            assert private_id not in condensed_text
         assert payload(owner.get(f'/users/assessment/m8/assessments/{next_identity}/results'))['revision_id'] == next_saved['revision_id']
         assert [row['report_id'] for row in payload(owner.get('/users/assessment/m8/history'))['assessments']] == [
             next_report['id'], report_id,

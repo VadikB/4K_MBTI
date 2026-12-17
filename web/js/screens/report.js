@@ -1843,6 +1843,7 @@ let comparisonUnmount = null;
 const comparisonAddress = (active, previousId) => {
   const url = new URL(window.location.href);
   if (previousId) url.searchParams.set('previous_report_id', previousId);
+  else url.searchParams.delete('previous_report_id');
   if (active) url.searchParams.set('report_view', 'comparison');
   else url.searchParams.delete('report_view');
   window.history.replaceState(window.history.state, '', url.pathname + '?' + url.searchParams.toString());
@@ -1868,7 +1869,23 @@ const renderM8Comparison = (comparison, isCurrent, initialState) => {
   });
 };
 
-const loadM8Comparison = async (assessmentId, reportId, previousReportId, isCurrent, initialState) => {
+const readM8Comparison = async (assessmentId, reportId, previousReportId, isCurrent) => {
+  const suffix = `?previous_report_id=${encodeURIComponent(previousReportId)}`;
+  const comparison = await withReportDeadline(async (signal) => {
+    const response = await fetch(`/users/assessment/m8/reports/${encodeURIComponent(reportId)}/comparison${suffix}`,
+      { cache: 'no-store', signal });
+    return readApiResponse(response, 'Не удалось загрузить сравнение оценок.', { isCurrent });
+  });
+  if (comparison.current?.assessment_id !== assessmentId
+    || !comparison.previous?.assessment_id || comparison.previous.assessment_id === assessmentId
+    || String(comparison.current.report_id) !== String(reportId)
+    || String(comparison.previous.report_id) !== String(previousReportId)) {
+    throw new Error('Выбранную пару оценок не удалось подтвердить.');
+  }
+  return comparison;
+};
+
+const loadM8Comparison = async (assessmentId, reportId, previousReportId, isCurrent, initialState, confirmedPair) => {
   const node = document.getElementById('m8-comparison-content');
   if (!node || !isCurrent()) return;
   comparisonUnmount?.(); comparisonUnmount = null;
@@ -1879,18 +1896,8 @@ const loadM8Comparison = async (assessmentId, reportId, previousReportId, isCurr
   node.innerHTML = '<p role="status">Загружаем выбранную пару оценок…</p>';
   document.getElementById('m8-comparison-title')?.focus({ preventScroll: true });
   try {
-    const suffix = previousReportId ? `?previous_report_id=${encodeURIComponent(previousReportId)}` : '';
-    const comparison = await withReportDeadline(async (signal) => {
-      const response = await fetch(`/users/assessment/m8/reports/${encodeURIComponent(reportId)}/comparison${suffix}`, { signal });
-      return readApiResponse(response, 'Не удалось загрузить сравнение оценок.');
-    });
+    const comparison = confirmedPair || await readM8Comparison(assessmentId, reportId, previousReportId, isCurrent);
     if (!isCurrent()) return;
-    if (comparison.current?.assessment_id !== assessmentId
-      || !comparison.previous?.assessment_id || comparison.previous.assessment_id === assessmentId
-      || String(comparison.current.report_id) !== String(reportId)
-      || (previousReportId && String(comparison.previous?.report_id) !== String(previousReportId))) {
-      throw new Error('Выбранную пару оценок не удалось подтвердить.');
-    }
     comparisonAddress(true, comparison.previous.report_id);
     renderM8Comparison(comparison, isCurrent, initialState);
   } catch (_error) {
@@ -1904,55 +1911,96 @@ const loadM8Comparison = async (assessmentId, reportId, previousReportId, isCurr
 const setupM8ComparisonOptions = async (assessmentId, reportId, isCurrent, options = {}) => {
   const select = document.getElementById('m8-comparison-select');
   const button = document.getElementById('m8-comparison-open');
-  if (!select || !button) return;
-  let historyLoaded = false;
+  const content = document.getElementById('m8-comparison-content');
+  if (!select || !button || !content) return;
+  select.disabled = button.disabled = true;
+  const retry = (event) => {
+    event.currentTarget.disabled = true;
+    void setupM8ComparisonOptions(assessmentId, reportId, isCurrent, options);
+  };
+  let candidates;
+  let current;
   try {
-    const history = await readApiResponse(await fetch('/users/assessment/m8/history'), 'Не удалось загрузить историю оценок.');
+    const history = await readApiResponse(await fetch('/users/assessment/m8/history', { cache: 'no-store' }),
+      'Не удалось загрузить историю оценок.', { isCurrent });
     if (!isCurrent()) return;
-    historyLoaded = true;
-    const current = history.assessments.find((item) => item.assessment_id === assessmentId);
-    const candidates = history.assessments.filter((item) => item.assessment_id !== assessmentId
-      && item.organization_id === current?.organization_id
-      && item.report_id && item.collection_closed_at && item.status === 'report_ready' && current);
-    // Prefer the closest earlier assessment. Explicit selection also allows reversing a pair.
-    const firstEarlier = candidates.find((item) => new Date(item.collection_closed_at) < new Date(current.collection_closed_at));
-    select.innerHTML = candidates.map((item) => `<option value="${escapeHtml(item.report_id)}">${escapeHtml(item.program_name || 'Оценка 4К')} · ${escapeHtml(formatParticipantDate(item.collection_closed_at))}</option>`).join('') || '<option value="">Других завершённых оценок нет</option>';
-    if (firstEarlier) select.value = firstEarlier.report_id;
-    select.disabled = candidates.length === 0;
+    current = history.assessments.find((item) => item.assessment_id === assessmentId);
+    candidates = current ? history.assessments.filter((item) => item.assessment_id !== assessmentId
+      && item.organization_id === current.organization_id
+      && item.report_id && item.collection_closed_at && item.status === 'report_ready') : [];
   } catch (_error) {
     if (!isCurrent()) return;
     select.innerHTML = '<option value="">История временно недоступна</option>';
-    select.disabled = true;
+    select.disabled = button.disabled = true;
+    content.innerHTML = '<p>Не удалось загрузить список предыдущих оценок.</p><button class="ghost-button compact-ghost" type="button">Повторить</button>';
+    content.querySelector('button').onclick = retry;
+    return;
   }
-  if (historyLoaded && options.previousReportId && options.previousReportId !== reportId) {
-    if (![...select.options].some((option) => option.value === options.previousReportId)) {
-      select.add(new Option('Выбранная сохранённая оценка', options.previousReportId));
+
+  const requestedId = options.previousReportId;
+  if (!candidates.length) {
+    select.innerHTML = '<option value="">Других завершённых оценок нет</option>';
+    select.disabled = button.disabled = true;
+    content.innerHTML = '<p>Предыдущей завершённой оценки пока нет.</p>';
+    if (requestedId || options.comparisonView) comparisonAddress(false, '');
+    return;
+  }
+  const label = (item) => `${item.program_name || 'Оценка 4К'} · ${formatParticipantDate(item.collection_closed_at)}`;
+  select.replaceChildren(...candidates.map((item) => new Option(label(item), item.report_id)));
+  // Prefer the closest earlier assessment. Explicit selection also allows reversing a pair.
+  const firstEarlier = candidates.find((item) => new Date(item.collection_closed_at) < new Date(current.collection_closed_at));
+  if (firstEarlier) select.value = firstEarlier.report_id;
+
+  let confirmedPair;
+  let linkRejected = requestedId === reportId;
+  let linkRetry = false;
+  if (requestedId && !linkRejected) {
+    if (candidates.some((item) => item.report_id === requestedId)) {
+      select.value = requestedId;
+    } else {
+      try {
+        const pair = await readM8Comparison(assessmentId, reportId, requestedId, isCurrent);
+        if (!isCurrent()) return;
+        const eligible = candidates.find((item) => item.assessment_id === pair.previous.assessment_id);
+        if (eligible) {
+          confirmedPair = pair;
+          select.add(new Option(`${label(eligible)} · сохранённая редакция`, requestedId));
+          select.value = requestedId;
+        } else {
+          linkRejected = true;
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        linkRejected = [400, 403, 404, 409, 422].includes(error.status);
+        linkRetry = !linkRejected;
+      }
     }
-    select.value = options.previousReportId;
-    select.disabled = false;
   }
-  button.disabled = select.disabled;
-  if (select.disabled) {
-    const content = document.getElementById('m8-comparison-content');
-    content.innerHTML = historyLoaded ? '<p>Предыдущей завершённой оценки пока нет.</p>'
-      : '<p>Не удалось загрузить список предыдущих оценок.</p><button class="ghost-button compact-ghost" type="button">Повторить</button>';
-    content.querySelector('button')?.addEventListener('click', () => void setupM8ComparisonOptions(assessmentId, reportId, isCurrent, options));
-  }
-  const openPair = () => {
+
+  select.disabled = button.disabled = false;
+  const openPair = (verifiedPair) => {
     const selectedId = select.value;
     const epoch = ++comparisonSelectionEpoch;
     void loadM8Comparison(assessmentId, reportId, selectedId,
       () => isCurrent() && epoch === comparisonSelectionEpoch && select.value === selectedId,
-      options.comparisonState);
+      options.comparisonState, verifiedPair);
   };
   select.onchange = () => {
     comparisonSelectionEpoch += 1;
     comparisonUnmount?.(); comparisonUnmount = null;
     if (comparisonViewActive) openPair();
-    else document.getElementById('m8-comparison-content').innerHTML = '<p>Выберите «Сравнить оценки», чтобы открыть эту пару.</p>';
+    else content.innerHTML = '<p>Выберите «Сравнить оценки», чтобы открыть эту пару.</p>';
   };
-  button.onclick = openPair;
-  if (options.comparisonView && !select.disabled) openPair();
+  button.onclick = () => openPair();
+  if (linkRejected) {
+    comparisonAddress(false, '');
+    content.innerHTML = '<p role="status">Пара из ссылки недоступна. Выберите другую оценку.</p>';
+  } else if (linkRetry) {
+    content.innerHTML = '<p role="status">Не удалось проверить пару из ссылки.</p><button class="ghost-button compact-ghost" type="button">Повторить проверку</button>';
+    content.querySelector('button').onclick = retry;
+  } else if (options.comparisonView) {
+    openPair(confirmedPair);
+  }
 };
 
 const buildSkillNarrative = (claims) => [

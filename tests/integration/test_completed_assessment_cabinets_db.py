@@ -439,6 +439,92 @@ def test_current_report_with_cross_binding_is_never_selected(scenario, published
     assert _report_reads(scenario, inconsistent_id) == []
 
 
+@pytest.mark.parametrize('contradiction', [
+    'profile', 'profile_ref_type', 'profile_content', 'role', 'plan',
+    'collection_snapshot', 'collection_checksum', 'processing',
+])
+def test_frozen_assessment_rejects_self_consistent_conflicting_revision(scenario, published_report, contradiction):
+    from copy import deepcopy
+    from uuid import uuid4
+
+    from psycopg.types.json import Jsonb
+    from Api.assessment import results
+    from Api.m5_case_runtime import checksum
+
+    saved, approved = published_report
+    bad_report_id, bad_revision_id = uuid4(), uuid4()
+    wrong = deepcopy(saved['results'])
+    bad_c67 = deepcopy(approved['c67'])
+    report_revision = 1
+    if contradiction == 'profile':
+        wrong['profile_ref']['checksum'] = 'another-profile'
+        wrong['personalized_profile_snapshot']['ref'] = deepcopy(wrong['profile_ref'])
+    elif contradiction == 'profile_ref_type':
+        wrong['profile_ref']['id'] = str(wrong['profile_ref']['id'])
+        wrong['personalized_profile_snapshot']['ref'] = deepcopy(wrong['profile_ref'])
+    elif contradiction == 'profile_content':
+        wrong['personalized_profile_snapshot']['content'] = {'synthetic': 'another profile snapshot'}
+    elif contradiction == 'role':
+        wrong['role_ref']['code'] = 'another-role'
+    elif contradiction == 'plan':
+        wrong['plan']['route'][0]['case']['version'] = 'another-version'
+    elif contradiction == 'collection_snapshot':
+        wrong['collection_snapshot']['reason'] = 'another-closure'
+    elif contradiction == 'collection_checksum':
+        wrong['composition_checksum'] = checksum({'synthetic': 'another closed collection'})
+    else:
+        report_revision = 2
+        bad_revision_id = saved['revision_id']
+        bad_c67['processing']['status'] = 'processing'
+
+    def published_checksums(connection):
+        return connection.execute("""SELECT rr.payload_checksum, p.c67_checksum FROM m8_reports p
+            JOIN m8_result_revisions rr ON rr.id=p.result_revision_id WHERE p.id=%s""", (approved['id'],)).fetchone()
+
+    with scenario.connect() as connection:
+        original_checksums = published_checksums(connection)
+        if contradiction != 'processing':
+            wrong['result_ref']['id'] = str(bad_revision_id)
+            connection.execute("""INSERT INTO m8_result_revisions
+                (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+                VALUES(%s,%s,2,%s,%s,%s,'synthetic frozen mismatch',%s)""",
+                (bad_revision_id, saved['id'], wrong['composition_checksum'], Jsonb(wrong), checksum(wrong), scenario.participant))
+        bad_c67.update(report_id=str(bad_report_id), report_revision_no=report_revision,
+                       results_revision_id=str(bad_revision_id), results_revision_no=1 if contradiction == 'processing' else 2,
+                       profile_ref=wrong['profile_ref'], role_ref=wrong['role_ref'])
+        bad_c67['provenance'].update(composition_checksum=wrong['composition_checksum'], result_ref=wrong['result_ref'])
+        connection.execute("""INSERT INTO m8_reports
+            (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,
+             request_key,request_hash,created_by)
+            VALUES(%s,%s,%s,'assessee',%s,%s,%s,'limited','r1-frozen-mismatch',%s,%s)""",
+            (bad_report_id, bad_revision_id, report_revision, bad_c67['template_version'], Jsonb(bad_c67),
+             checksum(bad_c67), checksum(bad_c67), scenario.participant))
+
+    for own, client in ((True, scenario.owner), (False, scenario.admin)):
+        latest, report, pdf = _report_paths(scenario, bad_report_id, owner=own)
+        assert payload(client.get(latest))['id'] == approved['id']
+        assert client.get(report).status_code == client.get(pdf).status_code == 403
+    root = f'/users/assessment/m8/assessments/{scenario.identity}'
+    assert payload(scenario.owner.get(root + '/results'))['revision_id'] == saved['revision_id']
+    status = payload(scenario.owner.get(root + '/status'))
+    [history] = payload(scenario.owner.get(_OWNER_HISTORY))['assessments']
+    [registry] = payload(scenario.admin.get(_CUSTOMER_REGISTRY, params={'organization_id': scenario.organization}))['items']
+    for projection in (status, history, registry):
+        assert projection['report_id'] == approved['id']
+        assert projection['results_revision_id'] == saved['revision_id']
+    bad_comparison = f'/users/assessment/m8/reports/{bad_report_id}/comparison'
+    assert scenario.owner.get(bad_comparison, params={'previous_report_id': approved['id']}).status_code == 403
+    with scenario.connect() as connection:
+        [metrics] = results.organization_metrics(connection, [scenario.organization])
+        assert (metrics['published_reports'], metrics['full_status']) == (1, 1)
+        assert published_checksums(connection) == original_checksums
+        assert results.latest(connection, scenario.identity)['revision_id'] == saved['revision_id']
+        if contradiction != 'processing':
+            with pytest.raises(ValueError, match='ASSESSMENT_RESULTS_NOT_FOUND'):
+                results.read(connection, bad_revision_id)
+    assert _report_reads(scenario, bad_report_id) == []
+
+
 def test_revoked_before_start_does_not_become_a_completion(release_db, monkeypatch):
     from Api.assessment import runtime, storage
     from tests.integration.test_assessment_recovery_db import recovery_scenario
@@ -457,7 +543,8 @@ def test_revoked_before_start_does_not_become_a_completion(release_db, monkeypat
                       params={"organization_id": assigned.organization}))["total"] == 0
 
 
-def test_new_assignment_and_two_completions_keep_their_own_identity(scenario):
+@pytest.fixture
+def two_completed_assessments(scenario):
     from datetime import timedelta
 
     from tests.assessment_assignment_fixtures import confirm_profile
@@ -479,7 +566,7 @@ def test_new_assignment_and_two_completions_keep_their_own_identity(scenario):
         }))
         return publish_controlled_result(scenario.connect, identity, at=scenario.clock.now)
 
-    _, report_a = close_with_answer(scenario.identity, scenario.current, "first")
+    saved_a, report_a = close_with_answer(scenario.identity, scenario.current, "first")
     [first] = _cabinet(scenario)["completed_assessments"]
     scenario.clock.now += timedelta(hours=1)
     with scenario.connect() as connection:
@@ -505,12 +592,17 @@ def test_new_assignment_and_two_completions_keep_their_own_identity(scenario):
     active = payload(scenario.owner.post(runtime + "/commands", json={
         "request_id": "second-start", "kind": "start", "expected_position": 0,
     }))
-    _, report_b = close_with_answer(assessment_b, active["current_situation"], "second")
+    saved_b, report_b = close_with_answer(assessment_b, active["current_situation"], "second")
     dashboard = _cabinet(scenario)
     assert dashboard["current_assessments"] == []
     assert [(entry["assessment_id"], entry["report_id"]) for entry in dashboard["completed_assessments"]] == [
         (assessment_b, report_b["id"]), (scenario.identity, report_a["id"]),
     ]
+    return (saved_a, report_a), (saved_b, report_b)
+
+
+def test_new_assignment_and_two_completions_keep_their_own_identity(scenario, two_completed_assessments):
+    dashboard = _cabinet(scenario)
     registry = "/users/admin/m8-access/reports"
     filters = {"organization_id": scenario.organization, "page_size": 1}
     for page, card in enumerate(dashboard["completed_assessments"], start=1):
@@ -521,6 +613,116 @@ def test_new_assignment_and_two_completions_keep_their_own_identity(scenario):
         }))
         assert exact["total"] == 1
         assert exact["items"][0]["assessment_id"] == card["assessment_id"]
+
+
+def test_mixed_schema_reporting_http_never_queries_legacy_relations(scenario, two_completed_assessments, monkeypatch):
+    from contextlib import contextmanager
+
+    from Api import auth_service, database, routes, web_session_service
+    from tests.assessment_report_fixture import insert_legacy_crosslinks
+    from tests.integration.test_assessment_assignment_db import assessment_sql_cursor
+
+    (first_saved, first_report), (second_saved, second_report) = two_completed_assessments
+    first_identity, second_identity = first_saved["assessment_id"], second_saved["assessment_id"]
+    with scenario.connect() as connection:
+        legacy_report = insert_legacy_crosslinks(connection, scenario, first_saved, first_report)
+        legacy_cycle = connection.execute("""SELECT c.cycle_id FROM m5_cycles c
+            JOIN m8_results r ON r.cycle_db_id=c.id
+            JOIN m8_result_revisions rr ON rr.results_id=r.id
+            JOIN m8_reports p ON p.result_revision_id=rr.id
+            WHERE p.id=%s""", (legacy_report,)).fetchone()["cycle_id"]
+        legacy_session = connection.execute("""INSERT INTO user_sessions (session_code,user_id,assessment_code,status)
+            VALUES ('legacy03-r5-mixed',%s,'competencies_4k','completed') RETURNING id""",
+            (scenario.participant,)).fetchone()["id"]
+        connection.execute("INSERT INTO session_cases (session_id,user_id) VALUES (%s,%s)",
+                           (legacy_session, scenario.participant))
+
+    def observe(statement, retired_relations):
+        assert not retired_relations, f"Обращение к историческим таблицам {retired_relations}: {statement}"
+        observed.append(statement)
+
+    observed = []
+    cursor_factory = assessment_sql_cursor(observe)
+
+    @contextmanager
+    def guarded_connection():
+        with scenario.connect() as connection:
+            connection.cursor_factory = cursor_factory
+            yield connection
+
+    for module in (auth_service, database, routes, web_session_service):
+        monkeypatch.setattr(module, "get_connection", guarded_connection)
+
+    def get(client, url, *, status=200, **kwargs):
+        observed.clear()
+        response = client.get(url, **kwargs)
+        assert response.status_code == status, (url, response.status_code, status)
+        assert any("assessments" in sql or "m8_reports" in sql for sql in observed), f"Нет SQL Assessment/M8 для {url}"
+        return response
+
+    owner_api = "/users/assessment/m8"
+    registry = "/users/admin/m8-access/reports"
+    expected_history = [(second_identity, second_report["id"]), (first_identity, first_report["id"])]
+    for params in ({}, {"assessment_only": "false"}):
+        history = get(scenario.owner, owner_api + "/history", params=params).json()
+        assert [(row["assessment_id"], row["report_id"]) for row in history["assessments"]] == expected_history
+
+    for saved, report in two_completed_assessments:
+        identity, report_id, revision = saved["assessment_id"], report["id"], saved["revision_id"]
+        for segment in ("assessments", "cycles"):
+            current = f"{owner_api}/{segment}/{identity}"
+            status = get(scenario.owner, current + "/status").json()
+            assert (status["assessment_id"], status["report_id"], status["results_revision_id"]) == (
+                identity, report_id, revision,
+            )
+            results = get(scenario.owner, current + "/results").json()
+            assert (results["assessment_id"], results["id"], results["revision_id"]) == (
+                identity, saved["id"], revision,
+            )
+            assert get(scenario.owner, current + "/reports/latest").json()["id"] == report_id
+
+        owner_report = f"{owner_api}/reports/{report_id}"
+        customer_report = f"{registry}/{report_id}"
+        platform_report = f"/users/admin/m8-reports/{report_id}"
+        for client, url in ((scenario.owner, owner_report), (scenario.admin, customer_report),
+                            (scenario.platform, platform_report)):
+            read = get(client, url).json()
+            assert (read["assessment_id"], read["id"], read["results_revision_id"]) == (identity, report_id, revision)
+            assert get(client, url + "/pdf").content.startswith(b"%PDF-")
+        customer_latest = f"/users/admin/m8-access/assessments/{identity}/reports/latest"
+        assert get(scenario.admin, customer_latest).json()["id"] == report_id
+
+    comparison = f"{owner_api}/reports/{second_report['id']}/comparison"
+    for params in ({}, {"previous_report_id": first_report["id"]}):
+        compared = get(scenario.owner, comparison, params=params).json()
+        assert [(compared[key]["assessment_id"], compared[key]["report_id"], compared[key]["results_revision_id"])
+                for key in ("current", "previous")] == [
+            (second_identity, second_report["id"], second_saved["revision_id"]),
+            (first_identity, first_report["id"], first_saved["revision_id"]),
+        ]
+        assert compared["skills"] and all(skill["difference"] is None for skill in compared["skills"])
+        assert get(scenario.owner, comparison + ".pdf", params=params).content.startswith(b"%PDF-")
+
+    profile = get(scenario.owner, f"/users/{scenario.participant}/profile-summary").json()
+    assert profile["total_assessments"] == profile["completed_assessments"] == 2
+    assert [(row["assessment_id"], row["report_id"]) for row in profile["completed_assessment_history"]] == expected_history
+    listing = get(scenario.admin, registry, params={"organization_id": scenario.organization}).json()
+    assert listing["total"] == 2
+    assert [(row["assessment_id"], row["report_id"]) for row in listing["items"]] == expected_history
+    organizations = get(scenario.platform, "/users/admin/organizations").json()["items"]
+    assert next(row for row in organizations if row["id"] == scenario.organization)["reports_count"] == 2
+    summary = get(scenario.platform, "/users/admin/dashboard").json()["metrics"]
+    assert next(row["value"] for row in summary if row["label"] == "Опубликованные отчёты") == "2"
+
+    for suffix in ("status", "results", "reports/latest"):
+        get(scenario.owner, f"{owner_api}/cycles/{legacy_cycle}/{suffix}", status=404)
+    for suffix in ("", "/pdf"):
+        get(scenario.owner, f"{owner_api}/reports/{legacy_report}{suffix}", status=404)
+        get(scenario.admin, f"{registry}/{legacy_report}{suffix}", status=403)
+    for suffix in ("", ".pdf"):
+        denied = get(scenario.owner, comparison + suffix, status=404,
+                     params={"previous_report_id": str(legacy_report)})
+        assert denied.json()["detail"] == "M8_REPORT_NOT_FOUND"
 
 
 @pytest.mark.parametrize("failure_stage", ["calculation", "report"])

@@ -62,7 +62,7 @@ def test_different_roles_never_get_a_shared_delta():
 
 
 @pytest.mark.parametrize("pair,expected", [("normal", "+0,50"), ("partial", "+0,25")])
-def test_real_pdf_keeps_exact_pair_numbers_and_both_partial_results(pair, expected):
+def test_real_pdf_keeps_pair_results_and_hides_internal_ids(pair, expected):
     reports = saved_reports()
     current, previous = reports[pair + "-current"], reports[pair + "-previous"]
     for report, side in ((current, "Текущая"), (previous, "Предыдущая")):
@@ -73,8 +73,15 @@ def test_real_pdf_keeps_exact_pair_numbers_and_both_partial_results(pair, expect
     assert "Программа 4К · октябрь" in text and "Программа 4К · ноябрь" in text
     assert "2026-10-01" in text and "2026-11-17" in text
     collapsed = "".join(text.split())
-    for report, side in ((current, "Текущая"), (previous, "Предыдущая")):
-        assert report["id"] in collapsed and report["results_revision_id"] in collapsed
+    for key, report in (("current", current), ("previous", previous)):
+        projected = value[key]
+        assert projected["assessment_id"] == report["assessment_id"]
+        assert projected["report_id"] == report["id"]
+        assert projected["report_revision_no"] == report["revision_no"]
+        assert projected["results_revision_id"] == report["results_revision_id"]
+        for field in ("assessment_id", "report_id", "results_revision_id"):
+            assert projected[field] not in collapsed
+    for side in ("Текущая", "Предыдущая"):
         assert f"{side} цитата участника." in text
         assert f"{side} цитата описывает один случай." in " ".join(text.split())
     assert expected in text
