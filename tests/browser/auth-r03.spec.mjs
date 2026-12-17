@@ -2363,9 +2363,10 @@ test('ADM19-02 routes org-admin own assessment by server journey and preserves m
 
 test('ADM19-02 opens the own saved M8 report and returns to management', async ({ page }) => {
   await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }));
+  const assessmentId = 'assessment-own';
   const ownDashboard = {
     greeting_name: 'Admin', current_assessments: [],
-    completed_assessments: [{ cycle_id: 'cycle-own', report_id: 'report-own', title: 'Моя оценка 4К',
+    completed_assessments: [{ assessment_id: assessmentId, runtime_kind: 'assessment', report_id: 'report-own', title: 'Моя оценка 4К',
       organization_name: 'R03 Organization', status: 'report_ready', status_label: 'Результат готов',
       description: 'Результат доступен.', action: 'open_report', button_label: 'Посмотреть результат' }],
   };
@@ -2378,7 +2379,7 @@ test('ADM19-02 opens the own saved M8 report and returns to management', async (
     onboarding: { status: 'completed' }, assessment: { status: 'report_ready' },
   }));
   await page.route('**/users/assessment/m8/reports/report-own', (route) => fulfillJson(route, {
-    id: 'report-own', owner_user_id: 18, cycle_id: 'cycle-own', revision_no: 1,
+    id: 'report-own', owner_user_id: 18, assessment_id: assessmentId, revision_no: 1,
     created_at: '2026-10-19T12:00:00Z', c67: {
       skills: [{ skill_id: 'K1.1', competency_id: 'K1', competency_name: 'Коммуникация',
         skill_name: 'Понимание собеседника', outcome: 'full_score',
@@ -2388,7 +2389,7 @@ test('ADM19-02 opens the own saved M8 report and returns to management', async (
       coverage: {}, limitations: [], reliability: { status: 'not_verified' }, sessions: [], collection: {},
     },
   }));
-  await page.route('**/users/assessment/m8/history', (route) => fulfillJson(route, { cycles: [] }));
+  await page.route('**/users/assessment/m8/history', (route) => fulfillJson(route, { assessments: [] }));
   await page.route('**/users/assessment/m8/reports/report-own/comparison', (route) => fulfillJson(route, { mode: 'none', skills: [] }));
 
   await page.getByRole('button', { name: 'Моя оценка' }).click();
@@ -3226,11 +3227,14 @@ test('LK01 renders selected Cycle cards without catalogue or horizontal overflow
 
 test('RAD01 renders saved scores, gaps and mobile competency view', async ({ page }, testInfo) => {
   const user = { id: 8, email: 'person@example.test', full_name: 'Person', job_description: 'Product Lead' };
+  const assessmentId = 'assessment-rad01';
+  const earlierId = 'assessment-previous';
+  const otherId = 'assessment-other';
   const dashboard = {
     greeting_name: 'Person', profile_readiness: 'ready', personalized_profile_id: 11,
     active_assessment: null, available_assessments: [], reports: [], reports_total: 1,
     current_assessments: [],
-    completed_assessments: [{ cycle_id: 'cycle-rad01', report_id: 'report-rad01', title: 'Оценка 4К',
+    completed_assessments: [{ assessment_id: assessmentId, runtime_kind: 'assessment', report_id: 'report-rad01', title: 'Оценка 4К',
       organization_name: 'Организация', status: 'report_ready', status_label: 'Результат готов',
       description: 'Результат доступен.', action: 'open_report', button_label: 'Посмотреть результат' }],
   };
@@ -3240,7 +3244,7 @@ test('RAD01 renders saved scores, gaps and mobile competency view', async ({ pag
     { skill_id: 'K1.3', competency_id: 'K1', competency_name: 'Коммуникация', skill_name: 'Обратная связь', outcome: 'no_result', completeness: 'Недостаточно оснований' },
     { skill_id: 'K2.1', competency_id: 'K2', competency_name: 'Командная работа', skill_name: 'Сотрудничество', outcome: 'result_without_score', completeness: 'Наблюдения сохранены' },
   ];
-  const report = { id: 'report-rad01', owner_user_id: 8, cycle_id: 'cycle-rad01', revision_no: 1, created_at: '2026-10-17T12:00:00Z', c67: {
+  const report = { id: 'report-rad01', owner_user_id: 8, assessment_id: assessmentId, revision_no: 1, created_at: '2026-10-17T12:00:00Z', c67: {
     skills, competencies: [
       { competency_id: 'K1', competency_name: 'Коммуникация', skill_ids: ['K1.1', 'K1.2', 'K1.3'], score: null },
       { competency_id: 'K2', competency_name: 'Командная работа', skill_ids: ['K2.1'], score: null },
@@ -3249,8 +3253,8 @@ test('RAD01 renders saved scores, gaps and mobile competency view', async ({ pag
   } };
   const comparison = {
     mode: 'mixed',
-    current: { cycle_id: 'cycle-rad01', report_id: 'report-rad01', report_revision_no: 1, results_revision_id: 'rr2', program_name: 'Программа сейчас', created_at: '2026-10-17T12:00:00Z', closed_at: '2026-10-17T11:00:00Z', role_ref: { name: 'Product Lead' } },
-    previous: { cycle_id: 'cycle-previous', report_id: 'report-previous', report_revision_no: 1, results_revision_id: 'rr1', program_name: 'Программа ранее', created_at: '2026-09-17T12:00:00Z', closed_at: '2026-09-17T11:00:00Z', role_ref: { name: 'Product Lead' } },
+    current: { assessment_id: assessmentId, report_id: 'report-rad01', report_revision_no: 1, results_revision_id: 'rr2', program_name: 'Программа сейчас', created_at: '2026-10-17T12:00:00Z', closed_at: '2026-10-17T11:00:00Z', role_ref: { name: 'Product Lead' } },
+    previous: { assessment_id: earlierId, report_id: 'report-previous', report_revision_no: 1, results_revision_id: 'rr1', program_name: 'Программа ранее', created_at: '2026-09-17T12:00:00Z', closed_at: '2026-09-17T11:00:00Z', role_ref: { name: 'Product Lead' } },
     skills: [
       { skill_id: 'K1.1', skill_name: 'Понимание собеседника', previous: 1.75, current: 2.25, difference: 0.5, comparability: { status: 'allowed', reason: null } },
       { skill_id: 'K1.2', skill_name: 'Ясность сообщения', previous: null, current: 2.25, difference: null, comparability: { status: 'not_allowed', reason: 'full_score_required' } },
@@ -3262,18 +3266,19 @@ test('RAD01 renders saved scores, gaps and mobile competency view', async ({ pag
     if (pathname === '/users/session/restore') return fulfillJson(route, { authenticated: true, user, dashboard });
     if (pathname === '/users/8/journey-state') return fulfillJson(route, { next_action: 'show_dashboard', profile: { status: 'complete' }, onboarding: { status: 'completed' }, assessment: { status: 'report_ready' } });
     if (pathname === '/users/assessment/m8/reports/report-rad01') return fulfillJson(route, report);
-    if (pathname === '/users/assessment/m8/history') return fulfillJson(route, { cycles: [
-      { cycle_id: 'cycle-rad01', report_id: 'report-rad01', program_name: 'Программа сейчас', collection_closed_at: '2026-10-17T11:00:00Z' },
-      { cycle_id: 'cycle-previous', report_id: 'report-previous', program_name: 'Программа ранее', collection_closed_at: '2026-09-17T11:00:00Z' },
-      { cycle_id: 'cycle-other', report_id: 'report-other', program_name: 'Другая программа', collection_closed_at: '2026-08-17T11:00:00Z' },
-    ] });
+    if (pathname === '/users/assessment/m8/history') return fulfillJson(route, { assessments: [
+      { assessment_id: assessmentId, report_id: 'report-rad01', program_name: 'Программа сейчас', collection_closed_at: '2026-10-17T11:00:00Z' },
+      { assessment_id: earlierId, report_id: 'report-previous', program_name: 'Программа ранее', collection_closed_at: '2026-09-17T11:00:00Z' },
+      { assessment_id: otherId, report_id: 'report-other', program_name: 'Другая программа', collection_closed_at: '2026-08-17T11:00:00Z' },
+    ].map((item) => ({ ...item, organization_id: 1, status: 'report_ready' })) });
     if (pathname === '/users/assessment/m8/reports/report-rad01/comparison.pdf') {
       return fulfillJson(route, { detail: 'Synthetic PDF render failure' }, 503);
     }
     if (pathname === '/users/assessment/m8/reports/report-rad01/comparison') {
       if (new URL(route.request().url()).searchParams.get('previous_report_id') === 'report-other') {
         await new Promise((resolve) => setTimeout(resolve, 250));
-        return fulfillJson(route, { ...comparison, previous: { ...comparison.previous, report_id: 'report-other', program_name: 'Другая программа' } });
+        return fulfillJson(route, { ...comparison, previous: { ...comparison.previous, assessment_id: otherId,
+          report_id: 'report-other', program_name: 'Другая программа' } });
       }
       return fulfillJson(route, comparison);
     }
@@ -3413,6 +3418,7 @@ test('RAD01 renders saved scores, gaps and mobile competency view', async ({ pag
 });
 
 test('UI02 full overview keeps every radar label separate', async ({ page }) => {
+  const assessmentId = 'assessment-radar';
   const names = [
     'Ориентация и проектирование коммуникации',
     'Передача смысла',
@@ -3439,7 +3445,7 @@ test('UI02 full overview keeps every radar label separate', async ({ page }) => 
     greeting_name: 'Synthetic', profile_readiness: 'ready', personalized_profile_id: 11,
     active_assessment: null, available_assessments: [], reports: [], reports_total: 1,
     current_assessments: [], completed_assessments: [{
-      cycle_id: 'cycle-radar', report_id: 'report-radar', title: 'Оценка 4К',
+      assessment_id: assessmentId, runtime_kind: 'assessment', report_id: 'report-radar', title: 'Оценка 4К',
       status: 'report_ready', status_label: 'Результат готов', action: 'open_report',
       button_label: 'Посмотреть результат',
     }],
@@ -3450,14 +3456,14 @@ test('UI02 full overview keeps every radar label separate', async ({ page }) => 
     if (pathname === '/users/session/restore') return fulfillJson(route, { authenticated: true, user, dashboard });
     if (pathname === '/users/8/journey-state') return fulfillJson(route, { next_action: 'show_dashboard', profile: { status: 'complete' }, onboarding: { status: 'completed' }, assessment: { status: 'report_ready' } });
     if (pathname === '/users/assessment/m8/reports/report-radar') return fulfillJson(route, {
-      id: 'report-radar', owner_user_id: 8, cycle_id: 'cycle-radar', revision_no: 1,
+      id: 'report-radar', owner_user_id: 8, assessment_id: assessmentId, revision_no: 1,
       created_at: '2026-10-19T12:00:00Z', c67: {
         skills, competencies: [{ competency_id: 'K1', competency_name: 'Коммуникация', skill_ids: skills.map((skill) => skill.skill_id) }],
         descriptive: { status: 'ready', summary: [], claims: [] },
         coverage: {}, limitations: [], reliability: { status: 'not_verified' }, sessions: [], collection: {},
       },
     });
-    if (pathname === '/users/assessment/m8/history') return fulfillJson(route, { cycles: [] });
+    if (pathname === '/users/assessment/m8/history') return fulfillJson(route, { assessments: [] });
     return fulfillJson(route, {}, 404);
   });
   await page.goto(base);
@@ -3499,6 +3505,8 @@ test('UI02 full overview keeps every radar label separate', async ({ page }) => 
 });
 
 test('QA19-04 keeps four M8 competency radars readable across mobile and desktop widths', async ({ page }) => {
+  const assessmentId = 'assessment-qa04';
+  const earlierId = 'assessment-qa04-previous';
   const groups = [
     ['Коммуникация', ['Ориентация и проектирование коммуникации', 'Передача смысла',
       'Слушание, реконструкция и верификация смысла другого', 'Согласование смыслов и позиций']],
@@ -3522,7 +3530,7 @@ test('QA19-04 keeps four M8 competency radars readable across mobile and desktop
   const dashboard = {
     greeting_name: 'Synthetic', profile_readiness: 'ready', personalized_profile_id: 11,
     active_assessment: null, available_assessments: [], reports: [], reports_total: 1,
-    current_assessments: [], completed_assessments: [{ cycle_id: 'cycle-qa04', report_id: 'report-qa04',
+    current_assessments: [], completed_assessments: [{ assessment_id: assessmentId, runtime_kind: 'assessment', report_id: 'report-qa04',
       title: 'Оценка 4К', status: 'report_ready', status_label: 'Результат готов',
       action: 'open_report', button_label: 'Посмотреть результат' }],
   };
@@ -3533,7 +3541,7 @@ test('QA19-04 keeps four M8 competency radars readable across mobile and desktop
     if (pathname === '/users/8/journey-state') return fulfillJson(route, { next_action: 'show_dashboard',
       profile: { status: 'complete' }, onboarding: { status: 'completed' }, assessment: { status: 'report_ready' } });
     if (pathname === '/users/assessment/m8/reports/report-qa04') return fulfillJson(route, {
-      id: 'report-qa04', owner_user_id: 8, cycle_id: 'cycle-qa04', revision_no: 1,
+      id: 'report-qa04', owner_user_id: 8, assessment_id: assessmentId, revision_no: 1,
       created_at: '2026-10-19T12:00:00Z', c67: {
         skills, competencies: groups.map(([competency_name], index) => ({
           competency_id: `K${index + 1}`, competency_name,
@@ -3543,14 +3551,14 @@ test('QA19-04 keeps four M8 competency radars readable across mobile and desktop
         reliability: { status: 'not_verified' }, sessions: [], collection: {},
       },
     });
-    if (pathname === '/users/assessment/m8/history') return fulfillJson(route, { cycles: [
-      { cycle_id: 'cycle-qa04', report_id: 'report-qa04', collection_closed_at: '2026-10-19T11:00:00Z' },
-      { cycle_id: 'cycle-qa04-previous', report_id: 'report-qa04-previous', collection_closed_at: '2026-09-19T11:00:00Z' },
-    ] });
+    if (pathname === '/users/assessment/m8/history') return fulfillJson(route, { assessments: [
+      { assessment_id: assessmentId, report_id: 'report-qa04', collection_closed_at: '2026-10-19T11:00:00Z' },
+      { assessment_id: earlierId, report_id: 'report-qa04-previous', collection_closed_at: '2026-09-19T11:00:00Z' },
+    ].map((item) => ({ ...item, organization_id: 1, status: 'report_ready' })) });
     if (pathname === '/users/assessment/m8/reports/report-qa04/comparison') return fulfillJson(route, {
       mode: 'mixed',
-      current: { cycle_id: 'cycle-qa04', report_id: 'report-qa04', created_at: '2026-10-19T12:00:00Z' },
-      previous: { cycle_id: 'cycle-qa04-previous', report_id: 'report-qa04-previous', created_at: '2026-09-19T12:00:00Z' },
+      current: { assessment_id: assessmentId, report_id: 'report-qa04', created_at: '2026-10-19T12:00:00Z' },
+      previous: { assessment_id: earlierId, report_id: 'report-qa04-previous', created_at: '2026-09-19T12:00:00Z' },
       skills: [
         { skill_id: 'S1-1', skill_name: groups[0][1][0], previous: 1, current: 0, difference: -1,
           comparability: { status: 'allowed', reason: null } },
@@ -3778,8 +3786,9 @@ test('R03 processing deep link obeys server journey before local state', async (
   await expect(page.locator('#processing-panel')).toBeHidden();
 });
 
-test('R03 direct interview URL uses journey and keeps Cycle failure visible', async ({ page }) => {
+test('R03 direct interview URL uses journey and keeps Assessment failure visible', async ({ page }) => {
   const user = { id: 8, email: 'person@example.test', full_name: 'Person' };
+  const assessmentId = 'assessment-current';
   await page.addInitScript(({ user }) => localStorage.setItem('agent4k.pendingUser', JSON.stringify(user)), { user });
   let journeyRead = false;
   await page.route('**/users/**', (route) => {
@@ -3791,10 +3800,11 @@ test('R03 direct interview URL uses journey and keeps Cycle failure visible', as
       journeyRead = true;
       return fulfillJson(route, {
         next_action: 'show_assessment_error', profile: { status: 'complete' }, onboarding: { status: 'completed' },
-        assessment: { status: 'failed', runtime_kind: 'cycle', cycle_id: 'current-cycle', cycle_session_id: 'session-1', assessment_situation_id: 'as-1' },
+        assessment: { status: 'failed', runtime_kind: 'assessment', cycle_id: assessmentId },
       });
     }
-    if (pathname === '/users/assessment/m8/cycles/current-cycle/status') return fulfillJson(route, {
+    if (pathname === `/users/assessment/m8/assessments/${assessmentId}/status`) return fulfillJson(route, {
+      assessment_id: assessmentId, collection_status: 'collection_closed',
       results_status: 'failed', report_status: 'limited', processing_error: 'CONTROLLED_CODE', pipeline_stage: 'failed',
     });
     return fulfillJson(route, {}, 404);
@@ -3805,11 +3815,12 @@ test('R03 direct interview URL uses journey and keeps Cycle failure visible', as
   await expect(page.locator('#processing-outcome-title')).toContainText('Произошла ошибка обработки. Подробности пока недоступны');
   await expect(page.locator('#processing-panel').getByRole('button', { name: 'Проверить состояние', exact: true })).toBeVisible();
   expect(journeyRead).toBe(true);
-  expect(await page.evaluate(() => localStorage.getItem('agent4k.productCycleId'))).toBe('current-cycle');
+  expect(await page.evaluate(() => localStorage.getItem('agent4k.productCycleId'))).toBe(assessmentId);
 });
 
-test('E02 shows ready Cycle without automatic navigation and keeps mobile actions usable', async ({ page }) => {
+test('E02 shows ready Assessment without automatic navigation and keeps mobile actions usable', async ({ page }) => {
   const user = { id: 8, email: 'person@example.test', full_name: 'Person' };
+  const assessmentId = 'assessment-ready';
   await page.setViewportSize({ width: 375, height: 667 });
   await page.addInitScript(({ user }) => localStorage.setItem('agent4k.pendingUser', JSON.stringify(user)), { user });
   await page.route('**/users/**', (route) => {
@@ -3819,10 +3830,11 @@ test('E02 shows ready Cycle without automatic navigation and keeps mobile action
     if (pathname === '/users/8/session-bootstrap') return fulfillJson(route, { user, is_admin: false, dashboard: {} });
     if (pathname === '/users/8/journey-state') return fulfillJson(route, {
       next_action: 'show_processing', report_status: 'ready', profile: { status: 'complete' }, onboarding: { status: 'completed' },
-      assessment: { status: 'report_ready', runtime_kind: 'cycle', cycle_id: 'ready-cycle' },
+      assessment: { status: 'report_ready', runtime_kind: 'assessment', cycle_id: assessmentId },
     });
-    if (pathname === '/users/assessment/m8/cycles/ready-cycle/status') return fulfillJson(route, {
-      results_status: 'ready', report_status: 'ready', report_id: 'report-1', close_reason: 'complete',
+    if (pathname === `/users/assessment/m8/assessments/${assessmentId}/status`) return fulfillJson(route, {
+      assessment_id: assessmentId, collection_status: 'collection_closed',
+      results_status: 'ready', report_status: 'ready', report_id: 'report-1', close_reason: 'participant_finished',
       route_progress: { completed: 3, total: 3 }, partial_result: null,
     });
     return fulfillJson(route, {}, 404);
@@ -3837,8 +3849,9 @@ test('E02 shows ready Cycle without automatic navigation and keeps mobile action
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('E02 never promotes a stalled Cycle status to journey readiness', async ({ page }) => {
+test('E02 never promotes a stalled Assessment status to journey readiness', async ({ page }) => {
   const user = { id: 8, email: 'person@example.test', full_name: 'Person' };
+  const assessmentId = 'assessment-slow';
   let journeyReads = 0;
   await page.addInitScript(({ user }) => localStorage.setItem('agent4k.pendingUser', JSON.stringify(user)), { user });
   await page.route('**/users/**', async (route) => {
@@ -3851,12 +3864,12 @@ test('E02 never promotes a stalled Cycle status to journey readiness', async ({ 
       return fulfillJson(route, {
         next_action: 'show_processing', report_status: 'ready',
         profile: { status: 'complete' }, onboarding: { status: 'completed' },
-        assessment: { status: 'report_ready', runtime_kind: 'cycle', cycle_id: 'slow-cycle' },
+        assessment: { status: 'report_ready', runtime_kind: 'assessment', cycle_id: assessmentId },
       });
     }
-    if (pathname === '/users/assessment/m8/cycles/slow-cycle/status') {
+    if (pathname === `/users/assessment/m8/assessments/${assessmentId}/status`) {
       await new Promise((resolve) => setTimeout(resolve, 6000));
-      return fulfillJson(route, { results_status: 'processing', report_status: 'not_created' });
+      return fulfillJson(route, { assessment_id: assessmentId, results_status: 'processing', report_status: 'not_created' });
     }
     return fulfillJson(route, {}, 404);
   });
