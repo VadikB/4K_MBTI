@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path
 from uuid import UUID
 
-from Api.assessment import storage as db
+from Api.assessment import assignment, research, storage as db
 from Api.assessment.validation import require
 from Api.m5_case_runtime import checksum
 
@@ -147,6 +147,14 @@ def resolve_basis(c, result):
 CLOSED_ASSESSMENT_SQL = """a.status='collection_closed' AND a.closed_at IS NOT NULL
     AND a.started_at IS NOT NULL AND a.close_reason IS DISTINCT FROM 'assignment_revoked'
     AND a.plan_json->>'test_research' IS NULL"""
+# Publication belongs to the frozen Assessment, including after the recipient leaves.
+_ARCHIVED_ASSESSMENT_SQL = f"""({CLOSED_ASSESSMENT_SQL}) AND ({assignment.CABINET_BINDING_SQL})
+    AND assignment.status='active' AND assignment.revoked_at IS NULL
+    AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
+    AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements({assignment.PLAN_ROUTE_SQL}) AS route(item)
+        HAVING count(*) > 0 AND bool_and({assignment.PLAN_CASE_VALID_SQL})
+    )"""
 PUBLISHED_REPORT_SQL = """p.audience='assessee' AND p.status IN ('ready','limited','no_result')
     AND COALESCE(p.c67_json->'processing'->>'status','') <> 'failed'"""
 
@@ -176,7 +184,8 @@ CABINET_RESULT_FIELDS_SQL = """
 """
 
 CABINET_RESULT_JOINS_SQL = f"""
-    LEFT JOIN m8_results registered ON registered.assessment_id=a.assessment_id AND ({CLOSED_ASSESSMENT_SQL})
+    CROSS JOIN LATERAL (SELECT COALESCE(({_ARCHIVED_ASSESSMENT_SQL}), FALSE) AS confirmed) completion
+    LEFT JOIN m8_results registered ON registered.assessment_id=a.assessment_id AND completion.confirmed
     LEFT JOIN LATERAL (
         SELECT rr.id,rr.revision_no FROM m8_result_revisions rr
         WHERE rr.results_id=registered.id ORDER BY rr.revision_no DESC LIMIT 1
@@ -184,22 +193,21 @@ CABINET_RESULT_JOINS_SQL = f"""
     LEFT JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE
     LEFT JOIN LATERAL (
         SELECT w.kind,w.error_code FROM assessment_work w
-        WHERE w.assessment_id=a.assessment_id AND ({CLOSED_ASSESSMENT_SQL})
+        WHERE w.assessment_id=a.assessment_id AND completion.confirmed
           AND w.state='failed' AND w.kind IN ('m6','m6_indicator','report')
         ORDER BY w.created_at,w.id LIMIT 1
     ) failed_work ON TRUE
     LEFT JOIN assessment_result_failures failed_total ON failed_total.assessment_id=a.assessment_id
-        AND ({CLOSED_ASSESSMENT_SQL}) AND latest_result.id IS NULL
+        AND completion.confirmed AND latest_result.id IS NULL
 """
 
 
 def latest_report_id(c, identity):
     row = c.execute(f"""SELECT published.id FROM assessments a
-        JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
-            AND assignment.recipient_user_id=a.owner_user_id
+        {assignment.CABINET_BINDING_JOINS_SQL}
         JOIN m8_results registered ON registered.assessment_id=a.assessment_id
         JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE
-        WHERE a.assessment_id=%s AND ({CLOSED_ASSESSMENT_SQL})""", (UUID(str(identity)),)).fetchone()
+        WHERE a.assessment_id=%s AND ({_ARCHIVED_ASSESSMENT_SQL})""", (UUID(str(identity)),)).fetchone()
     return str(row["id"]) if row else None
 
 
@@ -310,7 +318,8 @@ def owned_history(c, user_id):
 
 def status(c, identity):
     row = c.execute(f"""SELECT a.status,a.closed_at,a.close_reason,{CABINET_RESULT_FIELDS_SQL}
-        FROM assessments a {CABINET_RESULT_JOINS_SQL} WHERE a.assessment_id=%s""",
+        FROM assessments a {assignment.CABINET_BINDING_JOINS_SQL}
+        {CABINET_RESULT_JOINS_SQL} WHERE a.assessment_id=%s""",
         (UUID(str(identity)),)).fetchone()
     require(row is not None, "ASSESSMENT_NOT_FOUND")
     outcome = cabinet_outcome(row)
@@ -336,11 +345,10 @@ def report_scope(c, report_id):
         return None
     return c.execute(f"""SELECT p.audience,a.owner_user_id,a.assessment_id AS cycle_id,
         a.assessment_id,assignment.organization_id,a.closed_at AS collection_closed_at,
-        (({CLOSED_ASSESSMENT_SQL}) AND ({PUBLISHED_REPORT_SQL})
-            AND a.owner_user_id=assignment.recipient_user_id) AS publishable
+        COALESCE((({_ARCHIVED_ASSESSMENT_SQL}) AND ({PUBLISHED_REPORT_SQL})), FALSE) AS publishable
         FROM m8_reports p JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
         JOIN m8_results r ON r.id=rr.results_id JOIN assessments a ON a.assessment_id=r.assessment_id
-        JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+        {assignment.CABINET_BINDING_JOINS_SQL}
         WHERE p.id=%s""", (UUID(str(report_id)),)).fetchone()
 
 

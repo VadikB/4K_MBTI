@@ -18,24 +18,7 @@ SELECT a.assessment_id, a.assignment_id, a.program_definition_id, a.status, a.po
        assignment.created_at AS assignment_created_at, organization.name AS organization_name,
        program.name AS title, program.version AS program_version,
        ({_ACTIVE_AFFILIATION_SQL}) AS affiliation_valid,
-       a.owner_user_id=assignment.recipient_user_id
-          AND program.status IN ('published','retired')
-          AND program.assignment_ref=assignment.assignment_ref
-          AND program.catalog_version_id=a.catalog_version_id
-          AND program.definition_checksum=a.program_checksum
-          AND CASE WHEN a.plan_json IS NULL THEN EXISTS (
-                  SELECT 1 FROM organization_assessment_source_bindings b
-                  WHERE b.assignment_id=a.assignment_id
-                    AND b.assessment_configuration_id=program.assessment_configuration_id
-              ) ELSE a.plan_json->'program'->>'id'=program.id::text
-                  AND a.plan_json->'program'->>'checksum'=a.program_checksum
-                  AND a.plan_json->'program'->>'version'=program.version
-                  AND a.plan_json->'program'->>'code'=program.code
-                  AND a.plan_json->'catalog'->>'db_id'=a.catalog_version_id::text
-                  AND a.plan_json->'profile'->>'id'=a.profile_id::text
-                  AND a.plan_json->'profile'->>'checksum'=profile.checksum
-                  AND profile.user_id=a.owner_user_id AND profile.organization_id=assignment.organization_id
-                  AND profile.frozen_at IS NOT NULL END AS scope_valid,
+       ({assignment.CABINET_BINDING_SQL}) AS scope_valid,
        progress.planned, progress.presented, progress.closed, progress.completed, progress.last_completed,
        situation.situation_id, situation.state AS situation_state,
        COALESCE(answer.state='failed', FALSE) OR EXISTS (
@@ -50,13 +33,11 @@ SELECT a.assessment_id, a.assignment_id, a.program_definition_id, a.status, a.po
                   OR (incident.scope_json->>'situation_id' IS NULL
                       AND (incident.scope_json->>'position' IS NULL OR incident.scope_json->>'position'=a.position::text)))
        ) AS stage_failed,
-       ({results.CLOSED_ASSESSMENT_SQL}) AS completed_collection,
+       completion.confirmed AS completed_collection,
        {results.CABINET_RESULT_FIELDS_SQL}
 FROM assessments a
-JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+{assignment.CABINET_BINDING_JOINS_SQL}
 JOIN organizations organization ON organization.id=assignment.organization_id
-JOIN assessment_program_definitions program ON program.id=a.program_definition_id
-LEFT JOIN assessment_personalized_profiles profile ON profile.id=a.profile_id
 LEFT JOIN assessment_situations situation ON situation.assessment_id=a.assessment_id AND situation.position=a.position
 LEFT JOIN LATERAL (
     SELECT action.state FROM assessment_actions action
@@ -65,16 +46,13 @@ LEFT JOIN LATERAL (
     ORDER BY action.created_at DESC,action.id DESC LIMIT 1
 ) answer ON situation.state='active'
 LEFT JOIN LATERAL (
-    SELECT CASE WHEN bool_and(item->'case'->>'id' <> '' AND item->'case'->>'version' <> '')
-                       AND count(item->'case'->>'id')=count(*)
-                       AND count(item->'case'->>'version')=count(*)
+    SELECT CASE WHEN bool_and({assignment.PLAN_CASE_VALID_SQL})
                 THEN NULLIF(count(*),0)::int END AS planned,
            count(s.presented_at)::int AS presented, count(s.closed_at)::int AS closed,
            count(s.closed_at) FILTER (WHERE s.close_reason=ANY(%s))::int AS completed,
            max(route.ordinality) FILTER (WHERE s.closed_at IS NOT NULL AND s.close_reason=ANY(%s))::int
                AS last_completed
-    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.plan_json->'route')='array'
-                                   THEN a.plan_json->'route' END) WITH ORDINALITY AS route(item,ordinality)
+    FROM jsonb_array_elements({assignment.PLAN_ROUTE_SQL}) WITH ORDINALITY AS route(item,ordinality)
     LEFT JOIN assessment_situations s ON s.assessment_id=a.assessment_id AND s.position=route.ordinality-1
           AND s.case_id=route.item->'case'->>'id' AND s.case_version=route.item->'case'->>'version'
 ) progress ON TRUE
@@ -89,10 +67,8 @@ def facts_parameters(*parameters):
 
 
 def completed_registry_source():
-    return f"""SELECT * FROM ({_FACTS_SQL}
-        AND assignment.organization_id=%s AND assignment.status='active' AND assignment.revoked_at IS NULL
-        AND ({results.CLOSED_ASSESSMENT_SQL})) cabinet
-        WHERE scope_valid AND affiliation_valid AND planned IS NOT NULL"""
+    return _FACTS_SQL + """
+        AND assignment.organization_id=%s AND organization.is_active AND completion.confirmed"""
 
 
 def _facts(connection, condition, parameters):

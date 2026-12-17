@@ -26,13 +26,8 @@ def test_closed_assessment_has_one_processing_card_in_both_cabinets(scenario):
     assert card["report_id"] is None
 
 
-@pytest.mark.parametrize("scenario", ["specialist", "student"], indirect=True)
-def test_selected_publication_survives_unpublished_revision_and_rechecks_access(scenario):
-    from copy import deepcopy
-    from uuid import uuid4
-
-    from psycopg.types.json import Jsonb
-    from Api.m5_case_runtime import checksum
+@pytest.fixture
+def published_report(scenario):
     from tests.assessment_report_fixture import publish_controlled_result
     from tests.integration.test_assessment_assignment_db import _controlled_as
     from tests.integration.test_assessment_runtime_db import drain
@@ -49,7 +44,128 @@ def test_selected_publication_survives_unpublished_revision_and_rechecks_access(
     payload(scenario.owner.post(endpoint, json={
         "request_id": "adm04-finish", "kind": "finish", "expected_position": 1,
     }))
-    saved, report = publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
+    return publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
+
+
+_CUSTOMER_REGISTRY = "/users/admin/m8-access/reports"
+_OWNER_HISTORY = "/users/assessment/m8/history?assessment_only=true"
+
+
+def _report_paths(scenario, report_id, *, owner=False):
+    if owner:
+        cycle = f"/users/assessment/m8/cycles/{scenario.identity}"
+        report = f"/users/assessment/m8/reports/{report_id}"
+    else:
+        cycle = f"/users/admin/m8-access/assessments/{scenario.identity}"
+        report = f"{_CUSTOMER_REGISTRY}/{report_id}"
+    return f"{cycle}/reports/latest", report, f"{report}/pdf"
+
+
+def _report_reads(scenario, report_id):
+    with scenario.connect() as connection:
+        return connection.execute("""SELECT user_id,channel FROM m8_report_access_events
+            WHERE report_id=%s ORDER BY id""", (report_id,)).fetchall()
+
+
+def test_archived_report_remains_available_after_participant_changes_organization(scenario, published_report):
+    saved, report = published_report
+    report_id = report["id"]
+    with scenario.connect() as connection:
+        new_organization = connection.execute("""INSERT INTO organizations (code,name)
+            VALUES('adm04-new-affiliation','Синтетическая организация B') RETURNING id""").fetchone()["id"]
+        connection.execute("""UPDATE organization_memberships SET organization_id=%s
+            WHERE organization_id=%s AND user_id=%s""",
+            (new_organization, scenario.organization, scenario.participant))
+        admin_id = connection.execute("""SELECT user_id FROM organization_memberships
+            WHERE organization_id=%s AND role='admin'""", (scenario.organization,)).fetchone()["user_id"]
+
+    registry = payload(scenario.admin.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}))
+    for client, owner in ((scenario.admin, False), (scenario.owner, True)):
+        latest, direct, pdf = _report_paths(scenario, report_id, owner=owner)
+        assert payload(client.get(latest))["id"] == report_id
+        read = payload(client.get(direct))
+        assert (read["id"], read["assessment_id"], read["results_revision_id"]) == (
+            report_id, scenario.identity, saved["revision_id"],
+        )
+        response = client.get(pdf)
+        assert response.status_code == 200 and response.content.startswith(b"%PDF")
+    assert _report_reads(scenario, report_id) == [
+        {"user_id": admin_id, "channel": "api"}, {"user_id": admin_id, "channel": "pdf"},
+    ]
+    [item] = registry["items"]
+    [owned] = payload(scenario.owner.get(_OWNER_HISTORY))["cycles"]
+    status = payload(scenario.owner.get(f"/users/assessment/m8/cycles/{scenario.identity}/status"))
+    for entry in (item, owned, status):
+        assert (entry["assessment_id"], entry["report_id"], entry["results_revision_id"]) == (
+            scenario.identity, report_id, saved["revision_id"],
+        )
+
+
+@pytest.mark.parametrize("restriction", ["other_organization", "role_revoked", "organization_inactive"])
+def test_customer_archive_requires_admin_of_active_organization(scenario, published_report, restriction):
+    _, report = published_report
+    report_id = report["id"]
+    client = scenario.admin
+    expected = 403
+    with scenario.connect() as connection:
+        if restriction == "other_organization":
+            other_org = connection.execute("""INSERT INTO organizations(code,name)
+                VALUES('adm04-other-customer','Синтетическая организация B') RETURNING id""").fetchone()["id"]
+            other_admin = connection.execute("""INSERT INTO users(email)
+                VALUES('adm04-other-admin@example.test') RETURNING id""").fetchone()["id"]
+            connection.execute("""INSERT INTO organization_memberships
+                (organization_id,user_id,role,admission_source) VALUES(%s,%s,'admin','admin_add')""",
+                (other_org, other_admin))
+        elif restriction == "role_revoked":
+            connection.execute("""UPDATE organization_memberships SET role='member'
+                WHERE organization_id=%s AND role='admin'""", (scenario.organization,))
+        else:
+            from Api.m8_report_access import customer_can_read_report
+
+            admin_id = connection.execute("""SELECT user_id FROM organization_memberships
+                WHERE organization_id=%s AND role='admin'""", (scenario.organization,)).fetchone()["user_id"]
+            connection.execute("UPDATE organizations SET is_active=FALSE WHERE id=%s", (scenario.organization,))
+            # Check the Report grant independently of the session invalidation.
+            assert not customer_can_read_report(connection, report_id=report_id, user_id=admin_id)
+            expected = 401
+    if restriction == "other_organization":
+        client = scenario.signed_in(other_admin)
+        assert payload(client.get(_CUSTOMER_REGISTRY, params={"organization_id": other_org}))["items"] == []
+    assert client.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}).status_code == expected
+    for path in _report_paths(scenario, report_id):
+        assert client.get(path).status_code == expected, path
+    assert _report_reads(scenario, report_id) == []
+
+
+def test_conflicting_pinned_assignment_hides_report_from_both_cabinets(scenario, published_report):
+    _, report = published_report
+    report_id = report["id"]
+    with scenario.connect() as connection:
+        # Preserve the frozen Assessment, then contradict its pinned program on the assignment side.
+        connection.execute("""UPDATE organization_assessment_assignments SET assignment_ref='adm04-contradiction'
+            WHERE id=%s""", (scenario.assignment,))
+    registry = payload(scenario.admin.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}))
+    history = payload(scenario.owner.get(_OWNER_HISTORY))
+    status = payload(scenario.owner.get(f"/users/assessment/m8/cycles/{scenario.identity}/status"))
+    customer = [scenario.admin.get(path).status_code for path in _report_paths(scenario, report_id)]
+    owner = [scenario.owner.get(path).status_code for path in _report_paths(scenario, report_id, owner=True)]
+    assert registry["items"] == history["cycles"] == []
+    assert status["report_id"] is None and status["report_status"] == "not_created"
+    assert status["latest_results_revision_id"] is None and status["partial_result"] is None
+    assert customer == [403, 403, 403]
+    assert owner == [404, 403, 403]
+    assert _report_reads(scenario, report_id) == []
+
+
+@pytest.mark.parametrize("scenario", ["specialist", "student"], indirect=True)
+def test_selected_publication_survives_unpublished_revision_and_rechecks_access(scenario, published_report):
+    from copy import deepcopy
+    from uuid import uuid4
+
+    from psycopg.types.json import Jsonb
+    from Api.m5_case_runtime import checksum
+
+    saved, report = published_report
     report_id = report["id"]
     revision_id = uuid4()
     with scenario.connect() as connection:
