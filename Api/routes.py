@@ -1267,7 +1267,8 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             })
             program = programs_by_org.get(member_key[0])
             if modern:
-                if program and program["program_definition_id"] == row["program_definition_id"]:
+                if (row["assignment_status"] != "archived" and program
+                        and program["program_definition_id"] == row["program_definition_id"]):
                     _remember_newest_assessment_stage(
                         assessment_stages, member_key, str(row["assignment_ref"]),
                         _project_admin_current_assessment(row, customer_access=customer_access),

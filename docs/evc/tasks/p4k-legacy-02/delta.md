@@ -1,6 +1,6 @@
 # LEGACY-02. Изменения карты потребителей LEGACY-01
 
-Исходная карта `LEGACY-01_evidence/consumers.tsv` и схема `schema-map.tsv` относятся к `d51865e329cc0f5e8d644afe86f18e2b185b3383`. Дельта сопоставляет их с базой `bd563d910a7a9eb17d104e6e661a73ff2101635c` (2.2.27) и кандидатом `codex/p4k-legacy-02`. В таблицах `DELETE` означает снятие потребителя или прежнего входа. Удаление строк, таблиц и bootstrap зависит от L04. `STATIC` означает сверку исходников и регистраций. `PASS` относится к указанному локальному тесту, а `NOT_RUN` отмечает отсутствие требуемой проверки.
+Исходная карта `LEGACY-01_evidence/consumers.tsv` и схема `schema-map.tsv` относятся к `d51865e329cc0f5e8d644afe86f18e2b185b3383`. Дельта сопоставляет их с исходной базой `bd563d910a7a9eb17d104e6e661a73ff2101635c` (2.2.27) и кандидатом `codex/p4k-legacy-02`. Дополнение о Telegram учитывает продвижение `origin/main` до `21aa65a366c0a3de8343fea8904f2d30727b6eae` (2.2.28, PR №362). В таблицах `DELETE` означает снятие потребителя или прежнего входа. Удаление строк, таблиц и bootstrap зависит от L04. `STATIC` означает сверку исходников и регистраций. `PASS` относится к указанному локальному тесту, а `NOT_RUN` отмечает отсутствие требуемой проверки.
 
 ## Маршруты и проекции
 
@@ -67,7 +67,8 @@
 | C131 | REWIRE | Совместимые поля старых сохранённых отчётов остаются до L03; перезагрузка текущего Assessment использует авторизацию и свой runtime. | L02/L03 | STATIC |
 | C132 | UNKNOWN | Внешние cron/jobs, ручные SQL-клиенты и конфигурация хостов вне Git. Типовые локальные вызовы проверены, внешние исполнения требуют отдельного read-only инвентаря. | L04 | NOT_RUN |
 | C136 | KEEP / DELETE | `return_history_schema.ensure_schema` остаётся до удаления объектов L04. Старые операции возврата сняты с current HTTP L02. | L02/L04 | STATIC; каталог обновлённого контура NOT_RUN |
-| C137–C139 | KEEP | Telegram `educational_channel_operations`, `external_educational_contexts`, `telegram_assessment_subjects`; текстовый `external_cycle_id` относится к внешней системе. | L02–L04 | HTTP/PG org purge PASS |
+| C137–C139 | KEEP | Telegram `educational_channel_operations`, `external_educational_contexts`, `telegram_assessment_subjects`. Текстовый `external_cycle_id` относится к внешней системе. После PR №362 учесть `archived_at`, частичную уникальность текущего контекста и сохранение квитанций прежних поколений. | L02–L04 | HTTP/PG org purge PASS на исходном кандидате L02 |
+| Новый потребитель после L01, PR №362 | KEEP / REWIRE | `telegram_channel.repeat_completed_assignment` принимает результаты завершённого назначения для контролируемой смены поколения. Исторический путь читает `m5_cycles` по точному старому `assignment_id` при отсутствии Assessment. См. границы ниже. | L02 / L03 / L04 | STATIC, PostgreSQL-регрессии в карточке L02 |
 
 ## Отдельная сверка названий
 
@@ -83,7 +84,7 @@
 
 | ID объекта L01 | Класс | Привязка и назначение | Шаг | Проверка |
 | --- | --- | --- | --- | --- |
-| `m5_cycles`, `m5_cycles.assignment_id`, `m5_cycle_sessions`, `m5_assessment_situations` | DELETE / REWIRE | Сняты активные источники проекции, доступа и запуска. Точное чтение исторических отчётов, зависимости purge и DDL остаются. | L03 чтение / L04 данные | STATIC; каталог обновлённой схемы NOT_RUN |
+| `m5_cycles`, `m5_cycles.assignment_id`, `m5_cycle_sessions`, `m5_assessment_situations` | DELETE / REWIRE | Сняты активные источники проекции, доступа и запуска. Остаются точное чтение исторических отчётов, адресная проверка прежнего Telegram-назначения по `m5_cycles.assignment_id`, зависимости purge и DDL. | L03 чтение / L04 данные | STATIC, каталог обновлённой схемы NOT_RUN |
 | `product_cycle_preparation_operations` | DELETE / REWIRE | Support GET перестал читать/перезаписывать очередь и пакеты. Сохранены SQL-описание и связи явного purge. | L02/L04 | PG16 before/after PASS |
 | `assessment_preparation_jobs`, `assessment_preparation_batches`, `assessment_preparation_batch_items`, `assessment_stage_runs`, `assessment_stage_runs_subject_check` | UNKNOWN / REWIRE | Удалены старые runtime readers/writers. Развести старые/общие строки и совместимые связи перед исключением DDL. | L04 | STATIC, read-only обновлённая схема NOT_RUN |
 | `assessment_answer_drafts`, `m7_return_absence_events`, `m7_return_commands` | DELETE | Старые маршруты закрыты, `ensure_schema` и таблицы входят в карту removal L04. | L02/L04 | STATIC |
@@ -99,7 +100,7 @@
 | `m5_qa_evidence`, `m5_qa_evidence.assessment_situation_id`, `prevent_m5_referenced_case_change()` | REWIRE | Старый writer снят. Пакеты и историческая трасса сохраняются; защита закреплённых версий M5 зависит от замены связи к старой AS в L04. | L04 | STATIC; доказательство нового DDL NOT_RUN |
 | `organization_assessment_assignments`, `organization_assessment_source_bindings`, `organization_assessment_cancellation_operations`, `organization_assessment_assignment_audit` | KEEP | Действующая граница владения, источник назначения, повтор отмены и аудит. | L02–L04 | STATIC |
 | `organization_admin_grants` (новая строка после L01) | KEEP | ADM06, независимая запись факта выдачи. Nullable actor очищается при явном удалении автора, чужое событие остаётся. | L02–L04 | PG purge grants PASS |
-| `educational_channel_operations`, `external_educational_contexts`, `telegram_assessment_subjects` | KEEP | Внешнее назначение и хранилище квитанций сохраняются. Очистка конкретной организации ограничена подтверждёнными ключами. | L02–L04 | PG Telegram purge PASS |
+| `educational_channel_operations`, `external_educational_contexts`, `telegram_assessment_subjects` | KEEP | Внешнее назначение и хранилище квитанций сохраняются. `external_educational_contexts.archived_at`, частичный индекс `telegram_current_context_scope` и защитный триггер поддерживают одно текущее поколение в scope и неизменяемость архивного snapshot. Очистка конкретной организации ограничена подтверждёнными ключами. | L02–L04 | PG Telegram purge PASS на исходном кандидате L02 |
 
 Для L03 остаются `Api/routes.py` и `m8_results` в части исторических status/history/readback/comparison/PDF, QA-метрики `GET /admin/methodology` (агрегация сохранённых `session_skill_assessments` и `session_cases`), `m8_report_access` в части сохранённой entitlement и `m8_report_corrections.public_notice`. Для L04 остаются `Api/database.py`, `database/bootstrap`, `scripts/update_deployed_db.py`, полный FK/test purge, `scripts/assessment_test_inventory.py`, `scripts/import_methodology_bundle.py`, проверка восстановленных схем и внешних зависимостей (C087, C094, C095, C117, C127, C132, C136). Текущее задание использует статическую сверку и изолированные синтетические HTTP/PG тесты. Проверка внешних хостов, старых установок и межконтурных сирот остаётся `NOT_RUN`.
 
@@ -114,3 +115,14 @@
 | Исторические подключения неподдерживаемых программ | LEGACY-04 адресно проверяет сохранённые `is_current` в `organization_assessment_program_connections` по организации, ID и версии ProgramDefinition. Перед очисткой сверяет зависимые назначения и привязки и согласует способ деактивации. Действующие подключения и журнал подлежат сохранению. |
 | Bootstrap `Api/database.py`, `database/bootstrap`, `scripts/update_deployed_db.py` | При обоих штатных запусках `main:app` SQL-ограничитель снимал DDL и проверки схемы исторического контура отдельно. Включён `SELECT EXISTS` по `m5_assessment_situations` с отсутствующей принадлежностью Cycle/Session для защитной проверки схемы. Оба прогона сохранили DDL и зависимости за LEGACY-04. Среди отмеченных legacy SQL bootstrap отсутствовали INSERT, UPDATE, DELETE и DROP TABLE. |
 | PostgreSQL обновлённых установок, внешние cron и SQL-клиенты | Прежние FK, триггеры, варианты исторической схемы и сироты подлежат отдельной read-only инвентаризации и решению по данным в LEGACY-04 (C087/C094/C095/C117/C127/C132/C136). Внешние cron и схемы ранее обновлённых установок `NOT_RUN`. |
+
+## Telegram после PR №362
+
+| Путь | Зависимость и следующий этап |
+| --- | --- |
+| Операторская смена поколения текущего Assessment | `telegram_channel._require_completed_repeat_source` проверяет точный Assessment и использует `assessment.results.has_saved_completion`. Условие включает закрытый сбор, закреплённую программу, профиль и план, сохранённую ревизию Results. В LEGACY-03 сохраняются история и доступ к опубликованным отчётам прежнего Assessment. |
+| Операторская смена поколения прежнего назначения | Историческое условие PR №362 применимо к назначению без Assessment. Оно проверяет `m5_cycles.assignment_id`, организацию, владельца, `status='calculated'` и непустой `started_at`. Смена поколения меняет состояние прежнего назначения и Telegram-контекста, добавляет запись в `organization_assessment_assignment_audit` и сохраняет старые Cycle, snapshot и источник отчёта. Новое назначение проходит текущий допуск Assessment. |
+| Исторический Cycle и отчёты | LEGACY-03 снимает пользовательское чтение прежнего результата по цепочке `m5_cycles → m8_results.cycle_db_id → m8_result_revisions → m8_reports`, включая `m8_published_reports`, историю и сравнение. Для текущих Assessment сохраняются точные опубликованные ID и ACL, в том числе после смены поколения. |
+| Физическое удаление старой схемы | LEGACY-04 сверяет остаточный операторский потребитель и внешние вызовы до удаления `m5_cycles`, затем снимает историческую ветку допуска и инвентаризирует связанные FK, триггеры и смешанные строки результатов. Актуальные Telegram-контексты, сохраняемые привязки и квитанции, журнал смены поколения и результаты Assessment относятся к сохраняемому контуру. |
+
+Предыдущая SQL-проверка полного исполнения Assessment охватывает его runtime и исключает bootstrap. Исторический операторский путь PR №362 проверяется отдельно. Внешние вызовы, схема ранее обновлённых установок и физическое удаление остаются `NOT_RUN`.

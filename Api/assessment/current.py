@@ -81,7 +81,8 @@ def _facts(connection, condition, parameters):
 
 def _project(row, *, owner_history=False):
     status = row["status"]
-    if row["assignment_status"] != "active" or row["revoked_at"] is not None:
+    completed_archive = row["assignment_status"] == "archived" and row["completed_collection"]
+    if row["revoked_at"] is not None or (row["assignment_status"] != "active" and not completed_archive):
         status = "cancelled"
     elif (not row["scope_valid"]
           or not (row["affiliation_valid"] or (owner_history and row["completed_collection"]))
@@ -120,9 +121,10 @@ def _project(row, *, owner_history=False):
 
 
 def owned(connection, user_id):
-    rows = _facts(connection, f""" AND assignment.recipient_user_id=%s AND assignment.status='active'
-        AND assignment.revoked_at IS NULL
-        AND (({_ACTIVE_AFFILIATION_SQL}) OR ({results.CLOSED_ASSESSMENT_SQL}))""", (user_id,))
+    rows = _facts(connection, f""" AND assignment.recipient_user_id=%s AND (
+        (assignment.status='active' AND assignment.revoked_at IS NULL
+         AND (({_ACTIVE_AFFILIATION_SQL}) OR ({results.CLOSED_ASSESSMENT_SQL})))
+        OR (assignment.status='archived' AND completion.confirmed))""", (user_id,))
     at = storage.now(connection) if rows else None
     items = []
     for row in rows:
