@@ -717,7 +717,15 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
         owned_report = f"/users/assessment/m8/reports/{report_id}"
         customer_report = f"/users/admin/m8-access/reports/{report_id}"
 
-        def check_report_access():
+        results_url = f"/users/assessment/m8/cycles/{old_identity}/results"
+        owned_results = payload(owner.get(results_url))
+        assert owned_results["revision_id"] == saved["revision_id"]
+
+        def check_saved_output_access():
+            assert payload(owner.get(results_url)) == owned_results
+            for client in (admin, platform, foreign):
+                assert client.get(results_url).status_code == 403
+            assert telegram.get(results_url).status_code == 401
             for client, url in ((owner, owned_report), (admin, customer_report)):
                 found = payload(client.get(url))
                 assert (found["id"], found["assessment_id"], found["results_revision_id"]) == (
@@ -732,7 +740,7 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
                 assert foreign.get(customer_report + path).status_code == 403
                 assert foreign.get(owned_report + path).status_code == 403
 
-        check_report_access()
+        check_saved_output_access()
         before = footprint()
         incompatible = {**successor, "role": {**snapshot["role"], "agent4k_role_profile_checksum": "incorrect"}}
         cannot_repeat(snapshot["assignment_ref"], incompatible, "EDUCATIONAL_CONTEXT_ROLE_CHECKSUM_MISMATCH")
@@ -759,7 +767,7 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
         assert (event["assignment_id"], event["previous_status"], event["new_status"]) == (old_id, "active", "archived")
         with connect() as c:
             assert c.execute("SELECT 1 FROM web_user_sessions WHERE user_id=%s", (event["actor_user_id"],)).fetchone() is None
-        check_report_access()
+        check_saved_output_access()
         archived_channel = f"/integration/v1/educational-assignments/{snapshot['assignment_ref']}"
         state = payload(telegram.get(archived_channel + "/channel-state"))
         assert state["state"] == "historical" and state["next_action"] is None
@@ -798,6 +806,6 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(rele
         assert third["assignment_id"] not in {old_id, next_id}
         assert repeat(successor["assignment_ref"], newer) == third
         assert [row["status"] for row in footprint()["assignments"]] == ["archived", "archived", "active"]
-        check_report_access()
+        check_saved_output_access()
         with release_db() as c:
             assert c.execute("SELECT * FROM m5_cycles").fetchall() == [decoy]
