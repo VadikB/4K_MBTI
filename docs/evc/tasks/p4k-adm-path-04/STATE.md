@@ -170,3 +170,17 @@ ADM03 подтвердили точную редакцию программы в
 материалы, сборка frontend и конфигурация выкладки сохранены. Full verification
 в GitHub Actions запускается после Ready. Следующий шаг — повторная приёмка
 AC-3/AC-4 владельцем.
+
+## Подготовка Ready 2.2.27
+
+Владелец разрешил подготовить 2.2.27 и перевести [PR №379](https://github.com/VadikB/4K_MBTI/pull/379)
+в Ready без назначения ревьюеров. Начальный HEAD `be9effef1e0660a502279172e70b1adb443163c9`.
+Свежий `origin/main` на `07bb04ce7d074c512411c5126a1123c2423f2813` содержит 2.2.26
+и входит в историю кандидата.
+
+`branch_push=true`, `pr=true`, `version_bump=true`, `merge=false`,
+`deploy=false`, `artifact_publish=false`. Штатный `npm run ready:prepare -- --candidate 2.2.27`
+согласовал четыре файла версии и пересобрал `web/dist`. Проверка версии от
+`origin/main`, JS lint, 301 frontend-тест и `git diff --check` прошли.
+Откат этапа до слияния выполняется возвратом в Draft и revert коммита кандидата.
+Результаты обязательных проверок привязаны к HEAD в разделе Checks PR.
