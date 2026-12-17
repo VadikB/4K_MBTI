@@ -607,9 +607,11 @@ for (const kind of ['turn', 'submit']) {
 const cabinetPrograms = new Map([
   ['adm03-specialist-between', { program: 'specialist', role: 'admin', planned: 9 }],
   ['adm03-student-resume', { program: 'student', role: 'member', planned: 5 }],
+  ['adm04-specialist-finish', { program: 'specialist', role: 'admin', planned: 9, finish: true }],
+  ['adm04-student-finish', { program: 'student', role: 'member', planned: 5, finish: true }],
 ]);
 
-async function cabinets(browser, base, { program, role, planned }) {
+async function cabinets(browser, base, { program, role, planned, finish }) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const management = await browser.newContext({ serviceWorkers: 'block' });
   const platform = await browser.newContext({ serviceWorkers: 'block' });
@@ -637,7 +639,7 @@ async function cabinets(browser, base, { program, role, planned }) {
       }
     });
     const signIn = async () => {
-      await page.goto(base);
+      await page.goto(base, { waitUntil: 'domcontentloaded' });
       await page.locator('#email-input').fill(target.email);
       const mode = page.waitForResponse(item => item.url().endsWith('/users/auth/email/request-link'));
       await page.locator('#request-magic-link-button').click();
@@ -699,6 +701,10 @@ async function cabinets(browser, base, { program, role, planned }) {
     expect(between).toMatchObject({
       state: 'between', position: completed, current_situation: { state: 'ready' },
     });
+    if (finish) {
+      return await completedCabinets({ base, context, management, page, panel, card, target, initial,
+        role, planned, completed, before, read, bootstrap, control, facts, requests, signIn, myCabinet });
+    }
     const check = (async () => {
       const state = (await journey()).assessment;
       expect(state).toMatchObject({ status: 'between', assessment_id: assessmentId, assignment_id: assignmentId });
@@ -864,6 +870,146 @@ async function cabinets(browser, base, { program, role, planned }) {
   } finally {
     await Promise.all([platform.close(), management.close(), context.close()]);
   }
+}
+
+async function completedCabinets({ base, context, management, page, panel, card, target, initial,
+  role, planned, completed, before, read, bootstrap, control, facts, requests, signIn, myCabinet }) {
+  const { assessment_id: assessmentId, assignment_id: assignmentId, owner_id: ownerId,
+    organization_id: organizationId } = target;
+  const finish = panel.getByRole('button', { name: 'Завершить оценку с сохранёнными ответами' });
+  const denied = page.waitForEvent('dialog');
+  const firstClick = finish.click();
+  await (await denied).dismiss();
+  await firstClick;
+  expect(requests.filter(kind => kind === 'finish')).toHaveLength(0);
+  expect((await read()).state).toBe('between');
+  page.once('dialog', dialog => void dialog.accept());
+  await finish.click();
+  await expect(panel.getByRole('button', { name: 'Перейти к результату' })).toBeVisible();
+  expect(requests.filter(kind => kind === 'finish')).toHaveLength(1);
+  const closed = await facts();
+  expect(closed).toMatchObject({ state: 'collection_closed', close_reason: 'participant_finished',
+    assessment_id: assessmentId, assignment_id: assignmentId, legacy: { cycles: 0, sessions: 0 } });
+  expect(closed.positions.filter(position => position.presented_at)).toHaveLength(completed);
+  expect(closed.positions.slice(0, completed)).toEqual(before.positions.slice(0, completed));
+
+  const checkCard = async (state, reportId = null) => {
+    const { dashboard } = await bootstrap();
+    expect(dashboard.current_assessments).toHaveLength(0);
+    expect(dashboard.completed_assessments).toHaveLength(1);
+    expect(dashboard.completed_assessments[0]).toMatchObject({
+      assessment_id: assessmentId, assignment_id: assignmentId, program_definition_id: initial.id,
+      program_version: initial.version, report_id: reportId, status: state,
+      completed_cases: completed, presented_cases: completed, total_cases: planned,
+    });
+    return dashboard.completed_assessments[0];
+  };
+  const pending = await checkCard('processing');
+  const secondary = await context.newPage();
+  const outcome = secondary.locator('#processing-panel');
+  await secondary.goto(base + '/?screen=assessment-run&assessment_id=' + assessmentId);
+  await secondary.getByRole('button', { name: 'Перейти к результату' }).click();
+  await expect(outcome).toContainText('Готовим результат');
+  await expect(outcome.getByRole('button', { name: 'Посмотреть результат' })).toHaveCount(0);
+  await secondary.getByRole('button', { name: 'В личный кабинет' }).click();
+  const pendingCard = secondary.locator('#dashboard-panel [data-assessment-id="' + assessmentId + '"]');
+  await expect(pendingCard).toContainText('Готовим результат');
+  await secondary.reload();
+  await expect(pendingCard).toContainText('Готовим результат');
+  await checkCard('processing');
+
+  await json(await management.request.get(base + '/__u02/session?actor=other-admin'));
+  const adminPage = await management.newPage();
+  const org = adminPage.locator('[data-organization-id="' + organizationId + '"]');
+  const row = org.locator('[data-member-user-id="' + ownerId + '"]');
+  const memberCard = adminPage.locator('dialog.org-admin-member-card');
+  const openPeople = async () => {
+    await org.getByRole('button', { name: 'Участники оценки', exact: true }).click();
+    await expect(row).toBeVisible();
+  };
+  await adminPage.goto(base);
+  await openPeople();
+  await expect(row).toContainText('Готовим результат');
+  await row.locator('[data-action="open-member-card"]').click();
+  await expect(memberCard).toContainText('Готовим результат');
+  await expect(memberCard.getByRole('button', { name: 'Проверить состояние' })).toBeVisible();
+  await adminPage.keyboard.press('Escape');
+  const registryUrl = base + '/users/admin/m8-access/reports?organization_id=' + organizationId
+    + '&program_definition_id=' + initial.id;
+  const pendingRegistry = await json(await management.request.get(registryUrl));
+  expect(pendingRegistry.items).toHaveLength(1);
+  expect(pendingRegistry.items[0]).toMatchObject({ assessment_id: assessmentId, status: 'preparing', report_id: null });
+  const statusUrl = base + '/users/assessment/m8/cycles/' + assessmentId + '/status';
+  expect(await json(await context.request.get(statusUrl))).toMatchObject({ report_id: null, results_status: 'processing' });
+
+  const published = await control('publish-result');
+  expect(published.partial_result).toMatchObject({
+    is_incomplete: true, progress: { completed, presented: completed, planned },
+  });
+  const reportId = published.report_id;
+  const ready = await checkCard('report_ready', reportId);
+  expect(ready.results_revision_id).toBe(published.results_revision_id);
+  const latestUrl = base + '/users/admin/m8-access/assessments/' + assessmentId + '/reports/latest';
+  expect(await json(await management.request.get(latestUrl))).toEqual({ assessment_id: assessmentId, id: reportId });
+  const registry = await json(await management.request.get(registryUrl));
+  expect(registry.items).toHaveLength(1);
+  expect(registry.items[0]).toMatchObject({ assessment_id: assessmentId, program_definition_id: initial.id,
+    status: 'ready', report_id: reportId, results_revision_id: published.results_revision_id });
+  const currentStatus = await json(await context.request.get(statusUrl));
+  expect(currentStatus).toMatchObject({ assessment_id: assessmentId, report_id: reportId, results_status: 'ready' });
+
+  const readReportPage = async (tab, actor, trigger) => {
+    const reportUrl = base + (actor === 'customer' ? '/users/admin/m8-access/reports/' : '/users/assessment/m8/reports/') + reportId;
+    const response = tab.waitForResponse(item => item.url() === reportUrl);
+    await trigger.click();
+    expect(await json(await response)).toMatchObject({ assessment_id: assessmentId, id: reportId,
+      results_revision_id: published.results_revision_id, audience: actor });
+    await expect(tab.locator('#m8-report-state')).toHaveText('Результат готов');
+    await expect(tab.locator('#m8-report-partial')).toContainText('Подтверждено ' + completed + ' из ' + planned);
+    const pdf = await tab.request.get(reportUrl + '/pdf');
+    expect(pdf.status()).toBe(200);
+    expect((await pdf.body()).subarray(0, 4).toString()).toBe('%PDF');
+  };
+  // This tab has remained on the closed runtime while the report was published.
+  await panel.getByRole('button', { name: 'Перейти к результату' }).click();
+  await readReportPage(page, 'assessee', page.locator('#processing-panel').getByRole('button', { name: 'Посмотреть результат' }));
+
+  await adminPage.reload();
+  await openPeople();
+  await readReportPage(adminPage, 'customer', row.locator('[data-action="open-member-report"]'));
+  const back = adminPage.locator('#report-back-button');
+  await back.click();
+  await expect(row).toBeVisible();
+  await row.locator('[data-action="open-member-card"]').click();
+  await readReportPage(adminPage, 'customer', memberCard.getByRole('button', { name: /Открыть отчёт|Открыть пояснение/ }));
+  await back.click();
+  await expect(memberCard).toBeVisible();
+  await expect(memberCard).toContainText('Отчёт готов');
+  await adminPage.keyboard.press('Escape');
+  await expect(row).toBeVisible();
+  await org.getByRole('button', { name: 'Отчёты организации' }).click();
+  const registryScreen = adminPage.locator('#admin-reports-panel');
+  const programFilter = registryScreen.locator('#admin-reports-program');
+  await programFilter.selectOption('program-definition:' + initial.id);
+  await expect(programFilter).toHaveValue('program-definition:' + initial.id);
+  await readReportPage(adminPage, 'customer', registryScreen.getByRole('button', { name: /^(Открыть|Открыть пояснение)$/ }));
+  await adminPage.reload();
+  await expect(adminPage.locator('#m8-report-state')).toHaveText('Результат готов');
+  await back.click();
+  await expect(registryScreen.locator('#admin-reports-program')).toHaveValue('program-definition:' + initial.id);
+
+  // The participant's ordinary card survives leaving the report and signing in again.
+  await json(await context.request.post(base + '/users/session/logout'));
+  await signIn();
+  await myCabinet();
+  await readReportPage(page, 'assessee', card.getByRole('button', { name: /Открыть отчёт|Открыть пояснение/ }));
+  await secondary.close();
+  const after = await facts();
+  expect(after.legacy).toEqual({ cycles: 0, sessions: 0 });
+  expect(after.positions.slice(0, completed)).toEqual(before.positions.slice(0, completed));
+  return { assessment_id: assessmentId, assignment_id: assignmentId, program: initial, planned, completed,
+    before, closed, after, pending, ready, published, pending_registry: pendingRegistry.items[0],
+    ready_registry: registry.items[0], command_kinds: requests, owner_role: role };
 }
 
 async function checkAfterExpiry(bootstrap, journey, facts, opened) {

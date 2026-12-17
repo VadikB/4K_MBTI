@@ -38,7 +38,8 @@ def assessed(release_db,monkeypatch,request):
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.FACTUAL_VERSION)['ref']
         if getattr(request, 'param', None) == 'ordinary-observation':
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.WIRE_RECOVERY_VERSION)['ref']
-        assignment_ref = 'm6-synthetic'
+        assignment_ref = (program['assignment_ref'] if getattr(request, 'param', None) == 'cabinet'
+                          else 'm6-synthetic')
         if getattr(request, 'param', None) == 'research-export':
             from Api.assessment import research
             plan['test_research'] = research.ASSIGNMENT_REF

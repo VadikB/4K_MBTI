@@ -87,7 +87,9 @@ def test_browser_lanes_keep_all_specs_and_separate_evidence() -> None:
     assert "process.env.GITHUB_ACTIONS === 'true'" in BROWSER_OUTPUT
     assert "evidencePath('.test-stand/browser-output')" in BROWSER_OUTPUT
     assert "publication: evidencePath(browserPublication)" in BROWSER_OUTPUT
-    assert "if: always()\n        uses: actions/upload-artifact@v4" in FULL
+    assert "if: always() && matrix.lane != 'adm04'\n        uses: actions/upload-artifact@v4" in FULL
+    assert "if: always() && matrix.lane == 'adm04'\n        uses: actions/upload-artifact@v4" in FULL
+    assert "adm04-specialist-finish adm04-student-finish" in FULL
     for path in ('run-status.json', 'run-receipt.json', 'browser-results.json'):
         assert f'.test-stand/browser-public/{path}' in FULL
     for path in ('.test-stand/browser-output/', '.test-stand/browser-results.json'):

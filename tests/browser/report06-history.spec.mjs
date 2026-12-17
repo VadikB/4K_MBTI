@@ -25,7 +25,7 @@ test('REPORT-06 one card per Cycle, pages, exact report and return context', asy
   test.setTimeout(30000);
   await page.route('**/web/dist/main.js*', (route) => route.fulfill({ body: '', contentType: 'application/javascript' }));
   let rows = [...history, { cycle_id: 'active', status: 'collecting', report_id: null }];
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: rows } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: rows } }));
   await page.route('**/users/assessment/m8/reports/*', (route) => {
     const index = Number(new URL(route.request().url()).pathname.split('/').at(-1).split('-').at(-1));
     return route.fulfill({ json: savedReport(index) });
@@ -88,7 +88,7 @@ test('REPORT-06 history read error is not an empty result', async ({ page }) => 
   test.setTimeout(30000);
   await page.route('**/web/dist/main.js*', (route) => route.fulfill({ body: '', contentType: 'application/javascript' }));
   let response = { status: 503, json: { detail: 'Временно недоступно' } };
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill(response));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill(response));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReports }] = await Promise.all([

@@ -2885,8 +2885,9 @@ const assessmentStageView = (stage, hasAssignment) => {
       : { label, description: progress || stage.description || 'Подробности этапа пока недоступны.', critical };
   }
   const result = stage?.result_summary?.label;
-  const summary = [progress, result && result + '.', code === 'start_blocked' && stage.blocker?.reason, stage?.result_summary?.technical_failure &&
-    'Есть техническое ограничение обработки.', stage?.runtime_kind === 'assessment' && stage.description].filter(Boolean).join(' ');
+  const summary = [progress, result ? result + '.' : stage?.runtime_kind === 'assessment' && stage.description,
+    code === 'start_blocked' && stage.blocker?.reason, stage?.result_summary?.technical_failure &&
+    'Есть техническое ограничение обработки.'].filter(Boolean).join(' ');
   const detail = {
     report_ready: 'Оценка завершена.', paused: 'Оценка поставлена на паузу.',
     interrupted: 'Для продолжения требуется восстановить сессию.',
@@ -2902,8 +2903,9 @@ const renderMemberMenu = (items, label = 'Другие действия') =>
 
 const renderMemberReportButton = (stage, isSuperadmin) =>
   stage?.action === 'open_report' && stage.report_id &&
-    (isSuperadmin || (stage.cycle_id && stage.report_access === 'customer'))
+    (isSuperadmin || ((stage.assessment_id || stage.cycle_id) && stage.report_access === 'customer'))
     ? '<button type="button" data-action="open-member-report" data-report-id="' + escapeHtml(stage.report_id) +
+      '" data-assessment-id="' + escapeHtml(stage.assessment_id || '') +
       '" data-cycle-id="' + escapeHtml(stage.cycle_id || '') + '" data-report-access="' +
       escapeHtml(stage.report_access || '') + '">' +
       (['insufficient', 'without_score'].includes(stage.result_summary?.kind) ? 'Открыть пояснение' : 'Открыть отчёт') + '</button>'
@@ -3132,6 +3134,13 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
   const start = dialog.querySelector('[data-card-start]');
   const stageLabel = dialog.querySelector('[data-card-stage]');
   const description = dialog.querySelector('[data-card-description]');
+  const resultCheck = document.createElement('button');
+  const resultOpen = document.createElement('button');
+  resultCheck.type = resultOpen.type = 'button';
+  resultCheck.className = resultOpen.className = 'ghost-button hidden';
+  resultCheck.textContent = 'Проверить состояние';
+  resultCheck.hidden = resultOpen.hidden = true;
+  dialog.querySelector('[data-card-actions]').append(resultCheck, resultOpen);
   let checking = false;
 
   const update = (stage) => {
@@ -3142,6 +3151,12 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
     const hasKnownStage = Boolean(model?.stage_label && model.stage_started_at && model.stage_code !== null);
     incident.hidden = !canCheck && !reference;
     check.hidden = !canCheck;
+    resultCheck.hidden = stage?.status !== 'collection_closed' || stage.action !== 'open_processing';
+    resultOpen.hidden = stage?.status !== 'collection_closed' || !stage.report_id || stage.report_access !== 'customer';
+    resultCheck.classList.toggle('hidden', resultCheck.hidden);
+    resultOpen.classList.toggle('hidden', resultOpen.hidden);
+    resultOpen.textContent = ['insufficient', 'without_score'].includes(stage?.result_summary?.kind)
+      ? 'Открыть пояснение' : 'Открыть отчёт';
     lastStage.hidden = !hasKnownStage;
     lastStage.textContent = lastStage.hidden ? '' : 'Последний подтверждённый этап · ' + model.stage_label;
     caseNumber.textContent = reference;
@@ -3167,22 +3182,24 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
   });
   const showChangedAssignment = () => {
     if (incident.contains(document.activeElement) || document.activeElement === cancel) dialog.querySelector('.dialog-close')?.focus();
-    incident.hidden = cancel.hidden = technical.hidden = true;
+    incident.hidden = cancel.hidden = technical.hidden = resultOpen.hidden = resultCheck.hidden = true;
+    resultOpen.classList.add('hidden');
+    resultCheck.classList.add('hidden');
     feedback.textContent = 'Назначение изменилось. Откройте карточку заново.';
   };
-  const checkState = async () => {
-    if (checking || check.hidden || !isViewCurrent()) return;
+  const checkState = async (control = check) => {
+    if (checking || control.hidden || !isViewCurrent()) return;
     if (!isCurrent() || !isOriginalAssignment(member())) {
       showChangedAssignment();
       return;
     }
     checking = true;
-    check.setAttribute('aria-disabled', 'true');
+    control.setAttribute('aria-disabled', 'true');
     cancel.disabled = true;
     feedback.textContent = 'Проверяем состояние…';
     const refreshed = await refreshAdminOrganizationsSafely({ isCurrent });
     checking = false;
-    check.removeAttribute('aria-disabled');
+    control.removeAttribute('aria-disabled');
     cancel.disabled = false;
     if (!isViewCurrent()) return;
     const current = member();
@@ -3192,14 +3209,29 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
     }
     const stage = stageFor(current);
     const view = assessmentStageView(stage, Boolean(stage) && current.assessment_assignments?.includes(assessmentRef));
-    const focusWasOnCheck = document.activeElement === check;
+    const focusWasOnCheck = document.activeElement === control;
     stageLabel.textContent = view.label;
     description.textContent = view.description;
     update(stage);
     feedback.textContent = refreshed ? 'Состояние обновлено.' : 'Не удалось обновить состояние. Показаны последние полученные сведения.';
-    if (check.hidden && focusWasOnCheck) dialog.querySelector('.dialog-close')?.focus();
+    if (control.hidden && focusWasOnCheck) {
+      (resultOpen.hidden ? dialog.querySelector('.dialog-close') : resultOpen)?.focus();
+    }
   };
-  check.addEventListener('click', checkState);
+  check.addEventListener('click', () => void checkState());
+  resultCheck.addEventListener('click', () => void checkState(resultCheck));
+  resultOpen.addEventListener('click', async () => {
+    const { openReport } = await import('../report.js');
+    if (!isCurrent() || !isOriginalAssignment(member())) return;
+    const stage = stageFor(member());
+    if (resultOpen.hidden || !stage?.report_id || stage.report_access !== 'customer') return;
+    const managementNavigation = { ...saveAdminOrganizationsNavigation(), memberCard: {
+      userId: Number(userId), assignmentId: stage.assignment_id, assessmentId: stage.assessment_id, programId,
+    } };
+    dialog.close();
+    openReport({ m8AssessmentId: stage.assessment_id, m8ReportId: stage.report_id,
+      returnTarget: 'admin-organizations', customerAccess: true, managementNavigation });
+  });
   cancel.addEventListener('click', () => {
     confirmCancellation(cancel, () => {
       if (!isViewCurrent()) return;
@@ -4236,6 +4268,18 @@ export const openAdminOrganizations = async ({
   }
   renderAdminOrganizations();
   if (anchor) document.getElementById(anchor)?.focus();
+  const savedCard = navigation?.memberCard;
+  if (isCurrent() && navigation?.ownerId === identityKey && savedCard && !state.adminOrganizations?.is_superadmin
+      && Number(selectedOrganizationId) === navigation.organizationId && Number.isSafeInteger(savedCard.userId)) {
+    const member = findOrganizationMember(navigation.organizationId, savedCard.userId);
+    const program = organizationById(navigation.organizationId)?.assessment_program;
+    const stage = assessmentStageForProgram(member, navigation.assessmentRef, program);
+    if (stage?.assignment_id === savedCard.assignmentId && stage.assessment_id === savedCard.assessmentId
+        && program?.program_definition_id === savedCard.programId) {
+      adminOrganizationsList.querySelector('[data-organization-id="' + navigation.organizationId +
+        '"] [data-member-user-id="' + savedCard.userId + '"] [data-action="open-member-card"]')?.click();
+    }
+  }
 };
 
 export const openPlatformAvailability = (section, { isRouteCurrent, navigate }) => {

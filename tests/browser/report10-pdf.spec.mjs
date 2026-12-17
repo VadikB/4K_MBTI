@@ -22,7 +22,7 @@ const pdf = (route) => route.fulfill({ status: 200, body: bytes,
   contentType: 'application/pdf', headers: { 'Content-Disposition': 'attachment; filename="4k-report-report-pdf.pdf"' } });
 
 test('REPORT-10 participant and customer download the selected PDF and retry a render error', async ({ page }) => {
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
   await page.route('**/users/assessment/m8/reports/report-pdf', (route) => route.fulfill({ json: saved }));
   await page.route('**/users/admin/m8-access/reports/report-pdf', (route) => route.fulfill({ json: saved }));
   let ownerCalls = 0;
@@ -83,7 +83,7 @@ test.beforeAll(({}, info) => {
 
 async function fixtureApp(page, place) {
   await page.route('**/web/dist/main.js*', (route) => route.fulfill({ body: '', contentType: 'application/javascript' }));
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [
     { report_id: 'report-pdf', cycle_id: 'cycle-pdf', status: 'report_ready', program_name: saved.program_name, collection_closed_at: saved.collection_closed_at },
     { report_id: 'previous', cycle_id: 'previous-cycle', status: 'report_ready', program_name: pair.previous.program_name, collection_closed_at: '2026-10-01' },
     { report_id: 'older', cycle_id: 'older-cycle', status: 'report_ready', program_name: 'Ещё одна программа', collection_closed_at: '2026-09-01' },

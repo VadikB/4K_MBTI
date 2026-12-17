@@ -44,6 +44,7 @@ def test_registered_new_source_reads_saved_m6_quotes_without_legacy_entities(ass
             with c.transaction():c.execute("UPDATE m8_result_revisions SET reason='rewrite' WHERE id=%s",(revision_id,))
 
 
+@pytest.mark.parametrize("assessed", ["cabinet"], indirect=True)
 def test_customer_registry_keeps_closed_assessment_waiting_for_real_m6(assessed):
     from Api import m8_report_access
     connect,identity,owner,administrator,_=assessed

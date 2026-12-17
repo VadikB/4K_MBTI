@@ -645,28 +645,21 @@ def _compact_user_response(user: UserResponse | None) -> UserResponse | None:
     )
 
 
-def _participant_cycle_outcome(history: dict) -> tuple[str, str, str, str, str]:
-    """Project one closed Cycle; processing failure wins over an existing limited Report."""
-    if history.get('status') == 'failed':
-        return ('failed', 'Не удалось подготовить отчёт',
-                'Ответы сохранены. Возвращаться к заданиям не требуется.',
-                'open_processing', 'Посмотреть состояние')
-    if history.get('report_id') and history.get('report_limited'):
-        return ('report_limited', 'С ограничениями',
-                'Результат доступен. В отчёте указаны ограничения оценки.',
-                'open_report', 'Посмотреть результаты →')
-    if history.get('report_id'):
-        return ('report_ready', 'Результат готов',
-                'Вы завершили оценку. В отчёте — ваши навыки, примеры из ответов и пояснения к результатам.',
-                'open_report', 'Посмотреть результаты →')
-    return ('processing', 'Отчёт готовится',
-            'Ответы сохранены. Результаты появятся здесь, когда отчёт будет готов.',
-            'open_processing', 'Посмотреть состояние')
+def _completed_assessment_copy(outcome: dict) -> tuple[str, str]:
+    if outcome["state"] == "failed":
+        return "Не удалось подготовить результат", "Ответы сохранены. Обработка завершилась с ошибкой."
+    if outcome["report_id"]:
+        summary = outcome["result_summary"]
+        limitation = " В отчёте указаны ограничения оценки." if summary["limited"] and summary["kind"] != "partial" else ""
+        return "Результат готов", summary["label"] + "." + limitation
+    return "Готовим результат", "Ответы сохранены. Результат появится после обработки."
 
 
 def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessmentCard:
     from Api.participant_dashboard import assessment_rules, preparation_state
 
+    collection_closed = item["status"] == "collection_closed"
+    outcome = item["outcome"]
     status = item["status"]
     action = "resume_assessment"
     button = "Продолжить оценку"
@@ -679,9 +672,15 @@ def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessm
         else:
             label, description = "Ожидаются сведения", "Для знакомства требуется подтверждённое назначение."
             action = button = None
-    elif status == "collection_closed":
-        label, description = "Ответы сохранены", "Сбор ответов закрыт."
-        action, button = "open_processing", "Открыть обработку"
+    elif collection_closed:
+        status = outcome["state"]
+        label, description = _completed_assessment_copy(outcome)
+        if outcome["report_id"]:
+            action = "open_report"
+            button = ("Открыть пояснение" if outcome["result_summary"]["kind"] in {"insufficient", "without_score"}
+                      else "Открыть отчёт")
+        else:
+            action, button = "open_processing", "Открыть обработку"
     elif status == "planned":
         label, description = "Оценка готовится", "Профиль и план подтверждены. Материалы ещё предстоит подготовить."
         action, button = "prepare_assessment", "Перейти к подготовке"
@@ -699,7 +698,7 @@ def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessm
             "Начало принято. Ожидаем предъявления первой ситуации." if item["start_accepted"]
             else "Ожидаем готовности первой ситуации."
         )
-    if item["needs_check"]:
+    if item["needs_check"] and not collection_closed:
         description = "Требуется проверить состояние текущего этапа."
         button = "Проверить состояние"
     progress = item["progress"] or {}
@@ -711,14 +710,19 @@ def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessm
         total_cases=progress.get("planned"), planned_total=progress.get("planned"),
         completed_cases=progress.get("completed"), completed_positions=progress.get("completed"),
         closed_cases=progress.get("closed"), presented_cases=progress.get("presented"),
-        current_position_no=item["position"] + 1 if progress and status != "collection_closed" else None,
+        current_position_no=item["position"] + 1 if progress and not collection_closed else None,
         last_completed_position_no=item["last_completed"] if progress else None,
         plan_revision_id=item["plan_checksum"] if progress else None,
         between_situations=status in {"between", "waiting"} and not item["awaiting_first_presentation"],
         calendar_deadline=item.get("deadline"),
         elapsed_seconds=item.get("elapsed_seconds"), remaining_seconds=item.get("remaining_seconds"),
-        close_reason=item["close_reason"] if status == "collection_closed" else None,
-        closed_at=item["closed_at"] if status == "collection_closed" else None,
+        close_reason=item["close_reason"] if collection_closed else None,
+        closed_at=item["closed_at"] if collection_closed else None,
+        report_id=outcome["report_id"] if outcome else None,
+        results_revision_id=outcome["results_revision_id"] if outcome else None,
+        result_summary=outcome["result_summary"] if outcome else None,
+        processing_stage=outcome["pipeline_stage"] if outcome else None,
+        failure_stage=outcome["failure_stage"] if outcome else None,
         rules=assessment_rules(item["timing"]) if item.get("timing") else None,
     )
 
@@ -727,7 +731,7 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
     from Api.qa_orchestration import usage_scope
     from Api.participant_dashboard import assessment_rules, assignment_contact, cycle_progress, preparation_state
     assessments = current_assessment.owned(connection, user.id)
-    scoped = [item for item in assessments if item["status"] != "collection_closed"]
+    scoped = [item for item in assessments if item["closed_at"] is None]
     candidates = scoped or assessments
     if len(candidates) == 1 and candidates[0]["profile_id"]:
         readiness = {"id": candidates[0]["profile_id"], "status": "ready", "message": ""}
@@ -748,7 +752,6 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
               WHERE member.user_id=c.owner_user_id AND member.organization_id=c.organization_id)))
         GROUP BY c.id,configuration.name,organization.name
         ORDER BY c.created_at DESC,c.id DESC""", (user.id, usage_scope())).fetchall()
-    history_by_cycle = {item['cycle_id']: item for item in m8_results.list_owned_cycles(connection, user.id)}
     acquaintance_state = (acquaintance.read_state(connection, user_id=user.id)
                            if not assessments or any(item["status"] == "awaiting_profile" for item in assessments)
                            else {"readiness": {}})
@@ -757,67 +760,34 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
     early = acquaintance_state['readiness']
     help_organization_id = early.get('organization_id') if early.get('assignment_ref') else None
     for item in assessments:
-        if item["status"] == "collection_closed" and not item["started_at"]:
+        if item["closed_at"] is not None and not item["outcome"]:
             continue
         card = _assessment_card(item, acquaintance_state)
-        if item["status"] == "collection_closed":
+        if item["outcome"]:
             completed_assessments.append(card)
         else:
             if not current_assessments:
                 help_organization_id = item["organization_id"]
             current_assessments.append(card)
-    assessment_assignments = {item["assignment_id"] for item in assessments}
-    for raw_cycle in cycle_rows:
-        cycle = dict(raw_cycle)
-        if cycle["assignment_id"] in assessment_assignments or (assessments and cycle["collection_closed_at"] is None):
-            continue
-        cycle_id = str(cycle['cycle_id'])
-        history = history_by_cycle.get(cycle_id, {})
-        completed_cases = int(cycle['completed_cases'] or 0)
-        progress = cycle_progress(connection, cycle)
-        total_cases = progress['planned_total']
-        deadline = None
-        if cycle['started_at'] and cycle['status'] in {'active', 'paused', 'interrupted'}:
-            try:
-                deadline = assessment_history.read_status(connection, cycle_id).get('calendar_deadline')
-            except ValueError:
-                deadline = None
-        card_preparation = None
-        if cycle['status'] in {'collection_closed', 'calculation_pending', 'calculated', 'failed'}:
-            status, label, description, action, button = _participant_cycle_outcome(history)
-            if action == 'open_processing':
-                card_preparation = preparation_observation.report_status(connection, cycle_id)
-            completed_assessments.append(ParticipantAssessmentCard(
-                preparation=card_preparation,
-                cycle_id=cycle_id, title=history.get('program_name') or cycle['assessment_title'],
-                organization_name=cycle['organization_name'], status=status,
-                status_label=label, description=description, action=action,
-                button_label=button, completed_cases=completed_cases,
-                total_cases=total_cases, **progress, journey_state=status, report_id=history.get('report_id'),
-                closed_at=cycle['collection_closed_at']))
-            continue
-        if assessments:
-            continue
-        journey_state, label, description, action, button = (
-            'historical', 'Сохранённая оценка', 'Материалы прежнего прохождения сохранены.', None, None)
-        if not current_assessments:
-            help_organization_id = cycle['organization_id']
-        current_assessments.append(ParticipantAssessmentCard(
-            preparation=card_preparation,
-            cycle_id=cycle_id, title=cycle['assessment_title'],
-            organization_name=cycle['organization_name'], status=cycle['status'], journey_state=journey_state,
-            status_label=label, description=description, action=action,
-            button_label=button, completed_cases=completed_cases,
-            total_cases=total_cases, **progress, calendar_deadline=deadline))
-
-    from Api.assessment import research
-    research_entry = research.closed_owner_entry(connection, int(user.id))
-    if research_entry:
-        completed_assessments.append(ParticipantAssessmentCard(
-            cycle_id=research_entry['assessment_id'], title='Specialist 2.3 · исследовательская оценка',
-            status='closed', status_label='Ответы сохранены', closed_at=research_entry['closed_at'],
-            description='Доступен сохранённый разбор ответов и решений М6.',
-            action='download_research_export', button_label='Скачать разбор (HTML и JSON)'))
+    if not assessments:
+        for cycle in cycle_rows:
+            if cycle["collection_closed_at"] is not None:
+                continue
+            progress = cycle_progress(connection, cycle)
+            deadline = None
+            if cycle['started_at'] and cycle['status'] in {'active', 'paused', 'interrupted'}:
+                try:
+                    deadline = assessment_history.read_status(connection, str(cycle['cycle_id'])).get('calendar_deadline')
+                except ValueError:
+                    pass
+            if not current_assessments:
+                help_organization_id = cycle['organization_id']
+            current_assessments.append(ParticipantAssessmentCard(
+                cycle_id=str(cycle['cycle_id']), title=cycle['assessment_title'],
+                organization_name=cycle['organization_name'], status=cycle['status'], journey_state='historical',
+                status_label='Сохранённая оценка', description='Материалы прежнего прохождения сохранены.',
+                completed_cases=int(cycle['completed_cases'] or 0), total_cases=progress['planned_total'],
+                **progress, calendar_deadline=deadline))
     completed_assessments.sort(
         key=lambda card: (
             card.closed_at.timestamp() if card.closed_at is not None else 0,
@@ -826,8 +796,7 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
         reverse=True,
     )
 
-    # A new assignment may coexist with old completed Cycles. Never let history
-    # suppress its preparation card, and never duplicate a Cycle as an assignment.
+    # Closed Assessment history must not replace the current assignment card.
     assignment_id = acquaintance_state.get('assignment_id')
     has_assignment_cycle = any(
         row['assignment_id'] == assignment_id if assignment_id is not None else
@@ -854,24 +823,15 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
                 organization_name=early.get('organization_name'), status=status, journey_state=status,
                 status_label=label, description=description, action=action, button_label=button))
 
-    report_rows = m8_results.list_owned_reports(connection, user.id)
-    latest_cycle = dict(cycle_rows[0]) if cycle_rows else None
-    completed_cases = int(latest_cycle['completed_cases'] or 0) if latest_cycle else 0
-    latest_card = next((card for card in current_assessments + completed_assessments
-                        if latest_cycle and card.cycle_id == str(latest_cycle['cycle_id'])), None)
-    if assessments:
-        latest_card = next(iter(current_assessments or completed_assessments), None)
-        completed_cases = latest_card.completed_cases or 0 if latest_card else 0
+    latest_card = next(iter(current_assessments or completed_assessments), None)
+    completed_cases = latest_card.completed_cases or 0 if latest_card else 0
     total_cases = latest_card.planned_total or 0 if latest_card else 0
-    is_complete = bool(latest_cycle and latest_cycle['status'] in {'collection_closed', 'calculation_pending', 'calculated', 'failed'})
-    if assessments:
-        is_complete = bool(latest_card and latest_card.status == "collection_closed")
-    # Compatibility field: no inferred percent for an adaptive, not-yet-finished plan.
-    progress_percent = 100 if is_complete else 0
-    reports = [AssessmentReport(title='4K — индивидуальный отчёт',summary='Сохранённый отчёт Cycle',
-        badge='Готов',format_label='PDF',sequence_number=row['revision_no'],report_at=row['created_at'])
-        for row in report_rows[:5]]
-    reports_total_row = {'reports_total':len(report_rows)}
+    is_complete = bool(latest_card and latest_card.closed_at)
+    progress_percent = (100 * completed_cases // total_cases) if is_complete and total_cases else 0
+    published = [card for card in completed_assessments if card.report_id]
+    reports = [AssessmentReport(title=card.title, summary=card.description, badge="Готов", format_label="PDF")
+               for card in published[:5]]
+    reports_total_row = {"reports_total": len(published)}
     assessment_allowed = bool(latest_card and latest_card.plan_revision_id) if assessments else readiness['status'] == 'ready'
     available_assessments: list[AvailableAssessment] = []
     if assessment_allowed and not is_complete:
@@ -1176,7 +1136,7 @@ def _invalidate_deleted_accounts(user_ids) -> None:
             logger.exception('Deleted account cache invalidation failed user_id=%s', user_id)
 
 
-def _project_admin_current_assessment(row: dict) -> dict:
+def _project_admin_current_assessment(row: dict, *, customer_access: bool) -> dict:
     status = row["status"]
     code, label = {
         "awaiting_profile": ("assigned", "Ожидаются сведения участника"),
@@ -1199,13 +1159,31 @@ def _project_admin_current_assessment(row: dict) -> dict:
     if code == "between" and not failed:
         description = ("Следующая ситуация готова к открытию." if row["situation_state"] == "ready"
                        else "Ожидается готовность следующей ситуации.")
+    outcome = row["outcome"] if customer_access else None
+    if outcome:
+        code = outcome["state"]
+        label, description = _completed_assessment_copy(outcome)
+        if outcome["report_id"]:
+            label, action = "Отчёт готов", "open_report"
+        else:
+            action = "open_processing"
+    else:
+        action = "check_preparation" if failed else None
     return {
         "code": code, "label": label, "status": status, "runtime_kind": row["runtime_kind"],
         "assessment_id": row["assessment_id"], "assignment_id": row["assignment_id"],
         "program_definition_id": row["program_definition_id"], "program_version": row["program_version"],
-        "action": "check_preparation" if failed else None,
+        "action": action,
         "description": description,
-        "can_cancel": row["can_cancel"], "progress": row["progress"],
+        "can_cancel": not outcome and row["can_cancel"],
+        **({
+            "report_id": outcome["report_id"],
+            "report_access": "customer" if outcome["report_id"] else None,
+            "result_summary": outcome["result_summary"],
+            "results_revision_id": outcome["results_revision_id"],
+            "processing_stage": outcome["pipeline_stage"],
+            "failure_stage": outcome["failure_stage"],
+        } if outcome else {}), "progress": row["progress"],
         "profile_readiness": {"personalized_profile_id": row["profile_id"], "status": "ready"} if row["profile_id"] else None,
         "start_readiness": {"can_start": status == "ready" and not row["start_accepted"]}
             if status in {"planned", "preparing", "ready"} and not row["start_accepted"] else None,
@@ -1389,7 +1367,8 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
           )
         """
         hidden_user_params = (sorted(configured_superadmin_emails() | {LOCAL_SUPERADMIN_EMAIL}),)
-    own_admin_id = scope.actor_user_id if scope is not None and not scope.is_superadmin else None
+    customer_access = scope is not None and not scope.is_superadmin
+    own_admin_id = scope.actor_user_id if customer_access else None
     domains_by_org: dict[int, list[str]] = {org_id: [] for org_id in org_ids}
     admins_by_org: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
     members_by_org_list: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
@@ -1455,6 +1434,8 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
         for row in sorted(stage_rows, key=lambda row: row["assignment_id"], reverse=True):
             row = dict(row)
             modern = row.get("runtime_kind") == "assessment"
+            if not modern and row.get("collection_closed_at"):
+                continue
             member_key = (int(row["organization_id"]), int(row["recipient_user_id"]))
             assessment_history.setdefault(member_key, []).append({
                 "assignment_id": int(row["assignment_id"]),
@@ -1465,22 +1446,24 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 "cycle_id": str(row["cycle_id"]) if row.get("cycle_id") else None,
                 "cycle_status": row.get("cycle_status"),
                 **({"assessment_id": row["assessment_id"], "assessment_status": row["status"],
-                    "program_definition_id": row["program_definition_id"], "program_version": row["program_version"]}
+                    "program_definition_id": row["program_definition_id"], "program_version": row["program_version"],
+                    "report_id": row["outcome"]["report_id"] if customer_access and row["outcome"] else None,
+                    "results_revision_id": (row["outcome"]["results_revision_id"]
+                                            if customer_access and row["outcome"] else None)}
                    if modern else {}),
             })
             program = programs_by_org.get(member_key[0])
             if modern:
                 if program and program["program_definition_id"] == row["program_definition_id"]:
                     _remember_newest_assessment_stage(
-                        assessment_stages, member_key, str(row["assignment_ref"]), _project_admin_current_assessment(row),
+                        assessment_stages, member_key, str(row["assignment_ref"]),
+                        _project_admin_current_assessment(row, customer_access=customer_access),
                     )
                 continue
             if program and program["assignment_ref"] == row["assignment_ref"] and supports_program(program):
                 continue
             row['failed_turn_id'] = read_interim_failed_turn_id(connection, row)
-            if row.get('cycle_status') in {'collection_closed','calculation_pending','calculated','failed'}:
-                row['preparation'] = preparation_observation.report_status(connection, str(row['cycle_id']))
-            elif row.get('cycle_id'):
+            if row.get('cycle_id'):
                 from Api.assessment.preparation_history import latest_next_operation
                 try:
                     next_operation = latest_next_operation(connection, cycle_id=str(row['cycle_id']), user_id=int(row['recipient_user_id']))
@@ -3523,9 +3506,8 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
     with get_connection() as connection:
         onboarding = read_onboarding_state(connection, user_id)
         assessments = current_assessment.owned(connection, user.id)
-        selectable = [item for item in assessments
-                      if item["status"] != "collection_closed" or item["started_at"]]
-        current_items = [item for item in selectable if item["status"] != "collection_closed"]
+        selectable = [item for item in assessments if item["closed_at"] is None or item["outcome"]]
+        current_items = [item for item in selectable if item["closed_at"] is None]
         candidates = current_items or selectable
         single = candidates[0] if len(candidates) == 1 else None
         acquaintance_state = (acquaintance.read_state(connection, user_id=user.id)
@@ -3551,7 +3533,7 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
                     action=card.action if card else None,
                     assessment_situation_id=single["situation_id"] if single else None,
                 ),
-                report_status="not_ready",
+                report_status="ready" if card and card.report_id else "not_ready",
                 next_action=next_action,
                 can_open_dashboard=True,
                 acquaintance=acquaintance_state,
@@ -8312,12 +8294,16 @@ def _m8_owned_cycle(request: Request, cycle_id: str):
 
 
 @router.get('/assessment/m8/history', response_model=M8HistoryResponse)
-def read_owned_m8_history(request: Request):
+def read_owned_m8_history(request: Request, assessment_only: bool = False):
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     if user is None:
         raise HTTPException(401, detail='Требуется авторизация')
     with get_connection() as connection:
-        cycles = m8_results.list_owned_cycles(connection, user.id)
+        if assessment_only:
+            from Api.assessment.results import owned_history
+            cycles = owned_history(connection, user.id)
+        else:
+            cycles = m8_results.list_owned_cycles(connection, user.id)
     return {'owner_user_id':user.id, 'cycles':cycles, 'assessments_total':len(cycles),
             'reports_total':sum(bool(c['report_id']) for c in cycles),
             'completed_assessments':sum(bool(c['collection_closed_at']) for c in cycles)}
@@ -8402,6 +8388,14 @@ def read_owned_m8_report(cycle_id: UUID, request: Request):
     _m8_owned_cycle(request, str(cycle_id))
     try:
         with get_connection() as connection:
+            from Api.assessment import assignment, results
+            if assignment.schema_available(connection) and connection.execute(
+                    "SELECT 1 FROM assessments WHERE assessment_id=%s", (cycle_id,)).fetchone():
+                report_id = results.latest_report_id(connection, cycle_id)
+                if report_id is None:
+                    raise ValueError("M8_REPORT_NOT_FOUND")
+                report = results.read_report(connection, report_id)
+                return {**m8_report_access.public_projection(report), "correction": None}
             report = m8_results.read_latest_report(connection, str(cycle_id), 'assessee')
             return {**m8_report_access.public_projection(report),
                     "correction": m8_report_corrections.public_notice(connection, report)}
@@ -8423,6 +8417,7 @@ def _owned_saved_report(request: Request, report_id: UUID, *, include_correction
         if not scope:
             raise HTTPException(404, detail='M8_REPORT_NOT_FOUND')
         if (scope['audience'] != 'assessee' or scope['owner_user_id'] != user.id
+                or (scope.get("assessment_id") and not scope["publishable"])
                 or (not scope.get('assessment_id') and not m8_results.owner_can_read_cycle(connection,str(scope['cycle_id']),user.id))):
             raise HTTPException(403, detail='Нет доступа к этому Report.')
         from Api.assessment import incidents
@@ -8430,7 +8425,8 @@ def _owned_saved_report(request: Request, report_id: UUID, *, include_correction
             with connection.transaction():
                 report=m8_results.read_report(connection,str(report_id))
                 if include_correction:
-                    report['correction']=m8_report_corrections.public_notice(connection,report)
+                    report['correction'] = (None if report.get("assessment_id")
+                                            else m8_report_corrections.public_notice(connection, report))
         except (ValueError,KeyError,OSError) as exc:
             if scope.get('assessment_id'):
                 incidents.report_delivery(connection,report_id,'report_access',True)
@@ -8552,7 +8548,7 @@ def _customer_saved_report(request: Request, report_id: UUID, *, channel: str = 
         try:
             with connection.transaction():
                 saved = m8_results.read_report(connection, str(report_id))
-                notice = m8_report_corrections.public_notice(connection, saved)
+                notice = None if saved.get("assessment_id") else m8_report_corrections.public_notice(connection, saved)
                 report = ({**m8_report_access.customer_projection(saved),
                            "correction": notice} if project else {**saved, "correction": notice})
                 m8_report_access.record_access(connection, report_id=str(report_id), user_id=int(user.id), channel=channel)
@@ -8564,6 +8560,21 @@ def _customer_saved_report(request: Request, report_id: UUID, *, channel: str = 
             incidents.report_delivery(connection, report_id, 'report_access', False)
         connection.commit()
         return report
+
+
+@router.get('/admin/m8-access/assessments/{assessment_id}/reports/latest')
+def current_customer_assessment_report(assessment_id: UUID, request: Request):
+    from Api.assessment import assignment, results
+
+    user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, detail='Требуется авторизация')
+    with get_connection() as connection:
+        report_id = results.latest_report_id(connection, assessment_id) if assignment.schema_available(connection) else None
+        if not report_id or not m8_report_access.customer_can_read_report(
+                connection, report_id=report_id, user_id=int(user.id)):
+            raise HTTPException(403, detail='Готовый Report недоступен текущему пользователю.')
+        return {"assessment_id": str(assessment_id), "id": report_id}
 
 
 @router.get('/admin/m8-access/cycles/{cycle_id}/reports/latest')
