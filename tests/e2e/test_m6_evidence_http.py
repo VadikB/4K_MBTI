@@ -24,65 +24,59 @@ def client(monkeypatch):
     with TestClient(app) as client:yield client,monkeypatch
 
 
-def test_all_m6_endpoints_require_admin(client):
-    http,monkeypatch=client
-    def forbidden(*a,**k):raise AssertionError('storage accessed before authorization')
-    monkeypatch.setattr(routes.m6_repository,'read_request',forbidden)
-    monkeypatch.setattr(routes.m6_repository,'read_analysis',forbidden)
-    monkeypatch.setattr(routes.m6_assessment_repository,'read_assessment_request',forbidden)
-    monkeypatch.setattr(routes.m6_assessment_repository,'read_result',forbidden)
-    monkeypatch.setattr(routes,'read_plan_history',forbidden)
-    monkeypatch.setattr(routes.m7_clarification,'read',forbidden)
-    monkeypatch.setattr(routes.m6_cycle_aggregation_repository,'read_latest_for_cycle',forbidden)
-    monkeypatch.setattr(routes.m8_results,'read_report',forbidden)
-    payload={'handoff_id':str(uuid4()),'mechanism_ref':'m6_evidence/1.0.0','idempotency_key':'test','synthetic_material_confirmed':True}
-    for token,expected in [(None,401),('member',403)]:
-        if token:http.cookies.set(routes.SESSION_COOKIE_NAME,token)
-        assert http.post('/users/admin/m6-evidence/requests',json=payload).status_code==404
-        assert http.get('/users/admin/m6-evidence/requests/'+str(uuid4())).status_code==expected
-        assert http.get('/users/admin/m6-evidence/analyses/'+str(uuid4())).status_code==expected
-        assessment={'evidence_revision_id':str(uuid4()),'mechanism_ref':'m6_indicator_assessment/1.0.0',
-            'idempotency_key':'test','synthetic_material_confirmed':True}
-        assert http.post('/users/admin/m6-assessments/requests',json=assessment).status_code==404
-        assert http.get('/users/admin/m6-assessments/requests/'+str(uuid4())).status_code==expected
-        assert http.get('/users/admin/m6-assessments/results/'+str(uuid4())).status_code==expected
-        plan={'personalized_profile_id':7,'selected_skills':['K1','K2','K3','K4'],'idempotency_key':'test','synthetic_material_confirmed':True}
-        cycle=str(uuid4());decision=str(uuid4())
-        assert http.get('/users/admin/m7-plans/'+cycle).status_code==expected
-        clarification=str(uuid4());c54=str(uuid4())
-        assert http.get('/users/admin/m7-clarifications/'+clarification).status_code==expected
-        assert http.get('/users/admin/m7-cycles/'+cycle+'/c46').status_code==expected
-        aggregation={'idempotency_key':'aggregate','expected_composition_checksum':'a'*64,
-            'admission_mechanism_version':'m6-admission-manual/1.0','decisions':[],
-            'synthetic_material_confirmed':True}
-        assert http.post('/users/admin/m6-cycles/'+cycle+'/calculations',json=aggregation).status_code==404
-        assert http.get('/users/admin/m6-cycles/'+cycle+'/calculations/latest').status_code==expected
-        assert http.post('/users/admin/m8-cycles/'+cycle+'/results',json={'idempotency_key':'r','calculation_id':str(uuid4()),'synthetic_material_confirmed':True}).status_code==404
-        assert http.post('/users/admin/m8-reports',json={'idempotency_key':'p','results_revision_id':str(uuid4()),'audience':'assessee'}).status_code==expected
-        assert http.get('/users/admin/m8-reports/'+str(uuid4())).status_code==expected
-        assert http.get('/users/admin/m8-reports/'+str(uuid4())+'/pdf').status_code==expected
+def test_old_m6_and_m7_admin_endpoints_are_retired(client):
+    http, monkeypatch = client
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('A retired M6/M7 endpoint accessed storage')
+
+    monkeypatch.setattr(routes, 'get_connection', forbidden)
+    identity = uuid4()
+    for token in ('member', 'admin'):
+        http.cookies.set(routes.SESSION_COOKIE_NAME, token)
+        for path in (
+            f'm6-evidence/requests/{identity}', f'm6-evidence/analyses/{identity}',
+            f'm6-assessments/requests/{identity}', f'm6-assessments/results/{identity}',
+            f'm6-cycles/{identity}/calculations/latest', f'm7-plans/{identity}',
+            f'm7-clarifications/{identity}', f'm7-cycles/{identity}/c46',
+        ):
+            assert http.get(f'/users/admin/{path}').status_code == 404
+        for path in ('m6-evidence/requests', 'm6-assessments/requests', f'm6-cycles/{identity}/calculations'):
+            assert http.post(f'/users/admin/{path}', json={}).status_code == 404
 
 
+@pytest.mark.parametrize(('token', 'expected'), [(None, 401), ('member', 403)])
+def test_m8_admin_reports_remain_authorized(client, token, expected):
+    http, monkeypatch = client
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('M8 storage accessed before authorization')
+
+    monkeypatch.setattr(routes.m8_results, 'read_report', forbidden)
+    if token:
+        http.cookies.set(routes.SESSION_COOKIE_NAME, token)
+    identity = uuid4()
+    assert http.get(f'/users/admin/m8-reports/{identity}').status_code == expected
+    assert http.get(f'/users/admin/m8-reports/{identity}/pdf').status_code == expected
 
 
+def test_admin_cannot_start_m8_generation_outside_the_assessment_worker(client):
+    http, monkeypatch = client
+    http.cookies.set(routes.SESSION_COOKIE_NAME, 'admin')
 
+    def forbidden(*args, **kwargs):
+        pytest.fail('A retired M8 writer accessed storage')
 
-
-
-def test_m8_results_c67_and_pdf_contract(client):
-    http,monkeypatch=client;http.cookies.set(routes.SESSION_COOKIE_NAME,'admin')
-    cycle_id=str(uuid4());results_revision=str(uuid4());report_id=str(uuid4())
-    monkeypatch.setattr(routes.m8_results,'create_report_detached',lambda *_args,**kwargs:{'id':report_id,'audience':'assessee','c67':{'contract':'C-67'}})
-    result=http.post(f'/users/admin/m8-cycles/{cycle_id}/results',json={'idempotency_key':'r','calculation_id':str(uuid4()),'synthetic_material_confirmed':True})
-    assert result.status_code==404
-    report=http.post('/users/admin/m8-reports',json={'idempotency_key':'p','results_revision_id':results_revision,'audience':'assessee'})
-    assert report.status_code==201 and report.json()['c67']['contract']=='C-67'
+    monkeypatch.setattr(routes, 'get_connection', forbidden)
+    identity = str(uuid4())
+    assert http.post(f'/users/admin/m8-cycles/{identity}/results', json={}).status_code == 404
+    assert http.post('/users/admin/m8-reports', json={}).status_code == 404
 
 
 def test_owner_regeneration_is_not_available(client):
     http,monkeypatch=client;http.cookies.set(routes.SESSION_COOKIE_NAME,'admin')
     cycle_id=str(uuid4());results_revision=str(uuid4());report_id=str(uuid4());calls=[]
-    monkeypatch.setattr(routes,'_m8_owned_cycle',lambda request,cycle:SimpleNamespace(id=7))
+    monkeypatch.setattr(routes,'_m8_owned_cycle',lambda request,cycle:False)
     monkeypatch.setattr(routes.m8_results,'read_latest_results',lambda *_args:{'revision_id':results_revision})
     monkeypatch.setattr(routes.m8_results,'read_latest_report',lambda *_args:{'c67':{'target_profile':None}})
     def create(*_args,**kwargs):

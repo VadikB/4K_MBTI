@@ -68,6 +68,51 @@ def test_cabinet_projection_ignores_legacy_runtime_and_rechecks_membership(scena
     assert scenario.owner.get(scenario.url + "/runtime/receipt", params={"request_id": "s02-start"}).status_code == 401
 
 
+def test_assignment_read_and_prepare_require_membership_in_its_organization(scenario):
+    path = f"/users/assessment/assignments/{scenario.assignment}"
+    assert payload(scenario.owner.get(path + "/assessment"))["assessment_id"] == scenario.identity
+    with scenario.connect() as connection:
+        other = connection.execute("""INSERT INTO organizations (code,name)
+            VALUES('legacy02-other','Другая организация') RETURNING id""").fetchone()["id"]
+        connection.execute("""UPDATE organization_memberships SET organization_id=%s
+            WHERE organization_id=%s AND user_id=%s""", (other, scenario.organization, scenario.participant))
+    owner = scenario.signed_in(scenario.participant)
+    assert owner.get(path + "/assessment").status_code == 404
+    assert owner.post(path + "/prepare").status_code == 404
+    assert owner.get(scenario.url + "/runtime").status_code == 404
+
+
+def test_admin_history_keeps_old_assignment_metadata_without_an_execution_stage(scenario):
+    with scenario.connect() as connection:
+        historical = connection.execute("""
+            INSERT INTO organization_assessment_assignments
+                (organization_id, recipient_user_id, assignment_ref, created_by_user_id,
+                 questionnaire_revision_id, status, operation_id, request_fingerprint, revoked_at)
+            SELECT organization_id, recipient_user_id, assignment_ref, created_by_user_id,
+                   questionnaire_revision_id, 'revoked', 'historical-assignment', 'synthetic', NOW()
+            FROM organization_assessment_assignments WHERE id=%s
+            RETURNING id
+        """, (scenario.assignment,)).fetchone()["id"]
+        connection.execute("""
+            INSERT INTO organization_assessment_source_bindings
+                (assignment_id, questionnaire_revision_id, assessment_configuration_id,
+                 role_profile_version_id, assigned_by_user_id, operation_id)
+            SELECT %s, questionnaire_revision_id, assessment_configuration_id, role_profile_version_id,
+                   assigned_by_user_id, 'historical-binding'
+            FROM organization_assessment_source_bindings WHERE assignment_id=%s ORDER BY id DESC LIMIT 1
+        """, (historical, scenario.assignment))
+
+    organizations = payload(scenario.admin.get("/users/admin/organizations"))["items"]
+    org = next(item for item in organizations if item["id"] == scenario.organization)
+    member = next(item for item in org["members"] if item["user_id"] == scenario.participant)
+    history = {item["assignment_id"]: item for item in member["assessment_history"]}
+    assert history[historical]["assignment_status"] == "revoked"
+    assert history[historical]["cycle_id"] is None
+    assert history[scenario.assignment]["assessment_id"] == scenario.identity
+    stage = member["assessment_stages"]["specialist-pilot"]
+    assert (stage["assessment_id"], stage["assignment_id"]) == (scenario.identity, scenario.assignment)
+
+
 def test_start_accepted_before_first_presentation_is_not_between(release_db, monkeypatch):
     with recovery_scenario(release_db, monkeypatch, open_first=False) as assigned:
         [card] = _cabinet(assigned)["current_assessments"]

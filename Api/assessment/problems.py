@@ -116,7 +116,7 @@ def _is_resolved(scope):
             (phase == 'admission' and outcome in {'resolved','superseded','admitted_with_context_issue'}))
 
 
-def discover_legacy_m6(c):
+def discover_failed_m6_without_problem(c):
     historical = c.execute("""SELECT DISTINCT w.assessment_id
         FROM assessment_work w JOIN assessment_situations s ON s.situation_id=w.situation_id
         WHERE w.state='failed' AND w.kind IN ('m6','m6_indicator') AND s.state='closed'
@@ -135,7 +135,7 @@ def discover_legacy_m6(c):
 def reconcile(c):
     available=c.execute("SELECT to_regclass('assessment_problem_outbox') IS NOT NULL AS ok").fetchone()
     if not available or not available['ok']:return
-    discover_legacy_m6(c)
+    discover_failed_m6_without_problem(c)
     incidents.deliver(c)
     # Claim the outbox row before changing its projection. Another writer
     # can hold that row while it saves a new revision of the same problem.

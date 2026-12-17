@@ -9,6 +9,7 @@ from Api.assessment import runtime, storage, worker
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import release_db
 from tests.integration import test_assessment_assignment_db as ordinary
+from tests.integration.test_assessment_assignment_db import guard_assessment_sql
 from tests.integration.test_assessment_runtime_db import command, drain
 
 
@@ -83,7 +84,7 @@ def _controlled(seen):
     return provider
 
 
-def test_student03_keeps_information_provenance_without_granting_original(release_db, monkeypatch):
+def test_student03_keeps_information_provenance_without_granting_original(release_db, monkeypatch, guard_assessment_sql):
     def exercise(connect, identity, participant, plan, *, recovery=False, monkeypatch):
         assert plan['route'][2]['case']['id'] == 'CASE.STUD.03'
         worker.dispatcher.stop()
@@ -179,4 +180,6 @@ def test_student03_keeps_information_provenance_without_granting_original(releas
             assert by_id[reply['payload']['information_transfer_id']]['payload']['trigger_turn_id'] == turn_id
 
     monkeypatch.setattr(ordinary, '_run_controlled_assessment', exercise)
-    ordinary.test_student_existing_publication_uses_same_assignment_and_plan(release_db, monkeypatch, False)
+    ordinary.test_student_existing_publication_uses_same_assignment_and_plan(
+        release_db, monkeypatch, False, guard_assessment_sql,
+    )

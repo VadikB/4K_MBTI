@@ -1,70 +1,47 @@
-"""Exact attempt identity for transport receipts, validation and retries."""
+"""Исторические транспортные квитанции и текущая техническая коррекция M8."""
 
-from types import SimpleNamespace
-
-import pytest
-
-from Api import cycle_review_capture as capture
 from Api.cycle_review_html import _model_calls, _verified_messages
 from Api.llm.contracts import LlmResponse
 from Api.m8_descriptive_report import _validated_response
 
 
-@pytest.fixture
-def journal(monkeypatch):
-    events = []
-
-    def append(kind, body, **scope):
-        active = capture._scope.get()
-        ident = len(events) + 1
-        events.append({"id": ident, "kind": kind, "body": body, "scope": {**(active.refs if active else {}), **scope}})
-        return ident
-
-    def exchange(kind, messages, details, **scope):
-        if messages is not None:
-            scope["messages"] = messages
-        return append(kind, details, **scope)
-
-    monkeypatch.setattr(capture, "record", append)
-    monkeypatch.setattr(capture, "record_exchange", exchange)
-    return events
-
-
-def test_repeated_operation_keys_do_not_share_validation(journal):
-    messages = [{"role": "user", "content": "{}"}]
-    gateway = SimpleNamespace(chat=lambda *_args, **_kwargs: "{}")
-    for number in (1, 2):
-        with capture.observing({"run_no": "run"}, None, operation_id="same",
-                               operation_attempt=number, attempt_token=str(number)):
-            capture.invoke(gateway, messages, role="tester", routing_key="same")
-            if number == 1:
-                capture.record_processing({"code": "PROVIDER_JSON_INVALID"}, attempt_id=capture.last_attempt_id())
-    first, second = _model_calls({"events": journal})
+def test_repeated_operation_keys_do_not_share_validation():
+    scope = {"operation_id": "same", "role": "tester", "request_key": "same"}
+    events = [
+        {"id": 1, "kind": "request_prepared", "body": {},
+         "scope": {**scope, "operation_attempt": 1, "attempt_token": "1"}},
+        {"id": 2, "kind": "model_validation", "body": {"code": "PROVIDER_JSON_INVALID"},
+         "scope": {"attempt_id": 1}},
+        {"id": 3, "kind": "request_prepared", "body": {},
+         "scope": {**scope, "operation_attempt": 2, "attempt_token": "2"}},
+    ]
+    first, second = _model_calls({"events": events})
     assert first[2] == [{"code": "PROVIDER_JSON_INVALID"}]
     assert second[2] == []
     assert _verified_messages(first[1]) is None
 
 
-def test_m8_correction_links_exact_attempt_and_uses_the_receipt(journal):
+def test_m8_corrects_the_rejected_output_with_one_additional_call():
+    calls = []
+
     class Gateway:
         def chat_with_trace(self, messages, **options):
+            calls.append((messages, options))
             text = "{}" if options["routing_key"].endswith(":technical-correction") else "bad"
-            return LlmResponse(text, {"request_id": "trusted-gateway"}, {"model": "fixture", "messages": messages})
+            return LlmResponse(text, {"messages": messages}, {"model": "fixture"})
 
     def validate(raw):
         if raw == "bad":
             raise ValueError("M8_DESCRIPTION_FORMAT_INVALID")
         return {"status": "accepted"}
 
-    with capture.observing({"run_no": "run"}, None):
-        result = _validated_response(Gateway(), prompt="instruction", body="{}", schema={},
-            execution={"timeout_seconds": 1, "max_tokens": 64, "max_attempts": 2},
-            routing_key="m8-description:revision", validate=validate,
-            corrections={"M8_DESCRIPTION_FORMAT_INVALID": "правка"})
+    result = _validated_response(Gateway(), prompt="instruction", body="{}", schema={},
+        execution={"timeout_seconds": 1, "max_tokens": 64, "max_attempts": 2},
+        routing_key="m8-description:revision", validate=validate,
+        corrections={"M8_DESCRIPTION_FORMAT_INVALID": "правка"})
     assert result == {"status": "accepted"}
-    first, second = _model_calls({"events": journal})
-    assert (first[0]["scope"]["call_attempt"], second[0]["scope"]["call_attempt"]) == (1, 2)
-    assert second[0]["scope"]["retry_of_attempt_id"] == first[0]["id"]
-    assert first[2][0]["code"] == "M8_DESCRIPTION_FORMAT_INVALID"
-    assert second[2] == [{"status": "accepted", "kind": "m8_validation"}]
-    assert _verified_messages(second[1]) == second[0]["scope"]["messages"]
+    first, second = calls
+    assert first[1]["routing_key"] == "m8-description:revision"
+    assert second[1]["routing_key"] == "m8-description:revision:technical-correction"
+    assert first[0][1] == second[0][1]
+    assert "правка" in second[0][0]["content"]

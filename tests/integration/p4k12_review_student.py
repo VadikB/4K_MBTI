@@ -19,7 +19,7 @@ from Api.m5_battery_contract import load_scenario
 from Api.m5_case_runtime import checksum
 from Api.assessment.legacy_json import checksum as candidate_checksum
 from Api.m5_passport_generation import load_bank_case
-from Api.m5_storage import import_package_directory, save_assessment_situation
+from Api.m5_storage import import_package_directory
 from scripts.build_m5_case_package import OUTPUT
 
 

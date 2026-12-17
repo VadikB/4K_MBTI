@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import json
 
-from Api import cycle_review_store as store
-
-
 SECTIONS = {
     "organization_context": "organization",
     "role_profile": "role",
@@ -23,10 +20,6 @@ M8_FIELDS = (
     "user_context/constraints_and_interactions", "role_profile/card/typical_tasks",
     "organization_context/activity_description",
 )
-QUESTIONNAIRE_FIELDS = {
-    "C01": {"name", "organization_type", "industry", "activity_description"},
-    "C17": {"case_reality_level", "organization_name_usage_rules", "restrictions"},
-}
 
 
 def pointer(*parts):
@@ -71,59 +64,6 @@ def _profile(connection, run_no, profile_id):
         LEFT JOIN assessment_user_context_versions uc ON uc.id=p.user_context_version_id
         LEFT JOIN assessment_role_profile_versions r ON r.id=p.role_profile_version_id
         WHERE run.run_no=%s""", (profile_id, run_no)).fetchone()
-
-
-def record_profile(connection, run_no, confirmation, *, source_position=None):
-    """Freeze known source mappings while the confirmed profile is created."""
-    profile = _profile(connection, run_no, confirmation["personalized_profile_id"])
-    if not profile:
-        return
-    org = profile["organization"]
-    questionnaire_id = (org.get("manifest") or {}).get("questionnaire_revision_id")
-    questionnaire = connection.execute("""SELECT id,template_version,source_checksum,answers_json
-        FROM questionnaire_response_revisions
-        WHERE id=%s AND organization_context_version_id=%s""", (questionnaire_id, org["id"])).fetchone()
-    answers = confirmation["answers_json"]
-    source_items = answers.get("items") or []
-    lineage = []
-    for path, value in fields(profile["content_json"]):
-        if len(path) < 2 or path[0] not in SECTIONS:
-            continue
-        source = profile[SECTIONS[path[0]]]
-        source_ref = {"kind": SECTIONS[path[0]], **{key: source.get(key) for key in ("id", "version", "checksum")},
-                      "path": pointer(*path[1:])}
-        step = {"field": pointer(*path), "value": value, "source": source_ref,
-                "transform": "frozen_copy"}
-        if questionnaire and path[0] == "organization_context":
-            for section, keys in QUESTIONNAIRE_FIELDS.items():
-                if path[1] in keys:
-                    upstream_path = (section, *path[1:])
-                    found, answer = _get(questionnaire["answers_json"], upstream_path)
-                    if found and answer == value:
-                        step["upstream"] = {
-                            "kind": "questionnaire", "id": questionnaire["id"],
-                            "version": questionnaire["template_version"], "checksum": questionnaire["source_checksum"],
-                            "path": pointer(*upstream_path), "value": answer, "transform": "confirmed_questionnaire_selection",
-                        }
-        if path[0] == "user_context" and answers.get("schema_variant") != "student":
-            field = path[1]
-            if field in ANSWER_FIELDS:
-                index = ANSWER_FIELDS.index(field)
-                if index < len(source_items) and source_items[index].get("raw_answer") == value:
-                    item = source_items[index]
-                    step["upstream"] = {"kind": "acquaintance", "id": confirmation["id"],
-                                        "version": item.get("question_version"),
-                                        "checksum": confirmation["answers_checksum"],
-                                        "question": item.get("question_text"),
-                                        "path": pointer("items", index, "raw_answer"),
-                                        "value": item["raw_answer"], "transform": item.get("normalization_source")}
-            elif field == "position_or_status" and str(source_position or "").strip() == value:
-                step["upstream"] = {"kind": "position_at_confirmation", "id": confirmation["id"],
-                                    "path": "/job_description", "value": source_position,
-                                    "transform": "strip"}
-        lineage.append(step)
-    store.append(connection, run_no, "profile_provenance", {},
-                 {"profile_id": profile["id"], "profile_checksum": profile["checksum"], "fields": lineage})
 
 
 def _quoted_fields(node, path):

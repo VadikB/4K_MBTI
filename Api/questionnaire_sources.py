@@ -603,7 +603,6 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
     in_progress = 0
     from Api import assessment_assignment_sources as assignment_sources
     from Api.acquaintance import late_readiness
-    from Api.admin_assignment_projection import preparation_for_assignment
     from Api.assessment.current import for_assignment
     assessment_states = {}
     managed = assignment_sources.schema_available(connection)
@@ -650,10 +649,6 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
                     or reason == "assignment_sources" else "verification_error"
             )
             reason_counts[category] = reason_counts.get(category, 0) + 1
-        if binding and not projection:
-            preparation = preparation_for_assignment(connection, assignment_id=int(binding["assignment_id"]))
-            if preparation.get("status") in {"queued", "running"}:
-                in_progress += 1
     if total_roles == 0:
         roles_state = "not_started"
         roles_message = "Для выбранной оценки ещё нет назначенных участников."

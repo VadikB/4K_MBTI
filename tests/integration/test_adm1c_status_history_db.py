@@ -152,36 +152,67 @@ def test_exact_assignment_readback_requires_committed_operation(test_database_ur
         connection.commit()
 
 
-def test_modern_dashboard_counts_cycles_reports_and_closed_period(test_database_url):
+def test_admin_dashboard_counts_assessment_and_publishable_reports(test_database_url):
     schema = "adm1c_metrics_pytest_" + uuid4().hex
     with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
         _schema(connection, schema)
-        connection.execute("""CREATE TABLE m5_cycles(
-            id BIGSERIAL PRIMARY KEY,organization_id BIGINT,usage_scope TEXT,started_at TIMESTAMPTZ,
-            collection_closed_at TIMESTAMPTZ)""")
-        connection.execute("CREATE TABLE m8_results(id UUID PRIMARY KEY,cycle_db_id BIGINT)")
-        connection.execute("CREATE TABLE m8_result_revisions(id UUID PRIMARY KEY,results_id UUID)")
-        connection.execute("CREATE TABLE m8_reports(id UUID PRIMARY KEY,result_revision_id UUID,status TEXT)")
-        connection.execute("CREATE TABLE m10_pipeline_runs(cycle_db_id BIGINT PRIMARY KEY,status TEXT)")
-        cycles = connection.execute("""INSERT INTO m5_cycles(organization_id,usage_scope,started_at,collection_closed_at)
-            VALUES(10,'assessment',NOW()-INTERVAL '2 days',NOW()-INTERVAL '1 day'),
-                  (10,'assessment',NOW()-INTERVAL '1 day',NOW()),
-                  (10,'assessment',NOW(),NULL),
-                  (10,'qa',NOW(),NOW()) RETURNING id""").fetchall()
-        for index, cycle in enumerate(cycles[:2]):
-            result_id, revision_id, report_id = uuid4(), uuid4(), uuid4()
-            connection.execute("INSERT INTO m8_results VALUES(%s,%s)", (result_id, cycle["id"]))
-            connection.execute("INSERT INTO m8_result_revisions VALUES(%s,%s)", (revision_id, result_id))
-            connection.execute("INSERT INTO m8_reports VALUES(%s,%s,'ready')", (report_id, revision_id))
-            if index == 1:
-                connection.execute("INSERT INTO m10_pipeline_runs VALUES(%s,'failed')", (cycle["id"],))
-        connection.commit()
-        dashboard = routes._build_admin_dashboard(connection, AdminScope(is_superadmin=True), "30d")
-        metrics = {item.label: item.value for item in dashboard.metrics}
-        assert metrics == {"Готовых отчётов": "1", "Прохождение оценки": "Завершено 2 из 3"}
-        assert dashboard.competency_average == []
-        connection.rollback()
+        connection.execute("""
+            CREATE TABLE organizations(id BIGINT PRIMARY KEY,is_active BOOLEAN);
+            CREATE TABLE organization_assessment_assignments(id BIGINT PRIMARY KEY,organization_id BIGINT,
+                recipient_user_id BIGINT,assignment_ref TEXT,status TEXT,revoked_at TIMESTAMPTZ);
+            CREATE TABLE organization_assessment_source_bindings(assignment_id BIGINT,assessment_configuration_id BIGINT);
+            CREATE TABLE assessment_program_definitions(id BIGINT PRIMARY KEY,assignment_ref TEXT,code TEXT,version TEXT,
+                status TEXT,catalog_version_id BIGINT,definition_checksum TEXT,assessment_configuration_id BIGINT);
+            CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,organization_id BIGINT,
+                checksum TEXT,frozen_at TIMESTAMPTZ);
+            CREATE TABLE assessments(assessment_id UUID PRIMARY KEY,assignment_id BIGINT,
+                owner_user_id BIGINT,program_definition_id BIGINT,program_checksum TEXT,catalog_version_id BIGINT,
+                profile_id BIGINT,status TEXT,plan_json JSONB,started_at TIMESTAMPTZ,closed_at TIMESTAMPTZ,close_reason TEXT);
+            CREATE TABLE m8_results(id UUID PRIMARY KEY,assessment_id UUID);
+            CREATE TABLE m8_result_revisions(id UUID PRIMARY KEY,results_id UUID,revision_no INTEGER,payload_json JSONB);
+            CREATE TABLE m8_reports(id UUID PRIMARY KEY,result_revision_id UUID,audience TEXT,
+                status TEXT,c67_json JSONB,created_at TIMESTAMPTZ,revision_no INTEGER);
+            INSERT INTO organizations VALUES(10,TRUE),(20,TRUE);
+            INSERT INTO assessment_program_definitions VALUES(11,'specialist','specialist_pilot','2.2',
+                'published',13,'program-hash',15);
+            INSERT INTO assessment_personalized_profiles VALUES(4,8,10,'profile-hash',NOW()),(5,8,20,'profile-hash',NOW());
+        """)
+        from psycopg.types.json import Jsonb
+        for index, (organization, status, report_status, processing, research) in enumerate((
+            (10, 'collection_closed', 'limited', 'completed', False),
+            (10, 'collection_closed', 'ready', 'failed', False),
+            (10, 'active', None, None, False),
+            (10, 'collection_closed', 'ready', 'completed', True),
+            (20, 'collection_closed', 'no_result', 'completed', False),
+        ), start=1):
+            identity, result, revision, report = uuid4(), uuid4(), uuid4(), uuid4()
+            profile_id = 4 if organization == 10 else 5
+            plan = {
+                'program': {'id': 11, 'code': 'specialist_pilot', 'version': '2.2', 'checksum': 'program-hash'},
+                'catalog': {'db_id': 13}, 'profile': {'id': profile_id, 'checksum': 'profile-hash'},
+                'route': [{'case': {'id': 'CASE.SPEC.01', 'version': '1'}}],
+            }
+            if research:
+                plan["test_research"] = True
+            connection.execute("""INSERT INTO organization_assessment_assignments
+                VALUES(%s,%s,8,'specialist','active',NULL)""", (index, organization))
+            connection.execute("""INSERT INTO assessments
+                VALUES(%s,%s,8,11,'program-hash',13,%s,%s,%s,NOW()-INTERVAL '1 day',
+                       CASE WHEN %s='collection_closed' THEN NOW() END,NULL)""",
+                (identity, index, profile_id, status, Jsonb(plan), status))
+            if report_status:
+                connection.execute("INSERT INTO m8_results VALUES(%s,%s)", (result, identity))
+                connection.execute("INSERT INTO m8_result_revisions VALUES(%s,%s,1,'{}')", (revision, result))
+                connection.execute("INSERT INTO m8_reports VALUES(%s,%s,'assessee',%s,%s,NOW(),1)",
+                    (report, revision, report_status, Jsonb({'processing': {'status': processing}})))
 
-    with psycopg.connect(test_database_url) as connection:
-        connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
-        connection.commit()
+        organization = routes._build_admin_dashboard(connection, AdminScope(organization_ids=(10,)), "30d")
+        assert {item.label: item.value for item in organization.metrics} == {
+            "Готовых отчётов": "1", "Прохождение оценки": "Завершено 2 из 3",
+        }
+        platform = routes._build_admin_dashboard(connection, AdminScope(is_superadmin=True), "30d")
+        assert {item.label: item.value for item in platform.metrics} == {
+            "Готовых отчётов": "2", "Прохождение оценки": "Завершено 3 из 4",
+        }
+        assert platform.competency_average == []
+        connection.rollback()

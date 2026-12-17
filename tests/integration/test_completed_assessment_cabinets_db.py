@@ -47,6 +47,16 @@ def published_report(scenario):
     return publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
 
 
+def test_organization_summary_counts_one_partial_report_and_its_collection(scenario, published_report):
+    summary = payload(scenario.admin.get("/users/admin/dashboard"))
+    assert {item["label"]: item["value"] for item in summary["metrics"]} == {
+        "Готовых отчётов": "1", "Прохождение оценки": "Завершено 1 из 1",
+    }
+    [card] = _cabinet(scenario)["completed_assessments"]
+    assert card["report_id"] == published_report[1]["id"]
+    assert card["result_summary"]["limited"]
+
+
 _CUSTOMER_REGISTRY = "/users/admin/m8-access/reports"
 _OWNER_HISTORY = "/users/assessment/m8/history?assessment_only=true"
 

@@ -9,29 +9,29 @@ ASSIGNMENT_SCOPE_CHANGED = "PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED"
 SPECIALIST_POLICY_REF = "specialist_preparation_policy_ref"
 
 
-# Both timestamps use the source/confirmation NOW() clock. An assignment's UTC
-# display timestamp is not interchangeable with that historical provenance.
-CYCLE_CONFIRMATION_PROOF_SQL = """EXISTS (SELECT 1 FROM m5_cycles confirmed_cycle
-            WHERE confirmed_cycle.assignment_id=assignment.id
-              AND confirmed_cycle.personalized_profile_id=confirmation.personalized_profile_id
-              AND confirmed_cycle.owner_user_id=confirmation.user_id
-              AND confirmed_cycle.organization_id=confirmation.organization_id
-              AND confirmed_cycle.usage_scope='assessment')"""
-CONFIRMATION_ASSIGNMENT_SCOPE_SQL = """(
+# An explicit assignment ID or the existing source/confirmation clock proves
+# the scope. A frozen Assessment can also identify an older confirmation.
+ASSESSMENT_CONFIRMATION_PROOF_SQL = """EXISTS (SELECT 1 FROM assessments confirmed_assessment
+            WHERE confirmed_assessment.assignment_id=assignment.id
+              AND confirmed_assessment.profile_id=confirmation.personalized_profile_id
+              AND confirmed_assessment.owner_user_id=confirmation.user_id)"""
+_CONFIRMATION_ASSIGNMENT_SCOPE_SQL = """(
     to_jsonb(confirmation)->'answers_json'->>'assignment_id'=assignment.id::text
     OR (to_jsonb(confirmation)->'answers_json'->>'assignment_id' IS NULL AND (
         (to_jsonb(confirmation)->>'confirmed_at')::timestamp >=
             (to_jsonb(binding)->>'created_at')::timestamp
-        OR """ + CYCLE_CONFIRMATION_PROOF_SQL + """
+        OR {assessment_proof}
     ))
 )"""
 
 
 def confirmation_assignment_scope_sql(connection) -> str:
-    """PM-02 can run before PM-04 exists; absent Cycle storage proves nothing."""
-    row = connection.execute("SELECT to_regclass(current_schema()||'.m5_cycles') AS relation").fetchone()
-    return (CONFIRMATION_ASSIGNMENT_SCOPE_SQL if row and row.get('relation') else
-            CONFIRMATION_ASSIGNMENT_SCOPE_SQL.replace(CYCLE_CONFIRMATION_PROOF_SQL, 'FALSE'))
+    """Check the exact assignment before accepting an existing confirmation."""
+    from Api.assessment.assignment import schema_available
+
+    return _CONFIRMATION_ASSIGNMENT_SCOPE_SQL.format(
+        assessment_proof=ASSESSMENT_CONFIRMATION_PROOF_SQL if schema_available(connection) else 'FALSE',
+    )
 
 
 def ensure_schema(connection) -> None:

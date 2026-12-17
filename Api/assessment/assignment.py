@@ -307,7 +307,11 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> di
         JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
         JOIN assessment_program_definitions p ON p.id=a.program_definition_id
         WHERE a.assignment_id=%s AND a.owner_user_id=%s
-          AND assignment.status='active' AND assignment.revoked_at IS NULL""",
+          AND assignment.recipient_user_id=a.owner_user_id
+          AND assignment.status='active' AND assignment.revoked_at IS NULL
+          AND EXISTS (SELECT 1 FROM organization_memberships m
+              JOIN organizations o ON o.id=m.organization_id AND o.is_active
+              WHERE m.user_id=a.owner_user_id AND m.organization_id=assignment.organization_id)""",
         (assignment_id, owner_user_id)).fetchone()
     if not row:
         return None

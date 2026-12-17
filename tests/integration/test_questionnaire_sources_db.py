@@ -501,7 +501,7 @@ def test_questionnaire_http_read_save_and_confirm_after_acquaintance(readiness_d
         for _ in range(2):
             response = http.get(prefix)
             assert response.status_code == 200
-            assert response.json()['items'][0]['readiness']['preparation']['status'] == 'in_progress'
+            assert response.json()['items'][0]['readiness']['preparation']['status'] == 'idle'
         assert c.execute('SELECT COUNT(*) AS n FROM product_cycle_preparation_operations').fetchone()['n'] == 1
         # Platform admin uses the same readiness and exact read routes.
         c.execute("INSERT INTO users VALUES(5,'Суперадминистратор',%s,NULL)", (routes.ADMIN_EMAIL,))
@@ -524,9 +524,8 @@ def test_questionnaire_http_read_save_and_confirm_after_acquaintance(readiness_d
 
 
 @pytest.mark.parametrize('status', ['queued', 'running'])
-def test_summary_preparation_is_exact_and_read_only(readiness_db, status):
+def test_summary_ignores_old_preparation_operations_and_is_read_only(readiness_db, status):
     import json
-    from Api.admin_assignment_projection import preparation_for_assignment
     c, revision, assign, preview = readiness_db
     previous = assign(1, 40, revision)
     c.execute("UPDATE organization_assessment_assignments SET status='revoked',revoked_at=NOW() WHERE id=40")
@@ -544,12 +543,11 @@ def test_summary_preparation_is_exact_and_read_only(readiness_db, status):
     # Previous generation of the same participant has a newer legacy job.
     c.execute("INSERT INTO assessment_preparation_jobs(id,user_id,operation_id,status,personalized_profile_id,created_at) VALUES(1,1,'old','failed',%s,NOW()+INTERVAL '2 minutes')", (previous['id'],))
     counts = c.execute('SELECT COUNT(*) AS n FROM product_cycle_preparation_operations').fetchone()
-    assert preparation_for_assignment(c, assignment_id=41) == {'operation_id':'exact','status':status}
     for _ in range(2):
         result = admin_assignment_readiness(c, organization_id=10, assignment_ref='A')
         assert result['roles']['ready'] == 1
-        assert result['preparation']['status'] == 'in_progress'
-        assert result['status'] == 'preparing'
+        assert result['preparation']['status'] == 'idle'
+        assert result['status'] == 'ready'
     assert c.execute('SELECT COUNT(*) AS n FROM product_cycle_preparation_operations').fetchone() == counts
     c.execute("UPDATE product_cycle_preparation_operations SET status='completed' WHERE id=1")
     # An unrelated running job never changes this assignment's idle summary.

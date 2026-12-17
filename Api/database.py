@@ -6171,16 +6171,6 @@ def ensure_core_schema() -> None:
         if has_legacy_case_templates:
             connection.execute(
                 """
-                UPDATE session_cases sc
-                SET case_registry_id = cr.id
-                FROM case_templates ct
-                JOIN cases_registry cr ON cr.case_id_code = ct.case_code
-                WHERE sc.case_template_id = ct.id
-                  AND sc.case_registry_id IS NULL
-                """
-            )
-            connection.execute(
-                """
                 UPDATE user_case_assignments uca
                 SET case_registry_id = cr.id
                 FROM case_templates ct
@@ -6199,60 +6189,6 @@ def ensure_core_schema() -> None:
                   AND usc.source_case_registry_id IS NULL
                 """
             )
-
-        connection.execute(
-            """
-            UPDATE session_cases sc
-            SET
-                case_registry_version = cr.version,
-                case_text_version = COALESCE(txt.version, 1),
-                case_type_passport_version = COALESCE(ctp.version, 1),
-                required_blocks_version = COALESCE(rb.max_version, 1),
-                red_flags_version = COALESCE(rf.max_version, 1),
-                skill_evidence_version = COALESCE(se.max_version, 1),
-                difficulty_modifiers_version = COALESCE(dm.max_version, 1),
-                personalization_fields_version = COALESCE(pf.max_version, 1)
-            FROM cases_registry cr
-            LEFT JOIN case_texts txt ON txt.cases_registry_id = cr.id
-            LEFT JOIN case_type_passports ctp ON ctp.id = cr.case_type_passport_id
-            LEFT JOIN (
-                SELECT case_type_passport_id, MAX(version) AS max_version
-                FROM case_required_response_blocks
-                GROUP BY case_type_passport_id
-            ) rb ON rb.case_type_passport_id = ctp.id
-            LEFT JOIN (
-                SELECT case_type_passport_id, MAX(version) AS max_version
-                FROM case_type_red_flags
-                GROUP BY case_type_passport_id
-            ) rf ON rf.case_type_passport_id = ctp.id
-            LEFT JOIN (
-                SELECT case_type_passport_id, MAX(version) AS max_version
-                FROM case_type_skill_evidence
-                GROUP BY case_type_passport_id
-            ) se ON se.case_type_passport_id = ctp.id
-            LEFT JOIN (
-                SELECT case_type_passport_id, MAX(version) AS max_version
-                FROM case_type_difficulty_modifiers
-                GROUP BY case_type_passport_id
-            ) dm ON dm.case_type_passport_id = ctp.id
-            LEFT JOIN (
-                SELECT case_type_passport_id, MAX(version) AS max_version
-                FROM case_type_personalization_fields
-                GROUP BY case_type_passport_id
-            ) pf ON pf.case_type_passport_id = ctp.id
-            WHERE sc.case_registry_id = cr.id
-              AND (
-                  sc.case_registry_version IS NULL
-                  OR sc.case_text_version IS NULL
-                  OR sc.case_type_passport_version IS NULL
-                  OR sc.required_blocks_version IS NULL
-                  OR sc.red_flags_version IS NULL
-                  OR sc.skill_evidence_version IS NULL
-                  OR sc.difficulty_modifiers_version IS NULL
-                  OR sc.personalization_fields_version IS NULL
-              )
-            """
-        )
 
         for artifact_code, artifact_name, description in DEFAULT_CASE_RESPONSE_ARTIFACTS:
             connection.execute(

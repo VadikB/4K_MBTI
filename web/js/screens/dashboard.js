@@ -170,16 +170,9 @@ const performCardAction = async (card, _event) => {
     }
     return;
   }
-  if (card.action === 'open_legacy_acquaintance') {
-    // Explicit server-authorized historical route, excluded for managed assignments.
-    const { openOnboardingScreen } = await import('../screen-loaders.js');
-    await openOnboardingScreen();
-    return;
-  }
   if (['acquaintance', 'open_readiness'].includes(card.action)) {
     const { openOnboardingScreen } = await import('../screen-loaders.js');
-    await openOnboardingScreen({ readOnlyEntry: true, expectedCycleId: card.cycle_id || null,
-      expectedAssignmentId: card.assignment_id });
+    await openOnboardingScreen({ readOnlyEntry: true, expectedAssignmentId: card.assignment_id });
     return;
   }
   await openAssignedAssessment();

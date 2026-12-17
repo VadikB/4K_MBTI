@@ -37,7 +37,7 @@ def _setup(connection, name: str) -> None:
     connection.execute("""CREATE TABLE assessments(
         assignment_id BIGINT NOT NULL UNIQUE REFERENCES organization_assessment_assignments(id),
         owner_user_id BIGINT NOT NULL REFERENCES users(id), program_definition_id BIGINT NOT NULL,
-        status TEXT NOT NULL,
+        status TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, profile_id BIGINT,
         started_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, continue_requested BOOLEAN NOT NULL DEFAULT FALSE)""")
     connection.execute("""CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY,
         user_id bigint,organization_id bigint,assessment_configuration_id bigint,role_profile_version_id bigint)""")
@@ -132,32 +132,6 @@ def test_reassignment_clones_immutable_sources_into_new_generation(test_database
         connection.rollback()
 
 
-def test_cancel_rejects_started_cycle_and_unknown_legacy_link(test_database_url):
-    schema = "adm31_started_pytest_" + uuid4().hex
-    with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
-        _setup(connection, schema)
-        started_id = _assignment(connection, "started")
-        connection.execute("INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,status,started_at) VALUES(2,10,%s,'active',NOW())", (started_id,))
-        with pytest.raises(cancellation.CancellationError, match="ASSIGNMENT_ALREADY_STARTED"):
-            cancellation.cancel(connection, organization_id=10, assignment_id=started_id,
-                                actor_user_id=1, operation_id="cancel-started-01")
-        connection.rollback()
-        _schema(connection, schema)
-        legacy_id = _assignment(connection, "legacy")
-        connection.execute("INSERT INTO assessment_personalized_profiles(id) VALUES(501)")
-        connection.execute("""INSERT INTO organization_assessment_source_bindings
-            (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
-             assigned_by_user_id,operation_id) VALUES(%s,71,81,91,1,'bind-legacy')""", (legacy_id,))
-        connection.execute("""INSERT INTO participant_acquaintance_confirmations
-            (user_id,organization_id,assignment_ref,questionnaire_revision_id,personalized_profile_id)
-            VALUES(2,10,'legacy',71,501)""")
-        connection.execute("""INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,personalized_profile_id,status)
-            VALUES(2,10,NULL,501,'prepared')""")
-        with pytest.raises(cancellation.CancellationError, match="ASSIGNMENT_LINK_UNKNOWN"):
-            cancellation.cancel(connection, organization_id=10, assignment_id=legacy_id,
-                                actor_user_id=1, operation_id="cancel-legacy-01")
-
-
 def test_cancel_rejects_an_assessment_with_an_inconsistent_owner(test_database_url):
     schema = "adm31_owner_pytest_" + uuid4().hex
     with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
@@ -175,13 +149,13 @@ def test_cancel_rejects_an_assessment_with_an_inconsistent_owner(test_database_u
         connection.rollback()
 
 
-@pytest.mark.parametrize("status", ["active", "paused", "interrupted", "collection_closed", "calculated", "failed"])
-def test_cancel_rejects_every_started_cycle_state(test_database_url, status):
+@pytest.mark.parametrize("status", ["active", "between", "waiting", "collection_closed"])
+def test_cancel_rejects_every_started_assessment_state(test_database_url, status):
     schema = "adm31_state_pytest_" + uuid4().hex
     with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
         _setup(connection, schema)
         assignment_id = _assignment(connection, "started-" + status)
-        connection.execute("INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,status,started_at) VALUES(2,10,%s,%s,NOW())",
+        connection.execute("INSERT INTO assessments(owner_user_id,program_definition_id,assignment_id,status,started_at) VALUES(2,1,%s,%s,NOW())",
                            (assignment_id, status))
         with pytest.raises(cancellation.CancellationError, match="ASSIGNMENT_ALREADY_STARTED"):
             cancellation.cancel(connection, organization_id=10, assignment_id=assignment_id,
@@ -205,25 +179,20 @@ def test_operation_key_cannot_be_reused_for_another_assignment(test_database_url
         connection.rollback()
 
 
-def test_unrelated_legacy_cycle_does_not_block_exact_assignment(test_database_url):
+def test_old_cycle_does_not_block_exact_assessment_assignment(test_database_url):
     schema = "adm31_unrelated_pytest_" + uuid4().hex
     with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
         _setup(connection, schema)
-        unrelated_id = _assignment(connection, "historical-other")
-        target_id = _assignment(connection, "target")
-        connection.execute("INSERT INTO assessment_personalized_profiles VALUES(501)")
-        connection.execute("""INSERT INTO organization_assessment_source_bindings
-            (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
-             assigned_by_user_id,operation_id) VALUES(%s,72,81,91,1,'bind-other')""", (unrelated_id,))
-        connection.execute("""INSERT INTO participant_acquaintance_confirmations
-            (user_id,organization_id,assignment_ref,questionnaire_revision_id,personalized_profile_id)
-            VALUES(2,10,'historical-other',72,501)""")
-        connection.execute("""INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,personalized_profile_id,status)
-            VALUES(2,10,NULL,501,'prepared')""")
-        result = cancellation.cancel(connection, organization_id=10, assignment_id=target_id,
-                                     actor_user_id=1, operation_id="cancel-unrelated-01")
+        assignment_id = _assignment(connection, "current-assignment")
+        connection.execute("""INSERT INTO assessments(owner_user_id,program_definition_id,assignment_id,status)
+            VALUES(2,1,%s,'ready')""", (assignment_id,))
+        connection.execute("""INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,status,started_at)
+            VALUES(2,10,%s,'active',NOW())""", (assignment_id,))
+        history = connection.execute('SELECT * FROM m5_cycles').fetchall()
+        result = cancellation.cancel(connection, organization_id=10, assignment_id=assignment_id,
+                                     actor_user_id=1, operation_id="cancel-current-01")
         assert result["status"] == "revoked"
-        assert connection.execute("SELECT status FROM organization_assessment_assignments WHERE id=%s", (unrelated_id,)).fetchone()["status"] == "active"
+        assert connection.execute('SELECT * FROM m5_cycles').fetchall() == history
         connection.rollback()
 
 
@@ -302,7 +271,7 @@ def test_started_side_wins_cancel_start_race(test_database_url):
     with psycopg.connect(test_database_url, row_factory=dict_row) as setup:
         _setup(setup, schema)
         assignment_id = _assignment(setup, "race")
-        setup.execute("INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,status) VALUES(2,10,%s,'prepared')", (assignment_id,))
+        setup.execute("INSERT INTO assessments(owner_user_id,program_definition_id,assignment_id,status) VALUES(2,1,%s,'ready')", (assignment_id,))
         setup.commit()
 
     lock_acquired = Event()
@@ -312,7 +281,7 @@ def test_started_side_wins_cancel_start_race(test_database_url):
         with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
             _schema(connection, schema)
             connection.execute("SELECT pg_advisory_xact_lock(2)")
-            connection.execute("UPDATE m5_cycles SET status='active',started_at=NOW() WHERE assignment_id=%s", (assignment_id,))
+            connection.execute("UPDATE assessments SET status='active',started_at=NOW() WHERE assignment_id=%s", (assignment_id,))
             lock_acquired.set()
             assert allow_commit.wait(timeout=5)
             connection.commit()
@@ -343,7 +312,7 @@ def test_cancelled_side_wins_cancel_start_race(test_database_url):
     with psycopg.connect(test_database_url, row_factory=dict_row) as setup:
         _setup(setup, schema)
         assignment_id = _assignment(setup, "cancel-first")
-        setup.execute("INSERT INTO m5_cycles(owner_user_id,organization_id,assignment_id,status) VALUES(2,10,%s,'prepared')", (assignment_id,))
+        setup.execute("INSERT INTO assessments(owner_user_id,program_definition_id,assignment_id,status) VALUES(2,1,%s,'ready')", (assignment_id,))
         setup.commit()
         cancellation.cancel(setup, organization_id=10, assignment_id=assignment_id,
                             actor_user_id=1, operation_id="cancel-first-01")
@@ -355,6 +324,6 @@ def test_cancelled_side_wins_cancel_start_race(test_database_url):
         active = start.execute("""SELECT 1 FROM organization_assessment_assignments
             WHERE id=%s AND status='active' AND revoked_at IS NULL FOR UPDATE""", (assignment_id,)).fetchone()
         assert active is None
-        assert start.execute("SELECT status,started_at FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone() == {
-            "status": "prepared", "started_at": None,
+        assert start.execute("SELECT status,started_at FROM assessments WHERE assignment_id=%s", (assignment_id,)).fetchone() == {
+            "status": "ready", "started_at": None,
         }

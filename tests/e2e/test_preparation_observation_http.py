@@ -1,44 +1,12 @@
-"""Owner status GET only; same safe projection reaches the exact admin assignment."""
+"""Штатная диагностика Assessment доступна только суперадминистратору."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from Api import routes
-from Api.preparation_observation import project
 
 pytestmark=pytest.mark.e2e
-
-
-def test_status_read_is_owned_read_only_and_matches_admin_projection(monkeypatch):
-    now=datetime(2026,11,16,12,tzinfo=timezone.utc)
-    operation={'operation_id':'safe-operation','status':'running','user_id':99,'created_at':now-timedelta(minutes=30),
-        'error_message':'SQL PROMPT SECRET', 'request_json':{}}
-    operation['preparation']=project(operation,{'kind':'assessment','stage':'checking',
-        'stage_started_at':now-timedelta(minutes=27),'heartbeat_at':now},now=now)
-    reads=[]
-    monkeypatch.setattr(routes.web_session_service,'get_user_by_token',lambda token:SimpleNamespace(id=99) if token=='owner' else None)
-    def owned(operation_id,user_id):
-        reads.append((operation_id,user_id))
-        return operation if operation_id=='safe-operation' and user_id==99 else None
-    monkeypatch.setattr(routes,'read_operation',owned)
-    app=FastAPI();app.include_router(routes.router)
-    with TestClient(app) as client:
-        client.cookies.set(routes.SESSION_COOKIE_NAME,'owner')
-        one=client.get('/users/assessment/cycles/preparation/safe-operation')
-        two=client.get('/users/assessment/cycles/preparation/safe-operation')
-        assert one.status_code==two.status_code==200
-        assert one.json()==two.json()
-        assert 'SQL PROMPT SECRET' not in one.text and 'user_id' not in one.text
-        assert client.get('/users/assessment/cycles/preparation/foreign-operation').status_code==404
-        client.cookies.clear()
-        assert client.get('/users/assessment/cycles/preparation/safe-operation').status_code==401
-    admin=routes._project_admin_assessment_stage({'assignment_id':1,'preparation_status':'running',
-        'preparation_operation_id':'safe-operation','preparation':operation['preparation']})
-    assert admin['preparation']==one.json()['preparation']
-    assert admin['preparation']['stage_code'] == 'checking'
-    assert project({**operation, 'status': 'failed'}, now=now)['stage_code'] is None
-    assert reads==[('safe-operation',99),('safe-operation',99),('foreign-operation',99)]
 
 
 def test_platform_preparation_endpoints_use_exact_reference_and_reject_other_roles(monkeypatch):
@@ -62,9 +30,10 @@ def test_platform_preparation_endpoints_use_exact_reference_and_reject_other_rol
         reads.append(code)
         if code != reference:
             return None
-        return {'reference': code, 'assignment_id': 41, 'organization_id': 10,
-                'stage_label': 'Проверяем материалы ситуации', 'last_confirmed_at': '2026-11-21T12:00:00Z',
-                'failure_class': 'ASSESSMENT_AS_NOT_ADMITTED'}
+        return {'reference': code, 'assignment_id': 41, 'organization_id': 10, 'kind': 'assessment_case',
+                'stage_label': 'Допуск', 'assessment_id': None, 'situation_id': None, 'case_id': None,
+                'route_length': None, 'position_number': None, 'current_position_number': None,
+                'outcome_label': 'Требуется внимание', 'diagnosis': {'reason': 'Материалы не прошли проверку'}}
 
     def listed(_connection, *, before, organization_id, history):
         reads.append((before, organization_id, history))
@@ -97,8 +66,8 @@ def test_platform_preparation_endpoints_use_exact_reference_and_reject_other_rol
             assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
             body = response.json()
             assert body['reference'] == reference and body['assignment_id'] == 41
-            assert f'Номер подготовки: {reference}' in body['handoff_text']
-            assert 'Поколение назначения: #41' in body['handoff_text']
+            assert f'Номер: {reference}' in body['handoff_text']
+            assert 'Назначение: #41' in body['handoff_text']
             assert '/?screen=admin-organizations&org=10' in body['handoff_text']
             assert body['environment'] == {'mode': routes.settings.app_origin_mode,
                 'origin': routes.settings.public_app_origin, 'version': routes.get_app_version()}
@@ -110,8 +79,7 @@ def test_unknown_assessment_incident_is_projected_and_copied_without_protected_f
     from contextlib import nullcontext
     from uuid import uuid4
 
-    from Api import preparation_alarms
-    from Api.assessment import incidents
+    from Api.assessment import incidents, problems
     from Api.preparation_observation import reference
 
     at = datetime(2026, 12, 15, 15, tzinfo=timezone.utc)
@@ -134,8 +102,7 @@ def test_unknown_assessment_incident_is_projected_and_copied_without_protected_f
     platform = SimpleNamespace(id=1, email=routes.ADMIN_EMAIL)
     monkeypatch.setattr(routes.web_session_service, 'get_user_by_token', lambda token: platform if token == 'platform' else None)
     monkeypatch.setattr(routes, 'get_connection', lambda: nullcontext(object()))
-    monkeypatch.setattr(preparation_alarms, 'reconcile', lambda _connection: None)
-    monkeypatch.setattr(preparation_alarms, 'read', lambda _connection, key: row if key == card_reference else None)
+    monkeypatch.setattr(problems, 'read', lambda _connection, key: row if key == card_reference else None)
     monkeypatch.setattr(incidents, '_route_details', lambda _connection, _scope: {
         'route_length': 5, 'position': 1, 'status': 'active',
     })

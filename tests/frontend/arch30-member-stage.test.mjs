@@ -14,24 +14,18 @@ test('ADM-STATUS-01 shows one current participant stage and keeps secondary sign
     assert.match(organizations, new RegExp(label));
   }
   for (const label of [
-    'Проходит знакомство',
+    'Ожидаются сведения участника',
     'Идёт подготовка оценки',
-    'Подготовка завершилась с ошибкой',
-    'Подготовка завершена, старт ещё не подтверждён',
     'Готов к прохождению оценки',
-    'Старт оценки заблокирован',
     'Оценка выполняется',
-    'Оценка приостановлена',
-    'Оценка прервана',
-    'Готовится отчёт',
+    'Между ситуациями',
+    'Сбор ответов закрыт',
     'Отчёт готов',
   ]) assert.match(routes, new RegExp(label));
   assert.match(organizations, /assessmentStageForProgram\(item, selectedAssessmentRef, selectedProgram\)/);
-  assert.match(routes, /from Api\.admin_assignment_projection import ADMIN_ASSIGNMENT_STAGES_SQL/);
-  assert.match(routes, /connection\.execute\(\s*ADMIN_ASSIGNMENT_STAGES_SQL,/);
-  assert.match(assignmentProjection, /job\.personalized_profile_id=profile\.id/);
-  assert.match(assignmentProjection, /runtime\.organization_id=assignment\.organization_id/);
-  assert.match(assignmentProjection, /acquaintance\.assignment_ref=assignment\.assignment_ref/);
+  assert.match(routes, /current_assessment\.admin_rows\(connection, org_ids\)/);
+  assert.match(assignmentProjection, /a\.assignment_id=assignment\.id/);
+  assert.doesNotMatch(assignmentProjection, /m5_cycles|assessment_preparation_jobs/);
   assert.match(organizations, /data-action="open-member-card"/);
   assert.match(organizations, /class="admin-organization-member-stage"/);
   assert.match(organizations, /aria-haspopup="menu" aria-expanded="false"/);

@@ -11,22 +11,9 @@ import Api.routes as routes
 pytestmark = pytest.mark.e2e
 
 
-class Result:
-    def __init__(self, row=None): self.row = row
-    def fetchone(self): return self.row
-
-
 @pytest.fixture
 def client(monkeypatch):
     class Connection:
-        def __init__(self): self.run = None
-        def execute(self, sql, params=()):
-            if "FROM m5_runtime_lab_runs" in sql: return Result(self.run)
-            if "INSERT INTO m5_runtime_lab_runs" in sql:
-                self.run = {"run_id": str(params[0]), "created_by": params[1], "assessment_situation_db_id": params[2],
-                            "request_checksum": params[3], "status": "active"}
-                return Result(self.run)
-            return Result()
         def commit(self): pass
 
     connection = Connection()
@@ -49,11 +36,6 @@ def client(monkeypatch):
     with TestClient(app) as value: yield value, monkeypatch, connection
 
 
-def payload():
-    return {"run_id": str(uuid4()), "case_id": "CASE-TDISC-04", "case_version": "v0.1",
-            "personalized_profile_id": 17}
-
-
 def test_lab_catalog_uses_real_profiles_and_marks_working_cases(client):
     http, _, _ = client; http.cookies.set(routes.SESSION_COOKIE_NAME, "admin")
     catalog = http.get("/users/admin/m5-lab").json()
@@ -61,22 +43,11 @@ def test_lab_catalog_uses_real_profiles_and_marks_working_cases(client):
     assert catalog["cases"][0]["admitted_for_assessment"] is False
 
 
-def test_profile_migration_requires_superadmin_and_records_server_actor(client):
-    http, monkeypatch, _ = client
-    assert http.post("/users/admin/m5-lab/migrate-current-profile").status_code == 401
-    http.cookies.set(routes.SESSION_COOKIE_NAME, "member")
-    assert http.post("/users/admin/m5-lab/migrate-current-profile").status_code == 403
-    http.cookies.set(routes.SESSION_COOKIE_NAME, "admin")
-    captured = {}
-    def migrate(_connection, **kwargs):
-        captured.update(kwargs)
-        return {"personalized_profile_id": 27, "provenance": "legacy_test_profile_migration",
-                "idempotent": False}
-    monkeypatch.setattr(routes.m5_storage, "migrate_legacy_test_profile", migrate)
-    response = http.post("/users/admin/m5-lab/migrate-current-profile")
-    assert response.status_code == 200
-    assert captured == {"user_id": 7, "authorized_by": 7}
-    assert response.json()["provenance"] == "legacy_test_profile_migration"
+def test_old_lab_execution_paths_are_retired(client):
+    http, _, _ = client
+    http.cookies.set(routes.SESSION_COOKIE_NAME, 'admin')
+    assert http.post('/users/admin/m5-lab/migrate-current-profile').status_code == 404
+    assert http.get(f'/users/admin/m5-lab/runs/{uuid4()}').status_code == 404
 
 
 def test_m3_publication_requires_superadmin_and_records_server_actor(client):

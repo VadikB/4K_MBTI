@@ -228,9 +228,10 @@ def assigned_sources(monkeypatch):
     monkeypatch.setattr("Api.assessment_assignment_sources.participant_binding",
         lambda connection, **kw: {"assignment_id": kw["user_id"], "questionnaire_revision_id": 7}
             if connection.confirmed else None)
-    monkeypatch.setattr("Api.assessment.current.for_assignment", lambda *_, **__: None)
-    monkeypatch.setattr("Api.admin_assignment_projection.preparation_for_assignment",
-        lambda connection, **kw: {"status": "running" if kw["assignment_id"] <= connection.in_progress else None})
+    monkeypatch.setattr("Api.assessment.current.for_assignment",
+        lambda connection, **kw: {"status": "preparing", "profile_id": 41,
+                                   "needs_check": False, "start_accepted": False}
+            if kw["assignment_id"] <= connection.in_progress else None)
 
 
 def test_admin_readiness_distinguishes_missing_draft_roles_and_preparation(monkeypatch, assigned_sources):

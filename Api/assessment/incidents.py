@@ -328,7 +328,11 @@ def profile_scope(c, assignment_id, owner):
         return None
     return c.execute("""SELECT a.assessment_id,a.assignment_id,a.program_checksum,a.plan_checksum,aa.organization_id
         FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
-        WHERE a.assignment_id=%s AND a.owner_user_id=%s AND aa.status='active' AND aa.revoked_at IS NULL""",
+        WHERE a.assignment_id=%s AND a.owner_user_id=%s AND aa.recipient_user_id=a.owner_user_id
+          AND aa.status='active' AND aa.revoked_at IS NULL
+          AND EXISTS (SELECT 1 FROM organization_memberships m
+                      JOIN organizations o ON o.id=m.organization_id AND o.is_active
+                      WHERE m.user_id=a.owner_user_id AND m.organization_id=aa.organization_id)""",
         (assignment_id,owner)).fetchone()
 
 
@@ -344,6 +348,9 @@ def assignment_intake_scope(c, assignment_id, owner):
         JOIN assessment_program_definitions program
           ON program.id=link.program_definition_id AND program.assignment_ref=aa.assignment_ref
         WHERE aa.id=%s AND aa.recipient_user_id=%s AND aa.status='active' AND aa.revoked_at IS NULL
+          AND EXISTS (SELECT 1 FROM organization_memberships m
+                      JOIN organizations o ON o.id=m.organization_id AND o.is_active
+                      WHERE m.user_id=aa.recipient_user_id AND m.organization_id=aa.organization_id)
           AND EXISTS(SELECT 1 FROM organization_assessment_source_bindings b WHERE b.assignment_id=aa.id)""",
         (assignment_id,owner)).fetchone()
     return row if row and supports_program(row) else None

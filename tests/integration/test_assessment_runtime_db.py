@@ -215,7 +215,15 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(
                 "cause_key": f"synthetic-{index}", "premise": f"Синтетическая проблема {index}",
                 "requirement": "Требование", "consequence": "Последствие", "sources_checked": [],
             }, phase="runtime", at=T)
+        resolved_finding = {"cause_key": "current-resolved", "premise": "Замечание к допуску Assessment"}
+        problems.record(connection, assessment, situation, resolved_finding, phase="admission", at=T,
+                        outcome="repair_required")
+        problems.record(connection, assessment, situation, resolved_finding, phase="admission", at=T,
+                        outcome="resolved")
         problems.reconcile(connection)
+        resolved_source = connection.execute(
+            "SELECT problem_id FROM assessment_problem_outbox WHERE cause_key = 'current-resolved'"
+        ).fetchone()["problem_id"]
         reference_source = connection.execute(
             "SELECT problem_id FROM assessment_problem_outbox WHERE cause_key = 'synthetic-0'"
         ).fetchone()["problem_id"]
@@ -318,13 +326,15 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(
                 assert detail.json()["assessment_id"] == str(identity)
                 assert read(problems_url, organization_id=empty_id).json() == {"items": [], "next_before": None}
                 history = read(problems_url, organization_id=organization_id, history=True)
-                legacy_reference = preparation_observation.reference("alarm", legacy_source)
+                resolved_reference = preparation_observation.reference("alarm", resolved_source)
                 assert history.status_code == 200
-                assert [item["reference"] for item in history.json()["items"]] == [legacy_reference]
-                legacy = read(f"{problems_url}/{legacy_reference}")
-                assert legacy.status_code == 200
-                assert legacy.json()["cycle_id"] == str(legacy_cycle)
-                assert legacy.json()["summary"] == "Историческая находка"
+                assert [item["reference"] for item in history.json()["items"]] == [resolved_reference]
+                resolved = read(f"{problems_url}/{resolved_reference}")
+                assert resolved.status_code == 200
+                assert resolved.json()["assessment_id"] == str(identity)
+                assert [event["outcome"] for event in resolved.json()["history"]] == ["repair_required", "resolved"]
+                legacy_reference = preparation_observation.reference("alarm", legacy_source)
+                assert read(f"{problems_url}/{legacy_reference}").status_code == 404
                 with connect() as delivery:
                     delivery.execute("SET LOCAL lock_timeout = '500ms'")
                     problems.reconcile(delivery)
@@ -341,6 +351,13 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(
             "SELECT revision, delivered_revision FROM assessment_problem_outbox WHERE problem_id = %s",
             (reference_source,),
         ).fetchone() == {"revision": 2, "delivered_revision": 2}
+        assert connection.execute(
+            "SELECT status, scope_json FROM preparation_observations WHERE source='alarm' AND operation_id=%s",
+            (legacy_source,),
+        ).fetchone() == {"status": "resolved", "scope_json": legacy_scope}
+        assert connection.execute("SELECT status FROM m5_cycles WHERE cycle_id=%s", (legacy_cycle,)).fetchone() == {
+            "status": "calculated",
+        }
 
 
 def test_platform_problem_delivery_survives_dispatcher_restart(assigned, monkeypatch):

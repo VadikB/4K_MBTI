@@ -5,44 +5,18 @@ import hashlib
 import json
 
 
-UNBOUND_ASSIGNMENT_CYCLE_SQL = """
-    SELECT 1 FROM m5_cycles historical_cycle
-    JOIN participant_acquaintance_confirmations confirmation
-      ON confirmation.personalized_profile_id=historical_cycle.personalized_profile_id
-     AND confirmation.user_id=historical_cycle.owner_user_id
-     AND confirmation.organization_id=historical_cycle.organization_id
-    JOIN organization_assessment_source_bindings binding
-      ON binding.assignment_id=assignment.id
-     AND binding.questionnaire_revision_id=confirmation.questionnaire_revision_id
-    WHERE historical_cycle.assignment_id IS NULL
-      AND historical_cycle.owner_user_id=assignment.recipient_user_id
-      AND historical_cycle.organization_id=assignment.organization_id
-      AND confirmation.assignment_ref=assignment.assignment_ref
-      AND historical_cycle.usage_scope='assessment'
-"""
-
 # Start can accept a continuation while the first situation is still being prepared.
 # Its acceptance is already committed even though the assessment clock has not started.
-ASSIGNMENT_CANCELLATION_BLOCK_SQL = f"""
-    COALESCE(
-        (SELECT CASE
-             WHEN assessment.owner_user_id IS DISTINCT FROM assignment.recipient_user_id
-                 THEN 'ASSIGNMENT_LINK_UNKNOWN'
-             WHEN assessment.started_at IS NOT NULL OR assessment.closed_at IS NOT NULL
-               OR assessment.continue_requested
-               OR assessment.status NOT IN ('awaiting_profile','planned','preparing','ready')
-                 THEN 'ASSIGNMENT_ALREADY_STARTED'
-         END
-         FROM assessments assessment WHERE assessment.assignment_id=assignment.id),
-        CASE
-            WHEN EXISTS (
-                SELECT 1 FROM m5_cycles cycle WHERE cycle.assignment_id=assignment.id
-                  AND (cycle.started_at IS NOT NULL OR cycle.status IS DISTINCT FROM 'prepared')
-            ) THEN 'ASSIGNMENT_ALREADY_STARTED'
-            WHEN NOT EXISTS (SELECT 1 FROM m5_cycles cycle WHERE cycle.assignment_id=assignment.id)
-                 AND EXISTS ({UNBOUND_ASSIGNMENT_CYCLE_SQL}) THEN 'ASSIGNMENT_LINK_UNKNOWN'
-        END
-    )
+ASSIGNMENT_CANCELLATION_BLOCK_SQL = """
+    SELECT CASE
+        WHEN assessment.owner_user_id IS DISTINCT FROM assignment.recipient_user_id
+            THEN 'ASSIGNMENT_LINK_UNKNOWN'
+        WHEN assessment.started_at IS NOT NULL OR assessment.closed_at IS NOT NULL
+          OR assessment.continue_requested OR assessment.position > 0
+          OR assessment.status NOT IN ('awaiting_profile','planned','preparing','ready')
+            THEN 'ASSIGNMENT_ALREADY_STARTED'
+    END
+    FROM assessments assessment WHERE assessment.assignment_id=assignment.id
 """
 
 
@@ -107,9 +81,8 @@ def cancel(connection, *, organization_id: int, assignment_id: int,
 
     # Runtime start holds FOR SHARE on this same assignment until its state commits.
     # Evaluate eligibility in a fresh statement after our exclusive row lock is granted.
-    connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s FOR UPDATE", (assignment_id,))
     blocked = connection.execute(f"""
-        SELECT {ASSIGNMENT_CANCELLATION_BLOCK_SQL} AS reason
+        SELECT ({ASSIGNMENT_CANCELLATION_BLOCK_SQL}) AS reason
         FROM organization_assessment_assignments assignment WHERE assignment.id=%s
     """, (assignment_id,)).fetchone()["reason"]
     if blocked:

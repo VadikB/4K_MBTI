@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from Api import participant_dashboard as projection
+from Api.assessment import history as projection
 
 
 @pytest.mark.parametrize('change', ['cycle', 'profile', 'route', 'checksum'])
@@ -20,7 +20,4 @@ def test_untrusted_saved_plan_never_becomes_a_materialized_total(monkeypatch, ch
     monkeypatch.setattr(projection.m7_planning_repository, 'read_plan', read)
     class NoQueries:
         def execute(self, *_args): raise AssertionError('No catalogue/AS queries for an untrusted plan')
-    result = projection.cycle_progress(NoQueries(), cycle)
-    assert result['planned_total'] is None
-    assert result['current_position_no'] is None
-    assert result['plan_revision_id'] is None
+    assert projection.saved_cycle_plan(NoQueries(), cycle) is None

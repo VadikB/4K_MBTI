@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { waitingPresentation } from '../../web/js/readiness-presentation.js';
-import { resumeOnboardingIndex, onboardingScopeKey, preparationView } from '../../web/js/onboarding-flow.js';
+import { resumeOnboardingIndex, onboardingScopeKey, hasAssignedPlan } from '../../web/js/onboarding-flow.js';
 
 const model = (answers = {}, extra = {}) => ({
   readiness: { status: 'ready', organization_id: 10, assignment_ref: 'synthetic:a', questionnaire_revision_id: 1,
@@ -10,10 +10,8 @@ const model = (answers = {}, extra = {}) => ({
   mandatory_complete: false, ...extra,
 });
 
-const serverReady = () => ({ cycle_id: 'synthetic-cycle', revision_id: 'synthetic-revision',
-  start_readiness: { contract: 'm7_start_readiness/1', cycle_id: 'synthetic-cycle',
-    plan_revision_id: 'synthetic-revision', can_start: true, reasons: [] },
-  plan: { route: [{}], time_budget_seconds: 1, calendar_window_seconds: 2 } });
+const serverReady = () => ({ assessment_id: 'synthetic-assessment', assignment_id: 42, status: 'planned',
+  route: [{ id: 'synthetic-case', version: '1' }], timing: { time_budget_seconds: 1, calendar_window_seconds: 2 } });
 
 test('resume uses actual consent and saved answers rather than legacy skipped/current_step', () => {
   assert.equal(resumeOnboardingIndex(model({}, { state: {} }), { status: 'skipped', current_step: 99 }), 1);
@@ -53,60 +51,26 @@ test('prepared plan survives reload even when a stale briefing projection disagr
     mandatory_complete: true,
     state: { consent_version: 1, consent_accepted_at: 'synthetic-accepted', answers_json: {} },
     late_readiness: { status: 'ready_to_prepare' },
-    prepared_plan: serverReady(),
+    assigned_assessment: serverReady(),
   });
   assert.equal(resumeOnboardingIndex(prepared, { status: 'completed', current_step: 0 }), 8);
 });
 
-test('readiness distinguishes organizational waiting, job status, network and admitted prepared plan', () => {
-  const current = model();
-  assert.equal(preparationView(current), 'organization');
-  current.late_readiness = { status: 'ready_to_prepare' };
-  assert.equal(preparationView(current), 'preparing');
-  current.preparation_operation = { operation_id: 'synthetic-operation', status: 'failed' };
-  assert.equal(preparationView(current), 'failed');
-  assert.equal(preparationView(current, { kind: 'network' }), 'network');
-  assert.equal(preparationView(current, { kind: 'access' }), 'access');
-  assert.equal(preparationView(current, { kind: 'conflict' }), 'conflict');
-  assert.equal(preparationView(current, { kind: 'service' }), 'service');
-  current.preparation_operation.status = 'completed';
-  assert.equal(preparationView(current), 'plan_missing');
-  current.prepared_plan = serverReady();
-  assert.equal(preparationView(current), 'ready');
-  for (const status of ['queued', 'running', 'unknown']) {
-    current.preparation_operation.status = status;
-    assert.equal(preparationView(current), 'preparing');
+test('onboarding readiness requires a current Assessment with a pinned route and timing', () => {
+  const current = model({}, { assigned_assessment: serverReady() });
+  assert.equal(hasAssignedPlan(current), true);
+  for (const change of [{ status: 'awaiting_profile' }, { assessment_id: null }, { route: [] }, { timing: {} }]) {
+    current.assigned_assessment = { ...serverReady(), ...change };
+    assert.equal(hasAssignedPlan(current), false);
   }
+  delete current.assigned_assessment;
+  current.prepared_plan = { cycle_id: 'historical-cycle', plan: serverReady() };
+  assert.equal(hasAssignedPlan(current), false);
 });
-
-test('nonempty READY or LIMITED route never substitutes for server admission', () => {
-  for (const status of ['READY', 'LIMITED']) {
-    const current = model({}, { late_readiness: { status: 'ready_to_prepare' }, prepared_plan: serverReady() });
-    current.prepared_plan.plan.status = status;
-    assert.equal(preparationView(current), 'ready');
-    delete current.prepared_plan.start_readiness;
-    assert.equal(preparationView(current), 'plan_blocked');
-    current.prepared_plan = serverReady();
-    current.prepared_plan.start_readiness.can_start = false;
-    assert.equal(preparationView(current), 'plan_blocked');
-    current.prepared_plan.start_readiness.can_start = true;
-    current.prepared_plan.start_readiness.plan_revision_id = 'stale';
-    assert.equal(preparationView(current), 'plan_blocked');
-  }
-});
-
-test('server admission cannot enable a missing route or time budget', () => {
-  for (const mutate of [(p) => { p.route = []; }, (p) => { delete p.time_budget_seconds; }, (p) => { p.calendar_window_seconds = 0; }]) {
-    const current = model({}, { late_readiness: { status: 'ready_to_prepare' }, prepared_plan: serverReady() });
-    mutate(current.prepared_plan.plan);
-    assert.equal(preparationView(current), 'plan_missing');
-  }
-});
-
 
 test('W02 FIX a prepared plan preserves the current explanation on reload', () => {
   const current = model({ answer_1: 'A', answer_2: 'B', answer_3: 'C' }, {
-    mandatory_complete: true, late_readiness: { status: 'ready_to_prepare' }, prepared_plan: serverReady(),
+    mandatory_complete: true, late_readiness: { status: 'ready_to_prepare' }, assigned_assessment: serverReady(),
   });
   for (const current_step of [6, 7]) {
     assert.equal(resumeOnboardingIndex(current, { status: 'in_progress', current_step }), current_step);

@@ -1,12 +1,15 @@
 """The ordinary publication, assignment and M4 confirmation persist an Assessment."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+import re
 
 import pytest
+from psycopg import Cursor
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
@@ -30,6 +33,63 @@ from tests.integration.test_assessment_runtime_db import command, drain
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
+
+
+# Physical Cycle/Session tables identified as DELETE in L01, plus historical
+# preparation ledgers. Shared case catalogs, auth sessions and C56/C67 remain.
+_RETIRED_RELATIONS = re.compile(r"\b(?:" + "|".join("""
+m5_cycles m5_cycle_sessions m5_cycle_time_intervals m5_assessment_situations
+m5_admission_decisions m5_dialogue_turns m5_scenario_events m5_scenario_states m5_rule_decisions
+m5_effect_applications m5_semantic_operations m5_ai_attempts m5_turn_operations m5_qa_overrides
+m5_c45_handoffs m5_c54_receipts m5_runtime_lab_runs assessment_answer_drafts user_sessions
+session_cases session_skills session_case_skills session_skill_assessments
+session_case_indicators session_case_skill_analysis session_indicator_assessments
+session_case_indicator_evidence assessment_analysis_jobs assessment_shadow_evaluation_runs
+case_set_reuse_audits m6_assessment_requests m6_assessment_request_keys m6_assessment_attempts
+m6_assessment_revisions m6_indicator_assessments m6_indicator_assessment_revisions
+m6_no_assessment_revisions m6_c54_revisions m6_processing_requests m6_request_keys
+m6_processing_attempts m6_analysis_revisions m6_evidence_bundles m6_bundle_revisions
+m6_cycle_calculations m7_return_absence_events m7_return_commands m7_clarification_decisions
+m7_clarification_keys m7_clarification_deliveries m7_clarification_responses
+m7_completion_commands m7_transition_events m7_finalization_outbox m7_continuation_intents
+m7_additional_session_keys m7_c46_revisions m7_cycle_plans m7_plan_revisions
+m7_plan_request_keys m7_next_as_requests m7_route_decisions m7_route_assignments
+m7_route_positions m7_route_position_as_history m7_as_replacement_operations m10_pipeline_runs
+m10_report_claims m10_pipeline_revisions m10_processing_recoveries m8_result_keys
+m8_published_reports m8_report_correction_candidates m8_report_corrections
+assessment_preparation_jobs assessment_preparation_batches assessment_preparation_batch_items
+product_cycle_preparation_operations internal_cycle_review_runs
+""".split()) + r")\b", re.IGNORECASE)
+
+
+@pytest.fixture
+def guard_assessment_sql():
+    seen = []
+    violations = []
+
+    class AssessmentCursor(Cursor):
+        def execute(self, query, *args, **kwargs):
+            statement = query.as_string(self) if hasattr(query, "as_string") else query
+            if isinstance(statement, bytes):
+                statement = statement.decode()
+            if match := _RETIRED_RELATIONS.search(statement):
+                violations.append(match[0])
+                raise AssertionError(f"Assessment accessed historical relation {match[0]}")
+            seen.append(statement)
+            return super().execute(query, *args, **kwargs)
+
+    def wrap(connect):
+        @contextmanager
+        def guarded_connection():
+            with connect() as connection:
+                connection.cursor_factory = AssessmentCursor
+                yield connection
+        return guarded_connection
+
+    yield wrap
+    assert not violations
+    assert any("assessment_work" in statement for statement in seen)
+    assert any("assessment_situations" in statement for statement in seen)
 
 
 def _set_legacy_flags(monkeypatch, enabled):
@@ -471,8 +531,13 @@ def _run_controlled_assessment(release_db, identity, participant, plan, *, recov
             assert not pair['input_json'].get('test_research')
         absent_only = _assert_conditional_outcomes(packet, pair_rows, saved['results'], is_specialist=is_specialist)
         _assert_observation_report(saved_report, absent_only, monkeypatch)
-        assert connection.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n'] == 0
-        assert connection.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n'] == 0
+        trace = saved_report['c67']['descriptive']['semantic_validation_trace']
+        assert trace['request_schema_checksum'] and trace['raw_response']
+        applied = {row['kind'] for row in connection.execute("""SELECT DISTINCT work.kind
+            FROM assessment_work work JOIN assessment_llm_attempts attempt ON attempt.work_id=work.id
+            WHERE work.assessment_id=%s AND attempt.disposition='applied'
+              AND attempt.messages_json IS NOT NULL AND attempt.response_json IS NOT NULL""", (identity,)).fetchall()}
+        assert {'review', 'm6_indicator'} <= applied
         _verify_addressed_review_readback(connection, identity, review_case)
 
 
@@ -567,8 +632,9 @@ def _confirm_own_context(release_db, admin, administrator, assignment_id, answer
 
 @pytest.mark.parametrize(("legacy_flags", "review_failure"), [(False, None), (True, "response"), (True, "snapshot")],
                          ids=["False", "True", "review-snapshot"])
-def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monkeypatch, tmp_path, legacy_flags,
-                                                              review_failure):
+def test_specialist_published_assignment_freezes_plan_after_m4(
+    release_db, monkeypatch, tmp_path, legacy_flags, review_failure, guard_assessment_sql,
+):
     _set_legacy_flags(monkeypatch, legacy_flags)
     monkeypatch.setattr(settings, "superadmin_emails_raw", LOCAL_SUPERADMIN_EMAIL)
     with release_db() as connection:
@@ -597,6 +663,8 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
         assert connection.execute("""SELECT count(*) AS pairs,count(DISTINCT target.indicator_id) AS indicators
             FROM m5_case_targets target JOIN m5_case_versions version ON version.id=target.case_version_id
             WHERE version.package_id=%s""", (published["package_db_id"],)).fetchone() == {"pairs": 55, "indicators": 39}
+
+    release_db = guard_assessment_sql(release_db)
 
     for module in (routes, sessions, auth_service, database):
         monkeypatch.setattr(module, "get_connection", release_db)
@@ -725,7 +793,9 @@ def test_specialist_published_assignment_freezes_plan_after_m4(release_db, monke
 
 
 @pytest.mark.parametrize("registry_recovery", [False, True])
-def test_student_existing_publication_uses_same_assignment_and_plan(release_db, monkeypatch, registry_recovery):
+def test_student_existing_publication_uses_same_assignment_and_plan(
+    release_db, monkeypatch, registry_recovery, guard_assessment_sql,
+):
     from Api import questionnaire_sources
     from scripts.student_pilot_test_bundle import load_test_release, publish_test_release
 
@@ -743,6 +813,8 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         replay = publish_test_release(connection, bundle, publisher=publisher, principal="p4k-03-owned-test")
         assert replay["result"] == "existing"
         assert replay["program_id"] == published["program_id"]
+
+    release_db = guard_assessment_sql(release_db)
 
     for module in (routes, sessions, auth_service, database):
         monkeypatch.setattr(module, "get_connection", release_db)
@@ -832,7 +904,6 @@ def test_student_existing_publication_uses_same_assignment_and_plan(release_db, 
         assert saved["plan_checksum"] == checksum(plan)
         assert plan["role"]["code"] == "student"
         assert all(item["targets"] for item in plan["route"])
-        assert connection.execute("SELECT 1 FROM m5_cycles WHERE assignment_id=%s", (assignment_id,)).fetchone() is None
         _assert_frozen_mechanism(plan)
     _run_controlled_assessment(release_db, planned['assessment_id'], participant, plan,
                                recovery=registry_recovery, monkeypatch=monkeypatch)

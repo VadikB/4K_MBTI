@@ -106,7 +106,6 @@ def assess(*, rule, operation_id, stage, sources, refs, gateway, candidate_check
     receipt = {"rule": rule, "stage": stage, "review_operation_id": operation_id, "input_checksum": checksum(sources),
                "sources": refs, "candidate_checksum": candidate_checksum}
     dispatch_id = f"{operation_id}:context-case:{stage}:{receipt['input_checksum'][:16]}"
-    from Api import cycle_review_capture
 
     step = "rule"
     try:
@@ -120,9 +119,8 @@ def assess(*, rule, operation_id, stage, sources, refs, gateway, candidate_check
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
         step = "provider"
-        response = cycle_review_capture.invoke(
-            gateway, messages, role="context_review", trace=True,
-            capture_refs={"candidate_checksum": candidate_checksum, "stage": stage}, routing_key=dispatch_id, temperature=0, timeout_seconds=45, max_tokens=4500,
+        response = gateway.chat_with_trace(
+            messages, routing_key=dispatch_id, temperature=0, timeout_seconds=45, max_tokens=4500,
             response_format={"type": "json_object"},
         )
         step = "response"
@@ -137,9 +135,6 @@ def assess(*, rule, operation_id, stage, sources, refs, gateway, candidate_check
     else:
         result = {**receipt, "status": "findings" if findings else "compatible", "findings": findings,
                   "model": response.sent.get("model"), "response_checksum": hashlib.sha256(response.content.encode()).hexdigest()}
-    if step != "rule":
-        cycle_review_capture.record_processing({"kind": "context_review", "receipt": result},
-                                               attempt_id=cycle_review_capture.last_attempt_id())
     return result
 
 

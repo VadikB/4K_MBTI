@@ -202,6 +202,31 @@ CABINET_RESULT_JOINS_SQL = f"""
 """
 
 
+def organization_metrics(connection, organization_ids=None):
+    """Count ordinary Assessments and their latest authorized C-67 per organization."""
+    if organization_ids is not None and not organization_ids:
+        return []
+    scope = " AND assignment.organization_id=ANY(%s)" if organization_ids is not None else ""
+    params = (list(organization_ids),) if organization_ids is not None else ()
+    return connection.execute(f"""SELECT assignment.organization_id,
+            COUNT(*) FILTER (WHERE a.started_at IS NOT NULL)::int AS started,
+            COUNT(*) FILTER (WHERE completion.confirmed)::int AS closed,
+            COUNT(published.id)::int AS ready,
+            COUNT(published.id) FILTER (WHERE published.status='ready')::int AS full_status
+        FROM assessments a
+        {assignment.CABINET_BINDING_JOINS_SQL}
+        JOIN organizations organization ON organization.id=assignment.organization_id AND organization.is_active
+        CROSS JOIN LATERAL (SELECT COALESCE(({_ARCHIVED_ASSESSMENT_SQL}), FALSE) AS confirmed) completion
+        LEFT JOIN m8_results registered ON registered.assessment_id=a.assessment_id AND completion.confirmed
+        LEFT JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE
+        WHERE ({assignment.CABINET_BINDING_SQL})
+          AND assignment.status='active' AND assignment.revoked_at IS NULL
+          AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
+          AND a.plan_json->>'test_research' IS NULL
+          {scope}
+        GROUP BY assignment.organization_id""", params).fetchall()
+
+
 def latest_report_id(c, identity):
     row = c.execute(f"""SELECT published.id FROM assessments a
         {assignment.CABINET_BINDING_JOINS_SQL}

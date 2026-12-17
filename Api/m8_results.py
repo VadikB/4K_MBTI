@@ -417,20 +417,19 @@ def _require_assessment_report_claim(connection, results, work_id, token):
 
 def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                            target_profile: dict | None, created_by: int, gateway=None,
-                           connection_factory=None, service_recovery: bool = False,
-                           claim_cycle_db_id: int | None = None, claim_token=None,
-                           claim_work_id=None, claim_work_token=None, expected_assessment_id=None) -> dict:
-    """Generate and validate descriptive content outside the DB transaction."""
+                           claim_work_id, claim_work_token, expected_assessment_id,
+                           connection_factory=None) -> dict:
+    """Сформировать отчёт Assessment по квитанции работы, с повторной проверкой lease перед публикацией."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
-    from Api.m8_recommendation_basis import resolve
+    from Api.assessment import results as assessment_results
     from Api.m8_descriptive_report import generate
     with connection_factory() as connection:
-        results = read_results_revision(connection, results_revision_id)
-        if expected_assessment_id is not None and results.get("assessment_id") != str(expected_assessment_id):
+        results = assessment_results.read(connection, results_revision_id)
+        if results["assessment_id"] != str(expected_assessment_id):
             raise ValueError("ASSESSMENT_REPORT_RESULT_MISMATCH")
-        _, report_path, descriptive_path, source_set = _cycle_report_packages(
-            connection, results["cycle_id"], result=results)
+        _, report_path, descriptive_path, source_set = assessment_results.report_packages(
+            connection, expected_assessment_id, result=results)
         template_version = "m8-basic-report/" + load_report_package(report_path, source_set / "manifest.json")["manifest"]["version"]
         request = {"audience": audience, "target_profile": target_profile,
                    "template_version": template_version}
@@ -443,7 +442,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
             if prior["request_hash"] != request_hash:
                 raise ValueError("IDEMPOTENCY_CONFLICT")
             return read_report(connection, prior["id"])
-        if audience == "assessee" and not service_recovery:
+        if audience == "assessee":
             existing = connection.execute("""SELECT p.id FROM m8_results r
                 JOIN m8_result_revisions rr ON rr.results_id=r.id
                 JOIN m8_reports p ON p.result_revision_id=rr.id
@@ -452,13 +451,9 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                 (UUID(results["id"]),)).fetchone()
             if existing:
                 raise ValueError("M8_REPORT_ALREADY_PUBLISHED")
-        if claim_work_id is not None:
-            _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
-        wire_package = None
-        if results.get("assessment_id"):
-            from Api.assessment.results import report_wire_package
-            wire_package = report_wire_package(results, descriptive_path)
-        resolved = resolve(connection, results)
+        _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
+        wire_package = assessment_results.report_wire_package(results, descriptive_path)
+        resolved = assessment_results.resolve_basis(connection, results)
         frozen_checksum = checksum({"revision_id": results["revision_id"], "results": results["results"]})
         connection.commit()
     descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, wire_package=wire_package)
@@ -467,26 +462,13 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         raise ValueError("M8_REPORT_CONTENT_NOT_PUBLISHABLE")
     with connection_factory() as connection:
         if audience == "assessee":
-            # Serialize publication across revisions and API callers on the
-            # stable Cycle row, then recheck after detached generation.
-            if results.get('assessment_id'):
-                connection.execute('SELECT assessment_id FROM assessments WHERE assessment_id=%s FOR UPDATE',
-                                   (UUID(results['assessment_id']),)).fetchone()
-            else:
-                connection.execute("SELECT id FROM m5_cycles WHERE cycle_id=%s FOR UPDATE",
-                                   (UUID(results["cycle_id"]),)).fetchone()
-        if claim_cycle_db_id is not None:
-            claimed = connection.execute("""SELECT 1 FROM m10_report_claims
-                WHERE cycle_db_id=%s AND token=%s AND lease_until > NOW()""",
-                (claim_cycle_db_id, claim_token)).fetchone()
-            if not claimed:
-                raise ValueError("M10_REPORT_CLAIM_LOST")
-        if claim_work_id is not None:
-            _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
-        current = read_results_revision(connection, results_revision_id)
+            connection.execute('SELECT assessment_id FROM assessments WHERE assessment_id=%s FOR UPDATE',
+                               (UUID(results['assessment_id']),)).fetchone()
+        _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
+        current = assessment_results.read(connection, results_revision_id)
         if checksum({"revision_id": current["revision_id"], "results": current["results"]}) != frozen_checksum:
             raise ValueError("M8_RESULTS_REVISION_CHANGED")
-        if audience == "assessee" and not service_recovery:
+        if audience == "assessee":
             existing = connection.execute("""SELECT p.id FROM m8_results r
                 JOIN m8_result_revisions rr ON rr.results_id=r.id
                 JOIN m8_reports p ON p.result_revision_id=rr.id

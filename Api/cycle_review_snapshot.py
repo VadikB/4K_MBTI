@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from Api import cycle_review_capture, cycle_review_store as store, m8_results
+from Api import cycle_review_store as store, m8_results
 from Api.preparation_observation import reference
 from Api.assessment_assignment_sources import ASSIGNMENT_SCOPE_CHANGED
 
@@ -171,7 +171,7 @@ def _report(connection, cycle, pipeline):
              AS decision(item)) AS admissions
             FROM m6_cycle_calculations WHERE id=%s AND cycle_db_id=%s""", (calculation_id, cycle["id"])).fetchone()
         if calculation:
-            calculation["c56_json"]["admissions"] = [cycle_review_capture.admission_projection(decision)
+            calculation["c56_json"]["admissions"] = [_admission_projection(decision)
                                                     for decision in calculation.pop("admissions") or []]
     if report and report["cycle_id"] != str(cycle["cycle_id"]):
         raise ValueError("INTERNAL_RUN_REPORT_SCOPE_MISMATCH")
@@ -219,3 +219,17 @@ def collect(connection, run, cycle, state, *, event_through=None):
         snapshot.update(report=report, calculation=calculation,
                         assessment_evidence=_assessment_evidence(connection, cycle["id"], calculation))
     return snapshot
+
+
+def _admission_projection(decision):
+    """Reuse the saved verdicts and references, with provider messages in call records."""
+    fields = ("indicator_id", "schema_version", "reason_code", "considered_revision_ids", "included_revision_ids",
+              "excluded_revision_ids", "interpretable_revision_ids", "numeric_admissible",
+              "interpretation_admissible", "sufficiency", "source", "mechanism_ref", "processing_status")
+    result = {key: decision[key] for key in fields if key in decision}
+    row_fields = ("revision_id", "status", "reason_code", "rationale", "refs", "limitations", "output_checksum")
+    result["individual"] = [{key: row[key] for key in row_fields if key in row}
+                            for row in decision.get("individual", ())]
+    joint = decision.get("joint") or {}
+    result["joint"] = {key: joint[key] for key in row_fields if key in joint}
+    return result
