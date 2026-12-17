@@ -276,7 +276,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     const selectedProgram = 'program-definition:' + fixture.program_id;
     const isRegistryResponse = (response) => new URL(response.url()).pathname === '/users/admin/m8-access/reports';
     const registryOpen = (name) => registry.locator('.admin-report-row').filter({ hasText: name })
-      .getByRole('button', { name: 'Открыть', exact: true });
+      .getByRole('button', { name: /^(Открыть|Открыть пояснение)$/ });
     const reportBack = page.locator('#report-back-button');
     const checkReport = async (trigger, publication) => {
       const reading = page.waitForResponse((response) => response.url().endsWith('/m8-access/reports/' + publication.report_id));
@@ -377,9 +377,9 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
       await expect(registryProgram).toHaveValue(selectedProgram);
       await expect(registry.locator('.admin-report-row')).toHaveCount(5);
       await registryProgram.selectOption('');
-      await expect(registry.locator('.admin-report-row')).toHaveCount(7);
+      await expect(registry.locator('.admin-report-row')).toHaveCount(6);
       await expect(registryOpen('Отчёт прежней версии программы')).toBeVisible();
-      await expect(registryOpen('Исторический отчёт без привязки')).toBeVisible();
+      await expect(registryOpen('Исторический отчёт без привязки')).toHaveCount(0);
       await registry.getByRole('button', { name: 'К управлению' }).click();
       await expect(orgSelect).toHaveValue(String(id));
       await expect(tabs.nth(1)).toHaveAttribute('aria-pressed', 'true');
@@ -417,12 +417,14 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
       expect(params.get('organization_id')).toBe(String(id));
       expect(params.get('program')).toBe('');
       expect(params.has('program_definition_id')).toBe(false);
-      const publication = fixture.reports.legacy_report;
-      expect((await general.json()).items).toEqual(expect.arrayContaining([
-        expect.objectContaining({ cycle_id: publication.cycle_id, report_id: publication.report_id, status: 'ready' }),
+      const publication = fixture.reports.old_edition;
+      const all = (await general.json()).items;
+      expect(all).toEqual(expect.arrayContaining([
+        expect.objectContaining({ assessment_id: publication.cycle_id, report_id: publication.report_id, status: 'ready' }),
       ]));
+      expect(all.some(item => item.cycle_id === fixture.reports.legacy_report.cycle_id)).toBe(false);
       await expect(registryProgram.locator('option:checked')).toHaveText('Все программы');
-      await checkReport(registryOpen('Исторический отчёт без привязки'), publication);
+      await checkReport(registryOpen('Отчёт прежней версии программы'), publication);
       await page.reload();
       await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
       await reportBack.click();

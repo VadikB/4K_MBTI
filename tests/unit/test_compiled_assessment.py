@@ -2,7 +2,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from Api.assessment import compiled_as, compiled_dialogue, m6_input, passport, runtime, storage
+from Api.assessment import assignment, compiled_as, compiled_dialogue, m6_input, passport, runtime, storage
 from Api.m5_case_runtime import checksum
 
 
@@ -84,6 +84,27 @@ def test_compiled_character_context_uses_only_material_available_to_the_audience
 def test_frozen_m6_packages_remain_resolvable():
     for version in ('1.0.0','2.0.0','3.0.0','3.1.0','3.2.0','3.3.0','3.4.0','3.5.0','3.6.0','3.6.1'):
         assert m6_input.prompt_package(version)['ref']['version']==version
+
+
+@pytest.mark.parametrize(('module', 'directory', 'code'), [
+    (passport, 'v11', 'ASSESSMENT_PROMPT_PACKAGE_INVALID'),
+    (m6_input, 'v16', 'M6_PROMPT_PACKAGE_INVALID'),
+])
+def test_new_assignment_rejects_malformed_mechanism_manifest(tmp_path, monkeypatch, module, directory, code):
+    package = tmp_path / directory
+    package.mkdir()
+    (package / 'manifest.json').write_bytes(b'[]')
+    monkeypatch.setattr(module, 'PACKAGE', tmp_path / module.PACKAGE.name)
+    with pytest.raises(ValueError, match=f'^{code}$'):
+        assignment._standard_mechanism()
+
+
+def test_new_specialist_structure_rejects_changed_manifest(tmp_path, monkeypatch):
+    (tmp_path / 'manifest.json').write_bytes(b'[]')
+    (tmp_path / 'projection.json').write_bytes(b'{}')
+    monkeypatch.setattr(compiled_as, '_PACKAGE', tmp_path)
+    with pytest.raises(ValueError, match='^AS_COMPILED_PROJECTION_CHECKSUM_MISMATCH$'):
+        compiled_as.freeze({'passport': {}}, None)
 
 
 def test_m6_action_proof_distinguishes_pending_action_and_a_performed_plan():

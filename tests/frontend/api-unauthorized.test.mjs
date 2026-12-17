@@ -154,3 +154,29 @@ test('an unfinished old recovery does not suppress recovery for the current gene
 
   recoveryResolvers.forEach((resolve) => resolve());
 });
+
+test('a protected screen that closed while reading a 401 cannot recover a newer screen', async () => {
+  const body = Promise.withResolvers();
+  let active = true;
+  let recoveries = 0;
+  registerUnauthorizedResponseHandler(() => {
+    recoveries += 1;
+  });
+  const response = unauthorizedResponse('Old screen');
+  response.text = () => body.promise;
+
+  const stale = assert.rejects(
+    readApiResponse(response, 'Fallback', { isCurrent: () => active }),
+    StaleApiResponseError,
+  );
+  active = false;
+  body.resolve('{"detail":"Old screen"}');
+  await stale;
+  assert.equal(recoveries, 0);
+
+  await assert.rejects(
+    readApiResponse(unauthorizedResponse(), 'Fallback', { isCurrent: () => true }),
+    (error) => error instanceof ApiResponseError && error.status === 401,
+  );
+  assert.equal(recoveries, 1);
+});

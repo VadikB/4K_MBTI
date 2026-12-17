@@ -35,7 +35,8 @@ def db(test_database_url):
     c.execute("""CREATE UNIQUE INDEX assignment_active_unique ON organization_assessment_assignments
         (organization_id,recipient_user_id,assignment_ref) WHERE status='active' AND revoked_at IS NULL""")
     c.execute("""CREATE TABLE assessment_program_definitions(id BIGINT,code TEXT,version TEXT,name TEXT,
-        status TEXT,assessment_configuration_id BIGINT,assignment_ref TEXT,definition_checksum TEXT)""")
+        status TEXT,assessment_configuration_id BIGINT,assignment_ref TEXT,definition_checksum TEXT,
+        source_refs_json JSONB NOT NULL DEFAULT '{}'::jsonb)""")
     c.execute(
         "CREATE TABLE assessment_program_allowed_roles(program_definition_id BIGINT,role_profile_version_id BIGINT)"
     )
@@ -157,6 +158,46 @@ def test_channel_replay_returns_committed_result_without_reapplying(db, monkeypa
             expected_revision=1,
             action_input={"kind": "text", "text": "different"},
             idempotency_key="key",
+        )
+
+
+def test_legacy_program_is_hidden_but_its_exact_connection_receipt_can_replay(db, monkeypatch):
+    c, _, _ = db
+    c.execute("""INSERT INTO assessment_program_definitions
+        VALUES(1,'specialist_pilot','2.2','Historical','published',11,'specialist-pilot','program-checksum')""")
+    c.execute("INSERT INTO assessment_program_allowed_roles VALUES(1,2)")
+    row = {
+        "archived_at": None,
+        "organization_id": 17,
+        "runtime_assignment_ref": "specialist-pilot",
+        "snapshot_json": {
+            "assessment_spec": {"assessment_configuration_ref": "agent4k:configuration:11"},
+            "role": {"agent4k_role_profile_version_id": 2},
+        },
+    }
+
+    def replay(connection, *, organization_id, program_definition_id, operation_id, actor_user_id):
+        assert (connection, organization_id, program_definition_id, actor_user_id) == (c, 17, 1, 21)
+        if operation_id != "historical-receipt":
+            raise ValueError("PROGRAM_NOT_AVAILABLE")
+        return {"program_code": "specialist_pilot", "program_version": "2.2"}
+
+    monkeypatch.setattr(channel, "context", lambda *_args, **_kwargs: row)
+    monkeypatch.setattr(channel, "service_actor", lambda *_args: 21)
+    monkeypatch.setattr(channel.assessment_programs, "connect", replay)
+
+    assert channel.program_options(c, row) == []
+    assert channel.connect_program(
+        c, assignment_ref="external-bot-ref", program_definition_id=1, operation_id="historical-receipt"
+    ) == {"program_definition_id": 1, "program_code": "specialist_pilot", "program_version": "2.2",
+          "status": "connected"}
+    with pytest.raises(ValueError, match="^PROGRAM_NOT_AVAILABLE$"):
+        channel.connect_program(
+            c, assignment_ref="external-bot-ref", program_definition_id=1, operation_id="new-connection"
+        )
+    with pytest.raises(ValueError, match="^EDUCATIONAL_CONTEXT_PROGRAM_NOT_COMPATIBLE$"):
+        channel.connect_program(
+            c, assignment_ref="external-bot-ref", program_definition_id=99, operation_id="historical-receipt"
         )
 
 

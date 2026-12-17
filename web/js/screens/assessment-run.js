@@ -2,12 +2,29 @@ import { installAssessmentClipboardPolicy } from '../assessment-clipboard.js';
 import { ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED } from '../config.js';
 import { state } from '../state.js';
 import { hideAllPanels } from '../router.js';
-import { readApiResponse, fetchWithDeadline as fetch } from '../api.js';
+import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const answerKinds = ['turn', 'submit'];
+const emptyAudience = { allowed: [], default: [] };
 let generation = 0;
 
-export async function openAssessmentRun(identity) {
+const sameEdition = (a, b) => a.revision === b.revision && a.version === b.version;
+const sameChoices = (a, b) => answerKinds.every((kind) =>
+  a[kind].length === b[kind].length && a[kind].every((id, index) => id === b[kind][index]));
+const sameDraft = (a, b) => a.editId === b.editId && a.text === b.text && sameChoices(a.choices, b.choices);
+
+const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
+window.addEventListener('agent4k:assessment-context-cleared', () => {
+  document.getElementById('assessment-run-panel')?.replaceChildren();
+  try {
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith(draftKeyPrefix)) window.sessionStorage.removeItem(key);
+    }
+  } catch { /* Storage may be unavailable. */ }
+});
+
+export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
   const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
   hideAllPanels(); state.currentScreen = 'assessment-run';
   let panel = document.getElementById('assessment-run-panel');
@@ -18,108 +35,616 @@ export async function openAssessmentRun(identity) {
   installAssessmentClipboardPolicy(panel,{enabled:ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED,isActive:()=>state.currentScreen==='assessment-run' && !panel.classList.contains('hidden')});
   panel.classList.remove('hidden');
   window.history.replaceState({ screen: 'assessment-run' }, '', '/?screen=assessment-run&assessment_id=' + encodeURIComponent(identity));
-  let model; let saving = Promise.resolve(); let pending = null; let busy = false; let draftVersion = 0; let inputCase = null;
+  let model;
+  let editor = null;
+  let saving = Promise.resolve();
+  let pending = null;
+  let busy = false;
+  let notice = '';
+  let draftNotice = '';
+  let readSequence = 0;
+  let appliedRead = 0;
+  let unavailable = false;
+  let acceptedAnswer = null;
+  let recovery;
+  const recoveryKey = draftKeyPrefix + JSON.stringify([String(owner), String(identity)]);
+  const persist = () => {
+    if (!current()) return;
+    try {
+      if (!editor?.dirty && !pending) {
+        window.sessionStorage.removeItem(recoveryKey);
+        return;
+      }
+      const local = editor?.dirty ? {
+        situationId: editor.situationId, text: editor.text, choices: editor.choices, editId: editor.editId,
+        base: editor.base, issue: editor.issue, conflictShown: editor.conflictShown, attempt: editor.attempt,
+      } : null;
+      window.sessionStorage.setItem(recoveryKey, JSON.stringify({
+        assignmentId: model.assignment_id, editor: local, pending,
+      }));
+    } catch { /* Keep the editor usable when storage is unavailable. */ }
+  };
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
   const url = '/users/assessment/' + encodeURIComponent(identity) + '/runtime';
+  const active = () => current() && !unavailable;
+  const requireActive = () => {
+    if (!active()) throw new StaleApiResponseError();
+  };
   const api = async (suffix = '', options = {}) => {
-    if (!current()) throw new Error('Сессия изменилась.');
-    const result = await readApiResponse(await fetch(url + suffix, {
-      credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json' },
-    }), 'Не удалось прочитать состояние оценки.');
-    if (!current()) throw new Error('Сессия изменилась.');
-    return result;
+    requireActive();
+    try {
+      const response = await fetch(url + suffix, {
+        credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json' },
+      });
+      requireActive();
+      return await readApiResponse(response, 'Не удалось прочитать состояние оценки.', { isCurrent: active });
+    } finally {
+      requireActive();
+    }
+  };
+  const verifyIdentity = (next) => {
+    if (next.assessment_id !== identity || (assignmentId != null && next.assignment_id !== assignmentId)) {
+      throw new Error('Получено состояние другого назначения.');
+    }
+    return next;
+  };
+  const openHome = async () => {
+    const { loadDashboard } = await import('../screen-loaders.js');
+    const { openDashboard } = await loadDashboard();
+    if (current()) openDashboard({ refresh: true });
   };
   const feedback = (text) => { if (!current()) return; const element = panel.querySelector('[role=status]'); if (element) element.textContent = text; };
+  const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
+    (kind !== 'retry' || Boolean(model.retry_target &&
+      model.retry_target.situation_id === model.current_situation?.situation_id));
+  const audienceOptions = (as, kind) => as?.recipient_options?.[kind] ?? emptyAudience;
+  const invalidAudience = (kind) => editor?.choices[kind].some((id) => !audienceOptions(model.current_situation, kind).allowed.includes(id));
+  const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'finish'].includes(kind);
+  const canSend = (kind) => allowed(kind) && !busy && !pending && !conflictBlocks(kind) &&
+    (!answerKinds.includes(kind) || Boolean(editor && !invalidAudience(kind)));
+  const canResolve = () => editor?.issue === 'conflict' && !busy && !editor.inFlight;
+  const audienceName = (as, kind, id) => id === 'participant'
+    ? (kind === 'turn' ? 'Себе' : 'Письменный итог')
+    : as?.actors.find((item) => item.id === id)?.name || id;
+  const syncConflict = () => {
+    const box = panel.querySelector('[data-draft-conflict]');
+    if (!box) return;
+    const visible = editor.issue === 'conflict' || (editor.issue === 'checking' && editor.conflictShown);
+    box.classList.toggle('hidden', !visible);
+    if (!visible) return;
+    const as = model.current_situation;
+    const saved = draftSnapshot(as);
+    for (const [kind, value] of [['local', editor], ['saved', saved]]) {
+      const area = box.querySelector('[data-draft-variant="' + kind + '"]');
+      area.querySelector('[data-draft-text]').textContent = value.text || 'Текст отсутствует.';
+      for (const action of answerKinds) {
+        area.querySelector('[data-draft-recipients="' + action + '"]').textContent =
+          value.choices[action].map((id) => audienceName(as, action, id)).join(', ') || 'Нет';
+      }
+    }
+    for (const button of box.querySelectorAll('[data-draft-choice]')) {
+      button.disabled = !canResolve();
+    }
+  };
+  const syncControls = () => {
+    if (!current()) return;
+    for (const button of panel.querySelectorAll('[data-command]')) button.disabled = !canSend(button.dataset.command);
+    for (const kind of answerKinds) {
+      panel.querySelector(`[data-audience="${kind}"] [data-audience-warning]`)?.classList.toggle('hidden', !invalidAudience(kind));
+    }
+    const previous = panel.querySelector('[data-pending-command]');
+    previous.classList.toggle('hidden', !pending);
+    previous.querySelector('[data-receipt]').disabled = busy;
+    previous.querySelector('[data-retry-delivery]').disabled = busy || Boolean(pending && conflictBlocks(pending.request.kind));
+    if (pending) {
+      const { request } = pending;
+      const answer = answerKinds.includes(request.kind);
+      const as = model.current_situation;
+      previous.querySelector('[data-pending-preview]').classList.toggle('hidden', !answer);
+      if (answer) {
+        previous.querySelector('h3').textContent = request.kind === 'turn' ? 'Предыдущая отправка хода' : 'Предыдущая сдача итога';
+        previous.querySelector('[data-pending-text]').textContent = request.text || 'Текст отсутствует.';
+        previous.querySelector('[data-pending-recipients]').textContent = request.recipients
+          .map((id) => audienceName(as?.situation_id === request.situation_id ? as : null, request.kind, id)).join(', ') || 'Нет';
+      }
+    }
+    syncConflict();
+    const draftStatus = editor?.issue === 'checking' ? 'Уточняем сохранённый черновик. Отправка приостановлена.'
+      : editor?.issue === 'conflict' ? 'Черновик изменился. Выберите вариант, чтобы продолжить отправку.' : draftNotice;
+    feedback([notice, model?.status_message, editor?.issue && draftNotice, draftStatus].filter(Boolean).join(' '));
+  };
+  const timer = () => {
+    panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' +
+      (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
+  };
+  const renderAudience = (as, kind, legend) => {
+    const options = audienceOptions(as, kind).allowed;
+    if (!options.length && !invalidAudience(kind)) return '';
+    const fields = options.map((id) => {
+      const name = audienceName(as, kind, id);
+      return '<label><input type="checkbox" value="' + escape(id) + '" ' +
+        (editor.choices[kind].includes(id) ? 'checked' : '') + '>' + escape(name) + '</label>';
+    }).join('');
+    return '<fieldset data-audience="' + kind + '"><legend>' + legend + '</legend>' + fields +
+      '<div class="hidden" data-audience-warning><p>Прежний список недоступен. Выберите получателей заново.</p>' +
+      '<button class="ghost-button" data-clear-audience>Очистить прежний выбор</button></div></fieldset>';
+  };
+  const conflictMarkup = () => '<section class="hidden assessment-draft-conflict" data-draft-conflict aria-label="Конфликт черновика">' +
+    '<div class="assessment-draft-variants">' + [['local', 'Ваш вариант'], ['saved', 'Сохранённый вариант']].map(([kind, title]) =>
+      '<div data-draft-variant="' + kind + '"><h3>' + title + '</h3><p data-draft-text></p>' +
+      '<dl><dt>Адресаты хода</dt><dd data-draft-recipients="turn"></dd>' +
+      '<dt>Получатели итога</dt><dd data-draft-recipients="submit"></dd></dl></div>').join('') + '</div>' +
+    '<button class="ghost-button" data-draft-choice="local">Оставить мой вариант</button>' +
+    '<button class="ghost-button" data-draft-choice="saved">Использовать сохранённый вариант</button></section>';
   const render = () => {
     if (!current()) return;
     const as = model.current_situation;
-    const key = as?.situation_id;
-    const hasComposer = key === inputCase && Boolean(panel.querySelector('textarea'));
-    const text = hasComposer ? panel.querySelector('textarea').value : as?.draft?.text;
-    const selected = hasComposer ? [...panel.querySelectorAll('input[type=checkbox]:checked')].map((x) => x.value) : as?.draft?.recipients;
-    inputCase = key; draftVersion = as?.draft?.version || 0;
     const active = model.state === 'active' && as?.state === 'active';
-    const waiting = model.pending_action?.state === 'pending';
-    const blocked = as?.state === 'failed' || model.pending_action?.state === 'failed';
-    const disabled = waiting || (model.research && blocked);
+    const opening = model.position === 0 ? 'start' : 'next';
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
-      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' +
-          (model.research ? '<a href="/users/assessment/' + encodeURIComponent(identity) + '/research-export" download>Скачать разбор (HTML и JSON)</a>' : '') :
+      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
         active ? '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
           '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
           '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>' +
-          '<label>Ваш ответ<textarea rows="6" maxlength="100000">' + escape(text || '') + '</textarea></label><fieldset><legend>Адресаты</legend>' +
-          [...as.actors, { id: 'participant', name: 'Письменный итог' }].map((a) => '<label><input type="checkbox" value="' + escape(a.id) + '" ' + ((Array.isArray(selected) ? selected : as.default_recipients).includes(a.id) ? 'checked' : '') + '>' + escape(a.name) + '</label>').join('') + '</fieldset>' +
-          '<button class="ghost-button" data-command="turn" ' + (disabled ? 'disabled' : '') + '>Отправить</button><button class="primary-button" data-command="submit" ' + (disabled ? 'disabled' : '') + '>Сдать итог ситуации</button>' :
-          '<p>' + (as?.state === 'failed' ? 'Материалы не удалось подготовить. Повторите обработку сохранённого шага.' : ['preparing', 'waiting'].includes(model.state) ? 'Готовим материалы ситуации.' : model.state === 'between' ? 'Перерыв. Таймер ответов остановлен.' : 'Материалы готовы.') + '</p>' +
-          (as?.state === 'failed' ? '' : '<button data-command="' + (model.position === 0 ? 'start' : 'next') + '">' + (model.research && model.position === 0 ? 'Начать оценку' : 'Открыть ситуацию') + '</button>')) +
-      (!model.waiting_for_result ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
-      (model.pending_action?.state === 'failed' || as?.state === 'failed' ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
-      (model.research && blocked ? '<button data-command="skip">Пропустить ситуацию и перейти дальше</button>' : '') +
+          '<label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
+          renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога') +
+          conflictMarkup() + '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>' +
+          '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
+          (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
+          (model.state === 'planned' ? '<button data-prepare>Перейти к подготовке</button>' : '') +
+          (allowed(opening) ? '<button data-command="' + opening + '">Открыть ситуацию</button>' : '')) +
+      (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
+      (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
+      '<section class="hidden assessment-pending-command" data-pending-command aria-label="Предыдущая отправка">' +
+      '<div data-pending-preview><h3>Предыдущая отправка</h3><p data-pending-text></p>' +
+      '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
+      '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
+      '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
       '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
-    panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' + (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
-    if (waiting) feedback('Ответ сохранён. Ожидаем ответ собеседников.');
-    if (model.pending_action?.state === 'failed') feedback('Ответ сохранён. Обработка не завершилась; повторите сохранённый шаг.');
-    if (model.research && blocked) feedback('Введённые ответы сохранены. Таймер ответов остановлен. Повторите шаг или явно пропустите ситуацию.');
-    const problem = model.problems?.[0];
-    if (problem) {
-      const action = problem.allowed_actions.includes('retry_saved_step') &&
-        (model.pending_action?.state === 'failed' || as?.state === 'failed')
-        ? ' Повторите обработку сохранённого шага.'
-        : problem.allowed_actions.length ? ' Обратитесь к администратору оценки.' : '';
-      feedback(problem.message + action);
-    }
-    panel.querySelector('[data-home]').onclick = async () => {
-      const { loadDashboard } = await import('../screen-loaders.js');
-      const { openDashboard } = await loadDashboard();
-      if (current()) openDashboard();
-    };
+    timer();
+    syncControls();
+    panel.querySelector('[data-home]').onclick = openHome;
+    panel.querySelector('[data-prepare]')?.addEventListener('click', () => void runExclusive(preparePlanned));
     panel.querySelector('[data-result]')?.addEventListener('click', async () => {
       const { loadProcessing } = await import('../screen-loaders.js');
       const { openProcessing } = await loadProcessing();
-      if (current()) openProcessing({ cycleId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
+      if (current()) openProcessing({ assessmentId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
     });
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
+    panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
+    panel.querySelector('[data-retry-delivery]').onclick = () => {
+      if (pending && !conflictBlocks(pending.request.kind)) void runExclusive(() => verifyReceipt(true));
+    };
     panel.querySelectorAll('[data-command]').forEach((button) => { button.onclick = () => { void command(button.dataset.command); }; });
-    panel.querySelector('textarea')?.addEventListener('input', save);
-    panel.querySelectorAll('input[type=checkbox]').forEach((x) => x.addEventListener('change', save));
+    panel.querySelectorAll('[data-draft-choice]').forEach((button) => {
+      button.onclick = () => { void resolveDraft(button.dataset.draftChoice); };
+    });
+    const textarea = panel.querySelector('textarea');
+    if (textarea) {
+      textarea.value = editor.text;
+      textarea.addEventListener('input', () => save());
+    }
+    for (const group of panel.querySelectorAll('[data-audience]')) {
+      const kind = group.dataset.audience;
+      group.addEventListener('change', () => save(kind));
+      group.querySelector('[data-clear-audience]').onclick = () => {
+        for (const field of group.querySelectorAll('input[type=checkbox]:checked')) field.checked = false;
+        save(kind);
+      };
+    }
   };
-  const contentKey = (value) => JSON.stringify([value.research, value.state, value.position, value.pending_action, value.problems, value.current_situation?.situation_id, value.current_situation?.revision, value.current_situation?.history.map((x) => x.id), value.current_situation?.materials]);
+  const contentKey = (value) => JSON.stringify([
+    value.state, value.position, value.pending_action,
+    value.allowed_actions, value.status_message, value.retry_target,
+    value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
+    value.current_situation?.draft?.version, value.current_situation?.recipient_options,
+    value.current_situation?.history.map((x) => x.id), value.current_situation?.materials,
+  ]);
+  const showUnavailable = (error) => {
+    if (!current() || ![401, 403, 404].includes(error.status)) return false;
+    unavailable = true;
+    pending = null;
+    editor = null;
+    notice = '';
+    draftNotice = '';
+    persist();
+    if (!model) {
+      feedback('Оценка недоступна.');
+      return true;
+    }
+    model = { ...model, state: 'unavailable', current_situation: null, pending_action: null,
+      waiting_for_result: false, allowed_actions: [], retry_target: null, status_message: 'Оценка недоступна.' };
+    render();
+    return true;
+  };
+  const readModel = async () => {
+    if (unavailable) return;
+    const reading = ++readSequence;
+    try {
+      const next = verifyIdentity(await api('', { cache: 'no-store' }));
+      if (!active() || reading <= appliedRead) return;
+      const before = model?.current_situation;
+      const after = next.current_situation;
+      if (model && (next.position < model.position ||
+          (model.waiting_for_result && !next.waiting_for_result) ||
+          (!next.waiting_for_result && next.position === model.position && before &&
+            (after?.situation_id !== before.situation_id || after.revision < before.revision)))) return;
+      if (before && after?.situation_id === before.situation_id && after.revision === before.revision &&
+          (after.draft?.version ?? 0) < (before.draft?.version ?? 0)) {
+        after.draft = before.draft;
+      }
+      appliedRead = reading;
+      if (!model) restoreRecovery(next);
+      const changed = !model || contentKey(next) !== contentKey(model);
+      if (model) next.remaining_seconds = Math.min(model.remaining_seconds, next.remaining_seconds);
+      model = next;
+      const editorChanged = syncEditor(reading);
+      if (changed || editorChanged) render();
+      else { timer(); syncControls(); }
+      return true;
+    } catch (error) {
+      if (!current() || showUnavailable(error) || reading <= appliedRead || unavailable) return;
+      throw error;
+    }
+  };
   const refresh = async () => {
-    if (busy || !current()) return;
-    try { await saving; const next = await api(); const changed = !model || contentKey(next) !== contentKey(model); model = next;
-      if (changed) render();
-      else panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' + (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.'); }
-    catch (error) { feedback(error.message); }
+    if (busy || !current() || unavailable) return;
+    try { await readModel(); }
+    catch (error) {
+      if (editor?.issue) {
+        draftNotice = 'Не удалось прочитать состояние оценки.';
+        syncControls();
+      } else {
+        feedback(error.message);
+      }
+    }
   };
-  const readInput = () => ({ text: panel.querySelector('textarea')?.value || '', recipients: [...panel.querySelectorAll('input[type=checkbox]:checked')].map((x) => x.value) });
-  const save = () => {
-    const value = readInput(); const as = model.current_situation;
+  const readText = () => panel.querySelector('textarea')?.value ?? '';
+  const readRecipients = (kind) => [...panel.querySelectorAll(`[data-audience="${kind}"] input[type=checkbox]:checked`)].map((field) => field.value);
+  const draftSnapshot = (as, stored = as.draft ?? {}) => ({
+    situationId: as.situation_id, revision: as.revision, version: stored.version ?? 0,
+    text: stored.text ?? '', editId: stored.edit_id ?? null,
+    hasChoices: answerKinds.every((kind) => Array.isArray(stored.recipient_choices?.[kind])),
+    choices: Object.fromEntries(answerKinds.map((kind) => [kind,
+      stored.recipient_choices?.[kind] ?? stored.recipients ?? audienceOptions(as, kind).default])),
+  });
+  const adoptDraft = (draft, saved) => {
+    Object.assign(draft, { text: saved.text, choices: saved.choices, editId: saved.editId, base: saved,
+      dirty: false, issue: null, conflictShown: false, attempt: null, clearedRevision: null });
+    draftNotice = '';
+    persist();
+  };
+  const syncEditor = (reading = Infinity) => {
+    const as = model.current_situation;
+    if (model.state !== 'active' || as?.state !== 'active') {
+      editor = null;
+      acceptedAnswer = null;
+      draftNotice = '';
+      persist();
+      return false;
+    }
+    const saved = draftSnapshot(as);
+    if (editor?.situationId !== saved.situationId) {
+      const local = recovery?.editor;
+      recovery = null;
+      editor = { ...saved, base: saved, dirty: false, issue: null, attempt: null };
+      if (local?.situationId === saved.situationId) Object.assign(editor, local, { dirty: true });
+      draftNotice = editor.dirty && !editor.issue ? 'Черновик пока не сохранён.' : '';
+      if (!editor.dirty) { persist(); return true; }
+    }
+    const draft = editor;
+    if (draft.issue === 'checking' && reading <= draft.checkAfter) return false;
+    if (!draft.dirty) {
+      const awaitingAnswer = pending?.request.situation_id === as.situation_id && pending.request.text;
+      if (awaitingAnswer || draft.clearedRevision === as.revision || sameEdition(draft.base, saved)) return false;
+      adoptDraft(draft, saved);
+      return true;
+    }
+
+    if (saved.hasChoices && saved.editId && sameDraft(saved, draft)) {
+      adoptDraft(draft, saved);
+      return true;
+    }
+    // A verified command can carry forward an unchanged draft or consume its own
+    // edit. Neither server update grants permission to replace a different draft.
+    const request = acceptedAnswer?.request;
+    const carried = saved.revision > draft.base.revision &&
+      saved.version - draft.base.version === saved.revision - draft.base.revision && sameDraft(saved, draft.base);
+    const consumed = request?.situation_id === as.situation_id && saved.revision > draft.base.revision &&
+      saved.revision === request.expected_revision + 1 && !saved.editId && !saved.text && (saved.version === request.draft_version + 1 ||
+        acceptedAnswer.draftWasInFlight && saved.version === request.draft_version + 2);
+    if ((draft.attempt && saved.hasChoices && saved.editId && sameDraft(saved, draft.attempt)) ||
+        consumed || (carried && draft.issue !== 'conflict')) {
+      draft.base = saved;
+      draft.attempt = null;
+      draft.issue = null;
+      draft.conflictShown = false;
+      draftNotice = '';
+      persist();
+      queueDraft(draft);
+    } else if (!sameEdition(draft.base, saved)) {
+      draft.issue = 'conflict';
+      draft.conflictShown = true;
+      draftNotice = '';
+      persist();
+    }
+    return false;
+  };
+  const writeDraft = async (draft, base) => {
+    const value = { text: draft.text, choices: draft.choices, editId: draft.editId };
+    draft.attempt = value;
+    draft.inFlight = true;
+    persist();
+    syncControls();
+    try {
+      const saved = await api('/' + draft.situationId + '/draft', {
+        method: 'PUT', body: JSON.stringify({ text: value.text, recipients: value.choices.turn,
+          recipient_choices: value.choices, edit_id: value.editId, expected_revision: base.revision,
+          expected_version: base.version }),
+      });
+      if (!active() || editor !== draft) return;
+      const as = model.current_situation;
+      if (as.revision !== base.revision || draft.clearedRevision === base.revision ||
+          (as.draft?.version ?? 0) > saved.version) return;
+      const confirmed = draftSnapshot(as, saved);
+      if (saved.version !== base.version + 1 || !confirmed.hasChoices || !sameDraft(confirmed, value)) {
+        throw new Error('Черновик пока не подтверждён.');
+      }
+      as.draft = saved;
+      syncEditor();
+    } catch (error) {
+      if (showUnavailable(error) || !current() || editor !== draft || !draft.dirty ||
+          draft.base.revision > base.revision) return;
+      if (error.status === 409) {
+        draft.issue = 'checking';
+        draft.checkAfter = readSequence;
+        draftNotice = '';
+        persist();
+        syncControls();
+        // Runtime reads do not depend on the save queue or the command lock.
+        void readModel().catch(() => {
+          if (!active() || editor !== draft || !draft.issue) return;
+          draftNotice = 'Не удалось прочитать состояние оценки.';
+          syncControls();
+        });
+      } else {
+        draftNotice = 'Черновик пока не сохранён.';
+      }
+    } finally {
+      draft.inFlight = false;
+      if (editor === draft) syncControls();
+    }
+  };
+  const queueDraft = (draft) => {
+    const editId = draft.editId;
+    if (draft.queuedEdit === editId) return;
+    draft.queuedEdit = editId;
+    const writable = () => current() && !unavailable && editor === draft && draft.dirty &&
+      !draft.issue && draft.editId === editId && model.current_situation.revision === draft.base.revision;
     saving = saving.then(async () => {
-      const saved = await api('/' + as.situation_id + '/draft', { method: 'PUT', body: JSON.stringify({ ...value, expected_version: draftVersion }) });
-      draftVersion = saved.version; if (model.current_situation?.situation_id === as.situation_id) model.current_situation.draft = saved;
-    }).catch((error) => { feedback('Черновик не сохранён: ' + error.message); throw error; });
-    saving.catch(() => {});
+      try {
+        if (!writable()) return;
+        if (draft.attempt) await readModel();
+        if (writable()) await writeDraft(draft, draft.base);
+      } catch {
+        if (active() && editor === draft) {
+          draftNotice = 'Черновик пока не сохранён.';
+          syncControls();
+        }
+      } finally {
+        if (draft.queuedEdit === editId) draft.queuedEdit = null;
+      }
+    });
+  };
+  const save = (kind) => {
+    if (!active() || !editor) return;
+    if (kind) editor.choices = { ...editor.choices, [kind]: readRecipients(kind) };
+    Object.assign(editor, { text: readText(), editId: crypto.randomUUID(), dirty: true });
+    persist();
+    syncControls();
+    if (!editor.issue) queueDraft(editor);
+  };
+  const resolveDraft = async (choice) => {
+    if (!canResolve()) return;
+    const draft = editor;
+    const shown = draftSnapshot(model.current_situation);
+    if (choice === 'local') {
+      await runExclusive(() => writeDraft(draft, shown));
+      return;
+    }
+    const editId = draft.editId;
+    await runExclusive(async () => {
+      if (!await readModel() || !active() || editor !== draft || draft.issue !== 'conflict' || editId !== draft.editId) return;
+      const fresh = draftSnapshot(model.current_situation);
+      if (!sameEdition(shown, fresh)) return;
+      adoptDraft(draft, fresh);
+      render();
+    });
+  };
+  const matchesSentAnswer = ({ request }) => editor && editor.situationId === request.situation_id &&
+    editor.editId === (request.draft_edit_id ?? null) && editor.text === request.text &&
+    editor.choices[request.kind].length === request.recipients.length &&
+    editor.choices[request.kind].every((id) => request.recipients.includes(id));
+  const accepted = async (sent) => {
+    if (!active() || pending !== sent) return;
+    pending = null;
+    notice = '';
+    const { request } = sent;
+    if (request.text && editor?.situationId === request.situation_id) {
+      acceptedAnswer = sent;
+      if (matchesSentAnswer(sent)) {
+        Object.assign(editor, { text: '', editId: null, dirty: false, issue: null, conflictShown: false,
+          attempt: null, clearedRevision: request.expected_revision });
+        draftNotice = '';
+        render();
+      }
+    }
+    persist();
+    await readModel();
+  };
+  const conflictMessage = (kind, code) => {
+    if (code === 'ASSESSMENT_COLLECTION_CLOSED') return 'Сбор ответов завершён.';
+    if (kind === 'retry') return 'Условия повтора изменились.';
+    if (code === 'ASSESSMENT_AUDIENCE_INVALID') return 'Некоторые получатели недоступны. Выберите получателей заново.';
+    if (code === 'ASSESSMENT_ACTION_PENDING') return 'Предыдущая команда уже принята.';
+    if (code === 'ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT') return 'Этот ключ уже связан с другой командой.';
+    return 'Команда отклонена. Проверьте текущее состояние.';
+  };
+  const preserveUnacceptedAnswer = (sent) => {
+    if (!sent.request.text || !matchesSentAnswer(sent)) return;
+    editor.dirty = true;
+    editor.editId ??= crypto.randomUUID();
+  };
+  const rejected = async (sent, error) => {
+    if (!active() || pending !== sent) return;
+    pending = null;
+    if (showUnavailable(error)) return;
+    preserveUnacceptedAnswer(sent);
+    persist();
+    if (error.status === 409) {
+      notice = conflictMessage(sent.request.kind, error.code ?? error.message);
+      await readModel();
+    } else {
+      notice = 'Не удалось выполнить команду.';
+    }
+  };
+  const deliver = async (sent, checkAfterUncertain) => {
+    try {
+      await api('/commands', { method: 'POST', body: sent.body });
+    } catch (error) {
+      if (!active() || pending !== sent || error instanceof StaleApiResponseError) return;
+      if (error.status >= 400 && error.status < 500 && error.status !== 408 && !error.outcomeUnknown) {
+        await rejected(sent, error);
+      } else {
+        notice = 'Отправка пока не подтверждена.';
+        if (checkAfterUncertain) await verifyReceipt();
+      }
+      return;
+    }
+    await accepted(sent);
+  };
+  const previousCommandExpired = (request) => {
+    if (model.state === 'collection_closed' || model.position > request.expected_position) return true;
+    const as = model.current_situation;
+    return ['start', 'next', 'turn', 'submit', 'retry'].includes(request.kind) &&
+      Number.isInteger(request.expected_revision) && as?.situation_id === request.situation_id &&
+      as.revision > request.expected_revision;
+  };
+  const readReceipt = async (request) => {
+    const id = request.request_id;
+    const receipt = await api('/receipt?request_id=' + encodeURIComponent(id), { cache: 'no-store' });
+    if (receipt.request_id !== id || typeof receipt.accepted !== 'boolean' ||
+        (receipt.accepted && receipt.kind && receipt.kind !== request.kind)) {
+      throw new Error('Не удалось проверить отправку.');
+    }
+    return receipt.accepted;
+  };
+  const verifyReceipt = async (repeat = false) => {
+    const sent = pending;
+    if (!sent) return;
+    const { request } = sent;
+    if (await readReceipt(request)) {
+      await accepted(sent);
+      return;
+    }
+    await readModel();
+    if (!active() || pending !== sent) return;
+    if (previousCommandExpired(request)) {
+      // The runtime read and command serialize on Assessment. Recheck after
+      // the irreversible transition in case the original committed in between.
+      if (await readReceipt(request)) {
+        await accepted(sent);
+      } else if (active() && pending === sent) {
+        pending = null;
+        notice = 'Предыдущая команда не принята. Доступны текущие действия.';
+        preserveUnacceptedAnswer(sent);
+        persist();
+        if (syncEditor()) render();
+      }
+    } else if (repeat && !conflictBlocks(request.kind)) {
+      await deliver(sent, false);
+    } else {
+      notice = 'Отправка пока не подтверждена.';
+    }
+  };
+  const runExclusive = async (operation) => {
+    if (busy || !current() || unavailable) return;
+    busy = true;
+    appliedRead = ++readSequence;
+    syncControls();
+    try {
+      await operation();
+    } catch (error) {
+      if (active() && !(error instanceof StaleApiResponseError) && !showUnavailable(error)) {
+        notice = pending ? 'Не удалось проверить отправку.' : 'Не удалось обновить состояние оценки.';
+      }
+    } finally {
+      busy = false;
+      syncControls();
+    }
   };
   const command = async (kind) => {
-    if (busy || !current()) return;
-    if (kind === 'skip' && !window.confirm('Пропустить эту ситуацию? Введённое сохранится, но ситуация не будет считаться сданной.')) return;
-    if (kind === 'finish' && !window.confirm('Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.')) return;
-    if (pending && pending.kind !== kind) { feedback('Сначала повторите предыдущее действие для проверки сохранённого запроса.'); return; }
-    busy = true;
-    try {
-      await saving;
-      if (!pending) pending = { request_id: crypto.randomUUID(), kind, expected_position: model.position, situation_id: model.current_situation?.situation_id, expected_revision: model.current_situation?.revision,
-        turn_id: crypto.randomUUID(), ...readInput() };
-      await api('/commands', { method: 'POST', body: JSON.stringify(pending) }); pending = null;
-      model = await api(); render();
-    } catch (error) { feedback(error.message + (pending ? ' Повторите действие для проверки сохранённого запроса.' : '')); }
-    finally { busy = false; }
+    if (!current() || !canSend(kind)) return;
+    if (kind === 'finish') {
+      const confirmation = 'Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.';
+      const unsaved = editor?.dirty ? ' Несохранённые изменения черновика будут потеряны.' : '';
+      if (!window.confirm(confirmation + unsaved)) return;
+    }
+    const as = model.current_situation;
+    const request = { request_id: crypto.randomUUID(), kind, expected_position: model.position,
+      situation_id: as?.situation_id, expected_revision: as?.revision };
+    if (kind === 'retry') {
+      const { work_id, action_id, failure_version } = model.retry_target;
+      Object.assign(request, { work_id, action_id, failure_version });
+    } else if (answerKinds.includes(kind)) {
+      const input = { text: readText(), recipients: readRecipients(kind) };
+      const selected = editor.choices[kind];
+      if (input.text !== editor.text || input.recipients.length !== selected.length ||
+          input.recipients.some((id) => !selected.includes(id))) {
+        Object.assign(editor, { text: input.text, choices: { ...editor.choices, [kind]: input.recipients },
+          editId: crypto.randomUUID(), dirty: true });
+      }
+      Object.assign(request, input, { turn_id: crypto.randomUUID(), draft_version: editor.base.version });
+      if (editor.editId) request.draft_edit_id = editor.editId;
+    }
+    const draftWasInFlight = Boolean(request.draft_edit_id && editor?.dirty);
+    pending = { request, body: JSON.stringify(request), draftWasInFlight };
+    persist();
+    notice = 'Отправляем команду.';
+    await runExclusive(() => deliver(pending, true));
   };
-  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
-  try { model = await api('/prepare', { method: 'POST' }); render(); }
-  catch (error) { feedback(error.message); }
-  const poll = window.setInterval(() => { if (!current()) window.clearInterval(poll); else void refresh(); }, 3000);
+  const restoreRecovery = (next) => {
+    try {
+      const stored = JSON.parse(window.sessionStorage.getItem(recoveryKey));
+      if (stored && stored.assignmentId === next.assignment_id) recovery = stored;
+    } catch { /* Storage may be unavailable. */ }
+    if (recovery?.pending) {
+      pending = recovery.pending;
+      notice = 'Отправка пока не подтверждена.';
+    }
+  };
+  const preparePlanned = async () => {
+    await readModel();
+    if (!active() || model?.state !== 'planned') return;
+    const prepared = verifyIdentity(await api('/prepare', { method: 'POST' }));
+    if (!active()) return;
+    model = prepared;
+    syncEditor();
+    render();
+  };
+  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>' +
+    '<button class="ghost-button" data-home>Мои оценки</button>';
+  panel.querySelector('[data-home]').onclick = openHome;
+  try {
+    if (prepare) await preparePlanned();
+    else await readModel();
+  } catch (error) {
+    if (!showUnavailable(error)) feedback(error.message);
+  }
+  const poll = window.setInterval(() => {
+    if (!current() || unavailable) window.clearInterval(poll);
+    else void refresh();
+  }, 3000);
 }
 
 export async function openAssignedAssessment() {
@@ -128,7 +653,10 @@ export async function openAssignedAssessment() {
   const model = await readApiResponse(await fetch('/users/' + owner + '/acquaintance', { credentials: 'same-origin' }), 'Не удалось прочитать назначение оценки.');
   if (state.pendingUser?.id !== owner || state.identityEpoch !== epoch) return;
   if (model.assigned_assessment && model.assigned_assessment.status !== 'awaiting_profile') {
-    await openAssessmentRun(model.assigned_assessment.assessment_id);
+    const assigned = model.assigned_assessment;
+    await openAssessmentRun(assigned.assessment_id, {
+      assignmentId: assigned.assignment_id, prepare: assigned.status === 'planned',
+    });
   } else {
     const { openOnboardingScreen } = await import('../screen-loaders.js');
     await openOnboardingScreen();

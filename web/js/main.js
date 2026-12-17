@@ -221,7 +221,7 @@ const bootApp = async () => {
       state.activeArea = 'management';
       state.isAdmin = true;
     } else if (
-      ['auth-complete', 'onboarding', 'dashboard', 'ai-welcome', 'prechat', 'interview', 'profile', 'reports', 'processing', 'chat'].includes(screen)
+      ['auth-complete', 'onboarding', 'dashboard', 'ai-welcome', 'prechat', 'interview', 'profile', 'reports', 'processing', 'chat', 'assessment-run'].includes(screen)
       || (screen === 'report' && params.get('report_access') !== 'customer')
     ) {
       state.activeArea = 'assessment';
@@ -237,9 +237,10 @@ const bootApp = async () => {
       return;
     }
     if (screen === 'report' && state.isAdmin && params.get('report_access') === 'customer'
-      && params.get('cycle_id') && params.get('report_id')) {
+      && (params.get('assessment_id') || params.get('cycle_id')) && params.get('report_id')) {
       await openReportScreen({
         m8CycleId: params.get('cycle_id'),
+        m8AssessmentId: params.get('assessment_id'),
         m8ReportId: params.get('report_id'),
         customerAccess: true,
         returnTarget: window.history.state?.reportReturnTarget === 'admin-organizations'
@@ -290,9 +291,9 @@ const bootApp = async () => {
     }
     if (!state.isAdmin) {
       try {
-        if (screen === 'report' && params.get('cycle_id')) {
+        if (screen === 'report' && (params.get('assessment_id') || params.get('cycle_id'))) {
           await openReportScreen({
-            m8CycleId: params.get('cycle_id'), m8ReportId: params.get('report_id'),
+            m8CycleId: params.get('cycle_id'), m8AssessmentId: params.get('assessment_id'), m8ReportId: params.get('report_id'),
             previousReportId: params.get('previous_report_id') || '', comparisonView: params.get('report_view') === 'comparison',
             returnTarget: window.history.state?.reportReturnTarget ?? (params.get('report_id') ? 'reports' : 'home'),
           });

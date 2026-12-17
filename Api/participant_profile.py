@@ -4,6 +4,30 @@ from Api import assessment_assignment_sources as assignment_sources
 from Api.assessment_role_profiles import list_available_role_profiles, get_selected_role_profile
 
 
+LEGACY_ADMIN_ROLE_CODE = "admin"
+LEGACY_ADMIN_ROLE_NAME = "Администратор"
+
+
+def professional_position(account: dict) -> str | None:
+    position = str(account.get("raw_position") or "").strip()
+    if position:
+        return position
+    previous = str(account.get("job_description") or "").strip()
+    if (account.get("role_code"), previous) == (LEGACY_ADMIN_ROLE_CODE, LEGACY_ADMIN_ROLE_NAME):
+        return None
+    return previous or None
+
+
+def read_participant_record(connection, user_id: int) -> dict:
+    return connection.execute("""
+        SELECT u.full_name, u.email, u.job_description, role.code AS role_code, profile.raw_position
+        FROM users u
+        LEFT JOIN roles role ON role.id=u.role_id
+        LEFT JOIN user_role_profiles profile ON profile.id=u.active_profile_id AND profile.user_id=u.id
+        WHERE u.id=%s
+    """, (user_id,)).fetchone() or {}
+
+
 def _confirmed_acquaintance_professional(connection, *, user_id: int, organization_id: int) -> tuple[dict, int | None]:
     """Return the latest immutable corporate answer set for this tenant, if present."""
     available = connection.execute(

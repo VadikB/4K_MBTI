@@ -124,6 +124,7 @@ test('actual add-member handler displays the scoped API reason through productio
     source.indexOf('export const resetAdminOrganizationMemberPassword =')).replace('export const ', 'const ');
   const messages = [];
   const context = vm.createContext({
+    participationFeedback: () => null,
     organizationProgramState: () => ({ status: 'not_connected' }),
     setStatus: (message, tone) => messages.push({ message, tone }),
     requestOrganizations: async () => readApiResponse(new Response(JSON.stringify({ detail:

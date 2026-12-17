@@ -1,0 +1,379 @@
+"""Приёмка закрытой Assessment через штатные HTTP двух кабинетов."""
+
+import pytest
+
+from tests.assessment_assignment_fixtures import payload, release_db  # noqa: F401
+from tests.integration.test_assessment_cabinets_db import _cabinet, _stage
+from tests.integration.test_assessment_recovery_db import scenario, s02_open_first  # noqa: F401
+
+
+pytestmark = pytest.mark.integration
+
+
+def test_closed_assessment_has_one_processing_card_in_both_cabinets(scenario):
+    closed = payload(scenario.owner.post(scenario.url + "/runtime/commands", json={
+        "request_id": "adm04-finish", "kind": "finish", "expected_position": 0,
+    }))
+    assert closed["state"] == "collection_closed"
+    assert closed["close_reason"] == "participant_finished"
+    dashboard = _cabinet(scenario)
+    assert dashboard["current_assessments"] == []
+    [card] = dashboard["completed_assessments"]
+    assert (card["assessment_id"], card["assignment_id"]) == (scenario.identity, scenario.assignment)
+    stage = _stage(scenario.admin, scenario)
+    assert stage["assessment_id"] == card["assessment_id"]
+    assert card["status"] == stage["code"] == "processing"
+    assert card["report_id"] is None
+
+
+@pytest.fixture
+def published_report(scenario):
+    from tests.assessment_report_fixture import publish_controlled_result
+    from tests.integration.test_assessment_assignment_db import _controlled_as
+    from tests.integration.test_assessment_runtime_db import drain
+
+    endpoint = scenario.url + "/runtime/commands"
+    current = scenario.current
+    payload(scenario.owner.post(endpoint, json={
+        "request_id": "adm04-submit", "kind": "submit", "expected_position": 0,
+        "situation_id": current["situation_id"], "expected_revision": current["revision"],
+        "text": "Сопоставлю условия, запишу расхождения и уточню решение.",
+        "recipients": ["participant"],
+    }))
+    drain(scenario.connect, provider=_controlled_as, at=scenario.clock.now)
+    payload(scenario.owner.post(endpoint, json={
+        "request_id": "adm04-finish", "kind": "finish", "expected_position": 1,
+    }))
+    return publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
+
+
+_CUSTOMER_REGISTRY = "/users/admin/m8-access/reports"
+_OWNER_HISTORY = "/users/assessment/m8/history?assessment_only=true"
+
+
+def _report_paths(scenario, report_id, *, owner=False):
+    if owner:
+        cycle = f"/users/assessment/m8/cycles/{scenario.identity}"
+        report = f"/users/assessment/m8/reports/{report_id}"
+    else:
+        cycle = f"/users/admin/m8-access/assessments/{scenario.identity}"
+        report = f"{_CUSTOMER_REGISTRY}/{report_id}"
+    return f"{cycle}/reports/latest", report, f"{report}/pdf"
+
+
+def _report_reads(scenario, report_id):
+    with scenario.connect() as connection:
+        return connection.execute("""SELECT user_id,channel FROM m8_report_access_events
+            WHERE report_id=%s ORDER BY id""", (report_id,)).fetchall()
+
+
+def test_archived_report_remains_available_after_participant_changes_organization(scenario, published_report):
+    saved, report = published_report
+    report_id = report["id"]
+    with scenario.connect() as connection:
+        new_organization = connection.execute("""INSERT INTO organizations (code,name)
+            VALUES('adm04-new-affiliation','Синтетическая организация B') RETURNING id""").fetchone()["id"]
+        connection.execute("""UPDATE organization_memberships SET organization_id=%s
+            WHERE organization_id=%s AND user_id=%s""",
+            (new_organization, scenario.organization, scenario.participant))
+        admin_id = connection.execute("""SELECT user_id FROM organization_memberships
+            WHERE organization_id=%s AND role='admin'""", (scenario.organization,)).fetchone()["user_id"]
+
+    registry = payload(scenario.admin.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}))
+    for client, owner in ((scenario.admin, False), (scenario.owner, True)):
+        latest, direct, pdf = _report_paths(scenario, report_id, owner=owner)
+        assert payload(client.get(latest))["id"] == report_id
+        read = payload(client.get(direct))
+        assert (read["id"], read["assessment_id"], read["results_revision_id"]) == (
+            report_id, scenario.identity, saved["revision_id"],
+        )
+        response = client.get(pdf)
+        assert response.status_code == 200 and response.content.startswith(b"%PDF")
+    assert _report_reads(scenario, report_id) == [
+        {"user_id": admin_id, "channel": "api"}, {"user_id": admin_id, "channel": "pdf"},
+    ]
+    [item] = registry["items"]
+    [owned] = payload(scenario.owner.get(_OWNER_HISTORY))["cycles"]
+    status = payload(scenario.owner.get(f"/users/assessment/m8/cycles/{scenario.identity}/status"))
+    for entry in (item, owned, status):
+        assert (entry["assessment_id"], entry["report_id"], entry["results_revision_id"]) == (
+            scenario.identity, report_id, saved["revision_id"],
+        )
+
+
+@pytest.mark.parametrize("restriction", ["other_organization", "role_revoked", "organization_inactive"])
+def test_customer_archive_requires_admin_of_active_organization(scenario, published_report, restriction):
+    _, report = published_report
+    report_id = report["id"]
+    client = scenario.admin
+    expected = 403
+    with scenario.connect() as connection:
+        if restriction == "other_organization":
+            other_org = connection.execute("""INSERT INTO organizations(code,name)
+                VALUES('adm04-other-customer','Синтетическая организация B') RETURNING id""").fetchone()["id"]
+            other_admin = connection.execute("""INSERT INTO users(email)
+                VALUES('adm04-other-admin@example.test') RETURNING id""").fetchone()["id"]
+            connection.execute("""INSERT INTO organization_memberships
+                (organization_id,user_id,role,admission_source) VALUES(%s,%s,'admin','admin_add')""",
+                (other_org, other_admin))
+        elif restriction == "role_revoked":
+            connection.execute("""UPDATE organization_memberships SET role='member'
+                WHERE organization_id=%s AND role='admin'""", (scenario.organization,))
+        else:
+            from Api.m8_report_access import customer_can_read_report
+
+            admin_id = connection.execute("""SELECT user_id FROM organization_memberships
+                WHERE organization_id=%s AND role='admin'""", (scenario.organization,)).fetchone()["user_id"]
+            connection.execute("UPDATE organizations SET is_active=FALSE WHERE id=%s", (scenario.organization,))
+            # Check the Report grant independently of the session invalidation.
+            assert not customer_can_read_report(connection, report_id=report_id, user_id=admin_id)
+            expected = 401
+    if restriction == "other_organization":
+        client = scenario.signed_in(other_admin)
+        assert payload(client.get(_CUSTOMER_REGISTRY, params={"organization_id": other_org}))["items"] == []
+    assert client.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}).status_code == expected
+    for path in _report_paths(scenario, report_id):
+        assert client.get(path).status_code == expected, path
+    assert _report_reads(scenario, report_id) == []
+
+
+def test_conflicting_pinned_assignment_hides_report_from_both_cabinets(scenario, published_report):
+    _, report = published_report
+    report_id = report["id"]
+    with scenario.connect() as connection:
+        # Preserve the frozen Assessment, then contradict its pinned program on the assignment side.
+        connection.execute("""UPDATE organization_assessment_assignments SET assignment_ref='adm04-contradiction'
+            WHERE id=%s""", (scenario.assignment,))
+    registry = payload(scenario.admin.get(_CUSTOMER_REGISTRY, params={"organization_id": scenario.organization}))
+    history = payload(scenario.owner.get(_OWNER_HISTORY))
+    status = payload(scenario.owner.get(f"/users/assessment/m8/cycles/{scenario.identity}/status"))
+    customer = [scenario.admin.get(path).status_code for path in _report_paths(scenario, report_id)]
+    owner = [scenario.owner.get(path).status_code for path in _report_paths(scenario, report_id, owner=True)]
+    assert registry["items"] == history["cycles"] == []
+    assert status["report_id"] is None and status["report_status"] == "not_created"
+    assert status["latest_results_revision_id"] is None and status["partial_result"] is None
+    assert customer == [403, 403, 403]
+    assert owner == [404, 403, 403]
+    assert _report_reads(scenario, report_id) == []
+
+
+@pytest.mark.parametrize("scenario", ["specialist", "student"], indirect=True)
+def test_selected_publication_survives_unpublished_revision_and_rechecks_access(scenario, published_report):
+    from copy import deepcopy
+    from uuid import uuid4
+
+    from psycopg.types.json import Jsonb
+    from Api.m5_case_runtime import checksum
+
+    saved, report = published_report
+    report_id = report["id"]
+    revision_id = uuid4()
+    with scenario.connect() as connection:
+        new_results = deepcopy(saved["results"])
+        new_results["result_ref"]["id"] = str(revision_id)
+        connection.execute("""INSERT INTO m8_result_revisions
+            (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+            VALUES(%s,%s,2,%s,%s,%s,'synthetic unpublished revision',%s)""",
+            (revision_id, saved["id"], new_results["composition_checksum"], Jsonb(new_results),
+             checksum(new_results), scenario.participant))
+        content = deepcopy(connection.execute("SELECT c67_json FROM m8_reports WHERE id=%s", (report_id,)).fetchone()["c67_json"])
+        content["results_revision_id"] = str(revision_id)
+        content["provenance"]["result_ref"] = new_results["result_ref"]
+        content["processing"] = {"status": "failed"}
+        unavailable_id = uuid4()
+        connection.execute("""INSERT INTO m8_reports
+            (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,
+             request_key,request_hash,created_by)
+            SELECT %s,%s,1,audience,template_version,%s,%s,'limited','adm04-failed',%s,created_by
+            FROM m8_reports WHERE id=%s""",
+            (unavailable_id, revision_id, Jsonb(content), checksum(content), checksum(content), report_id))
+
+    owned_status = "/users/assessment/m8/cycles/" + scenario.identity + "/status"
+    owned_history = "/users/assessment/m8/history?assessment_only=true"
+    owner_report = "/users/assessment/m8/reports/"
+    customer_report = "/users/admin/m8-access/reports/"
+    latest = f"/users/admin/m8-access/assessments/{scenario.identity}/reports/latest"
+    registry = "/users/admin/m8-access/reports"
+    filters = {"organization_id": scenario.organization, "page_size": 1}
+
+    [card] = _cabinet(scenario)["completed_assessments"]
+    [list_item] = payload(scenario.admin.get(registry, params=filters))["items"]
+    [history] = payload(scenario.owner.get(owned_history))["cycles"]
+    status = payload(scenario.owner.get(owned_status))
+    for projection in (card, list_item, history, status):
+        assert projection["assessment_id"] == scenario.identity
+        assert projection["report_id"] == report_id
+        assert projection["results_revision_id"] == saved["revision_id"]
+        assert projection["result_summary"] == card["result_summary"]
+    assert status["latest_results_revision_id"] == str(revision_id)
+    assert payload(scenario.admin.get(latest))["id"] == report_id
+    assert scenario.owner.get(owner_report + str(unavailable_id)).status_code == 403
+    assert scenario.admin.get(customer_report + str(unavailable_id) + "/pdf").status_code == 403
+    assert scenario.admin.get(owner_report + report_id).status_code == 403
+    assert scenario.owner.get(customer_report + report_id).status_code == 403
+    assert scenario.platform.get(latest).status_code == 403
+    assert scenario.platform.get(registry, params=filters).status_code == 403
+
+    # A saved technical publication uses the same immutable Results revision.
+    # It demonstrates that a newer eligible edition supersedes the older one.
+    with scenario.connect() as connection:
+        content["processing"] = deepcopy(report["c67"]["processing"])
+        eligible_id = uuid4()
+        connection.execute("""INSERT INTO m8_reports
+            (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,
+             request_key,request_hash,created_by)
+            SELECT %s,%s,2,audience,template_version,%s,%s,status,'adm04-approved',%s,created_by
+            FROM m8_reports WHERE id=%s""",
+            (eligible_id, revision_id, Jsonb(content), checksum(content), checksum(content), report_id))
+        sizes = connection.execute("""SELECT
+            (SELECT count(*) FROM assessment_work) AS work,
+            (SELECT count(*) FROM m8_result_revisions) AS revisions,
+            (SELECT count(*) FROM m8_reports) AS reports,
+            (SELECT count(*) FROM m5_cycles) AS cycles,
+            (SELECT count(*) FROM m5_cycle_sessions) AS sessions""").fetchone()
+
+    page = payload(scenario.admin.get(registry, params=filters))
+    assert page["total"] == 1
+    assert page["items"][0]["report_id"] == str(eligible_id)
+    assert page["items"][0]["results_revision_id"] == str(revision_id)
+    assert page["items"][0]["collection_closed_at"] == list_item["collection_closed_at"]
+    assert payload(scenario.admin.get(latest))["id"] == str(eligible_id)
+    assert payload(scenario.owner.get(owned_status))["report_id"] == str(eligible_id)
+    for client, route, audience in ((scenario.owner, owner_report, "assessee"), (scenario.admin, customer_report, "customer")):
+        old = payload(client.get(route + report_id))
+        assert old["id"] == report_id and old["results_revision_id"] == saved["revision_id"]
+        assert old["audience"] == audience and old["assessment_id"] == scenario.identity
+        response = client.get(route + report_id + "/pdf")
+        assert response.status_code == 200 and response.content.startswith(b"%PDF")
+    with scenario.connect() as connection:
+        assert sizes == connection.execute("""SELECT
+            (SELECT count(*) FROM assessment_work) AS work,
+            (SELECT count(*) FROM m8_result_revisions) AS revisions,
+            (SELECT count(*) FROM m8_reports) AS reports,
+            (SELECT count(*) FROM m5_cycles) AS cycles,
+            (SELECT count(*) FROM m5_cycle_sessions) AS sessions""").fetchone()
+        assert sizes["cycles"] == sizes["sessions"] == 0
+        assert connection.execute("""SELECT count(*) AS reads FROM m8_report_access_events
+            WHERE report_id=%s""", (report_id,)).fetchone()["reads"] == 2
+        connection.execute("UPDATE organization_memberships SET role='member' WHERE organization_id=%s AND role='admin'",
+                           (scenario.organization,))
+    for path in (latest, customer_report + report_id, customer_report + report_id + "/pdf"):
+        assert scenario.admin.get(path).status_code == 403
+    assert scenario.admin.get(registry, params=filters).status_code == 403
+    assert scenario.owner.get(owner_report + report_id).status_code == 200
+
+    with scenario.connect() as connection:
+        next_org = connection.execute("""INSERT INTO organizations (code,name)
+            VALUES('adm04-next-org','Синтетическая новая организация') RETURNING id""").fetchone()["id"]
+        connection.execute("""UPDATE organization_memberships SET organization_id=%s
+            WHERE organization_id=%s AND user_id=%s""", (next_org, scenario.organization, scenario.participant))
+        connection.execute("UPDATE organizations SET is_active=FALSE WHERE id=%s", (scenario.organization,))
+    [archive] = _cabinet(scenario)["completed_assessments"]
+    assert archive["assessment_id"] == scenario.identity and archive["report_id"] == str(eligible_id)
+    assert scenario.owner.get(owner_report + report_id).status_code == 200
+    assert scenario.admin.get(customer_report + report_id).status_code in {401, 403}
+
+
+def test_revoked_before_start_does_not_become_a_completion(release_db, monkeypatch):
+    from Api.assessment import runtime, storage
+    from tests.integration.test_assessment_recovery_db import recovery_scenario
+
+    with recovery_scenario(release_db, monkeypatch, open_first=False) as assigned:
+        cancelled = assigned.admin.post(
+            f"/users/admin/organizations/{assigned.organization}/assessment-assignments/{assigned.assignment}/cancel",
+            json={"operation_id": "adm04-before-start"},
+        )
+        payload(cancelled)
+        with assigned.connect() as connection:
+            row = storage.assessment(connection, assigned.identity)
+            runtime.close_collection(connection, row, assigned.clock.now, "assignment_revoked")
+        assert _cabinet(assigned)["completed_assessments"] == []
+        assert payload(assigned.admin.get("/users/admin/m8-access/reports",
+                      params={"organization_id": assigned.organization}))["total"] == 0
+
+
+def test_new_assignment_and_two_completions_keep_their_own_identity(scenario):
+    from datetime import timedelta
+
+    from tests.assessment_assignment_fixtures import confirm_profile
+    from tests.assessment_report_fixture import publish_controlled_result
+    from tests.integration.test_assessment_assignment_db import _controlled_as
+    from tests.integration.test_assessment_recovery_db import _assign_student, _publish
+    from tests.integration.test_assessment_runtime_db import drain
+
+    def close_with_answer(identity, current, slug):
+        runtime = f"/users/assessment/{identity}/runtime"
+        payload(scenario.owner.post(runtime + "/commands", json={
+            "request_id": slug + "-submit", "kind": "submit", "expected_position": 0,
+            "situation_id": current["situation_id"], "expected_revision": current["revision"],
+            "recipients": ["participant"], "text": "Сопоставлю условия и проверю результат.",
+        }))
+        drain(scenario.connect, provider=_controlled_as, at=scenario.clock.now)
+        payload(scenario.owner.post(runtime + "/commands", json={
+            "request_id": slug + "-finish", "kind": "finish", "expected_position": 1,
+        }))
+        return publish_controlled_result(scenario.connect, identity, at=scenario.clock.now)
+
+    _, report_a = close_with_answer(scenario.identity, scenario.current, "first")
+    [first] = _cabinet(scenario)["completed_assessments"]
+    scenario.clock.now += timedelta(hours=1)
+    with scenario.connect() as connection:
+        program = _publish(connection, "student", scenario.operator, scenario.participant)
+    org = f"/users/admin/organizations/{scenario.organization}"
+    payload(scenario.platform.put(org + "/assessment-program", json={
+        "program_definition_id": program["program_id"], "operation_id": "adm04-second-program",
+    }))
+    assignment_b = _assign_student(scenario.admin, org, scenario.participant)
+    confirm_profile(scenario.owner, scenario.participant, {"answer_5": "Стажировка в библиотеке, сверял списки."})
+    assessment_b = payload(scenario.owner.post(f"/users/assessment/assignments/{assignment_b}/prepare"))["assessment_id"]
+    dashboard = _cabinet(scenario)
+    [previous] = dashboard["completed_assessments"]
+    for field in ("assessment_id", "assignment_id", "program_definition_id", "program_version", "closed_at",
+                  "report_id", "results_revision_id", "completed_cases", "result_summary"):
+        assert previous[field] == first[field], field
+    [current] = dashboard["current_assessments"]
+    assert current["assessment_id"] == assessment_b and current["assignment_id"] == assignment_b
+    assert current["status"] == "planned" and current["report_id"] is None
+    runtime = f"/users/assessment/{assessment_b}/runtime"
+    payload(scenario.owner.post(runtime + "/prepare"))
+    drain(scenario.connect, provider=_controlled_as, at=scenario.clock.now)
+    active = payload(scenario.owner.post(runtime + "/commands", json={
+        "request_id": "second-start", "kind": "start", "expected_position": 0,
+    }))
+    _, report_b = close_with_answer(assessment_b, active["current_situation"], "second")
+    dashboard = _cabinet(scenario)
+    assert dashboard["current_assessments"] == []
+    assert [(entry["assessment_id"], entry["report_id"]) for entry in dashboard["completed_assessments"]] == [
+        (assessment_b, report_b["id"]), (scenario.identity, report_a["id"]),
+    ]
+    registry = "/users/admin/m8-access/reports"
+    filters = {"organization_id": scenario.organization, "page_size": 1}
+    for page, card in enumerate(dashboard["completed_assessments"], start=1):
+        listing = payload(scenario.admin.get(registry, params=filters | {"page": page}))
+        assert listing["total"] == 2 and listing["items"][0]["report_id"] == card["report_id"]
+        exact = payload(scenario.admin.get(registry, params=filters | {
+            "program_definition_id": card["program_definition_id"], "query": "Синтетический",
+        }))
+        assert exact["total"] == 1
+        assert exact["items"][0]["assessment_id"] == card["assessment_id"]
+
+
+def test_processing_failure_is_not_a_ready_or_restarted_assessment(scenario):
+    from datetime import timedelta
+
+    scenario.clock.now += timedelta(days=4)
+    closed = payload(scenario.owner.get(scenario.url + "/runtime"))
+    assert closed["state"] == "collection_closed" and closed["close_reason"] == "time_budget"
+    with scenario.connect() as connection:
+        connection.execute("""INSERT INTO assessment_result_failures(assessment_id,error_code)
+            VALUES(%s,'ADM04_SYNTHETIC_FAILURE')""", (scenario.identity,))
+    [card] = _cabinet(scenario)["completed_assessments"]
+    assert card["status"] == "failed" and card["failure_stage"] == "calculation"
+    assert card["report_id"] is None and card["action"] == "open_processing"
+    assert card["close_reason"] == "time_budget" and card["completed_cases"] == 0
+    stage = _stage(scenario.admin, scenario)
+    assert stage["failure_stage"] == "calculation"
+    assert stage["action"] == "open_processing" and not stage["can_cancel"]
+    [item] = payload(scenario.admin.get("/users/admin/m8-access/reports",
+                      params={"organization_id": scenario.organization, "status": "failed"}))["items"]
+    assert item["assessment_id"] == scenario.identity and item["report_id"] is None

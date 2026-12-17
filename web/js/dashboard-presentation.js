@@ -30,7 +30,7 @@ export const assessmentMetadata = (card) => {
   const items = [];
   const add = (label, value) => { if (value) items.push({ label, value }); };
   add('Организация', card.organization_name);
-  if (card.calendar_deadline && ['active', 'paused', 'interrupted'].includes(card.status) && !card.closed_at) {
+  if (card.calendar_deadline && ['active', 'paused', 'interrupted', 'between', 'waiting'].includes(card.status) && !card.closed_at) {
     const date = formatAssessmentDate(card.calendar_deadline);
     if (date) {
       const time = new Intl.DateTimeFormat('ru-RU', {
@@ -38,6 +38,12 @@ export const assessmentMetadata = (card) => {
       }).format(new Date(card.calendar_deadline));
       add('Срок завершения', `${date}, ${time} МСК`);
     }
+  }
+  if (card.runtime_kind === 'assessment') {
+    if (card.calendar_deadline && !card.closed_at && Number.isInteger(card.remaining_seconds)) {
+      add('Осталось времени', `${Math.ceil(card.remaining_seconds / 60)} мин.`);
+    }
+    if (!card.closed_at) return items;
   }
   const journey = card.journey_state || card.status;
   if (card.closed_at || ['report_ready', 'report_limited', 'processing', 'failed'].includes(journey)) {

@@ -22,7 +22,7 @@ test('E02 exposes the accepted completion, waiting, ready and failure copy', () 
 test('E02 does not expose pipeline stages, invented percentages or participant recovery', () => {
   const cycleBranch = processing.slice(processing.indexOf('const pollCycleStatus'), processing.indexOf('const applyServerAnalysisProgress'));
   assert.doesNotMatch(cycleBranch, /stageProgress|pipeline_stage|analysis-retry/);
-  assert.match(processing, /openReport\(\{ m8CycleId: view\.cycleId, m8ReportId: reportId \}\)/);
+  assert.match(processing, /openReport\(\{ m8CycleId: view\.cycleId,\s*m8AssessmentId: view\.snapshot\?\.assessment_id \|\| view\.assessmentId, m8ReportId: reportId \}\)/);
   assert.match(processing, /Посмотреть результат/);
 });
 
@@ -35,7 +35,7 @@ test('E02 keeps calculated results waiting until an owned assessee report is rea
 
 test('E02 restores an explicit M8 report after URL identifiers become strings', () => {
   assert.match(report, /Number\(report\.owner_user_id\) !== Number\(ownerId\)/);
-  assert.match(report, /String\(report\.cycle_id\) !== String\(cycleId\)/);
+  assert.match(report, /String\(report\.assessment_id \|\| report\.cycle_id\) !== String\(cycleId\)/);
   assert.match(report, /String\(report\.id\) !== String\(reportId\)/);
 });
 

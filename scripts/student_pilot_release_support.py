@@ -8,6 +8,7 @@ from pathlib import Path
 from Api import assessment_programs, pilot_plan_binding, questionnaire_sources
 from Api.assessment_authoring_service import assessment_authoring_service
 from Api.assessment_configuration import definition_checksum
+from Api.assessment_methodology_publication import PACKAGE_DIR as M2_DIR
 from Api.assessment_methodology_publication import publish_m2_qa_configuration
 from Api.assessment_role_profiles import load_published_role_profile, publish_base_roles
 from Api.cycle_execution_manifest import battery_scenario_path, battery_scenario_ref
@@ -15,9 +16,9 @@ from Api.m5_battery_contract import load_scenario
 from Api.m5_case_runtime import checksum
 from Api.m5_catalog_integrity import catalog_readback, publish_catalog, require_release_publisher
 from Api.m5_package import digest, verify_package_directory
-from Api.m5_passport_generation import read_as_package
+from Api.m5_passport import load_m2
+from Api.m5_passport_generation import SOURCE_MANIFEST, read_as_package
 from Api.m5_runtime_rules import import_runtime_rule_version, load_runtime_rule_package
-from Api.m7_planning_package import methodology_targets
 from Api.pilot_plan_admission import FIRST_PUBLICATION, PUBLISHER_CONTRACT, validate_program
 from scripts.plan_specialist_program_release import build_release_artifacts
 
@@ -130,7 +131,12 @@ def release_configuration(connection, *, code: str, name: str, catalog_id: int, 
 def program_definition(bundle: StudentReleaseBundle, *, configuration: dict, catalog: dict, role: dict,
                        publication: dict) -> dict:
     manifest = bundle.manifest
-    matrix = methodology_targets(["K1", "K2", "K3", "K4"])
+    m2, m2_ref = load_m2(M2_DIR / "methodology.json", SOURCE_MANIFEST)
+    _require(m2_ref["checksum"] == bundle.bank_manifest["dependencies"]["m2"], "M2_SOURCE_MISMATCH")
+    matrix = [
+        {"indicator_id": indicator_id, **{key: target[key] for key in ("m2_version", "skill_id", "component_id")}}
+        for indicator_id, target in m2.items()
+    ]
     observations = []
     route = []
     for case in bundle.package["cases"]:

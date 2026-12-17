@@ -1,6 +1,6 @@
 
 import { state, persistAssessmentContext, clearAssessmentContext, safeStorage, STORAGE_KEYS, setCurrentScreen, applyJourneyAssessmentContext } from './state.js';
-import { authEmailForm, emailInput, authTokenForm, authCredentialEmailInput, authCredentialLabel, magicTokenInput, authPasswordConfirmField, authPasswordRequirements, authPasswordGenerateRow, authPasswordGenerateButton, authPasswordToggleButton, authPasswordConfirmInput, authPasswordConfirmToggleButton, requestMagicLinkButton, forgotPasswordButton, forgotPasswordCredentialButton, authTitle, authSubtitle, authEmailSent, authEmailSentAddress, authResendEmailButton, authResendCountdown, authChangeEmailButton, verifyMagicLinkButton, authStatus, authError, organizationInvitationContext, organizationInvitationName, organizationInvitationIntro, authChangeCredentialEmailButton, authCompleteContinueButton, authCompleteLogoutButton, adminAssessmentEmptyAction, adminAssessmentEmptyLogoutButton, chatForm, chatInput, restartButton, dashboardRestartButton, dashboardMobileExitButton, participantReturnManagementButton, dashboardProfileButton, dashboardOnboardingButton, adminLogoutButton, adminProfileButton, adminOpenReportsButton, adminOpenPromptLabButton, adminOpenMethodologyButton, adminSummaryOrganizationsButton, adminOpenRegressionTestsButton, adminRegressionTestsBackButton, adminRegressionTestsRunTechnicalButton, adminRegressionTestsCleanupButton, adminOrganizationsLogoutButton, adminOrganizationCreateForm, adminOrganizationSelect, adminOrganizationsList, adminReportsBackButton, adminReportsPrevButton, adminReportsNextButton, adminPromptLabBackButton, adminMethodologyBackButton, adminMethodologySearch, adminMethodologyPrevButton, adminMethodologyNextButton, adminMethodologyDetailClose, adminMethodologyDetailEdit, adminMethodologyDetailCancel, adminMethodologyDetailSave, adminMethodologyDrawerBackdrop, adminMethodologyTabLibrary, adminMethodologyTabBranches, adminMethodologyTabPassports, processingBackButton, reportBackButton, reportHomeButton, reportDownloadButton, reportInfoModal, reportInfoModalClose, reportsBackButton, profileBackButton, profileAvatarInput, profileEmail, profileTelegram, newUserExitButton, prechatExitButton, prechatStartButton, assessmentActionButton, startFirstAssessmentButton, libraryStartButton, welcomeProfileButton } from "./dom.js";
+import { authEmailForm, emailInput, authTokenForm, authCredentialEmailInput, authCredentialLabel, magicTokenInput, authPasswordConfirmField, authPasswordRequirements, authPasswordGenerateRow, authPasswordGenerateButton, authPasswordToggleButton, authPasswordConfirmInput, authPasswordConfirmToggleButton, requestMagicLinkButton, forgotPasswordButton, forgotPasswordCredentialButton, authTitle, authSubtitle, authEmailSent, authEmailSentAddress, authResendEmailButton, authResendCountdown, authChangeEmailButton, verifyMagicLinkButton, authStatus, authError, organizationInvitationContext, organizationInvitationName, organizationInvitationIntro, authChangeCredentialEmailButton, authCompleteContinueButton, authCompleteLogoutButton, adminAssessmentEmptyLogoutButton, chatForm, chatInput, restartButton, dashboardRestartButton, dashboardMobileExitButton, participantReturnManagementButton, dashboardProfileButton, dashboardOnboardingButton, adminLogoutButton, adminProfileButton, adminOpenReportsButton, adminOpenPromptLabButton, adminOpenMethodologyButton, adminSummaryOrganizationsButton, adminOpenRegressionTestsButton, adminRegressionTestsBackButton, adminRegressionTestsRunTechnicalButton, adminRegressionTestsCleanupButton, adminOrganizationsLogoutButton, adminOrganizationCreateForm, adminOrganizationSelect, adminOrganizationsList, adminReportsBackButton, adminReportsPrevButton, adminReportsNextButton, adminPromptLabBackButton, adminMethodologyBackButton, adminMethodologySearch, adminMethodologyPrevButton, adminMethodologyNextButton, adminMethodologyDetailClose, adminMethodologyDetailEdit, adminMethodologyDetailCancel, adminMethodologyDetailSave, adminMethodologyDrawerBackdrop, adminMethodologyTabLibrary, adminMethodologyTabBranches, adminMethodologyTabPassports, processingBackButton, reportBackButton, reportHomeButton, reportDownloadButton, reportInfoModal, reportInfoModalClose, reportsBackButton, profileBackButton, profileAvatarInput, profileEmail, profileTelegram, newUserExitButton, prechatExitButton, prechatStartButton, assessmentActionButton, startFirstAssessmentButton, libraryStartButton, welcomeProfileButton } from "./dom.js";
 
 let organizationInvitationToken = '';
 
@@ -641,7 +641,10 @@ const applyAuthResponse = async (data) => {
   hideLoader();
   try {
     const { loadUserJourneyState } = await import('./session.js');
+    const ownerId = state.pendingUser?.id;
+    const epoch = state.identityEpoch;
     const journey = await loadUserJourneyState();
+    if (state.pendingUser?.id !== ownerId || state.identityEpoch !== epoch) return;
     applyJourneyAssessmentContext(journey);
     if (journey?.next_action === 'wait_for_acquaintance_data') {
       const { openAcquaintanceWaiting } = await import('./router.js');
@@ -1161,16 +1164,6 @@ if (authCompleteLogoutButton) {
   authCompleteLogoutButton.addEventListener('click', () => void logoutAndReturnToStart(authCompleteLogoutButton));
 }
 
-if (adminAssessmentEmptyAction) {
-  adminAssessmentEmptyAction.addEventListener('click', () => {
-    withScreen(loadAdminOrganizations, async (module) => {
-      await module.openAdminOrganizations();
-      const organizationId = Number(document.querySelector('[data-organization-id]')?.dataset.organizationId);
-      if (organizationId) module.selectAdminOrganizationView(organizationId, 'people');
-    });
-  });
-}
-
 if (adminAssessmentEmptyLogoutButton) {
   adminAssessmentEmptyLogoutButton.addEventListener('click', (event) =>
     void logoutAndReturnToStart(event.currentTarget));
@@ -1630,8 +1623,17 @@ if (adminOrganizationsList) {
       });
       return;
     }
+    if (form.dataset.action === 'add-self-participant') {
+      withScreen(loadAdminOrganizations, (module) => module.addAdminSelfParticipant(organizationId, form));
+      return;
+    }
     if (form.dataset.action === 'add-member') {
       const formData = new FormData(form);
+      if (!state.adminOrganizations?.is_superadmin &&
+          normalizeCredentialEmail(formData.get('email')) === normalizeCredentialEmail(state.pendingUser?.email)) {
+        withScreen(loadAdminOrganizations, (module) => module.addAdminSelfParticipant(organizationId, form));
+        return;
+      }
       withScreen(loadAdminOrganizations, async (module) => {
         const added = await module.addAdminOrganizationMember(organizationId, {
           email: formData.get('email'),
@@ -1823,6 +1825,16 @@ if (adminOrganizationsList) {
       withScreen(loadAdminOrganizations, (module) => module.refreshAdminOrganizationsSafely());
       return;
     }
+    if (button.dataset.action === 'check-self-participation') {
+      withScreen(loadAdminOrganizations, (module) =>
+        module.addAdminSelfParticipant(organizationId, button.form, { checkOnly: true }));
+      return;
+    }
+    if (['show-self-participation', 'cancel-self-participation'].includes(button.dataset.action)) {
+      withScreen(loadAdminOrganizations, (module) =>
+        module.showAdminSelfParticipation(organizationId, button.dataset.action === 'show-self-participation'));
+      return;
+    }
     if (button.dataset.action === 'check-member-invitation') {
       button.disabled = true;
       withScreen(loadAdminOrganizations, async (module) => {
@@ -1932,6 +1944,7 @@ if (adminOrganizationsList) {
           returnTarget: state.adminOrganizations?.is_superadmin ? 'home' : 'admin-organizations',
           managementNavigation,
           m8CycleId: button.dataset.cycleId || null,
+          m8AssessmentId: button.dataset.assessmentId || null,
           m8ReportId: reportId,
           customerAccess: button.dataset.reportAccess === 'customer',
         }));
@@ -2171,11 +2184,12 @@ if (adminOrganizationsList) {
       const participantName = button.dataset.participantName || value;
       const assessmentRef = button.dataset.assessmentRef || 'выбранная оценка';
       const assessmentLabel = button.dataset.assessmentLabel || 'выбранная оценка';
+      const programDefinitionId = Number(button.dataset.assessmentProgramId || 0);
       if (!assignmentId) return;
       confirmAdminMemberCancellation(returnControl, participantName, assessmentLabel, () => {
         button.disabled = true;
         withScreen(loadAdminOrganizations, (module) => module.cancelAdminOrganizationAssessment(
-          organizationId, assignmentId, assessmentRef,
+          organizationId, assignmentId, assessmentRef, programDefinitionId,
         ));
       });
       return;

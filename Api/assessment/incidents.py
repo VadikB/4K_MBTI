@@ -77,6 +77,10 @@ def _known_code(value):
     return value if isinstance(value, str) and value in _REASONS else None
 
 
+def failure_reason(error_code):
+    return _REASONS.get(_known_code(error_code), _UNCONFIRMED_REASON)
+
+
 def _uuid(value):
     try:
         return UUID(str(value))
@@ -255,7 +259,7 @@ def _failure_diagnosis(c, scope, work, route, history, index):
         attempts = None
     work_scope = diagnostic.get('work_scope')
     saved, consequence = _saved_and_consequence(scope['phase'], diagnostic)
-    return {'reason': _REASONS.get(code, _UNCONFIRMED_REASON), 'error_code': code,
+    return {'reason': failure_reason(code), 'error_code': code,
             'consequence': consequence, 'saved': saved, 'work_id': str(work_id) if work_id else None,
             'package': _package(diagnostic.get('package') or (
                 route.get('package') if scope['phase'] in {'prepare', 'review', 'dialogue', 'character'} else None)),
@@ -309,7 +313,11 @@ def assessment_scope(c, identity, *, owner=None):
         a.status,a.position,aa.organization_id
         FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
         WHERE a.assessment_id=%s AND (%s::bigint IS NULL OR a.owner_user_id=%s)
-          AND (%s::bigint IS NULL OR aa.status='active' AND aa.revoked_at IS NULL)""",
+          AND (%s::bigint IS NULL OR (aa.status='active' AND aa.revoked_at IS NULL
+            AND a.owner_user_id=aa.recipient_user_id
+            AND EXISTS (SELECT 1 FROM organization_memberships m
+                        JOIN organizations o ON o.id=m.organization_id AND o.is_active
+                        WHERE m.user_id=a.owner_user_id AND m.organization_id=aa.organization_id)))""",
         (identity, owner, owner, owner)).fetchone()
 
 
@@ -513,6 +521,8 @@ def watchdog(c):
             OR (w.state='queued' AND COALESCE(w.lease_until,w.created_at)<=clock_timestamp()
                 AND GREATEST(w.created_at, COALESCE(w.finished_at,w.created_at),
                     COALESCE((SELECT max(t.created_at) FROM assessment_llm_attempts t WHERE t.work_id=w.id),
+                             w.created_at),
+                    COALESCE((SELECT max(r.created_at) FROM assessment_recovery_receipts r WHERE r.work_id=w.id),
                              w.created_at)) <= clock_timestamp() - %s * interval '1 second'
                 AND NOT EXISTS (SELECT 1 FROM assessment_m6_pairs p
                     JOIN assessment_m6_pairs p0 ON p0.situation_id=p.situation_id AND p0.ordinal<p.ordinal

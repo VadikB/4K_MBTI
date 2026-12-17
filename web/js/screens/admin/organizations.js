@@ -80,6 +80,9 @@ const closePlatformAvailability = () => {
 };
 
 const currentIdentityKey = () => String(state.pendingUser?.id || '');
+let selfParticipationForm = null;
+let selfParticipationOperation = null;
+
 const organizationKey = (organizationId) => currentIdentityKey() + ':' + Number(organizationId);
 const assessmentKey = (organizationId, assessmentRef = '') =>
   organizationKey(organizationId) + ':' + String(assessmentRef || '').trim();
@@ -270,6 +273,8 @@ const organizationProgramState = (organizationId) => {
   if (!program) return { status: 'absent', assessmentRef: '', message: state.adminOrganizations?.is_superadmin
     ? 'Программа оценки не подключена. Подключите опубликованную программу.'
     : 'Программа оценки не подключена. Обратитесь к суперадминистратору.' };
+  if (program.available_for_new_assignments === false) return { status: 'unavailable', assessmentRef, program,
+    message: 'Подключённая программа больше не принимает новые назначения.' };
   return { status: 'confirmed', assessmentRef, program, message: '' };
 };
 const requireOrganizationProgramScope = (organizationId, assessmentRef) => {
@@ -327,6 +332,27 @@ const formDraftKey = (organizationId, form, assessmentRef = '') => {
     revisionId: action === 'unknown' ? form?.dataset?.questionnaireRevisionId || '' : '',
   });
 };
+
+const selfParticipationDraftKey = (organizationId) => createAdminOrganizationDraftKey({
+  identityKey: currentIdentityKey(), organizationId, action: 'add-self-participant',
+});
+const matchesSelfParticipationScope = (value, organizationId) =>
+  value?.key === selfParticipationDraftKey(organizationId) && value.session === getSessionGeneration();
+
+const clearSelfParticipationForm = () => {
+  if (selfParticipationForm) managementDrafts.delete(selfParticipationForm.key);
+  selfParticipationForm = null;
+  selfParticipationOperation = null;
+};
+const clearOtherSelfParticipation = (organizationId) => {
+  if ([selfParticipationForm, selfParticipationOperation].some((value) =>
+    value && !matchesSelfParticipationScope(value, organizationId))) clearSelfParticipationForm();
+};
+const selfParticipationDetails = (organizationId) => Object.fromEntries(
+  Object.values(managementDrafts.get(selfParticipationDraftKey(organizationId))?.fields || {})
+    .map(({ name, value }) => [name, value]),
+);
+const selfParticipationSignature = (details) => JSON.stringify([details.full_name, details.role_description]);
 
 const editableFields = (root) => [...root.querySelectorAll('input, textarea, select')]
   .filter((field) => field.type !== 'file' && field.type !== 'hidden' && field.name);
@@ -566,6 +592,7 @@ const clearAdminOrganizationsSessionState = () => {
   closePlatformAvailability();
   assignmentViewGeneration += 1;
   selectedOrganizationId = null;
+  clearSelfParticipationForm();
   appealsFilterOrganizations.clear();
   invitationRequestsInFlight.clear();
   invitationResults.clear();
@@ -817,6 +844,9 @@ const programConnectionForm = (organizationId) => adminOrganizationsList?.queryS
 );
 const connectedProgramId = (organizationId) => Number(state.adminOrganizations?.items
   ?.find((org) => Number(org.id) === Number(organizationId))?.assessment_program?.program_definition_id || 0);
+const readinessForProgram = (readiness, program) =>
+  Number(readiness?.program_definition_id || 0) === Number(program?.program_definition_id || 0) &&
+  (program?.program_definition_id == null || readiness?.program_version === program.program_version) ? readiness : null;
 const clearProgramConnectionFeedback = () => {
   programConnectionFeedbackGeneration += 1;
   if (programConnectionOutcome && adminOrganizationsStatus?.textContent === programConnectionOutcome.message) {
@@ -846,12 +876,13 @@ const restoreProgramConnectionFeedback = () => {
 const trackOperation = (event) => {
   const target = event.target instanceof Element ? event.target : null;
   const form = event.type === 'submit' ? target?.closest('form[data-action]') : null;
-  if (form?.closest('[data-member-import]')) return;
+  if (form?.closest('[data-member-import]') || form?.dataset.action === 'add-self-participant') return;
   const button = event.type === 'click' ? target?.closest('button[data-action]') : null;
   if (!form && (!button || ['show-admin-view', 'refresh-questionnaire-preview', 'use-legacy-profile',
     'open-member-card', 'open-member-appeals', 'open-member-report', 'toggle-appeals-filter',
     'check-member-preparation', 'open-member-processing', 'view-admin-access',
-    'open-organization-account-appeals'].includes(button.dataset.action))) return;
+    'open-organization-account-appeals', 'show-self-participation', 'cancel-self-participation',
+    'check-self-participation'].includes(button.dataset.action))) return;
   const root = form || button.closest('.admin-questionnaire-preview') || button.parentElement;
   const card = root?.closest('[data-organization-id]');
   if (!card) return;
@@ -877,6 +908,14 @@ const trackOperation = (event) => {
     setStatus('Выполняем действие…', 'loading');
   }
 };
+adminOrganizationsList?.addEventListener('input', (event) => {
+  if (!(event.target instanceof HTMLInputElement) || !event.target.name) return;
+  const form = event.target.closest('form[data-action="add-self-participant"]');
+  const organizationId = Number(form?.closest('[data-organization-id]')?.dataset.organizationId);
+  if (form && organizationId === selectedOrganizationId && matchesSelfParticipationScope(selfParticipationForm, organizationId)) {
+    captureFormDraft(organizationId, form);
+  }
+});
 adminOrganizationsList?.addEventListener('change', (event) => {
   const field = event.target;
   if (!(field instanceof HTMLInputElement) || !['invitation_email', 'select_all_participants'].includes(field.name)) return;
@@ -912,12 +951,15 @@ const requestOrganizations = async (url, options, fallbackMessage, {
     await refreshAdminOrganizationsSafely({ isCurrent: sameContext, announce: false });
     return sameContext() ? data : null;
   }
+  const organizations = data.organizations || data;
+  if (!Array.isArray(organizations.items)) throw new Error(fallbackMessage);
   // Preserve live input, not the earlier draft captured before this request.
   // Keep this after the identity/generation guard and before replacing the data.
   captureAdminOrganizationsDraft();
   organizationsReadStale = false;
   organizationsReadStaleReason = '';
-  state.adminOrganizations = data.organizations || data;
+  state.adminOrganizations = organizations;
+  acceptSelfParticipationReadback(selectedOrganizationId);
   persistAssessmentContext();
   renderAdminOrganizations();
   return data;
@@ -1164,6 +1206,7 @@ export const selectAdminOrganization = (organizationId, { view = 'card', anchor 
   assignmentViewGeneration += 1;
   clearProgramConnectionFeedback();
   captureAdminOrganizationsDraft();
+  if (Number(selectedOrganizationId) !== Number(organizationId)) clearSelfParticipationForm();
   selectedOrganizationId = Number(organizationId) || null;
   if (state.adminOrganizations?.is_superadmin && selectedOrganizationId) {
     platformOrganizationView = view;
@@ -1215,7 +1258,8 @@ export const selectAdminOrganizationAssessment = (organizationId, form, assessme
     });
   card?.querySelectorAll('.admin-questionnaire-preview').forEach((preview) => preview.remove());
   card?.querySelectorAll('[data-admin-view="questionnaire"] .admin-readiness-panel').forEach((panel) => {
-    panel.outerHTML = readinessMarkup(nextRef, revision?.readiness || null);
+    panel.outerHTML = readinessMarkup(nextRef, readinessForProgram(revision?.readiness,
+      organizationById(organizationId)?.assessment_program));
   });
   updateOrganizationDataForm(organizationDataForm(organizationId));
 };
@@ -1342,10 +1386,172 @@ export const deleteAdminOrganizationAdmin = async (organizationId, email) => {
   }
 };
 
+const selfParticipationFormInList = (action = 'add-self-participant', visible = true) =>
+  adminOrganizationsList.querySelector('[data-admin-view="people"]' + (visible ? ':not(.hidden)' : '') +
+    ' form[data-action="' + action + '"]');
+
+const participationFeedback = (organizationId) =>
+  matchesSelfParticipationScope(selfParticipationOperation, organizationId) ? selfParticipationOperation : null;
+
+const restoreSelfParticipationFeedback = () => {
+  const operation = participationFeedback(selectedOrganizationId);
+  if (!operation) return;
+  setLocalOperationStatus(selfParticipationFormInList(operation.action, false), operation.message, operation.tone);
+};
+
+export const showAdminSelfParticipation = (organizationId, show) => {
+  if (state.currentScreen !== 'admin-organizations' || Number(selectedOrganizationId) !== organizationId ||
+      participationFeedback(organizationId)?.busy) return;
+  captureAdminOrganizationsDraft();
+  clearSelfParticipationForm();
+  if (show) selfParticipationForm = { key: selfParticipationDraftKey(organizationId), session: getSessionGeneration() };
+  renderAdminOrganizations();
+  if (show) selfParticipationFormInList()?.querySelector('h4')?.focus();
+  else (adminOrganizationsList.querySelector('[data-action="show-self-participation"]') ||
+    selfParticipationFormInList('add-member')?.elements.email)?.focus();
+};
+
+const ownAdminOf = (organization) => organization?.admins?.find((admin) => admin.user_id === state.pendingUser?.id);
+
+const confirmSelfParticipation = (organizationId, operation, admin, draft, currentSignature) => {
+  const ordinary = selfParticipationFormInList('add-member', false);
+  const explicit = operation.action === 'add-self-participant';
+  if (!explicit && ordinary && formSignature(ordinary) === operation.signature) {
+    ordinary.reset();
+    managementDrafts.delete(formDraftKey(organizationId, ordinary));
+    renderedFormSignatures.set(ordinary, formSignature(ordinary));
+  }
+  const persistedDetails = {
+    full_name: admin.participant_full_name,
+    role_description: admin.participant_position,
+  };
+  const hasUnsavedDraft = explicit && ((operation.signature !== undefined && currentSignature !== operation.signature) ||
+    Object.entries(draft).some(([field, value]) => value.trim() !== String(persistedDetails[field] ?? '').trim()));
+  if (hasUnsavedDraft) {
+    operation.confirmedDraft = draft;
+    operation.message = 'Вы добавлены в участники. Изменения, внесённые после отправки, не сохранены.';
+  } else {
+    clearSelfParticipationForm();
+    operation.action = 'add-member';
+    operation.message = 'Вы добавлены в участники. Назначьте себе оценку в списке участников, когда организация будет готова';
+  }
+  operation.unconfirmed = false;
+  operation.tone = 'success';
+  selfParticipationOperation = operation;
+  if (appealsFilterOrganizations.delete(organizationId)) {
+    managementDrafts.delete(participantSelectionKey(organizationId));
+  }
+};
+
+const acceptSelfParticipationReadback = (organizationId) => {
+  if (!matchesSelfParticipationScope(selfParticipationForm, organizationId)) return;
+  const admin = ownAdminOf(organizationById(organizationId));
+  const operation = participationFeedback(organizationId) || {
+    ...selfParticipationForm, action: 'add-self-participant', busy: false,
+  };
+  if (operation.busy) {
+    operation.observedAdmin = admin?.is_participant === true ? admin : null;
+    return;
+  }
+  if (admin?.is_participant !== true || operation.confirmedDraft) return;
+  const draft = selfParticipationDetails(organizationId);
+  confirmSelfParticipation(organizationId, operation, admin, draft, selfParticipationSignature(draft));
+};
+
+export const addAdminSelfParticipant = async (organizationId, form, { checkOnly = false } = {}) => {
+  if (state.currentScreen !== 'admin-organizations' || Number(selectedOrganizationId) !== organizationId || !form) return;
+  const { action } = form.dataset;
+  const previous = participationFeedback(organizationId);
+  if (form !== selfParticipationFormInList(action) || previous?.busy || previous?.confirmedDraft ||
+      (checkOnly && (!previous?.unconfirmed || previous.action !== action))) return;
+  const identity = currentIdentityKey();
+  const epoch = state.identityEpoch;
+  const session = getSessionGeneration();
+  const fields = new FormData(form);
+  const draft = {};
+  const details = {};
+  for (const name of ['full_name', 'role_description']) {
+    const value = fields.get(name);
+    if (typeof value !== 'string') continue;
+    draft[name] = value;
+    if (value.trim()) details[name] = value.trim();
+  }
+  const email = state.pendingUser.email;
+  const explicit = action === 'add-self-participant';
+  const currentSignature = explicit ? selfParticipationSignature(draft) : formSignature(form);
+  const signature = checkOnly ? previous.signature : currentSignature;
+  const command = explicit ? { email, self_participation: true, missing_details: details } : { email, ...details };
+  const operation = {
+    key: selfParticipationDraftKey(organizationId), session, action, signature, busy: true, unconfirmed: checkOnly,
+    message: checkOnly ? 'Проверяем добавление…' : 'Добавляем вас в участники…', tone: 'loading',
+  };
+  selfParticipationOperation = operation;
+  const current = () => selfParticipationOperation === operation &&
+    epoch === state.identityEpoch && identity === currentIdentityKey() && session === getSessionGeneration() &&
+    Number(selectedOrganizationId) === organizationId;
+  const readAdmin = (data) => ownAdminOf(data?.items?.find((org) => Number(org.id) === organizationId));
+  const fallback = 'Не удалось добавить себя в участники.';
+  captureAdminOrganizationsDraft();
+  renderAdminOrganizations();
+  let confirmedAdmin;
+  try {
+    if (!checkOnly) {
+      try {
+        const saved = await requestOrganizations(
+          '/users/admin/organizations/' + organizationId + '/members',
+          { method: 'POST', body: JSON.stringify(command) }, fallback, { isCurrent: current },
+        );
+        const admin = readAdmin(saved);
+        if (admin?.is_participant === true) confirmedAdmin = admin;
+      } catch (error) {
+        if (!error.outcomeUnknown && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+      }
+    }
+    if (!current()) return;
+    if (!confirmedAdmin && !operation.observedAdmin) {
+      try {
+        const data = await requestOrganizations('/users/admin/organizations',
+          { method: 'GET', headers: {}, cache: 'no-store' }, 'Не удалось проверить добавление.', { isCurrent: current });
+        const admin = readAdmin(data);
+        if (admin?.is_participant === true) confirmedAdmin = admin;
+        operation.message = admin?.is_participant === false
+          ? 'Участие пока не подтверждено. Можно проверить ещё раз или повторить добавление.'
+          : 'Не удалось подтвердить добавление. Проверьте результат ещё раз.';
+      } catch {
+        operation.message = 'Не удалось подтвердить добавление. Проверьте результат ещё раз.';
+      }
+      operation.unconfirmed = !confirmedAdmin;
+      operation.tone = 'error';
+    }
+  } catch (error) {
+    operation.message = membershipErrorMessage(error, fallback);
+    operation.tone = 'error';
+  } finally {
+    if (current()) {
+      operation.busy = false;
+      captureAdminOrganizationsDraft();
+      confirmedAdmin ||= operation.observedAdmin;
+      if (confirmedAdmin) confirmSelfParticipation(organizationId, operation, confirmedAdmin, draft, currentSignature);
+      renderAdminOrganizations();
+      const resultForm = selfParticipationFormInList(operation.action);
+      if (state.currentScreen === 'admin-organizations' && resultForm) {
+        const row = confirmedAdmin && resultForm.closest('[data-organization-id]')
+          ?.querySelector('[data-member-user-id="' + Number(identity) + '"] [data-action="open-member-card"]');
+        (row || resultForm.querySelector('[data-operation-status]'))?.focus({ preventScroll: true });
+      }
+    }
+  }
+};
+
 const isStudentProgram = (program) => program?.program_status === 'published' && program.roles?.length === 1 &&
   program.roles[0].code === 'student' && program.source_refs_json?.participant_context_questionnaire?.artifact_id === 'participant-context-student';
 
 export const addAdminOrganizationMember = async (organizationId, payload) => {
+  const ownFeedback = participationFeedback(organizationId);
+  if (ownFeedback?.action === 'add-member') {
+    if (ownFeedback.busy) return false;
+    selfParticipationOperation = null;
+  }
   const normalizedEmail = String(payload?.email || '').trim();
   const fullName = String(payload?.full_name || '').trim();
   const roleDescription = String(payload?.role_description || '').trim();
@@ -1585,8 +1791,9 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     return false;
   }
   const requestKey = assessmentKey(organizationId, assessment);
+  const programId = Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0);
   const operationKey = requestKey + ':' + selected.slice().sort((left, right) => left - right).join(',') +
-    ':role:' + String(Number(roleProfileVersionId) || 'auto');
+    ':role:' + String(Number(roleProfileVersionId) || 'auto') + ':program:' + String(programId);
   const operationId = assignmentOperationIds.get(operationKey) || createOperationId();
   assignmentOperationIds.set(operationKey, operationId);
   if (assignmentSourceRequests.has(requestKey)) return false;
@@ -1597,7 +1804,6 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
   const screen = state.currentScreen;
   const selectedOrganization = Number(selectedOrganizationId);
   const viewGeneration = assignmentViewGeneration;
-  const programId = Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0);
   const isCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
     state.currentScreen === screen && Number(selectedOrganizationId) === selectedOrganization &&
     selectedOrganization === Number(organizationId) && assignmentViewGeneration === viewGeneration &&
@@ -1608,6 +1814,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     const response = await fetch('/users/admin/organizations/' + organizationId + '/assessment-assignments', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_ids: selected, assignment_ref: assessment, operation_id: operationId,
+        ...(programId ? { program_definition_id: programId } : {}),
         ...(roleProfileVersionId ? { role_profile_version_id: Number(roleProfileVersionId) } : {}) }),
     });
     const result = await readApiResponse(response, 'Не удалось назначить оценку.');
@@ -1645,6 +1852,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     if (isUnknown) {
       try {
         const query = new URLSearchParams({ assignment_ref: assessment, user_ids: selected.join(','),
+          ...(programId ? { program_definition_id: String(programId) } : {}),
           ...(roleProfileVersionId ? { role_profile_version_id: String(roleProfileVersionId) } : {}) });
         const readbackUrl = '/users/admin/organizations/' + organizationId + '/assessment-assignments/operations/' +
           encodeURIComponent(operationId) + '?' + query.toString();
@@ -1686,6 +1894,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
         PROGRAM_ASSIGNMENT_REF_MISMATCH: 'Не удалось сопоставить сведения с доступной оценкой. Обновите данные.',
         PROGRAM_SOURCE_SELECTION_STALE: 'Сведения об оценке изменились. Обновите состояние и повторите выбор.',
         PROGRAM_CONFIGURATION_NOT_AVAILABLE: 'Настройка оценки не завершена. Обратитесь к суперадминистратору.',
+        ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN: 'У участника есть действующее назначение другой версии программы.',
         ASSIGNMENT_OPERATION_IDEMPOTENCY_CONFLICT: 'Операция уже относится к другому набору участников. Обновите список перед новой попыткой.',
       };
       const code = Object.keys(messages).find((item) => String(error?.message || '').includes(item));
@@ -1698,7 +1907,10 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
   }
 };
 
-export const cancelAdminOrganizationAssessment = async (organizationId, assignmentId, assessmentRefOverride = '') => {
+export const cancelAdminOrganizationAssessment = async (
+  organizationId, assignmentId, assessmentRefOverride = '', programDefinitionId = connectedProgramId(organizationId),
+) => {
+  if (connectedProgramId(organizationId) !== programDefinitionId) return false;
   const identityEpoch = state.identityEpoch;
   const identityKey = currentIdentityKey();
   const viewGeneration = assignmentViewGeneration;
@@ -1713,7 +1925,8 @@ export const cancelAdminOrganizationAssessment = async (organizationId, assignme
   const contextIsCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
     state.currentScreen === 'admin-organizations' && assignmentViewGeneration === viewGeneration &&
     Number(selectedOrganizationId) === selectedOrganization && selectedOrganization === Number(organizationId) &&
-    String(getSelectedAdminOrganizationAssessment(organizationId) || '').trim() === assessmentRef;
+    String(getSelectedAdminOrganizationAssessment(organizationId) || '').trim() === assessmentRef &&
+    connectedProgramId(organizationId) === programDefinitionId;
   const restoreButton = () => {
     if (!contextIsCurrent()) return;
     const button = adminOrganizationsList.querySelector(
@@ -1731,7 +1944,9 @@ export const cancelAdminOrganizationAssessment = async (organizationId, assignme
     if (!data || !contextIsCurrent()) return undefined;
     const organization = (data.items || []).find((item) => Number(item.id) === Number(organizationId));
     if (!organization) return null;
-    const stages = (organization.members || []).map((member) => member.assessment_stages?.[assessmentRef]).filter(Boolean);
+    if (Number(organization.assessment_program?.program_definition_id || 0) !== programDefinitionId) return null;
+    const stages = (organization.members || [])
+      .map((member) => assessmentStageForProgram(member, assessmentRef, organization.assessment_program)).filter(Boolean);
     return stages.find((stage) => Number(stage.assignment_id) === Number(assignmentId)) || null;
   };
   try {
@@ -1877,45 +2092,6 @@ const renderOrganizationBatchProgress = (organizationId) => {
     '</small></div>'
   );
 };
-
-const activeBatchPolls = new Set();
-
-const pollOrganizationPreparationBatch = async (organizationId, batchId) => {
-  if (activeBatchPolls.has(batchId)) return;
-  activeBatchPolls.add(batchId);
-  try {
-  for (let attempt = 0; attempt < 1800; attempt += 1) {
-    const response = await fetch(
-      '/users/admin/organizations/' + organizationId + '/prepare-assessments/' + encodeURIComponent(batchId),
-      { credentials: 'same-origin' },
-    );
-    const batch = await readApiResponse(response, 'Не удалось получить прогресс массовой подготовки.');
-    state.adminOrganizationPreparationBatches = {
-      ...(state.adminOrganizationPreparationBatches || {}),
-      [organizationId]: batch,
-    };
-    renderAdminOrganizations();
-    if (batch.status === 'completed' || batch.status === 'failed') {
-      const nextBatches = { ...(state.adminOrganizationPreparationBatches || {}) };
-      delete nextBatches[organizationId];
-      state.adminOrganizationPreparationBatches = nextBatches;
-      await loadAdminOrganizations();
-      setStatus(
-        batch.failed_participants
-          ? 'Массовая подготовка завершена. Есть участники с ошибками.'
-          : 'Кейсы для участников организации подготовлены.',
-        batch.failed_participants ? 'error' : 'success',
-      );
-      return;
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, 2000));
-  }
-  } finally {
-    activeBatchPolls.delete(batchId);
-  }
-};
-
-
 
 export const importAdminOrganizationMembers = async (organizationId, source, form) => {
   const picker = form?.querySelector('[data-choose-member-file]');
@@ -2348,6 +2524,9 @@ const applyAdminOrganizationProgramReadback = (organizationId, connection) => {
   if (showsCard) captureAdminOrganizationsDraft();
   // An older collection GET must not replace this later exact readback.
   organizationsRequestGeneration += 1;
+  if (Number(organization.assessment_program?.program_definition_id || 0) !== Number(connection?.program_definition_id || 0)) {
+    assignmentViewGeneration += 1;
+  }
   organization.assessment_program = connection;
   persistAssessmentContext();
   if (showsCard) renderAdminOrganizations();
@@ -2356,7 +2535,16 @@ const applyAdminOrganizationProgramReadback = (organizationId, connection) => {
 
 const refreshAdminOrganizationQuestionnaireInBackground = (organizationId, identityEpoch, identityKey) => {
   if (!state.adminOrganizations?.is_superadmin) {
-    void loadQuestionnaireRevisions(organizationId, { identityEpoch, identityKey, render: false });
+    const programDefinitionId = connectedProgramId(organizationId);
+    void loadQuestionnaireRevisions(organizationId, { identityEpoch, identityKey, render: false,
+      isCurrent: () => connectedProgramId(organizationId) === programDefinitionId }).then((items) => {
+      if (items && state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
+          connectedProgramId(organizationId) === programDefinitionId &&
+          state.currentScreen === 'admin-organizations' && Number(selectedOrganizationId) === Number(organizationId)) {
+        captureAdminOrganizationsDraft();
+        renderAdminOrganizations();
+      }
+    });
   }
 };
 
@@ -2617,6 +2805,16 @@ const renderOrganizationAdmins = (org) => {
       '<button class="primary-button compact-primary" type="submit">Добавить</button></form>' : '') + '</section>';
 };
 
+const assessmentStageForProgram = (member, assessmentRef, program) => {
+  const stage = member?.assessment_stages?.[assessmentRef];
+  if (stage?.runtime_kind === 'assessment' || program?.runtime_kind === 'assessment') {
+    return stage?.runtime_kind === 'assessment' &&
+      Number(stage.program_definition_id) === Number(program?.program_definition_id) &&
+      stage.program_version === program?.program_version ? stage : null;
+  }
+  return stage || null;
+};
+
 const stageLabels = {
   assigned: 'Оценка назначена', acquaintance: 'Знакомство', acquaintance_complete: 'Знакомство завершено',
   preparing: 'Готовится оценка', preparation_failed: 'Подготовка заблокирована',
@@ -2673,7 +2871,8 @@ const assessmentStageView = (stage, hasAssignment) => {
     return { label: 'Не удалось подготовить оценку',
       description: firstFailure || 'Требуется проверка подготовки оценки.', critical: true };
   }
-  if (code === 'processing') return { label, description: 'Прохождение завершено. Готовится отчёт.', critical };
+  if (code === 'processing') return { label, description: stage.runtime_kind === 'assessment'
+    ? progress || 'Сбор ответов закрыт.' : 'Прохождение завершено. Готовится отчёт.', critical };
   if (preparation) {
     const detail = (model.kind === 'next' && continuation) || (!preparation.uncertain && preparation.explanation);
     const notice = preparation.notices[0];
@@ -2686,7 +2885,8 @@ const assessmentStageView = (stage, hasAssignment) => {
       : { label, description: progress || stage.description || 'Подробности этапа пока недоступны.', critical };
   }
   const result = stage?.result_summary?.label;
-  const summary = [progress, result && result + '.', code === 'start_blocked' && stage.blocker?.reason, stage?.result_summary?.technical_failure &&
+  const summary = [progress, result ? result + '.' : stage?.runtime_kind === 'assessment' && stage.description,
+    code === 'start_blocked' && stage.blocker?.reason, stage?.result_summary?.technical_failure &&
     'Есть техническое ограничение обработки.'].filter(Boolean).join(' ');
   const detail = {
     report_ready: 'Оценка завершена.', paused: 'Оценка поставлена на паузу.',
@@ -2703,8 +2903,9 @@ const renderMemberMenu = (items, label = 'Другие действия') =>
 
 const renderMemberReportButton = (stage, isSuperadmin) =>
   stage?.action === 'open_report' && stage.report_id &&
-    (isSuperadmin || (stage.cycle_id && stage.report_access === 'customer'))
+    (isSuperadmin || ((stage.assessment_id || stage.cycle_id) && stage.report_access === 'customer'))
     ? '<button type="button" data-action="open-member-report" data-report-id="' + escapeHtml(stage.report_id) +
+      '" data-assessment-id="' + escapeHtml(stage.assessment_id || '') +
       '" data-cycle-id="' + escapeHtml(stage.cycle_id || '') + '" data-report-access="' +
       escapeHtml(stage.report_access || '') + '">' +
       (['insufficient', 'without_score'].includes(stage.result_summary?.kind) ? 'Открыть пояснение' : 'Открыть отчёт') + '</button>'
@@ -2712,7 +2913,7 @@ const renderMemberReportButton = (stage, isSuperadmin) =>
 
 const renderMemberList = (items, {
   canAssign = false, activeOrganization = true,
-  selectedAssessmentRef = '', selectedAssessmentLabel = '', organizationId = selectedOrganizationId, appealsOnly = false,
+  selectedAssessmentRef = '', selectedAssessmentLabel = '', selectedProgram = null, organizationId = selectedOrganizationId, appealsOnly = false,
   assignmentHelp = '',
 } = {}) => {
   if (!items.length) {
@@ -2734,7 +2935,8 @@ const renderMemberList = (items, {
             (issueCount === 1 ? 'Есть обращение' : 'Обращения · ' + issueCount) + '</button>'
           : '';
         const details = item.raw_position || item.job_description || item.role_description || item.raw_duties || '';
-        const scopedStage = item.assessment_stages?.[selectedAssessmentRef] || null;
+        const scopedStage = assessmentStageForProgram(item, selectedAssessmentRef, selectedProgram);
+        const programId = Number(selectedProgram?.program_definition_id || 0);
         const preparationStatus = String(scopedStage?.code || '');
         const failedPreparation = preparationFailed(scopedStage);
         const invitation = invitationFor(organizationId, selectedAssessmentRef, item);
@@ -2742,16 +2944,29 @@ const renderMemberList = (items, {
         const invitationExpiry = localDateTime(invitation.expires_at || item.invitation_expires_at);
         const registrationLabel = item.registration_status === 'registered' ? 'Регистрация: завершена' : 'Регистрация: ожидается';
         const linkLabel = invitationLinkMessage(invitation.link_status || item.invitation_link_status, invitationExpiry);
-        const hasAssignment = (item.assessment_assignments || []).includes(selectedAssessmentRef);
-        const { label: currentStage, description: stageDescription, critical } = assessmentStageView(scopedStage, hasAssignment);
+        // The admission constraint spans active assignments sharing this ref.
+        const hasActiveAssignment = (item.assessment_assignments || []).includes(selectedAssessmentRef);
+        const otherVersion = Boolean(programId && (item.assessment_history || []).some((entry) =>
+          entry.assignment_ref === selectedAssessmentRef && entry.assignment_status === 'active' &&
+          entry.program_definition_id != null && Number(entry.program_definition_id) !== programId));
+        const hasAssignment = hasActiveAssignment && !otherVersion &&
+          (selectedProgram?.runtime_kind !== 'assessment' || Boolean(scopedStage));
+        const stageView = assessmentStageView(scopedStage, hasAssignment);
+        const { label: currentStage, critical } = stageView;
+        const stageDescription = otherVersion
+          ? 'У участника есть действующее назначение другой версии программы.' : stageView.description;
         const assignmentHistory = (item.assessment_history || [])
-          .filter((entry) => !selectedAssessmentRef || entry.assignment_ref === selectedAssessmentRef)
+          .filter((entry) => (!selectedAssessmentRef || entry.assignment_ref === selectedAssessmentRef) &&
+            (entry.program_definition_id != null ? Number(entry.program_definition_id) === programId
+              : selectedProgram?.runtime_kind !== 'assessment'))
           .map((entry) => {
             const status = entry.assignment_status === 'active' ? 'назначено' :
               entry.assignment_status === 'revoked' ? 'отменено' : entry.assignment_status || 'статус неизвестен';
             const created = localDateTime(entry.assignment_created_at);
             const revoked = localDateTime(entry.assignment_revoked_at);
-            const cycle = entry.cycle_id ? 'Cycle ' + entry.cycle_id +
+            const cycle = entry.assessment_status ? (entry.assessment_id
+              ? 'Assessment ' + entry.assessment_id + ' (' + entry.assessment_status + ')' : '')
+              : entry.cycle_id ? 'Cycle ' + entry.cycle_id +
               (entry.cycle_status ? ' (' + entry.cycle_status + ')' : '') : 'Cycle ещё не создан';
             return ['Назначение #' + entry.assignment_id + ': ' + status, created ? 'создано ' + created : '',
               revoked ? 'отменено ' + revoked : '', cycle].filter(Boolean).join(', ');
@@ -2771,8 +2986,8 @@ const renderMemberList = (items, {
             '" data-operation-id="' + escapeHtml(saved.operation_id) + '" data-assignment-ref="' + escapeHtml(receiptRef) +
             '" data-invitation-id="' + saved.invitation_id + '">Проверить отправку</button>' : '';
         const cancellableStage = ['assigned', 'acquaintance', 'acquaintance_complete', 'preparing', 'preparation_failed', 'preparation_complete', 'start_blocked', 'ready_to_start'].includes(preparationStatus);
-        const cancelButton = scopedStage?.assignment_id && cancellableStage && scopedStage.can_cancel !== false
-          ? '<button type="button" role="menuitem" data-action="cancel-member-assignment" data-assignment-id="' + Number(scopedStage.assignment_id) + '" data-participant-name="' + escapeHtml(participantName) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel || 'выбранная оценка') + '" data-value="' + escapeHtml(email) + '">Отменить назначение оценки</button>'
+        const cancelButton = scopedStage?.assignment_id && cancellableStage && scopedStage.can_cancel === true
+          ? '<button type="button" role="menuitem" data-action="cancel-member-assignment" data-assignment-id="' + Number(scopedStage.assignment_id) + '" data-assessment-program-id="' + programId + '" data-participant-name="' + escapeHtml(participantName) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel || 'выбранная оценка') + '" data-value="' + escapeHtml(email) + '">Отменить назначение оценки</button>'
           : '';
         const reportButton = renderMemberReportButton(scopedStage, false);
         const checkPreparationButton = canCheckPreparation(scopedStage)
@@ -2795,7 +3010,7 @@ const renderMemberList = (items, {
           ? pendingCheck : '') || savedCheck;
         const resend = delivery === 'accepted' && link === 'active' && invitationId;
         const awaitingParticipant = !scopedStage || ['assigned', 'cancelled'].includes(preparationStatus);
-        const invitationCandidate = activeOrganization && !registered && awaitingParticipant &&
+        const invitationCandidate = activeOrganization && !registered && awaitingParticipant && !otherVersion &&
           !checkInvitation && !(separateReceipt && savedReceiptUnresolved && !linkClosed) &&
           (!['unknown', 'pending'].includes(delivery) || linkClosed);
         const canSend = invitationCandidate && selectedAssessmentRef;
@@ -2804,17 +3019,17 @@ const renderMemberList = (items, {
             delivery === 'failed' ? 'Повторить отправку' : 'Пригласить') + '</button>' : '';
         const acquaintanceStarted = scopedStage?.acquaintance_status &&
           !['not_started', 'unknown'].includes(scopedStage.acquaintance_status);
-        const revoke = !linkClosed && !acquaintanceStarted && invitationId &&
+        const revoke = !otherVersion && !linkClosed && !acquaintanceStarted && invitationId &&
           ['accepted', 'queued', 'sending'].includes(linkInvitation.delivery_status || invitationStatus)
           ? '<button type="button" data-action="revoke-member-invitation" data-participant-name="' + escapeHtml(participantName) +
             '" data-invitation-id="' + invitationId + '" data-value="' + escapeHtml(email) + '">Отозвать приглашение</button>' : '';
-        const assignmentCandidate = activeOrganization && !hasAssignment && (!scopedStage || preparationStatus === 'cancelled');
+        const assignmentCandidate = activeOrganization && !hasActiveAssignment && (!scopedStage || preparationStatus === 'cancelled');
         const canAssignMember = canAssign && assignmentCandidate;
         const assign = canAssignMember ? '<button type="button" data-action="open-member-assignment" data-user-id="' + Number(item.user_id) +
             '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '">Назначить оценку</button>' : '';
         const primary = checkPreparationButton || processingButton || checkInvitation || (resend ? assign : send || assign);
 
-        const invitationStage = !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
+        const invitationStage = !otherVersion && !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
           link === 'expired' ? 'Срок ссылки истёк' : delivery === 'accepted' ? 'Письмо отправлено' :
           delivery === 'failed' ? 'Не удалось отправить приглашение' : delivery === 'pending' ? 'Приглашение отправляется' :
           checkInvitation || delivery === 'unknown' ? 'Исход отправки уточняется' : !assign ? 'Не приглашён' : '');
@@ -2874,7 +3089,7 @@ const renderMemberList = (items, {
           '" data-invitation-assessment="' + escapeHtml(priorInvitationInCard ? receiptRef : selectedAssessmentRef) +
           '" data-invitation-registration="' + escapeHtml(unboundRegistration) +
           '" data-assignment-id="' + escapeHtml(scopedStage?.assignment_id) + '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) +
-          '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel) +
+          '" data-assessment-program-id="' + programId + '" data-assessment-label="' + escapeHtml(selectedAssessmentLabel) +
           '">' + escapeHtml(participantName) + '</button>';
         return (
           '<article class="admin-organization-member" data-member-user-id="' + Number(item.user_id) + '">' +
@@ -2894,14 +3109,16 @@ const findOrganizationMember = (organizationId, userId) =>
   organizationById(organizationId)?.members?.find((item) => Number(item.user_id) === Number(userId));
 
 export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { checkOnOpen, confirmCancellation }) => {
-  const { userId, assignmentId, assessmentRef } = trigger.dataset;
+  const { userId, assignmentId, assessmentRef, assessmentProgramId } = trigger.dataset;
+  const programId = Number(assessmentProgramId || 0);
   const member = () => findOrganizationMember(organizationId, userId);
-  const stageFor = (item) => item?.assessment_stages?.[assessmentRef];
+  const stageFor = (item) => assessmentStageForProgram(item, assessmentRef, organizationById(organizationId)?.assessment_program);
   const epoch = state.identityEpoch;
   const viewGeneration = assignmentViewGeneration;
   const isViewCurrent = () => dialog.open && epoch === state.identityEpoch && state.currentScreen === 'admin-organizations' &&
     Number(selectedOrganizationId) === organizationId && assignmentViewGeneration === viewGeneration;
-  const isCurrent = () => isViewCurrent() && getSelectedAdminOrganizationAssessment(organizationId) === assessmentRef;
+  const isCurrent = () => isViewCurrent() && getSelectedAdminOrganizationAssessment(organizationId) === assessmentRef &&
+    connectedProgramId(organizationId) === programId;
   const isOriginalAssignment = (item) => item && String(stageFor(item)?.assignment_id ?? '') === assignmentId;
   const incident = dialog.querySelector('[data-card-incident]');
   const lastStage = incident.querySelector('[data-card-last-stage]');
@@ -2917,6 +3134,13 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
   const start = dialog.querySelector('[data-card-start]');
   const stageLabel = dialog.querySelector('[data-card-stage]');
   const description = dialog.querySelector('[data-card-description]');
+  const resultCheck = document.createElement('button');
+  const resultOpen = document.createElement('button');
+  resultCheck.type = resultOpen.type = 'button';
+  resultCheck.className = resultOpen.className = 'ghost-button hidden';
+  resultCheck.textContent = 'Проверить состояние';
+  resultCheck.hidden = resultOpen.hidden = true;
+  dialog.querySelector('[data-card-actions]').append(resultCheck, resultOpen);
   let checking = false;
 
   const update = (stage) => {
@@ -2927,6 +3151,12 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
     const hasKnownStage = Boolean(model?.stage_label && model.stage_started_at && model.stage_code !== null);
     incident.hidden = !canCheck && !reference;
     check.hidden = !canCheck;
+    resultCheck.hidden = stage?.status !== 'collection_closed' || stage.action !== 'open_processing';
+    resultOpen.hidden = stage?.status !== 'collection_closed' || !stage.report_id || stage.report_access !== 'customer';
+    resultCheck.classList.toggle('hidden', resultCheck.hidden);
+    resultOpen.classList.toggle('hidden', resultOpen.hidden);
+    resultOpen.textContent = ['insufficient', 'without_score'].includes(stage?.result_summary?.kind)
+      ? 'Открыть пояснение' : 'Открыть отчёт';
     lastStage.hidden = !hasKnownStage;
     lastStage.textContent = lastStage.hidden ? '' : 'Последний подтверждённый этап · ' + model.stage_label;
     caseNumber.textContent = reference;
@@ -2934,8 +3164,8 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
     cancel.hidden = !assignmentId || !failed || stage?.can_cancel !== true;
     profile.textContent = stage?.profile_readiness?.status === 'ready' ? 'Заполнены' :
       stage?.profile_readiness?.status === 'blocked' ? 'Требуют уточнения' : 'Нет подтверждённых сведений';
-    start.textContent = stage?.start_readiness?.can_start === true || stage?.code === 'ready_to_start' ? 'Подтверждён' :
-      stage?.start_readiness?.can_start === false || stage?.code === 'start_blocked' ? 'Заблокирован' : 'Нет подтверждённых сведений';
+    start.textContent = stage?.start_accepted === true || stage?.start_readiness?.can_start === true || stage?.code === 'ready_to_start' ? 'Подтверждён' :
+      stage?.code === 'start_blocked' || (stage?.runtime_kind !== 'assessment' && stage?.start_readiness?.can_start === false) ? 'Заблокирован' : 'Нет подтверждённых сведений';
     technical.hidden = !model;
     if (model) renderPreparation(technical, model, { readError: organizationsReadStale });
   };
@@ -2952,22 +3182,24 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
   });
   const showChangedAssignment = () => {
     if (incident.contains(document.activeElement) || document.activeElement === cancel) dialog.querySelector('.dialog-close')?.focus();
-    incident.hidden = cancel.hidden = technical.hidden = true;
+    incident.hidden = cancel.hidden = technical.hidden = resultOpen.hidden = resultCheck.hidden = true;
+    resultOpen.classList.add('hidden');
+    resultCheck.classList.add('hidden');
     feedback.textContent = 'Назначение изменилось. Откройте карточку заново.';
   };
-  const checkState = async () => {
-    if (checking || check.hidden || !isViewCurrent()) return;
+  const checkState = async (control = check) => {
+    if (checking || control.hidden || !isViewCurrent()) return;
     if (!isCurrent() || !isOriginalAssignment(member())) {
       showChangedAssignment();
       return;
     }
     checking = true;
-    check.setAttribute('aria-disabled', 'true');
+    control.setAttribute('aria-disabled', 'true');
     cancel.disabled = true;
     feedback.textContent = 'Проверяем состояние…';
     const refreshed = await refreshAdminOrganizationsSafely({ isCurrent });
     checking = false;
-    check.removeAttribute('aria-disabled');
+    control.removeAttribute('aria-disabled');
     cancel.disabled = false;
     if (!isViewCurrent()) return;
     const current = member();
@@ -2976,15 +3208,30 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
       return;
     }
     const stage = stageFor(current);
-    const view = assessmentStageView(stage, current.assessment_assignments?.includes(assessmentRef));
-    const focusWasOnCheck = document.activeElement === check;
+    const view = assessmentStageView(stage, Boolean(stage) && current.assessment_assignments?.includes(assessmentRef));
+    const focusWasOnCheck = document.activeElement === control;
     stageLabel.textContent = view.label;
     description.textContent = view.description;
     update(stage);
     feedback.textContent = refreshed ? 'Состояние обновлено.' : 'Не удалось обновить состояние. Показаны последние полученные сведения.';
-    if (check.hidden && focusWasOnCheck) dialog.querySelector('.dialog-close')?.focus();
+    if (control.hidden && focusWasOnCheck) {
+      (resultOpen.hidden ? dialog.querySelector('.dialog-close') : resultOpen)?.focus();
+    }
   };
-  check.addEventListener('click', checkState);
+  check.addEventListener('click', () => void checkState());
+  resultCheck.addEventListener('click', () => void checkState(resultCheck));
+  resultOpen.addEventListener('click', async () => {
+    const { openReport } = await import('../report.js');
+    if (!isCurrent() || !isOriginalAssignment(member())) return;
+    const stage = stageFor(member());
+    if (resultOpen.hidden || !stage?.report_id || stage.report_access !== 'customer') return;
+    const managementNavigation = { ...saveAdminOrganizationsNavigation(), memberCard: {
+      userId: Number(userId), assignmentId: stage.assignment_id, assessmentId: stage.assessment_id, programId,
+    } };
+    dialog.close();
+    openReport({ m8AssessmentId: stage.assessment_id, m8ReportId: stage.report_id,
+      returnTarget: 'admin-organizations', customerAccess: true, managementNavigation });
+  });
   cancel.addEventListener('click', () => {
     confirmCancellation(cancel, () => {
       if (!isViewCurrent()) return;
@@ -2996,7 +3243,7 @@ export const mountAdminMemberAssessment = (dialog, organizationId, trigger, { ch
       if (checking || cancel.hidden || stageFor(current)?.can_cancel !== true) return;
       dialog.close();
       operationAnchor = { identity: currentIdentityKey(), organizationId, selector: '[data-admin-view="people"]' };
-      return cancelAdminOrganizationAssessment(organizationId, Number(assignmentId), assessmentRef);
+      return cancelAdminOrganizationAssessment(organizationId, Number(assignmentId), assessmentRef, programId);
     });
   });
   if (checkOnOpen) void checkState();
@@ -3123,7 +3370,7 @@ const mountOrganizationAccountActions = (root, org, available, previousHistory) 
     .map((person) => [person.email.toLowerCase(), person]));
   const support = (person) => {
     const email = escapeHtml(person.email);
-    const stage = person.assessment_stages?.[org.assessment_program?.assignment_ref];
+    const stage = assessmentStageForProgram(person, org.assessment_program?.assignment_ref, org.assessment_program);
     return (person.has_password === true ? '<button type="button" class="ghost-button compact-ghost" ' +
       'data-action="reset-member-password" data-value="' + email + '">Сбросить пароль</button>' : '') +
       (Number(person.issue_count) > 0 ? '<button type="button" class="ghost-button compact-ghost" ' +
@@ -3283,7 +3530,9 @@ export const renderAdminOrganizations = () => {
   const selectedOrganization = organizations.find((org) => Number(org.id) === Number(selectedOrganizationId))
     || (isOrganizationView ? null
       : organizations.find((org) => org.is_active !== false) || organizations[0]);
-  selectedOrganizationId = selectedOrganization ? Number(selectedOrganization.id) : null;
+  const nextOrganizationId = selectedOrganization ? Number(selectedOrganization.id) : null;
+  clearOtherSelfParticipation(nextOrganizationId);
+  selectedOrganizationId = nextOrganizationId;
   const view = managementCopy[organizationViews.get(selectedOrganizationId) || 'people'];
   renderAdminOrganizationAccount(selectedOrganization?.name, isSuperadmin);
   const showingCreate = isSuperadmin && data && platformOrganizationView === 'create';
@@ -3473,7 +3722,8 @@ export const renderAdminOrganizations = () => {
       const questionnairePreview = questionnairePreviews.get(assessmentKey(orgId, selectedRef));
       const savedRevision = (selectedRef ? revisions.find((item) => item.assignment_ref === selectedRef) : revisions[0]) || null;
       const currentRevision = questionnairePreview || savedRevision;
-      const readiness = currentRevision?.readiness || savedRevision?.readiness || null;
+      const readiness = readinessForProgram(currentRevision?.readiness, currentProgram) ||
+        readinessForProgram(savedRevision?.readiness, currentProgram);
       const currentReadinessMarkup = programConfirmed ? readinessMarkup(selectedRef, readiness) : '';
       const questionnaireLoadState = questionnaireLoadStates.get(organizationKey(orgId));
       const questionnaireLoadMarkup = questionnaireLoadState?.status === 'error'
@@ -3699,6 +3949,7 @@ export const renderAdminOrganizations = () => {
         activeOrganization: isActive,
         canAssign: isActive && !assignmentBlockers.length,
         selectedAssessmentRef: selectedRef,
+        selectedProgram: currentProgram,
         selectedAssessmentLabel: currentProgram
           ? programIdentity(currentProgram) + ' · ' + roleIdentity(allowedRoles)
           : 'выбранная оценка',
@@ -3713,12 +3964,48 @@ export const renderAdminOrganizations = () => {
         ? '<div class="admin-organization-bulk-actions admin-people-batch" data-bulk-actions><label class="admin-people-select"><input type="checkbox" name="select_all_participants"> Выбрать доступных</label>' +
           (members.batchInvite ? inviteForm : '') + (members.batchAssign ? assignForm : '') + '</div>' : '';
       const invitationFeedback = renderInvitationFeedback(orgId, selectedRef, visibleMembers);
-      const addMemberForm = '<form class="admin-organization-member-form" data-action="add-member">' +
-        '<h4>Добавить участника</h4>' +
-        '<label><span>Email</span><input name="email" type="email" required></label>' +
-        '<label><span>ФИО</span><input name="full_name" type="text" required></label>' +
-        (isStudentProgram(currentProgram) ? '' : '<label><span>Должность</span><input name="role_description" type="text" required></label>') +
-        '<button class="primary-button compact-primary" type="submit">Добавить</button></form>';
+      const account = state.pendingUser;
+      const ownAdmin = ownAdminOf(org);
+      const canAddSelf = !organizationsReadStale && isActive && Boolean(account?.email) && ownAdmin?.is_participant === false;
+      const selfOperation = participationFeedback(orgId);
+      const showSelfForm = Boolean(ownAdmin) && matchesSelfParticipationScope(selfParticipationForm, orgId);
+      const localDraft = showSelfForm ? selfParticipationDetails(orgId) : {};
+      const selfBusy = selfOperation?.busy ? ' disabled' : '';
+      const selfReadonly = selfOperation?.busy ? ' readonly' : '';
+      const checkSelf = selfOperation?.unconfirmed
+        ? '<button class="text-button admin-self-participation-toggle" type="button" data-action="check-self-participation"' +
+          selfBusy + '>Проверить добавление</button>' : '';
+      const selfField = (label, name, value, maxLength) => '<label><span>' + label + '</span><input type="text"' +
+        (value && !Object.hasOwn(localDraft, name) ? ' readonly value="' + escapeHtml(value) + '"' :
+          ' name="' + name + '" maxlength="' + maxLength + '" required' + selfReadonly) +
+        '></label>';
+      const draftField = (label, value) => typeof value === 'string'
+        ? '<label><span>' + label + '</span><input type="text" readonly value="' + escapeHtml(value) + '"></label>' : '';
+      const selfFormActions = selfOperation?.confirmedDraft
+        ? draftField('ФИО', selfOperation.confirmedDraft.full_name) +
+          draftField('Должность', selfOperation.confirmedDraft.role_description) +
+          '<button class="text-button admin-self-participation-toggle" type="button" data-action="cancel-self-participation">Закрыть черновик</button>'
+        : selfField('ФИО', 'full_name', ownAdmin?.participant_full_name, 200) +
+          (isStudentProgram(currentProgram) ? '' : selfField('Должность', 'role_description', ownAdmin?.participant_position, 300)) +
+          '<p>Добавить ' + escapeHtml(account?.email) + ' в участники организации «' + escapeHtml(org.name) + '»?</p>' +
+          '<button class="primary-button compact-primary" type="submit"' +
+          (selfBusy || (!canAddSelf && !selfOperation?.unconfirmed) ? ' disabled' : '') + '>Добавить себя</button>' +
+          checkSelf + '<button class="text-button admin-self-participation-toggle" type="button" data-action="cancel-self-participation"' +
+          selfBusy + '>Отмена</button>';
+      const addMemberForm = showSelfForm
+        ? '<form class="admin-organization-member-form" data-action="add-self-participant">' +
+          '<h4 tabindex="-1">Добавить участника</h4>' +
+          '<label><span>Email</span><input type="email" readonly value="' + escapeHtml(account.email) + '"></label>' +
+          selfFormActions + '</form>'
+        : '<form class="admin-organization-member-form" data-action="add-member">' +
+          '<h4>Добавить участника</h4>' +
+          '<label><span>Email</span><input name="email" type="email" required' + selfReadonly + '></label>' +
+          '<label><span>ФИО</span><input name="full_name" type="text" required' + selfReadonly + '></label>' +
+          (isStudentProgram(currentProgram) ? '' : '<label><span>Должность</span><input name="role_description" type="text" required' + selfReadonly + '></label>') +
+          '<button class="primary-button compact-primary" type="submit"' + selfBusy + '>Добавить</button>' +
+          checkSelf + (canAddSelf
+            ? '<button class="text-button admin-self-participation-toggle" type="button" data-action="show-self-participation"' +
+              selfBusy + '>Добавить себя в участники</button>' : '') + '</form>';
       const importMembersForm = '<form class="admin-organization-import-form" data-action="import-members">' +
         '<input name="csv" type="file" aria-label="Файл списка участников" accept=".csv,text/csv" hidden>' +
         '<a class="text-link" href="/web/assets/templates/participants.csv" download="participants.csv">Скачать шаблон</a>' +
@@ -3813,6 +4100,7 @@ export const renderAdminOrganizations = () => {
     }
   }
   restoreAdminOrganizationsDraft();
+  restoreSelfParticipationFeedback();
   restoreProgramConnectionFeedback();
   updateOrganizationDataForm(organizationDataForm(selectedOrganizationId));
   if (menuFocus) restoreMemberMenuFocus(menuFocus);
@@ -3925,6 +4213,7 @@ export const openAdminOrganizations = async ({
     { card: ['platform-org-overview'], admins: ['platform-org-admins-heading', 'platform-org-add-admin'],
       history: ['org-purge-heading'] }[platformOrganizationView]?.includes(hash) ? hash : '';
   if (requestedOrganization) selectedOrganizationId = requestedOrganization;
+  clearOtherSelfParticipation(selectedOrganizationId);
   const identityEpoch = state.identityEpoch;
   const identityKey = currentIdentityKey();
   state.activeArea = 'management';
@@ -3969,13 +4258,28 @@ export const openAdminOrganizations = async ({
     if (data.is_superadmin) void loadPreparationProblemCounts(isCurrent);
   } catch (error) {
     if (!isCurrent()) return;
-    if (!platformAccess) {
+    const recoveringParticipation = matchesSelfParticipationScope(selfParticipationForm, selectedOrganizationId) ||
+      participationFeedback(selectedOrganizationId)?.unconfirmed;
+    if (!platformAccess && (!recoveringParticipation || [401, 403].includes(error?.status))) {
+      if (recoveringParticipation) clearSelfParticipationForm();
       adminOrganizationsList.innerHTML = '<p class="report-empty-state">' + escapeHtml(organizationsReadError(error)) + '</p>';
     }
     return;
   }
   renderAdminOrganizations();
   if (anchor) document.getElementById(anchor)?.focus();
+  const savedCard = navigation?.memberCard;
+  if (isCurrent() && navigation?.ownerId === identityKey && savedCard && !state.adminOrganizations?.is_superadmin
+      && Number(selectedOrganizationId) === navigation.organizationId && Number.isSafeInteger(savedCard.userId)) {
+    const member = findOrganizationMember(navigation.organizationId, savedCard.userId);
+    const program = organizationById(navigation.organizationId)?.assessment_program;
+    const stage = assessmentStageForProgram(member, navigation.assessmentRef, program);
+    if (stage?.assignment_id === savedCard.assignmentId && stage.assessment_id === savedCard.assessmentId
+        && program?.program_definition_id === savedCard.programId) {
+      adminOrganizationsList.querySelector('[data-organization-id="' + navigation.organizationId +
+        '"] [data-member-user-id="' + savedCard.userId + '"] [data-action="open-member-card"]')?.click();
+    }
+  }
 };
 
 export const openPlatformAvailability = (section, { isRouteCurrent, navigate }) => {

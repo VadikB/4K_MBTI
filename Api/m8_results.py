@@ -16,8 +16,10 @@ REPORT_TEMPLATE_VERSION = "m8-basic-report/1.5.0"
 ALLOWED_AUDIENCES = {"assessee", "customer", "methodology_qa"}
 
 
-def _cycle_report_packages(connection, cycle_id: str):
+def _cycle_report_packages(connection, cycle_id: str, *, result=None):
     from Api.assessment import results as assessment_results
+    if result is not None and result.get("assessment_id"):
+        return assessment_results.report_packages(connection, cycle_id, result=result)
     if assessment_results.logical(connection, cycle_id):
         return assessment_results.report_packages(connection, cycle_id)
     cycle = read_cycle_record(connection, cycle_id)
@@ -314,7 +316,8 @@ def _report_content(results: dict, audience: str, target_profile: dict | None, *
         package = load_report_package()
         descriptive_path = None
     else:
-        _, report_path, descriptive_path, source_set = _cycle_report_packages(connection, results["cycle_id"])
+        _, report_path, descriptive_path, source_set = _cycle_report_packages(
+            connection, results["cycle_id"], result=results)
         package = load_report_package(report_path, source_set / "manifest.json")
     payload = results["results"]
     if audience not in ALLOWED_AUDIENCES:
@@ -339,6 +342,9 @@ def _report_content(results: dict, audience: str, target_profile: dict | None, *
             kwargs = {"gateway": gateway}
             if descriptive_path is not None:
                 kwargs["package_path"] = descriptive_path
+                if results.get("assessment_id"):
+                    from Api.assessment.results import report_wire_package
+                    kwargs["wire_package"] = report_wire_package(results, descriptive_path)
             descriptive = generate(results, resolve(connection, results), **kwargs)
         except (ValueError, KeyError, OSError):
             pass
@@ -373,7 +379,7 @@ def create_report(connection, *, results_revision_id: str, audience: str, key: s
                   target_profile: dict | None, created_by: int, gateway=None,
                   descriptive_override: dict | None = None) -> dict:
     results = read_results_revision(connection, results_revision_id)
-    _, report_path, _, source_set = _cycle_report_packages(connection, results["cycle_id"])
+    _, report_path, _, source_set = _cycle_report_packages(connection, results["cycle_id"], result=results)
     package = load_report_package(report_path, source_set / "manifest.json")
     template_version = "m8-basic-report/" + package["manifest"]["version"]
     request = {"audience": audience, "target_profile": target_profile, "template_version": template_version}
@@ -400,11 +406,20 @@ def create_report(connection, *, results_revision_id: str, audience: str, key: s
     return read_report(connection, report_id)
 
 
+def _require_assessment_report_claim(connection, results, work_id, token):
+    claimed = connection.execute("""SELECT 1 FROM assessment_work
+        WHERE id=%s AND assessment_id=%s AND kind='report' AND payload->>'results_revision_id'=%s
+          AND state='running' AND attempt_token=%s AND lease_until>clock_timestamp() FOR UPDATE""",
+        (work_id, UUID(results["assessment_id"]), results["revision_id"], token)).fetchone()
+    if claimed is None:
+        raise ValueError("ASSESSMENT_REPORT_CLAIM_LOST")
+
+
 def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                            target_profile: dict | None, created_by: int, gateway=None,
                            connection_factory=None, service_recovery: bool = False,
                            claim_cycle_db_id: int | None = None, claim_token=None,
-                           claim_work_id=None, claim_work_token=None, addressed=False) -> dict:
+                           claim_work_id=None, claim_work_token=None, expected_assessment_id=None) -> dict:
     """Generate and validate descriptive content outside the DB transaction."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
@@ -412,7 +427,10 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
     from Api.m8_descriptive_report import generate
     with connection_factory() as connection:
         results = read_results_revision(connection, results_revision_id)
-        _, report_path, _, source_set = _cycle_report_packages(connection, results["cycle_id"])
+        if expected_assessment_id is not None and results.get("assessment_id") != str(expected_assessment_id):
+            raise ValueError("ASSESSMENT_REPORT_RESULT_MISMATCH")
+        _, report_path, descriptive_path, source_set = _cycle_report_packages(
+            connection, results["cycle_id"], result=results)
         template_version = "m8-basic-report/" + load_report_package(report_path, source_set / "manifest.json")["manifest"]["version"]
         request = {"audience": audience, "target_profile": target_profile,
                    "template_version": template_version}
@@ -434,11 +452,16 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                 (UUID(results["id"]),)).fetchone()
             if existing:
                 raise ValueError("M8_REPORT_ALREADY_PUBLISHED")
-        _, _, descriptive_path, _ = _cycle_report_packages(connection, results["cycle_id"])
+        if claim_work_id is not None:
+            _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
+        wire_package = None
+        if results.get("assessment_id"):
+            from Api.assessment.results import report_wire_package
+            wire_package = report_wire_package(results, descriptive_path)
         resolved = resolve(connection, results)
         frozen_checksum = checksum({"revision_id": results["revision_id"], "results": results["results"]})
         connection.commit()
-    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, addressed=addressed)
+    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, wire_package=wire_package)
     if audience == "assessee" and (descriptive.get("status") != "ready"
                                   or not (descriptive.get("summary") or descriptive.get("claims"))):
         raise ValueError("M8_REPORT_CONTENT_NOT_PUBLISHABLE")
@@ -459,10 +482,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
             if not claimed:
                 raise ValueError("M10_REPORT_CLAIM_LOST")
         if claim_work_id is not None:
-            claimed=connection.execute("""SELECT 1 FROM assessment_work WHERE id=%s AND state='running'
-                AND attempt_token=%s AND lease_until>clock_timestamp() FOR UPDATE""",
-                (claim_work_id,claim_work_token)).fetchone()
-            if not claimed:raise ValueError('ASSESSMENT_REPORT_CLAIM_LOST')
+            _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
         current = read_results_revision(connection, results_revision_id)
         if checksum({"revision_id": current["revision_id"], "results": current["results"]}) != frozen_checksum:
             raise ValueError("M8_RESULTS_REVISION_CHANGED")

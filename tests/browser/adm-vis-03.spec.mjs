@@ -67,6 +67,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await expect(list(emptyId).getByRole('checkbox')).toHaveCount(0);
       await expect(list(emptyId).locator('[data-bulk-actions], .admin-assignment-readiness')).toHaveCount(0);
       await expect(add.locator('label span')).toHaveText(['Email', 'ФИО', 'Должность']);
+      await expect(add.getByRole('button', { name: 'Добавить себя в участники' })).toBeVisible();
       await expect(add.locator('input[placeholder], input[type="file"]')).toHaveCount(0);
       await expect(card(emptyId).getByLabel('Файл списка участников')).toBeHidden();
       await expect(filter(emptyId)).toHaveText('С обращениями');
@@ -98,7 +99,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
             scrollWidth: document.documentElement.scrollWidth, scale: visualViewport.scale, dpr: devicePixelRatio,
           };
         });
-        expect(sizes).toMatchObject({ formHeight: width === 1440 ? 458 : 450, inputHeight: 56, buttonHeight: 48,
+        expect(sizes).toMatchObject({ formHeight: width === 1440 ? 498 : 490, inputHeight: 56, buttonHeight: 48,
           background: 'rgb(255, 255, 255)', scrollWidth: width, scale: 1, dpr: 1 });
         expect(sizes.font).toContain('Onest');
         if (width === 1440) expect(sizes).toMatchObject({ formWidth: 254, listWidth: 806, desktopGap: 20 });

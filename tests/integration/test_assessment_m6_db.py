@@ -36,12 +36,18 @@ def assessed(release_db,monkeypatch,request):
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.ADDRESSABLE_VERSION)['ref']
         if getattr(request, 'param', None) in {'wire-recovery', 'research-export'}:
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.FACTUAL_VERSION)['ref']
+        if getattr(request, 'param', None) == 'ordinary-observation':
+            plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.WIRE_RECOVERY_VERSION)['ref']
+        assignment_ref = (program['assignment_ref'] if getattr(request, 'param', None) == 'cabinet'
+                          else 'm6-synthetic')
         if getattr(request, 'param', None) == 'research-export':
             from Api.assessment import research
             plan['test_research'] = research.ASSIGNMENT_REF
+            assignment_ref = research.ASSIGNMENT_REF
             monkeypatch.setattr(research, 'test_contour', lambda: True)
         aid=c.execute('''INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
-            operation_id,request_fingerprint) VALUES(%s,%s,'m6-synthetic','m6-fixture','m6-fixture') RETURNING id''',(org,owner)).fetchone()['id']
+            operation_id,request_fingerprint) VALUES(%s,%s,%s,'m6-fixture','m6-fixture') RETURNING id''',
+            (org,owner,assignment_ref)).fetchone()['id']
         identity=uuid4()
         c.execute('''INSERT INTO assessments(assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
             catalog_version_id,profile_id,plan_json,plan_checksum,status) VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'planned')''',
@@ -795,6 +801,20 @@ def test_m6_restores_last_of_55_and_renders_full_report(assessed):
         assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE state IN ('queued','running')").fetchone()['n'] == 0
 
 
+@pytest.mark.parametrize('assessed', ['ordinary-observation'], indirect=True)
+def test_ordinary_observation_fanout_does_not_wait_for_collection_closed(assessed):
+    connect, identity, _, _, _ = assessed
+    close_current(assessed, text='Синтетический рабочий ответ')
+    fanout(connect)
+    with connect() as c:
+        assert db.assessment(c, identity)['status'] != 'collection_closed'
+        inputs = c.execute('SELECT input_json FROM assessment_m6_pairs WHERE assessment_id=%s',
+                           (identity,)).fetchall()
+        assert inputs
+        assert all('observation' in row['input_json'] and 'test_research' not in row['input_json']
+                   for row in inputs)
+
+
 @pytest.mark.parametrize('assessed',['research-export'],indirect=True)
 def test_owner_export_after_m6_and_m8_failures(assessed,monkeypatch):
     from io import BytesIO
@@ -818,13 +838,20 @@ def test_owner_export_after_m6_and_m8_failures(assessed,monkeypatch):
     close_current(assessed,text='Синтетический рабочий ответ')
     fanout(connect)
     with connect() as c:
-        assert c.execute('SELECT count(*) AS n FROM assessment_m6_pairs').fetchone()['n']==0
+        assert not c.execute('SELECT 1 FROM assessment_m6_pairs').fetchone()
+        held_root = c.execute("SELECT id,state FROM assessment_work WHERE kind='m6'").fetchone()
+        assert held_root['state'] == 'queued'
+        assert research.closed_owner_entry(c, owner) is None
         command(c,identity,owner,'next',{'kind':'next'},at=T)
     close_current(assessed,key='submit-next',text='Синтетический ответ с M03')
     with connect() as c:
         runtime.close_collection(c,db.assessment(c,identity),T,'explicit_finish')
     fanout(connect)
     with connect() as c:
+        root = c.execute('SELECT state FROM assessment_work WHERE id=%s', (held_root['id'],)).fetchone()
+        assert root['state'] == 'completed'
+        inputs = c.execute('SELECT input_json FROM assessment_m6_pairs').fetchall()
+        assert inputs and all('test_research' not in item['input_json'] for item in inputs)
         failed_id=c.execute("SELECT work_id FROM assessment_m6_pairs ORDER BY ordinal LIMIT 1").fetchone()['work_id']
 
     def controlled_provider(request, job):
@@ -836,11 +863,12 @@ def test_owner_export_after_m6_and_m8_failures(assessed,monkeypatch):
     assert pairs(connect,controlled_provider)>1
     with connect() as c:
         assert not m6.collection(c,identity)['ready_for_total']
+        assert research.closed_owner_entry(c, owner)['assessment_id'] == str(identity)
+        assert research.closed_owner_entry(c, other) is None
         # Имитация отказов под owned БД. Результаты реальных оценок неизменяемы.
         report=db.enqueue(c,db.assessment(c,identity),kind='report',key='research-test-report',payload={})
         c.execute("UPDATE assessment_work SET state='failed',error_code='M8_TEST_FAILURE' WHERE id=%s",(report['id'],))
     assert client.get(url,cookies={web.SESSION_COOKIE_NAME:'other'}).status_code==404
-    monkeypatch.setattr(research,'enabled',lambda row:False)
     response=client.get(url,cookies=session)
     assert response.status_code==200 and response.headers['cache-control']=='private, no-store'
     with ZipFile(BytesIO(response.content)) as bundle:

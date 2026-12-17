@@ -20,7 +20,9 @@ def test_confirmed_profile_lifecycle_and_boundaries(test_database_url):
         schema = 'review_m4_pytest_' + uuid4().hex
         c.execute(psycopg.sql.SQL('CREATE SCHEMA {}').format(psycopg.sql.Identifier(schema)))
         c.execute(psycopg.sql.SQL('SET LOCAL search_path TO {}').format(psycopg.sql.Identifier(schema)))
-        c.execute('CREATE TABLE users(id BIGINT PRIMARY KEY,full_name TEXT,selected_role_profile_version_id BIGINT)')
+        c.execute('CREATE TABLE users(id BIGINT PRIMARY KEY,full_name TEXT,selected_role_profile_version_id BIGINT,role_id BIGINT,active_profile_id BIGINT,email TEXT,job_description TEXT)')
+        c.execute("CREATE TABLE roles(id BIGINT PRIMARY KEY,code TEXT)")
+        c.execute("CREATE TABLE user_role_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,raw_position TEXT)")
         c.execute('CREATE TABLE organizations(id BIGINT PRIMARY KEY,is_active BOOLEAN NOT NULL)')
         c.execute('CREATE TABLE organization_memberships(organization_id BIGINT REFERENCES organizations(id),user_id BIGINT REFERENCES users(id),UNIQUE(organization_id,user_id))')
         c.execute('CREATE TABLE user_sessions(id BIGINT PRIMARY KEY,user_id BIGINT REFERENCES users(id),execution_snapshot_json JSONB,execution_checksum TEXT)')
@@ -28,7 +30,7 @@ def test_confirmed_profile_lifecycle_and_boundaries(test_database_url):
         c.execute('CREATE TABLE assessment_methodology_versions(id BIGINT PRIMARY KEY,methodology_id BIGINT REFERENCES assessment_methodologies(id),status TEXT,definition_json JSONB)')
         c.execute('CREATE TABLE assessment_configurations(id BIGINT PRIMARY KEY,methodology_version_id BIGINT REFERENCES assessment_methodology_versions(id),status TEXT,code TEXT,name TEXT)')
         c.execute('CREATE TABLE assessment_preparation_jobs(id BIGINT PRIMARY KEY)')
-        c.execute("INSERT INTO users VALUES(1,'Synthetic one',NULL),(2,'Synthetic two',NULL)")
+        c.execute("INSERT INTO users(id,full_name,selected_role_profile_version_id) VALUES(1,'Synthetic one',NULL),(2,'Synthetic two',NULL)")
         c.execute('INSERT INTO organizations VALUES(10,TRUE),(20,TRUE)')
         ensure_role_profile_schema(c); ensure_assessment_context_schema(c)
         c.execute('''CREATE TABLE participant_acquaintance_confirmations(
@@ -66,7 +68,6 @@ def test_confirmed_profile_lifecycle_and_boundaries(test_database_url):
         # A single global configuration is not authority to assign it to this user.
         assert bound['personalized_profile_id'] is None
         c.execute("INSERT INTO assessment_configurations VALUES(2,1,'published','synthetic-second','Synthetic second configuration')")
-        c.execute("ALTER TABLE users ADD COLUMN job_description TEXT")
         c.execute('''CREATE TABLE organization_assessment_assignments(
             id BIGINT PRIMARY KEY,recipient_user_id BIGINT,organization_id BIGINT,assignment_ref TEXT,
             status TEXT,revoked_at TIMESTAMP)''')

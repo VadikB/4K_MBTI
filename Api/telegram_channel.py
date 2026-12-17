@@ -194,21 +194,26 @@ def project_role_for_cycle(c, *, assignment_id: int, profile: dict) -> dict | No
     }
 
 
-def program_options(c, row: dict) -> list[dict]:
+def _compatible_programs(c, row: dict) -> list[dict]:
     snapshot = row["snapshot_json"]
     configuration_id = int(
         str(snapshot["assessment_spec"]["assessment_configuration_ref"]).split(":")[-1]
     )
     role_id = int(snapshot["role"]["agent4k_role_profile_version_id"])
-    return [
-        dict(r)
-        for r in c.execute(
-            """SELECT p.id,p.code,p.version,p.name,p.assignment_ref,p.definition_checksum
+    return c.execute(
+        """SELECT p.id,p.code,p.version,p.name,p.assignment_ref,p.definition_checksum,p.source_refs_json
         FROM assessment_program_definitions p JOIN assessment_program_allowed_roles r ON r.program_definition_id=p.id
         WHERE p.status='published' AND p.assessment_configuration_id=%s AND r.role_profile_version_id=%s
         AND p.assignment_ref=%s ORDER BY p.id""",
-            (configuration_id, role_id, row["runtime_assignment_ref"]),
-        ).fetchall()
+        (configuration_id, role_id, row["runtime_assignment_ref"]),
+    ).fetchall()
+
+
+def program_options(c, row: dict) -> list[dict]:
+    return [
+        {key: value for key, value in r.items() if key != "source_refs_json"}
+        for r in _compatible_programs(c, row)
+        if assessment_programs.allows_new_assignment(r)
     ]
 
 
@@ -271,14 +276,15 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         if c.execute("SELECT 1 FROM educational_channel_operations WHERE assignment_ref=%s LIMIT 1", (ref,)).fetchone():
             raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
         refs = c.execute(
-            """SELECT DISTINCT p.assignment_ref FROM assessment_program_definitions p
+            """SELECT DISTINCT p.assignment_ref,p.source_refs_json FROM assessment_program_definitions p
             JOIN assessment_program_allowed_roles r ON r.program_definition_id=p.id
             WHERE p.status='published' AND p.assessment_configuration_id=%s AND r.role_profile_version_id=%s""",
             (selected["id"], role["id"]),
         ).fetchall()
+        refs = {item["assignment_ref"] for item in refs if assessment_programs.allows_new_assignment(item)}
         if len(refs) != 1:
             raise ValueError("EDUCATIONAL_PROGRAM_SCOPE_SELECTION_REQUIRED")
-        runtime_ref = refs[0]["assignment_ref"]
+        runtime_ref = next(iter(refs))
         prior = c.execute(
             """SELECT x.id, a.status, a.revoked_at
                FROM external_educational_contexts x
@@ -309,6 +315,7 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
     row = context(c, ref)
     reasons = []
     binding = None
+    c.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
     try:
         binding = assessment_programs.resolve(
             c,
@@ -563,7 +570,7 @@ def connect_program(
     c, *, assignment_ref: str, program_definition_id: int, operation_id: str
 ) -> dict:
     row = _active_context(c, assignment_ref)
-    if program_definition_id not in {x["id"] for x in program_options(c, row)}:
+    if program_definition_id not in {x["id"] for x in _compatible_programs(c, row)}:
         raise ValueError("EDUCATIONAL_CONTEXT_PROGRAM_NOT_COMPATIBLE")
     value = assessment_programs.connect(
         c,

@@ -51,7 +51,7 @@ async function open(page, id, cycleId = 'c1') {
 
 test('REPORT-04 saved report shows historical header and one selected skill panel', async ({ page }, testInfo) => {
   await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: report }));
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -102,7 +102,7 @@ test('REPORT-04 ignores a late response and late history for the old report', as
     await route.fulfill({ json: report });
   });
   await page.route('**/users/assessment/m8/reports/r2', (route) => route.fulfill({ json: newer }));
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -133,7 +133,7 @@ test('REPORT-04 missing historical title and failed explanation keep the saved f
   const requests = [];
   page.on('request', (request) => requests.push(`${request.method()} ${request.url()}`));
   await page.route('**/users/assessment/m8/reports/r3', (route) => route.fulfill({ json: limited }));
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -195,7 +195,7 @@ test('FIX-01 AC01 A to history to B503 clears all dependent content and retries 
   let failure = true;
   const seen = [];
   page.on('request', (r) => { if (r.url().includes('/users/')) seen.push(r.method()); });
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [report, newer].map((r) => ({
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [report, newer].map((r) => ({
     report_id: r.id, cycle_id: r.cycle_id, status: 'report_ready', program_name: r.program_name,
     collection_closed_at: r.collection_closed_at,
   })) } }));

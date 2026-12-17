@@ -264,6 +264,10 @@ def project(row, *, connection, detail=False):
         value.update(stage_label='Допуск' if phase == 'review' else state['stage_label'],
                      outcome_label=incidents._OUTCOMES[outcome],
                      active=outcome not in incidents._INACTIVE, allowed_actions=state['allowed_actions'])
+        if detail:
+            from Api.assessment import recovery
+
+            value.update(recovery.operator_projection(connection, scope, value['reference']))
         if outcome == 'failed' and phase in ('report', 'calculation'):
             endpoint, label = ('report', 'Повторить формирование отчёта') if phase == 'report' else (
                 'total', 'Повторить расчёт')

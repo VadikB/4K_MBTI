@@ -87,7 +87,9 @@ def test_browser_lanes_keep_all_specs_and_separate_evidence() -> None:
     assert "process.env.GITHUB_ACTIONS === 'true'" in BROWSER_OUTPUT
     assert "evidencePath('.test-stand/browser-output')" in BROWSER_OUTPUT
     assert "publication: evidencePath(browserPublication)" in BROWSER_OUTPUT
-    assert "if: always()\n        uses: actions/upload-artifact@v4" in FULL
+    assert "if: always() && matrix.lane != 'adm04'\n        uses: actions/upload-artifact@v4" in FULL
+    assert "if: always() && matrix.lane == 'adm04'\n        uses: actions/upload-artifact@v4" in FULL
+    assert "adm04-specialist-finish adm04-student-finish" in FULL
     for path in ('run-status.json', 'run-receipt.json', 'browser-results.json'):
         assert f'.test-stand/browser-public/{path}' in FULL
     for path in ('.test-stand/browser-output/', '.test-stand/browser-results.json'):
@@ -106,6 +108,11 @@ def test_main_push_deploys_without_repeating_pre_merge_checks() -> None:
     assert "- name: Verify merged application release" in deploy
     assert "python scripts/check_release_version.py --base-ref HEAD^" in deploy
     assert deploy.index("Verify merged application release") < deploy.index("Configure SSH")
+
+
+def test_main_deploy_no_longer_provisions_specialist_research() -> None:
+    assert 'assign_specialist_research_test' not in CI
+    assert 'TEST_RESEARCH_06_SUBJECT_SHA256' not in CI
 
 
 def test_integration_has_explicit_owned_stand_admin_on_same_ci_postgres() -> None:

@@ -3,7 +3,6 @@ from copy import deepcopy
 import json
 
 from Api.assessment import m6_research_audit as audit
-from Api.assessment import research
 
 
 def sample():
@@ -41,8 +40,8 @@ def test_audit_checks_missing_m03_and_m2_substitution_independently():
     assert problem['code']=='M6_FROZEN_CRITERION_MISMATCH' and problem['fields']==['name']
 
 
-def test_research_bypass_does_not_override_rights_or_other_questions():
-    conflict = {'admitted':False,'issues':[{'criterion':'authority'}]}
-    assert research.advisory(conflict) is conflict
-    incomplete = {'admitted':False,'issues':[{'criterion':'materials'}],'unresolved':[{}]}
-    assert research.advisory(incomplete) is incomplete
+def test_saved_audit_detects_material_the_participant_could_not_see():
+    criterion, final, payload = sample()
+    payload['as']['recording']['history'].append(deepcopy(final['history'][1]))
+    issues = audit.compare(final, criterion, payload)['issues']
+    assert any(issue['code'] == 'M6_EXTRA_OR_DUPLICATED_EVENT' for issue in issues)

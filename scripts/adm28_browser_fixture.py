@@ -10,11 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def seed(state):
+def seed(state, *, admin_only=False):
     from Api.database import get_connection
     from Api.auth_service import _hash_password
     from Api.assessment_authoring_service import assessment_authoring_service
-    from Api import assessment_programs
+    from Api import assessment_programs, routes
     from Api.m5_catalog_integrity import publish_catalog
     with get_connection() as connection:
         organization_id = connection.execute("""INSERT INTO organizations(code,name)
@@ -25,9 +25,12 @@ def seed(state):
                                          ('Синтетический ' + role, email, 'Синтетический специалист')).fetchone()['id']
             if role == 'admin':
                 admin_user_id = user_id
+                if admin_only:
+                    routes._upsert_org_member_profile(connection, user_id=user_id, role_description='Инженер из профиля')
             connection.execute("""INSERT INTO organization_memberships(
-                organization_id,user_id,role,admission_source,admitted_at)
-                VALUES(%s,%s,%s,'admin_add',NOW())""", (organization_id, user_id, role))
+                organization_id,user_id,role,is_participant,admission_source,admitted_at)
+                VALUES(%s,%s,%s,%s,'admin_add',NOW())""",
+                (organization_id, user_id, role, role != 'admin' or not admin_only))
             salt, digest = _hash_password(state['password'])
             connection.execute('INSERT INTO auth_password_credentials(user_id,email,password_hash,password_salt) VALUES(%s,%s,%s,%s)',
                                (user_id, email, digest, salt))
@@ -104,13 +107,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state', type=Path, required=True)
     parser.add_argument('--isolated-child', action='store_true')
+    parser.add_argument('--admin-only', action='store_true')
     args = parser.parse_args()
     from scripts.test_stand import environment, owned
     state = json.loads(args.state.read_text())
     with owned(state): pass
     if args.isolated_child:
         if os.getenv('AGENT4K_ISOLATED_STAND') != '1': raise ValueError('ISOLATED_STAND_REQUIRED')
-        seed(state)
+        seed(state, admin_only=args.admin_only)
     else:
-        subprocess.run([sys.executable, __file__, '--state', str(args.state), '--isolated-child'],
-                       env=environment(state), cwd=ROOT, check=True)
+        command = [sys.executable, __file__, '--state', str(args.state), '--isolated-child']
+        if args.admin_only:
+            command.append('--admin-only')
+        subprocess.run(command, env=environment(state), cwd=ROOT, check=True)

@@ -264,6 +264,7 @@ class AssessmentAssignmentRequest(BaseModel):
     user_ids: list[int] = Field(min_length=1, max_length=500)
     assignment_ref: str = Field(min_length=1, max_length=200)
     operation_id: str = Field(min_length=8, max_length=200)
+    program_definition_id: int | None = Field(default=None, gt=0)
     assessment_configuration_id: int | None = Field(default=None, gt=0)
     role_profile_version_id: int | None = Field(default=None, gt=0)
     situation_review_mode: ReviewMode | None = None
@@ -376,6 +377,16 @@ class ParticipantAdminContact(BaseModel):
 
 
 class ParticipantAssessmentCard(BaseModel):
+    program_definition_id: int | None = None
+    program_version: str | None = None
+    assessment_id: str | None = None
+    assignment_id: int | None = None
+    runtime_kind: str | None = None
+    presented_cases: int | None = None
+    closed_cases: int | None = None
+    elapsed_seconds: int | None = None
+    remaining_seconds: int | None = None
+    close_reason: str | None = None
     preparation: dict | None = None
     cycle_id: str | None = None
     title: str
@@ -398,6 +409,10 @@ class ParticipantAssessmentCard(BaseModel):
     between_situations: bool = False
     calendar_deadline: datetime | None = None
     report_id: str | None = None
+    results_revision_id: str | None = None
+    result_summary: dict | None = None
+    processing_stage: str | None = None
+    failure_stage: str | None = None
     closed_at: datetime | None = None
 
 
@@ -950,6 +965,8 @@ class AdminOrganizationAdminItem(BaseModel):
     email: str
     is_participant: bool
     full_name: str | None = None
+    participant_full_name: str | None = None
+    participant_position: str | None = None
 
 
 class AdminOrganizationMemberItem(BaseModel):
@@ -1069,11 +1086,40 @@ class AdminOrganizationAdminRequest(BaseModel):
     full_name: str | None = None
 
 
+class AdminOrganizationMissingParticipantDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(default=None, max_length=200)
+    role_description: str | None = Field(default=None, max_length=300)
+
+
+class AdminOrganizationSelfParticipationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    self_participation: Literal[True]
+    email: str
+    missing_details: AdminOrganizationMissingParticipantDetails | None = None
+
+    @field_validator("self_participation", mode="before")
+    @classmethod
+    def require_confirmation(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("Подтвердите добавление себя в участники.")
+        return value
+
+
 class AdminOrganizationMemberRequest(BaseModel):
     email: str
     full_name: str = Field(min_length=1, max_length=200)
     role_description: str | None = Field(default=None, max_length=300)
     job_instructions: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def ordinary_member_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict) and ("self_participation" in value or "missing_details" in value):
+            raise ValueError("Используйте поля подтверждения добавления себя в участники.")
+        return value
 
     @field_validator("full_name")
     @classmethod
@@ -1532,6 +1578,9 @@ class AcquaintanceIssueRequest(BaseModel):
 
 class JourneyAssessmentState(BaseModel):
     status: str
+    assessment_id: str | None = None
+    assignment_id: int | None = None
+    action: str | None = None
     session_id: int | None = None
     session_code: str | None = None
     runtime_kind: str | None = None

@@ -12,7 +12,7 @@ const statuses = {
   first_failed: 'Не удалось подготовить оценку',
   unknown_failure: 'Не удалось подготовить оценку',
   failed: 'Не удалось завершить подготовку следующей ситуации',
-  processing_failed: 'Произошла ошибка обработки. Подробности пока недоступны',
+  processing_failed: 'Не удалось сформировать итоговый отчёт',
   running: 'Проверяем материалы ситуации',
   stale: 'Последний известный этап: Проверяем материалы ситуации',
   sent: 'Письмо отправлено',
@@ -116,7 +116,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
         can_cancel: false, progress: { completed: 2, planned: 8 }, preparation: { kind: 'next', status: 'failed' } });
       expect(fixture.catalog_case_count).not.toBe(8);
       expect(project(projection, 'processing_failed')).toMatchObject({ code: 'failed', action: 'open_processing',
-        preparation: { kind: 'report', status: 'failed' } });
+        runtime_kind: 'assessment', failure_stage: 'report', processing_stage: 'report' });
       expect(project(projection, 'stale').preparation.freshness).toBe('unconfirmed');
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 });
@@ -175,7 +175,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       await page.setViewportSize({ width: 1440, height: 1000 });
       await expect(action('processing_failed')).toHaveCount(0);
       await row('processing_failed').getByRole('button', { name: 'Подробнее об обработке' }).click();
-      const processing = page.getByRole('dialog', { name: 'Произошла ошибка обработки. Подробности пока недоступны' });
+      const processing = page.getByRole('dialog', { name: 'Не удалось сформировать итоговый отчёт' });
       await expect(processing.getByRole('button', { name: 'Проверить состояние' })).toBeVisible();
       await expect(processing).not.toContainText(/Готовится отчёт|Сведения о подготовке/);
       await page.keyboard.press('Escape');
@@ -357,6 +357,32 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       await page.keyboard.press('Escape');
       expect(writes).toEqual(['POST']);
       expect(readback().cancellations).toEqual([{ assignment_id: fixture.assignments.unknown_failure, count: 1 }]);
+    });
+
+    await test.step('Assessment с неподтверждённым планом скрывает отмену в строке и карточке', async () => {
+      const rowCancel = row('running').locator('[data-action="cancel-member-assignment"]');
+      const cardCancel = dialog.locator('[data-card-cancel-assignment]');
+      await expect(rowCancel).toHaveCount(1);
+      await name('assessment_failed').click();
+      await expect(cardCancel).toBeVisible();
+      await page.keyboard.press('Escape');
+
+      input('cabinet-assessment-start');
+      await open(page);
+      const projection = await (await page.request.get(listUrl)).json();
+      expect(project(projection, 'running')).toMatchObject({
+        assignment_id: fixture.assignments.running, runtime_kind: 'assessment', assessment_id: null,
+        code: 'unknown', can_cancel: false,
+      });
+      expect(project(projection, 'assessment_failed')).toMatchObject({
+        assignment_id: fixture.assignments.assessment_failed, runtime_kind: 'assessment', assessment_id: null,
+        code: 'unknown', can_cancel: false,
+      });
+      await expect(rowCancel).toHaveCount(0);
+      await name('assessment_failed').click();
+      await expect(cardCancel).toBeHidden();
+      await page.keyboard.press('Escape');
+      expect(writes).toEqual(['POST']);
     });
 
     expect(errors).toEqual([]);

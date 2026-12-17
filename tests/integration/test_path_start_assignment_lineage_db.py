@@ -26,6 +26,7 @@ def lineage_db(test_database_url):
         c.execute(psycopg.sql.SQL('SET LOCAL search_path TO {}').format(psycopg.sql.Identifier(schema)))
         tables = {
             'organization_assessment_assignments': 'id bigint,organization_id bigint,recipient_user_id bigint,assignment_ref text,status text,created_at timestamp,revoked_at timestamp',
+            'assessments': 'assignment_id bigint UNIQUE,owner_user_id bigint NOT NULL,status text NOT NULL,started_at timestamptz,closed_at timestamptz,continue_requested boolean NOT NULL DEFAULT FALSE',
             'organization_assessment_source_bindings': 'id bigint,assignment_id bigint,assessment_configuration_id bigint,role_profile_version_id bigint,questionnaire_revision_id bigint,created_at timestamp',
             'questionnaire_response_revisions': 'id bigint,organization_context_version_id bigint',
             'assessment_personalized_profiles': 'id bigint,user_id bigint,organization_id bigint,assessment_configuration_id bigint,role_profile_version_id bigint,organization_context_version_id bigint,status text,frozen_at timestamp',
@@ -78,6 +79,18 @@ def test_cancellation_availability_uses_the_exact_cycle_and_rejects_unbound_lega
     assert {ref: row['can_cancel'] for ref, row in project(lineage_db).items()} == {'A': False, 'B': False}
     lineage_db.execute('UPDATE m5_cycles SET assignment_id=42 WHERE id=2')
     assert project(lineage_db)['B']['can_cancel'] is True
+    lineage_db.execute("""INSERT INTO assessments(assignment_id,owner_user_id,status)
+        VALUES(42,99,'ready')""")
+    from Api.assessment_assignment_cancellation import ASSIGNMENT_CANCELLATION_BLOCK_SQL
+
+    # An Assessment removes this assignment from the legacy stage reader.
+    # ADM01's shared authorization still rejects the inconsistent owner.
+    assert 'B' not in project(lineage_db)
+    protection = lineage_db.execute(f"""
+        SELECT ({ASSIGNMENT_CANCELLATION_BLOCK_SQL}) AS reason
+        FROM organization_assessment_assignments assignment WHERE assignment.id=42
+    """).fetchone()
+    assert protection['reason'] == 'ASSIGNMENT_LINK_UNKNOWN'
 
 
 def test_exact_product_operation_overrides_legacy_job_not_foreign_scope(lineage_db):

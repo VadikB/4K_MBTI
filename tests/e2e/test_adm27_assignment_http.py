@@ -102,8 +102,8 @@ def client(monkeypatch):
     monkeypatch.setattr(routes.questionnaire_sources, "assignment_readiness", lambda *_args, **_kwargs: {
         "status": "ready", "questionnaire_revision_id": 71,
     })
-    monkeypatch.setattr(routes.assessment_assignment_sources, "resolve_pilot_binding", lambda *_args, **_kwargs: {
-        "assessment_configuration_id": 81, "role_profile_version_id": 91,
+    monkeypatch.setattr(routes.assessment_programs, "resolve", lambda *_args, **_kwargs: {
+        "program_definition_id": 3, "assessment_configuration_id": 81, "role_profile_version_id": 91,
     })
     def bind(_connection, **kwargs):
         connection.bound_assignment_ids.append(kwargs["assignment_id"])
@@ -270,6 +270,7 @@ def test_connected_program_without_selected_role_returns_exact_action_code(clien
 
 @pytest.mark.parametrize("error_code", [
     "PROGRAM_ASSIGNMENT_REF_MISMATCH",
+    "PROGRAM_NOT_CONNECTED",
     "PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS",
     "PROGRAM_ROLE_NOT_AVAILABLE",
     "PROGRAM_CONFIGURATION_NOT_AVAILABLE",

@@ -42,7 +42,16 @@ async function setup(page,{mixed=false}={}){
     if(p==='/users/auth/email/request-link')return json({email:user.email,auth_mode:'password'});
     if(p==='/users/auth/email/password-login')return json({exists:true,user,is_admin:true,agent:{session_id:'admin',message:'',stage:'admin',completed:true},admin_dashboard:{metrics:[],insights:[],activity_series:[],competency_average:[]}});
     if(p==='/users/admin/organizations')return json({is_superadmin:false,items:[org]});
-    if(p.endsWith('/questionnaire'))return json({items:[{id:11,assignment_ref:'competencies_4k',status:'confirmed',channel:'product_form',validation_json:{},briefing:{},readiness:{early:{status:'ready',message:'Ранний минимум подтверждён'},context:{status:'ready'},roles:{status:'ready'},preparation:{status:'idle'}}}]});
+    if (p.endsWith('/questionnaire')) return json({items:[{
+      id: 11, assignment_ref: program.assignment_ref, status: 'confirmed', channel: 'product_form',
+      validation_json: {}, briefing: {},
+      readiness: {
+        program_definition_id: program.program_definition_id,
+        program_version: program.program_version,
+        early: {status:'ready',message:'Ранний минимум подтверждён'},
+        context: {status:'ready'}, roles: {status:'ready'}, preparation: {status:'idle'},
+      },
+    }]});
     if(p.endsWith('/personal-invitations')&&req.method()==='POST'){
       run.posts.push(req.postDataJSON());return route.abort('failed');
     }

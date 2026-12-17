@@ -13,7 +13,6 @@ from Api.assessment_role_profiles import load_published_role_profile
 from Api.m5_case_runtime import checksum
 from Api.m5_catalog_integrity import catalog_readback
 from Api.m5_package import digest
-from Api.m7_planning_package import PACKAGE as M7_PACKAGE, load_rules
 from scripts.student_pilot_release_support import (
     CONFIGURATION_KEYS, RELEASE_MANIFEST, StudentReleaseBundle, _require, case_checksums, lock_program,
     program_definition, publish_locked_bundle, release_inputs, release_reference,
@@ -48,9 +47,6 @@ def load_test_release() -> StudentReleaseBundle:
     accepted_bytes = RELEASE_MANIFEST.read_bytes()
     _require(digest(accepted_bytes) == approval["accepted_isolated_manifest_sha256"],
              "TEST_ACCEPTED_INPUT_MISMATCH")
-    _require(digest((M7_PACKAGE / "manifest.json").read_bytes()) == approval["m7_plan_manifest_sha256"],
-             "TEST_M7_SOURCE_MISMATCH")
-    load_rules()
     _require(questionnaire_sources.student_participant_context_ref() == approval["participant_context_questionnaire"],
              "TEST_QUESTIONNAIRE_MISMATCH")
     accepted, package, bank, runtime, execution = release_inputs(accepted_bytes)
@@ -82,6 +78,7 @@ def preview_test_release(bundle: StudentReleaseBundle) -> dict:
         "cases": [{"case_id": case["case_id"], "version": case["version"], "checksum": checksum(case)}
                   for case in bundle.package["cases"]],
         "participant_context_questionnaire": manifest["participant_context_questionnaire"],
+        # Historical provenance of the approved manifest. The route and timing are fixed in the release.
         "m7_plan_manifest_sha256": manifest["m7_plan_manifest_sha256"],
     }
 

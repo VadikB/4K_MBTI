@@ -20,7 +20,7 @@ test('late acquaintance GET cannot replace a newer assignment generation', async
   const requests = [old.promise, current.promise];
   const storage = new Map();
   const context = vm.createContext({
-    acquaintanceRequest: 0, scopeKey: '', generation: 1,
+    acquaintanceRequest: 0, dashboardEntryAssignmentId: null, scopeKey: '', generation: 1,
     state: { identityEpoch: 1 }, model: null, savedAnswers: {}, answers: {},
     loadFailed: false, localOperation: null, draftKeys: new Set(),
     identity: () => '99', isCurrent: () => true, onboardingScopeKey,
@@ -44,4 +44,8 @@ test('late acquaintance GET cannot replace a newer assignment generation', async
   await assert.rejects(pendingOld, (error) => error.name === 'PreparationWaitStopped');
   assert.equal(context.model.assignment_id, 42);
   assert.equal(context.scopeKey, onboardingScopeKey('99', response(42)));
+  context.dashboardEntryAssignmentId = 42;
+  requests.push(Promise.resolve(response(43)));
+  await assert.rejects(context.load(), /Назначение изменилось/);
+  assert.equal(context.model.assignment_id, 42);
 });

@@ -7,7 +7,7 @@ from Api.assessment.validation import require
 from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION, FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION, DECISION_VERSIONS, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment import m6_fragments
+from Api.assessment import m6_fragments, m6_observation
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
@@ -89,10 +89,6 @@ def resolve_criteria(c,row):
                             set(indicator['levels']) == {'L0','L1','L2','L3'} and
                             all(isinstance(t,str) and t.strip() for t in indicator['levels'].values()), 'M6_CRITERION_INCOMPLETE')
                     criteria[indicator['id']] = {k:deepcopy(indicator[k]) for k in ('id','name','evidence_pattern','levels')}
-                    if row['plan_json'].get('test_research'):
-                        definition = indicator.get('definition') or indicator.get('function')
-                        require(isinstance(definition, str) and definition.strip(), 'M6_CRITERION_DEFINITION_REQUIRED')
-                        criteria[indicator['id']]['definition'] = definition
                     criteria[indicator['id']].update(skill_id=skill['id'],component_id=component['id'],
                         m2_version='v'+matrix['version'],ref={'methodology_version_id':source['methodology_version_id'],
                             'definition_checksum':source['checksum'],'publication_id':source['publication_id'],
@@ -133,11 +129,13 @@ def recording(final,problems):
         'close_reason':final['close_reason'],'problems':deepcopy(problems)}
 
 
-def factual_recording(final, *, research=False):
+def factual_recording(final, *, before_submission=False):
     """Project the same perspective as the participant runtime from the frozen history."""
     original = recording(final, [])
     history = []
     opened = next(h for h in original['history'] if h['kind'] == 'opened')
+    boundary = next((h['sequence_no'] for h in original['history'] if h['kind'] == 'turn'
+                     and h['author'] == 'participant' and h['payload'].get('submission')), float('inf'))
     for event in original['history']:
         kind = event['kind']
         visible = 'participant' in event['recipients']
@@ -147,13 +145,13 @@ def factual_recording(final, *, research=False):
             or (kind == 'turn' and (visible or own))
         ):
             continue
+        if before_submission and event['sequence_no'] > boundary and kind != 'closed':
+            continue
         item = {key: event[key] for key in ('id', 'sequence_no', 'kind', 'author', 'recipients', 'text')}
         if kind == 'material':
             payload = event['payload']
             item['payload'] = {key: payload[key] for key in ('material_id', 'text')}
             item['payload']['complete'] = payload.get('complete', True)
-            if research:
-                item['payload']['event_id'] = payload.get('event_id')
         history.append(item)
     expected_opening = set(final['source']['spec']['body']['opening']['order'])
     first_turn = next((h['sequence_no'] for h in history if h['kind'] == 'turn' and h['author'] == 'participant'), float('inf'))
@@ -171,14 +169,20 @@ def factual_recording(final, *, research=False):
 def build(row,final,source_checksum,target,criterion,problems,package):
     require(checksum(final) == source_checksum and final['assessment_id'] == str(row['assessment_id'])
             and final['plan_checksum'] == row['plan_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
-    factual = package['ref']['version'] in FACTUAL_VERSIONS
+    version = package['ref']['version']
+    factual = version in FACTUAL_VERSIONS
+    observation_enabled = version == WIRE_RECOVERY_VERSION
+    episode = (factual_recording(final, before_submission=observation_enabled)
+               if factual else recording(final, problems))
+    target_data = target_contract(target, criterion)
+    observation = (m6_observation.project(final, episode, target_data, problems)
+                   if observation_enabled else None)
     return {'schema_version':2 if factual else 1,'assessment_id':str(row['assessment_id']),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
-            'snapshot_checksum':source_checksum,
-                   'recording':factual_recording(final, research=bool(row['plan_json'].get('test_research'))) if factual else recording(final,problems)},
-        **({'test_research':True} if row['plan_json'].get('test_research') else {}),
+            'snapshot_checksum':source_checksum, 'recording':episode},
+        **({'observation': observation} if observation is not None else {}),
         'context':{'role':{k:row['plan_json']['role'][k] for k in ('code','name')}},
-        'target':target_contract(target,criterion),'criterion':deepcopy(criterion),
+        'target':target_data,'criterion':deepcopy(criterion),
         'mechanism':deepcopy(package), 'provider':deepcopy(final['source']['provider']),
         'request_parameters':deepcopy(final['source']['request_parameters'])}
 
@@ -194,12 +198,24 @@ def uses_factual_episode(source):
 def messages(source, *, repair=None, previous=None):
     payload = {k:source[k] for k in ('schema_version','assessment_id','as','context','target','criterion')}
     if uses_factual_episode(source):
-        payload['target'] = {key: source['target'][key] for key in ('indicator_id', 'm2_version')}
+        if 'observation' in source:
+            payload['observation'] = source['observation']
+        else:
+            payload['target'] = {key: source['target'][key] for key in ('indicator_id', 'm2_version')}
         payload['as'] = deepcopy(payload['as'])
         opening = payload['as']['recording']['opening_delivery']
         opening['unconfirmed_count'] = len(opening.pop('unconfirmed_material_ids'))
     files = source['mechanism']['files']
     request = files['request.txt']
+    if 'observation' in source:
+        request += ('\nПроверь место, условие и самостоятельное действие из target по фактической истории. '
+                    'Граница наблюдения указана в observation.boundary_history_id. '
+                    'Для условной цели absent означает отсутствие необходимой опоры: укажи no_opportunity '
+                    'и ссылку на границу. Evidence_available обозначает возможные фактические опоры, '
+                    'сами по себе они не определяют возможность и уровень. Для числового решения '
+                    'сошлись на подходящей опоре из candidate_history_ids и объясни роль её содержания. '
+                    'При unresolved обоснуй недостаток доказательств, при interrupted учитывай '
+                    'неполноту записи и техническую причину независимо от поведения участника.')
     if is_addressable(source):
         history = payload['as']['recording']['history']
         payload['allowed_refs'] = {

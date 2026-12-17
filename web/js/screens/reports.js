@@ -38,13 +38,15 @@ export const renderReportsPage = () => {
       : statusLabels[item.status] || statusLabels.processing;
     card.innerHTML = `<h3>${escapeHtml(item.program_name || 'Программа оценки не указана')}</h3>` +
       `<p class="cycle-report-date">${escapeHtml(formatProfileDate(item.collection_closed_at))}</p>` +
-      `<p class="cycle-report-status">${escapeHtml(label)}</p>`;
+      `<p class="cycle-report-status">${escapeHtml(label)}</p>` +
+      (item.result_summary?.label ? `<p>${escapeHtml(item.result_summary.label)}</p>` : '');
     if (item.status === 'report_ready' && item.report_id) {
       const open = document.createElement('button');
       open.type = 'button'; open.className = 'ghost-button cycle-report-open';
-      open.textContent = 'Открыть отчёт';
+      open.textContent = ['insufficient', 'without_score'].includes(item.result_summary?.kind)
+        ? 'Открыть пояснение' : 'Открыть отчёт';
       open.addEventListener('click', () => openReport({
-        returnTarget: 'reports', m8CycleId: item.cycle_id, m8ReportId: item.report_id,
+        returnTarget: 'reports', m8AssessmentId: item.assessment_id, m8CycleId: item.cycle_id, m8ReportId: item.report_id,
       }));
       const pdf = document.createElement('button');
       pdf.type = 'button';
@@ -104,7 +106,7 @@ export const openReports = async () => {
     && state.identityEpoch === identityEpoch && state.pendingUser?.id === ownerId
     && state.currentScreen === 'reports';
   try {
-    const response = await fetch('/users/assessment/m8/history', { credentials: 'same-origin' });
+    const response = await fetch('/users/assessment/m8/history?assessment_only=true', { credentials: 'same-origin' });
     const data = await readApiResponse(response, 'Не удалось загрузить историю оценок.');
     if (!isCurrent()) return;
     if (!Array.isArray(data.cycles)) throw new Error('Некорректный ответ истории оценок.');
