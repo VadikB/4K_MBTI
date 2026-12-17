@@ -27,6 +27,7 @@ with owned(json.loads(Path(os.environ['STAND_STATE']).read_text())):
 from Api import routes, assessment_programs
 from Api.database import get_connection, close_connection_pool
 from Api.web_session_service import web_session_service
+from tests.assessment_assignment_fixtures import synthetic_catalog_execution
 
 pytestmark = pytest.mark.integration
 app = FastAPI()
@@ -41,7 +42,7 @@ TABLES = (
     'organization_assessment_assignment_operation_results',
     'questionnaire_response_revisions', 'assessment_organization_contexts',
     'assessment_organization_context_versions',
-    'assessment_personalized_profiles', 'participant_acquaintance_confirmations',
+    'assessments', 'assessment_personalized_profiles', 'participant_acquaintance_confirmations',
     'assessment_preparation_jobs', 'product_cycle_preparation_operations', 'm5_cycles',
     'participant_data_issue_reports', 'participant_data_issue_replies', 'participant_data_issue_operations',
 )
@@ -116,16 +117,31 @@ def create_scope(*, include_second_role=False):
             c.execute("INSERT INTO organization_memberships(organization_id,user_id,role,admission_source,admitted_at) VALUES(%s,%s,%s,'admin_add',NOW())", (oid, uid, role))
             ids.append(uid)
         config = dict(c.execute("SELECT * FROM assessment_configurations WHERE code='e102_controlled_catalog'").fetchone())
-        role = c.execute("SELECT v.id FROM assessment_role_profile_versions v JOIN assessment_role_profiles r ON r.id=v.role_profile_id WHERE r.code='specialist_expert' AND v.status='published'").fetchone()['id']
+        role_definition = c.execute("""SELECT rv.id, r.code FROM m5_catalog_case_versions member
+            JOIN m5_case_versions cv ON cv.id=member.case_version_id
+            JOIN assessment_role_profiles r ON r.code=cv.base_role AND r.scope='base'
+            JOIN assessment_role_profile_versions rv ON rv.role_profile_id=r.id AND rv.status='published'
+            WHERE member.catalog_db_id=%s ORDER BY cv.case_id,rv.version LIMIT 1""",
+            (config['catalog_version_id'],)).fetchone()
+        role = role_definition['id']
         student = c.execute("SELECT v.id FROM assessment_role_profile_versions v JOIN assessment_role_profiles r ON r.id=v.role_profile_id WHERE r.code='student' AND v.status='published'").fetchone()['id']
-        second_role = c.execute("""SELECT v.id FROM assessment_role_profile_versions v
-            JOIN assessment_role_profiles r ON r.id=v.role_profile_id
-            WHERE r.code NOT IN ('student','specialist_expert') AND v.status='published'
-              AND v.methodology_version='1.1' AND r.scope='base' ORDER BY v.id LIMIT 1""").fetchone()['id'] if include_second_role else None
+        second_role = None
+        if include_second_role:
+            # Keep the new version compatible with the same catalog/base role.
+            second_role = c.execute("""INSERT INTO assessment_role_profile_versions
+                (role_profile_id,version,status,methodology_version,definition_json,source_manifest_json,checksum)
+                SELECT original.role_profile_id, original.version+1, 'draft', original.methodology_version,
+                    original.definition_json,original.source_manifest_json,original.checksum
+                FROM assessment_role_profile_versions original WHERE original.id=%s RETURNING id""",
+                (role,)).fetchone()['id']
+            c.execute("UPDATE assessment_role_profile_versions SET status='published',published_at=NOW() WHERE id=%s",
+                      (second_role,))
         roles = [role, second_role] if second_role else [role]
         assignment_ref = 'ac0610-' + suffix
         code = 'synthetic-' + suffix
-        sources = {'synthetic_test': 'AC06/07/09/10; not human review or pilot admission'}
+        sources = {'synthetic_test': 'AC06/07/09/10; not human review or pilot admission',
+                   'assessment_execution': synthetic_catalog_execution(
+                       c, config['catalog_version_id'], role_code=role_definition['code'])}
         checksum = assessment_programs.definition_checksum(code=code, version='test.1', name='Synthetic test program',
             assignment_ref=assignment_ref, mode='dialogue', configuration_id=config['id'],
             catalog_version_id=config['catalog_version_id'], role_version_ids=roles, source_refs=sources)
@@ -185,7 +201,11 @@ def assignment_counts(s):
         bindings = c.execute('''SELECT b.id,b.assignment_id FROM organization_assessment_source_bindings b
             JOIN organization_assessment_assignments a ON a.id=b.assignment_id WHERE a.organization_id=%s AND a.assignment_ref=%s''', (s['org'], s['ref'])).fetchall()
         cycles = c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']
-        return {'assignments': assignments, 'bindings': bindings, 'cycles': cycles}
+        assessments = c.execute('''SELECT a.assessment_id::text AS assessment_id, a.assignment_id, a.program_definition_id
+            FROM assessments a JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+            WHERE assignment.organization_id=%s AND assignment.assignment_ref=%s ORDER BY a.assignment_id''',
+            (s['org'], s['ref'])).fetchall()
+        return {'assignments': assignments, 'bindings': bindings, 'assessments': assessments, 'cycles': cycles}
 
 
 def test_ac06_ordinary_admin_cannot_connect_or_mutate_foreign(scope):
@@ -379,6 +399,11 @@ def test_adm_fix02_legacy_confirmation_preserves_exact_frozen_profile(scope):
         profile = contexts.create_personalized_profile(c, user_id=s['member'],
             assessment_configuration_id=s['config']['id'], role_profile_version_id=s['role'],
             organization_context_version_id=readiness['organization_context_version_id'], user_context_version_id=context_id)
+        from Api.assessment.assignment import freeze_confirmed
+        from Api.assessment_role_profiles import select_role_profile_for_user
+
+        select_role_profile_for_user(c, user_id=s['member'], version_id=s['role'])
+        freeze_confirmed(c, assignment_id=readiness['assignment_id'], owner_user_id=s['member'], profile_id=profile['id'])
         legacy = c.execute('''INSERT INTO participant_acquaintance_confirmations
             (user_id,organization_id,assignment_ref,questionnaire_revision_id,question_schema_json,
              answers_json,answers_checksum,user_context_version_id,personalized_profile_id)
@@ -452,7 +477,7 @@ def test_ac09_assignment_repeats_double_click_lost_reply_and_readback(scope, mod
         assert c.execute('SELECT COUNT(*) AS n FROM organization_assessment_assignment_operation_results WHERE organization_id=%s AND actor_user_id=%s',
             (s['org'],s['admin'])).fetchone()['n'] == (2 if mode == 'different_key_concurrent' else 1)
     before = assignment_counts(s)
-    assert len(before['assignments']) == len(before['bindings']) == 1 and before['cycles'] == 0
+    assert len(before['assignments']) == len(before['bindings']) == len(before['assessments']) == 1 and before['cycles'] == 0
     # New session (reload), same operation and a new operation key for same intent.
     with session(s['admin']) as reloaded:
         for changed in ({}, {'operation_id': 'new-intent-' + uuid4().hex}):
@@ -501,15 +526,18 @@ def test_ac09_late_batch_failure_is_atomic(scope, fault):
                 assessment_configuration_id=s['config']['id'], role_profile_version_id=s['role'],
                 organization_context_version_id=revision['organization_context_version_id'],
                 user_context_version_id=user_context)
+            operation = uuid4().hex
             assignment_id = c.execute('''INSERT INTO organization_assessment_assignments
                 (organization_id,recipient_user_id,assignment_ref,created_by_user_id,
                  questionnaire_revision_id,status,operation_id,request_fingerprint)
                 VALUES(%s,%s,%s,%s,%s,'active',%s,'synthetic-frozen-assignment') RETURNING id''',
-                (s['org'], s['second'], s['ref'], s['admin'], revision['id'], uuid4().hex)).fetchone()['id']
+                (s['org'], s['second'], s['ref'], s['admin'], revision['id'], operation)).fetchone()['id']
             from Api.assessment_assignment_sources import bind
             bind(c, assignment_id=assignment_id, organization_id=s['org'],
                 configuration_id=s['config']['id'], role_version_id=s['role'],
-                questionnaire_revision_id=revision['id'], actor_user_id=s['admin'], operation_id=uuid4().hex)
+                questionnaire_revision_id=revision['id'], actor_user_id=s['admin'], operation_id=operation,
+                program_binding=assessment_programs.resolve(c, organization_id=s['org'], assignment_ref=s['ref']),
+                new_assignment=True)
             c.execute('''INSERT INTO participant_acquaintance_confirmations
                 (user_id,organization_id,assignment_ref,questionnaire_revision_id,
                  question_schema_json,answers_json,answers_checksum,user_context_version_id,personalized_profile_id)
@@ -589,11 +617,12 @@ def test_ac10_real_source_denials_leave_no_partial_rows(scope, invalid):
                 checksum = assessment_programs.definition_checksum(code=row['code'], version='test.2',
                     name=row['name'], assignment_ref='other-scope', mode='dialogue',
                     configuration_id=row['assessment_configuration_id'], catalog_version_id=row['catalog_version_id'],
-                    role_version_ids=[s['role']], source_refs={})
+                    role_version_ids=[s['role']], source_refs=row['source_refs_json'])
                 c.execute("""INSERT INTO assessment_program_definitions
                     (code,version,name,assignment_ref,mode,status,assessment_configuration_id,catalog_version_id,
-                     source_refs_json,definition_checksum) VALUES(%s,'test.2',%s,'other-scope','dialogue','draft',%s,%s,'{}',%s) RETURNING id""",
-                    (row['code'], row['name'], row['assessment_configuration_id'], row['catalog_version_id'], checksum))
+                     source_refs_json,definition_checksum) VALUES(%s,'test.2',%s,'other-scope','dialogue','draft',%s,%s,%s::jsonb,%s) RETURNING id""",
+                    (row['code'], row['name'], row['assessment_configuration_id'], row['catalog_version_id'],
+                     json.dumps(row['source_refs_json']), checksum))
                 other = c.execute('SELECT max(id) AS id FROM assessment_program_definitions').fetchone()['id']
                 c.execute('INSERT INTO assessment_program_allowed_roles VALUES(%s,%s,0)', (other, s['role']))
                 c.execute("UPDATE assessment_program_definitions SET status='published' WHERE id=%s", (other,))

@@ -115,13 +115,13 @@ def seed_cabinet(scope, *, visual_states=False):
     from Api.database import get_connection
     from Api.invitation_outcomes import encode_reason
     from Api.m5_case_runtime import checksum
-    from Api.preparation_observation import reference
     from psycopg.types.json import Jsonb
     from tests.path_admin_contract_checks import confirm_participant_profile, payload, session
 
     names = {
         'sent': 'Письмо отправлено',
         'running': 'Подготовка идёт',
+        'first_failed': 'Сбой до старта',
         'failed': 'Сбой подготовки',
         'active': 'Проходит оценку',
         'ready': 'Полный результат',
@@ -137,7 +137,7 @@ def seed_cabinet(scope, *, visual_states=False):
         'profile_pending': 'Участник с общим профилем',
     }
     if visual_states:
-        names.update(stale='Устаревшее состояние подготовки', first_failed='Сбой до старта',
+        names.update(stale='Устаревшее состояние подготовки',
                      unknown_failure='Сбой без сведений об этапе', processing_failed='Сбой обработки результата',
                      assessment_failed='Карточка подготовки Assessment')
     members = {'assign': scope['member'], 'unknown': scope['second']}
@@ -153,6 +153,10 @@ def seed_cabinet(scope, *, visual_states=False):
             c.execute("INSERT INTO organization_memberships(organization_id,user_id,role,admission_source,admitted_at) "
                       "VALUES(%s,%s,'member','admin_add',NOW())", (scope['org'], members[key]))
         current, previous, peer_org = seed_cabinet_programs(c, scope)
+        c.execute("""UPDATE organization_assessment_program_connections SET is_current=FALSE,superseded_at=NOW()
+            WHERE organization_id=%s AND is_current=TRUE""", (scope['org'],))
+        c.execute("""UPDATE organization_assessment_program_connections SET is_current=TRUE,superseded_at=NULL
+            WHERE id=%s""", (current['connection_id'],))
         emails = {row['id']: row['email'] for row in c.execute(
             'SELECT id,email FROM users WHERE id=ANY(%s)', (list(members.values()),)).fetchall()}
         general_profile = c.execute("""INSERT INTO user_role_profiles(user_id,normalized_duties)
@@ -170,7 +174,7 @@ def seed_cabinet(scope, *, visual_states=False):
         assert response.status_code == 200, response.text
         assignments = {item['user_id']: item['assignment_id'] for item in response.json()['items']}
     reports = {}
-    cases = {}
+    assessments = {}
     profiles = {}
     for key, member_id in scoped_members.items():
         assignment_id = assignments[member_id]
@@ -179,7 +183,15 @@ def seed_cabinet(scope, *, visual_states=False):
             continue
         profile_id = confirm_participant_profile({**scope, 'member': member_id})
         with get_connection() as c:
+            assessment = c.execute("""SELECT assessment_id,plan_json FROM assessments
+                WHERE assignment_id=%s AND owner_user_id=%s AND program_definition_id=%s AND profile_id=%s""",
+                (assignment_id, member_id, current['program_definition_id'], profile_id)).fetchone()
+            assert assessment is not None, key
+            assert assessment['plan_json']['profile']['id'] == profile_id, key
+            assessments[key] = str(assessment['assessment_id'])
             if key in {'running', 'stale', 'first_failed', 'unknown_failure', 'assessment_failed'}:
+                # The old preparation records are negative controls for the current cabinet.
+                seed_cabinet_assessment_stage(c, assessment, 'preparing', failed=key != 'running')
                 status = 'running' if key in {'running', 'stale'} else 'failed'
                 operation = 'cabinet-' + uuid4().hex
                 request = {'kind': 'assessment', 'organization_id': scope['org'], 'assignment_ref': scope['ref'],
@@ -197,7 +209,6 @@ def seed_cabinet(scope, *, visual_states=False):
                         VALUES('cycle',%s,'cabinet-fixture','assessment','checking',%s,
                                NOW()-CASE WHEN %s THEN INTERVAL '3 minutes' ELSE INTERVAL '0 seconds' END)""",
                         (operation, status, key == 'stale'))
-                cases[key] = reference('cycle', operation)
                 if key == 'first_failed':
                     _, cycle = seed_cabinet_cycle(c, scope, member_id, assignment_id, profile_id, 'prepared')
                     seed_preparation_plan(c, member_id, cycle, planned=8)
@@ -209,7 +220,12 @@ def seed_cabinet(scope, *, visual_states=False):
                         (organization_id,recipient_user_id,assignment_ref,operation_id,request_fingerprint)
                         VALUES(%s,%s,%s,%s,%s) RETURNING id""",
                         (scope['org'], member_id, program['assignment_ref'], operation, operation)).fetchone()['id']
-                identity = seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, program)
+                    identity = seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, program)
+                else:
+                    identity = assessment['assessment_id']
+                    c.execute("""UPDATE assessments SET status='collection_closed',
+                        started_at=NOW()-INTERVAL '1 minute',closed_at=NOW(),close_reason='route_completed'
+                        WHERE assessment_id=%s""", (identity,))
                 if key == 'processing_failed':
                     c.execute("""INSERT INTO assessment_work(id,assessment_id,kind,work_key,priority,state,payload,error_code)
                         VALUES(%s,%s,'report','cabinet-processing-failed',3,'failed','{}','SYNTHETIC_PROCESSING_FAILURE')""",
@@ -225,8 +241,11 @@ def seed_cabinet(scope, *, visual_states=False):
                     reports[key] = seed_cabinet_report(c, member_id, cycle, cycle_id, 'ready')
                     seed_cabinet_plan(c, member_id, cycle, None)
                 elif key == 'failed':
-                    cases[key] = seed_next_failure(c, member_id, cycle, cycle_id, profile_id,
+                    seed_next_failure(c, member_id, cycle, cycle_id, profile_id,
                         planned=8 if visual_states else 2, completed=2 if visual_states else 0)
+                    seed_cabinet_assessment_stage(c, assessment, 'waiting', failed=True, completed=1)
+                elif key == 'active':
+                    seed_cabinet_assessment_stage(c, assessment, 'active')
                 elif key == 'profile_ready':
                     profiles[key] = {'assignment_id': assignment_id, 'profile_id': profile_id}
             c.commit()
@@ -256,16 +275,12 @@ def seed_cabinet(scope, *, visual_states=False):
             # A consumed link and a completed registration are independent facts.
             c.execute("UPDATE organization_invitations SET used_at=NOW() WHERE id=%s",
                       (invitations['unknown_failure']['id'],))
-        c.execute("""UPDATE organization_assessment_program_connections SET is_current=FALSE,superseded_at=NOW()
-            WHERE organization_id=%s AND is_current=TRUE""", (scope['org'],))
-        c.execute("""UPDATE organization_assessment_program_connections SET is_current=TRUE,superseded_at=NULL
-            WHERE id=%s""", (current['connection_id'],))
         catalog_case_count = c.execute("""SELECT COUNT(*) AS n FROM m5_catalog_case_versions cases
             JOIN assessment_program_definitions program ON program.catalog_version_id=cases.catalog_db_id
             WHERE program.id=%s""", (current['program_definition_id'],)).fetchone()['n']
         c.commit()
     return {'members': members, 'assignments': {key: assignments[member] for key, member in scoped_members.items()},
-            'invitations': invitations, 'cases': cases, 'reports': reports,
+            'invitations': invitations, 'assessments': assessments, 'reports': reports,
             'profiles': profiles, 'ref': scope['ref'], 'role': scope['second_role'], 'catalog_case_count': catalog_case_count,
             'program_id': current['program_definition_id'], 'ordinary_program_id': scope['program'],
             'other_org': scope['foreign'], 'peer_org': peer_org, 'peer_ref': previous['assignment_ref'],
@@ -372,7 +387,6 @@ def seed_preparation_plan(c, member_id, cycle, *, planned):
 
 def seed_next_failure(c, member_id, cycle, cycle_id, profile_id, *, planned, completed):
     from Api.m5_case_runtime import checksum
-    from Api.preparation_observation import reference
     from psycopg.types.json import Jsonb
 
     revision = seed_preparation_plan(c, member_id, cycle, planned=planned)
@@ -386,7 +400,6 @@ def seed_next_failure(c, member_id, cycle, cycle_id, profile_id, *, planned, com
     c.execute("""INSERT INTO preparation_observations
         (source,operation_id,attempt_token,kind,stage,status)
         VALUES('cycle',%s,'cabinet-fixture','next','checking','failed')""", (operation,))
-    return reference('cycle', operation)
 
 
 def seed_completed_positions(c, member_id, cycle, profile_id, revision, completed):
@@ -407,7 +420,7 @@ def seed_completed_positions(c, member_id, cycle, profile_id, revision, complete
 
 
 def seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, program):
-    """Technical cabinet fixture. The real browser path runs the complete Assessment."""
+    """Historical report control with an assignment from the previous program edition."""
     from Api.m5_case_runtime import checksum
     from psycopg.types.json import Jsonb
 
@@ -431,9 +444,29 @@ def seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, p
     return identity
 
 
-def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *, newer_unpublished=False, is_assessment=False):
+def seed_cabinet_assessment_stage(c, assessment, status, *, failed=False, completed=0):
+    identity = assessment['assessment_id']
+    c.execute("""UPDATE assessments SET status=%s,position=%s,
+        started_at=CASE WHEN %s THEN NOW()-INTERVAL '1 minute' END
+        WHERE assessment_id=%s""", (status, completed, status in {'active', 'waiting'}, identity))
+    route = assessment['plan_json']['route']
+    for position in range(completed + int(failed)):
+        case = route[position]['case']
+        closed = position < completed
+        c.execute("""INSERT INTO assessment_situations
+            (situation_id,assessment_id,position,case_id,case_version,state,input_json,input_checksum,
+             presented_at,closed_at,close_reason)
+            VALUES(%s,%s,%s,%s,%s,%s,'{}','synthetic',
+              CASE WHEN %s THEN NOW()-INTERVAL '1 minute' END,
+              CASE WHEN %s THEN NOW() END, %s)""",
+            (uuid4(), identity, position, case['id'], case['version'], 'closed' if closed else 'failed',
+             closed, closed, 'explicit_submission' if closed else None))
+
+
+def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *,
+                        newer_unpublished=False, is_assessment=False, pdf_ready=False):
     # Saved synthetic result inputs. The real customer API still checks the
-    # published ID, status, organization membership and exact Cycle.
+    # published ID, status, organization membership and exact Assessment.
     from Api.m5_case_runtime import checksum
     from psycopg.types.json import Jsonb
 
@@ -460,6 +493,12 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *, newer_unpublis
         (revision, result, calculation, c46, Jsonb(payload), checksum(payload), member_id))
     content = {'contract': 'C-67', 'display': {'program_name': 'Имя программы в отчёте'}, 'skills': [],
                'descriptive': {'status': 'ready', 'summary': ['Синтетический результат для проверки кабинета.']}}
+    template_version = 'synthetic'
+    if pdf_ready:
+        assert is_assessment
+        template_version = 'm8-basic-report/1.5.0'
+        content.update(template_version=template_version, limitations=[])
+        content['descriptive']['claims'] = []
     saved_status = {'unavailable': 'draft', 'without_score': 'limited'}.get(status, status)
     if is_assessment and status in outcomes:
         outcome = outcomes[status]
@@ -469,8 +508,9 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *, newer_unpublis
     for rn, report_id in editions:
         c.execute("""INSERT INTO m8_reports
             (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,request_key,request_hash,created_by)
-            VALUES(%s,%s,%s,'assessee','synthetic',%s,%s,%s,%s,'synthetic',%s)""",
-            (report_id, revision, rn, Jsonb(content), checksum(content), saved_status, f'cabinet-{rn}', member_id))
+            VALUES(%s,%s,%s,'assessee',%s,%s,%s,%s,%s,'synthetic',%s)""",
+            (report_id, revision, rn, template_version, Jsonb(content), checksum(content),
+             saved_status, f'cabinet-{rn}', member_id))
     if status != 'unavailable' and not is_assessment:
         c.execute('INSERT INTO m8_published_reports(cycle_db_id,report_id) VALUES(%s,%s)', (cycle, report))
     if newer_unpublished:
@@ -495,7 +535,7 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *, newer_unpublis
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['prepare', 'cabinet', 'visual-states', 'readback', 'appeals-reentry',
-                                           'cabinet-state', 'cabinet-race-start', 'cabinet-assessment-start', 'participants',
+                                           'cabinet-state', 'cabinet-race-start', 'cabinet-unconfirmed-closure', 'participants',
                                            'prepare-participant-appeal', 'serve-participants'])
     parser.add_argument('--state', required=True, type=Path)
     parser.add_argument('--internal', action='store_true')
@@ -542,7 +582,6 @@ def main():
             state['path_admin'] = scope
             if args.action == 'visual-states':
                 state['cabinet_assignments'] = cabinet['assignments']
-                state['cabinet_program_id'] = cabinet['program_id']
             args.state.write_text(json.dumps(state, default=str))
             # Short-lived synthetic session goes via private child stdout only;
             # caller never writes it into evidence or browser trace.
@@ -555,42 +594,37 @@ def main():
                    if with_cabinet else {})}))
         elif args.action == 'cabinet-race-start':
             with get_connection() as c:
-                changed = c.execute("""UPDATE m5_cycles SET status='active', started_at=NOW()
-                    WHERE assignment_id=%s AND status='prepared' AND started_at IS NULL""",
-                    (state['cabinet_assignments']['first_failed'],))
-                assert changed.rowcount == 1
+                started = c.execute("""UPDATE assessments SET status='active',started_at=NOW()
+                    WHERE assignment_id=%s AND status='preparing' AND started_at IS NULL
+                    RETURNING assessment_id,position""", (state['cabinet_assignments']['first_failed'],)).fetchone()
+                assert started is not None
+                situation = c.execute("""UPDATE assessment_situations SET state='active',presented_at=NOW()
+                    WHERE assessment_id=%s AND position=%s AND state='failed'""",
+                    (started['assessment_id'], started['position']))
+                assert situation.rowcount == 1
                 c.commit()
-        elif args.action == 'cabinet-assessment-start':
+        elif args.action == 'cabinet-unconfirmed-closure':
             assignments = [state['cabinet_assignments'][key] for key in ('running', 'assessment_failed')]
-            from Api.m5_case_runtime import checksum
-            from psycopg.types.json import Jsonb
-            # Deliberately incomplete snapshot for the fail-closed read test.
-            # The legacy fixtures above still exercise their own presentation.
-            plan = {'schema_version': 1}
+            # Contradictory closure exercises the fail-closed reader with the real frozen plan intact.
             with get_connection() as c:
-                for assignment_id in assignments:
-                    inserted = c.execute("""INSERT INTO assessments
-                        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
-                         catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at)
-                        SELECT %s,a.id,a.recipient_user_id,p.id,p.definition_checksum,p.catalog_version_id,
-                               (job.request_json->>'personalized_profile_id')::bigint,%s,%s,'active',NOW()
-                        FROM organization_assessment_assignments a
-                        JOIN assessment_program_definitions p ON p.id=%s
-                        JOIN product_cycle_preparation_operations job
-                          ON job.user_id=a.recipient_user_id AND job.request_json->>'assignment_id'=a.id::text
-                        WHERE a.id=%s""", (uuid4(), Jsonb(plan), checksum(plan), state['cabinet_program_id'],
-                                           assignment_id))
-                    assert inserted.rowcount == 1
+                changed = c.execute("""UPDATE assessments SET status='collection_closed',closed_at=NOW(),
+                    close_reason='assignment_revoked'
+                    WHERE assignment_id=ANY(%s) AND started_at IS NULL AND status='preparing'""", (assignments,))
+                assert changed.rowcount == len(assignments)
                 c.commit()
         elif args.action == 'cabinet-state':
             saved = snapshot()
             state_tables = {name: saved[name] for name in ('assessment_preparation_jobs',
                 'product_cycle_preparation_operations', 'm5_cycles', 'organization_assessment_assignments')}
             with get_connection() as c:
+                assessments = c.execute("""SELECT a.assignment_id,a.assessment_id::text AS assessment_id,
+                    a.program_definition_id,a.profile_id,a.plan_checksum,a.status
+                    FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
+                    WHERE aa.organization_id=%s ORDER BY a.assignment_id""", (state['path_admin']['org'],)).fetchall()
                 cancellations = c.execute("""SELECT assignment_id, COUNT(*) AS count
                     FROM organization_assessment_assignment_audit WHERE organization_id=%s
                     GROUP BY assignment_id ORDER BY assignment_id""", (state['path_admin']['org'],)).fetchall()
-            print(json.dumps({'projection_sources': state_tables, 'cancellations': cancellations}))
+            print(json.dumps({'projection_sources': state_tables, 'assessments': assessments, 'cancellations': cancellations}))
         else:
             print(json.dumps(assignment_counts(state['path_admin'])))
     finally:

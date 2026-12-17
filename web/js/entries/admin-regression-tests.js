@@ -1,5 +1,4 @@
 export {
-  cleanupAdminRegressionTests,
   loadAdminRegressionTests,
   openAdminRegressionTests,
   renderAdminRegressionTests,

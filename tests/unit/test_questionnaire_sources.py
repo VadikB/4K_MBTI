@@ -191,12 +191,13 @@ class _One:
 
 
 class _ReadinessConnection:
-    def __init__(self, *, confirmed=False, latest=None, total=0, ready=0, in_progress=0):
+    def __init__(self, *, confirmed=False, latest=None, total=0, ready=0, in_progress=0, historical=False):
         self.confirmed = confirmed
         self.latest = latest
         self.total = total
         self.ready = ready
         self.in_progress = in_progress
+        self.historical = historical
 
     def execute(self, query, _params=()):
         if "FROM questionnaire_response_revisions" in query and "briefing_json" in query:
@@ -228,9 +229,16 @@ def assigned_sources(monkeypatch):
     monkeypatch.setattr("Api.assessment_assignment_sources.participant_binding",
         lambda connection, **kw: {"assignment_id": kw["user_id"], "questionnaire_revision_id": 7}
             if connection.confirmed else None)
-    monkeypatch.setattr("Api.assessment.current.for_assignment", lambda *_, **__: None)
-    monkeypatch.setattr("Api.admin_assignment_projection.preparation_for_assignment",
-        lambda connection, **kw: {"status": "running" if kw["assignment_id"] <= connection.in_progress else None})
+    monkeypatch.setattr("Api.assessment.assignment.schema_available", lambda _: True)
+
+    def project(connection, **scope):
+        if connection.historical:
+            return None
+        if scope["assignment_id"] <= connection.in_progress:
+            return {"status": "preparing", "profile_id": 41, "needs_check": False, "start_accepted": False}
+        return {"status": "awaiting_profile", "profile_id": None}
+
+    monkeypatch.setattr("Api.assessment.current.for_assignment", project)
 
 
 def test_admin_readiness_distinguishes_missing_draft_roles_and_preparation(monkeypatch, assigned_sources):
@@ -303,3 +311,12 @@ def test_admin_readiness_preserves_late_reasons_and_actions(monkeypatch, assigne
     assert "ожидается завершение знакомства: 1" in result["roles"]["message"]
     assert "связку профиля и роли: 1" in result["roles"]["message"]
     assert "ошибка проверки готовности: 1" in result["roles"]["message"]
+
+
+def test_admin_readiness_reports_historical_assignment_without_execution(assigned_sources):
+    result = admin_assignment_readiness(
+        _ReadinessConnection(confirmed=True, total=1, ready=1, historical=True),
+        organization_id=3, assignment_ref="assessment-a",
+    )
+    assert result["roles"]["ready"] == 0
+    assert result["roles"]["reasons"] == {"execution_unavailable": 1}

@@ -11,10 +11,10 @@ const checkLabel = 'Проверить состояние';
 const statuses = {
   first_failed: 'Не удалось подготовить оценку',
   unknown_failure: 'Не удалось подготовить оценку',
-  failed: 'Не удалось завершить подготовку следующей ситуации',
+  failed: 'Ожидание следующей ситуации',
   processing_failed: 'Не удалось сформировать итоговый отчёт',
-  running: 'Проверяем материалы ситуации',
-  stale: 'Последний известный этап: Проверяем материалы ситуации',
+  running: 'Идёт подготовка оценки',
+  stale: 'Не удалось подготовить оценку',
   sent: 'Письмо отправлено',
   ready: 'Отчёт готов',
 };
@@ -76,7 +76,6 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
     closeSync(log);
     await expect.poll(async () => (await fetch(base + '/health/ready').catch(() => null))?.status, { timeout: 30000 }).toBe(200);
     await context.addCookies([{ name: fixture.cookie_name, value: fixture.session, url: base }]);
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 
     const open = async (tab) => {
       await tab.goto(base);
@@ -91,7 +90,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
     const dialog = page.locator('dialog.org-admin-member-card');
     const close = dialog.getByRole('button', { name: 'Закрыть карточку' });
     const feedback = dialog.locator('[data-card-check-feedback]');
-    const caseNumber = dialog.locator('[data-card-case] code');
+    const caseDetails = dialog.locator('[data-card-case]');
     const requestIsRead = (response) => response.url() === listUrl && response.request().method() === 'GET';
     const project = (data, key) => data.items.find((item) => item.id === id)
       .members.find((member) => member.user_id === fixture.members[key]).assessment_stages[fixture.ref];
@@ -110,14 +109,19 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
     await test.step('Четыре ветки статуса, приглашение, отчёт и три ширины', async () => {
       const projection = await (await page.request.get(listUrl)).json();
       const first = project(projection, 'first_failed');
-      expect(first).toMatchObject({ assignment_id: fixture.assignments.first_failed, code: 'preparation_failed',
-        can_cancel: true, progress: { completed: 0, planned: 8 }, preparation: { kind: 'assessment', stage_code: 'checking' } });
-      expect(project(projection, 'failed')).toMatchObject({ assignment_id: fixture.assignments.failed, code: 'paused',
-        can_cancel: false, progress: { completed: 2, planned: 8 }, preparation: { kind: 'next', status: 'failed' } });
+      expect(first).toMatchObject({ assignment_id: fixture.assignments.first_failed,
+        assessment_id: fixture.assessments.first_failed, program_definition_id: fixture.program_id,
+        code: 'preparation_failed', action: 'check_preparation', can_cancel: true, progress: { completed: 0, planned: 2 } });
+      expect(first).not.toHaveProperty('preparation');
+      expect(project(projection, 'failed')).toMatchObject({ assignment_id: fixture.assignments.failed,
+        assessment_id: fixture.assessments.failed, program_definition_id: fixture.program_id,
+        code: 'between', action: 'check_preparation', can_cancel: false, progress: { completed: 1, planned: 2 } });
       expect(fixture.catalog_case_count).not.toBe(8);
       expect(project(projection, 'processing_failed')).toMatchObject({ code: 'failed', action: 'open_processing',
         runtime_kind: 'assessment', failure_stage: 'report', processing_stage: 'report' });
-      expect(project(projection, 'stale').preparation.freshness).toBe('unconfirmed');
+      expect(project(projection, 'stale')).toMatchObject({ assessment_id: fixture.assessments.stale,
+        code: 'preparation_failed', action: 'check_preparation' });
+      expect(project(projection, 'stale')).not.toHaveProperty('preparation');
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 });
         await page.evaluate(() => document.fonts.ready);
@@ -138,18 +142,18 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
             expect(state.left).toBe(identity.left);
             expect(state.right).toBe(actions.right);
           }
-          if (['first_failed', 'failed', 'processing_failed'].includes(key)) {
+          if (['first_failed', 'unknown_failure', 'processing_failed'].includes(key)) {
             expect(facts.badgeColor).toBe('rgb(255, 229, 224)');
           }
           expect(actions.right).toBeLessThanOrEqual(bounds.right);
           geometry.push({ key, ...facts, bounds, identity, state, actions });
         }
         await expect(row('first_failed').locator('.admin-organization-member-actions button')).toHaveText([checkLabel]);
-        await expect(row('first_failed')).toContainText('Требуется проверка материалов первой ситуации.');
+        await expect(row('first_failed')).toContainText('Требуется проверка подготовки оценки.');
         await expect(row('first_failed')).not.toContainText(/AS плана|Ответственный|Номер случая/);
         await expect(row('unknown_failure')).not.toContainText('первой ситуации');
-        await expect(row('failed')).toContainText('Оценка приостановлена. Завершено 2 из 8 ситуаций.');
-        await expect(row('stale')).toContainText('Сейчас не можем подтвердить, что подготовка продолжается');
+        await expect(row('failed')).toContainText('Завершено 1 из 2 ситуаций. На текущем этапе подтверждён сбой.');
+        await expect(row('stale')).toContainText('Требуется проверка подготовки оценки.');
         await expect(row('ready').getByRole('button', { name: 'Открыть отчёт' })).toHaveAttribute('data-report-id', fixture.reports.ready.report_id);
         await name('failed').focus();
         await page.keyboard.press('Tab');
@@ -158,16 +162,13 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
         await page.keyboard.press('Enter');
         expect((await read).status()).toBe(200);
         await expect(feedback).toHaveText('Состояние обновлено.');
-        await expect(dialog.locator('[data-card-last-stage]')).toContainText('Проверяем материалы ситуации');
-        await expect(caseNumber).toHaveText(fixture.cases.failed);
+        await expect(dialog.locator('[data-card-last-stage]')).toBeHidden();
+        await expect(caseDetails).toBeHidden();
         await expect(dialog.locator('[data-card-cancel-assignment]')).toBeHidden();
         await expect(close).toBeFocused();
         await page.keyboard.press('Tab');
-        const copy = dialog.getByRole('button', { name: 'Скопировать номер' });
-        await expect(copy).toBeFocused();
-        await page.keyboard.press('Enter');
-        await expect(feedback).toHaveText('Номер скопирован.');
-        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fixture.cases.failed);
+        await expect(dialog.getByRole('button', { name: checkLabel })).toBeFocused();
+        await expect(dialog.getByRole('button', { name: 'Скопировать номер' })).toHaveCount(0);
         await page.keyboard.press('Escape');
         await expect(dialog).toHaveCount(0);
         await expect(action('failed')).toBeFocused();
@@ -223,13 +224,15 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       }, { times: 1 });
       await action('first_failed').click();
       await expect(feedback).toContainText('Не удалось обновить состояние.');
-      await expect(caseNumber).toHaveText(fixture.cases.first_failed);
+      await expect(caseDetails).toBeHidden();
+      await expect(dialog.locator('[data-card-description]')).toHaveText('Требуется проверка подготовки оценки.');
       await expect(page.locator('[data-organizations-stale]')).toBeVisible();
       const successful = page.waitForResponse(requestIsRead);
       await dialog.getByRole('button', { name: checkLabel }).click();
       const body = await (await successful).json();
       expect(project(body, 'first_failed')).toMatchObject({ assignment_id: fixture.assignments.first_failed,
-        preparation: { reference: fixture.cases.first_failed } });
+        assessment_id: fixture.assessments.first_failed, program_definition_id: fixture.program_id,
+        code: 'preparation_failed' });
       await expect(feedback).toHaveText('Состояние обновлено.');
       await expect(page.locator('[data-organizations-stale]')).toHaveCount(0);
       const prior = fixture.invitations.first_failed;
@@ -327,7 +330,9 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
         const updated = page.waitForResponse(requestIsRead);
         release.resolve();
         const current = project(await (await updated).json(), 'unknown_failure');
-        expect(current).toMatchObject({ assignment_id: newId, code: 'acquaintance_complete' });
+        expect(current).toMatchObject({ assignment_id: newId, code: 'assigned', runtime_kind: 'assessment' });
+        expect(current.assessment_id).toBeTruthy();
+        expect(current.assessment_id).not.toBe(fixture.assessments.unknown_failure);
         await expect(feedback).toHaveText('Назначение изменилось. Откройте карточку заново.');
         await expect(dialog.locator('[data-card-incident]')).toBeHidden();
         await expect(dialog.locator('[data-card-cancel-assignment]')).toBeHidden();
@@ -359,7 +364,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       expect(readback().cancellations).toEqual([{ assignment_id: fixture.assignments.unknown_failure, count: 1 }]);
     });
 
-    await test.step('Assessment с неподтверждённым планом скрывает отмену в строке и карточке', async () => {
+    await test.step('Assessment с неподтверждённым завершением скрывает отмену в строке и карточке', async () => {
       const rowCancel = row('running').locator('[data-action="cancel-member-assignment"]');
       const cardCancel = dialog.locator('[data-card-cancel-assignment]');
       await expect(rowCancel).toHaveCount(1);
@@ -367,7 +372,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
       await expect(cardCancel).toBeVisible();
       await page.keyboard.press('Escape');
 
-      input('cabinet-assessment-start');
+      input('cabinet-unconfirmed-closure');
       await open(page);
       const projection = await (await page.request.get(listUrl)).json();
       expect(project(projection, 'running')).toMatchObject({

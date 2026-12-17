@@ -46,7 +46,7 @@ import { showError } from '../components/errors.js';
 import { hideLoader, showLoader, startLoaderProgressPolling } from '../utils/loader.js';
 import { hideAllPanels, syncUrlState, returnToStart } from '../router.js';
 import { destroyReportCompetencyBarChart } from './report.js';
-import { beginAssessmentPreparation, stopAssessmentPreparationPolling } from './assessment.js';
+import { beginAssessmentPreparation } from './assessment.js';
 import { openDashboard } from './dashboard.js';
 import { openOnboardingScreen } from '../screen-loaders.js';
 
@@ -158,7 +158,7 @@ const renderProfileConfirmation = () => {
         if (state.dashboard) {
           openDashboard();
         }
-        void beginAssessmentPreparation({force: true});
+        beginAssessmentPreparation();
       } else if (state.dashboard) {
         openDashboard();
       } else {
@@ -232,7 +232,6 @@ export const resetChat = ({ preserveAuthFeedback = false } = {}) => {
   state.processingAnimationDone = false;
   state.processingDataLoaded = false;
   state.processingAutoTransitionStarted = false;
-  stopAssessmentPreparationPolling();
   state.assessmentPreparationStatus = 'idle';
   state.assessmentPreparationProgressPercent = 0;
   state.assessmentPreparationTitle = '';
@@ -570,7 +569,7 @@ export const sendChatMessage = async (text, displayText = null) => {
           if (state.dashboard) {
             openDashboard();
           }
-          void beginAssessmentPreparation({ force: true });
+          beginAssessmentPreparation();
           return;
         }
 

@@ -1,6 +1,6 @@
 """Independent A05 HTTP and transaction evidence in an isolated PostgreSQL DB."""
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import psycopg
 import pytest
@@ -39,6 +39,8 @@ TABLES = (
     "organization_assessment_assignment_operation_results",
     "assessments",
     "assessment_situations",
+    "assessment_personalized_profiles",
+    "user_sessions",
     "assessment_work",
     "assessment_m6_pairs",
     "m5_cycles",
@@ -446,3 +448,120 @@ def test_explicit_program_id_prevents_stale_same_ref_choice_and_pins_receipt(
             assert payload(rejected, 409)["detail"] == "ASSIGNMENT_OPERATION_SCOPE_MISMATCH"
         assert table_snapshot(release_db) == committed
         assert assignment_pins(release_db, context.organization, command["operation_id"]) == rows
+
+
+@pytest.mark.parametrize('unsupported_schema', [False, True], ids=['no-execution', 'unknown-schema'])
+def test_unsupported_program_cannot_connect_or_issue_assessment(release_db, assignment_context, unsupported_schema):
+    context = assignment_context
+    refs = {key: value for key, value in context.program['source_refs_json'].items()
+            if key not in {'assessment_execution', 'pilot_plan_admission'}}
+    if unsupported_schema:
+        refs['assessment_execution'] = {**context.program['source_refs_json']['assessment_execution'], 'schema_version': 2}
+    with release_db() as connection:
+        legacy = assessment_programs.publish_definition(
+            connection,
+            program={**context.program, 'code': 'r1_historical_program', 'version': '1.0',
+                     'assignment_ref': 'r1-historical', 'name': 'Синтетическая прежняя программа',
+                     'source_refs_json': refs},
+            role_ids=[context.role_id], publisher_user_id=context.publisher,
+        )
+    with TestClient(context.app) as admin, TestClient(context.app) as root:
+        sign_in(admin, context.administrator)
+        sign_in(root, context.publisher)
+        connection_url = context.path + '/assessment-program'
+        connect = root.put(connection_url, json={'program_definition_id': legacy['id'],
+                                                 'operation_id': 'r1-unsupported-connect'})
+        assert payload(connect, 409)['detail'] == 'PROGRAM_NOT_AVAILABLE'
+        with release_db() as connection:
+            assert connection.execute("SELECT 1 FROM organization_assessment_program_connections").fetchone() is None
+            assert legacy['id'] not in {row['id'] for row in assessment_programs.list_assignable(connection)}
+            # Existing installations may already have this connection.
+            connection.execute("""INSERT INTO organization_assessment_program_connections
+                (organization_id,program_definition_id,connected_by_user_id,operation_id,request_fingerprint)
+                VALUES(%s,%s,%s,'r1-historical-fixture','synthetic')""",
+                (context.organization, legacy['id'], context.publisher))
+        confirm_questionnaire(admin, replace(context, program=legacy))
+        before = table_snapshot(release_db)
+        issued = admin.post(context.assign_path, json={
+            'user_ids': list(context.participants), 'program_definition_id': legacy['id'],
+            'assignment_ref': legacy['assignment_ref'], 'operation_id': 'r1-unsupported-issue',
+        })
+        after = table_snapshot(release_db)
+        assert after == before
+        assert payload(issued, 409)['detail'] == 'PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS'
+        assert payload(admin.get(context.path + '/assessment-source-options')) == {'configurations': [], 'roles': []}
+
+
+def test_active_legacy_assignment_with_same_ref_cannot_be_rebound(release_db, assignment_context):
+    context = assignment_context
+    first, second = context.participants
+    ref = context.program['assignment_ref']
+    with TestClient(context.app) as admin, TestClient(context.app) as root, TestClient(context.app) as owner:
+        sign_in(admin, context.administrator)
+        sign_in(root, context.publisher)
+        sign_in(owner, first)
+        connect_program(root, context, context.program['id'], 'r1-current-connection')
+        revision = confirm_questionnaire(admin, context)
+        with release_db() as connection:
+            historical = connection.execute("""INSERT INTO organization_assessment_assignments
+                (organization_id,recipient_user_id,assignment_ref,created_by_user_id,questionnaire_revision_id,
+                 status,operation_id,request_fingerprint)
+                VALUES(%s,%s,%s,%s,%s,'active','legacy-active','synthetic') RETURNING id""",
+                (context.organization, first, ref, context.publisher, revision)).fetchone()['id']
+            binding = connection.execute("""INSERT INTO organization_assessment_source_bindings
+                (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
+                 assigned_by_user_id,operation_id)
+                VALUES(%s,%s,%s,%s,%s,'legacy-binding') RETURNING *""",
+                (historical, revision, context.program['assessment_configuration_id'], context.role_id,
+                 context.publisher)).fetchone()
+        organizations = payload(admin.get('/users/admin/organizations'))['items']
+        organization = next(item for item in organizations if item['id'] == context.organization)
+        member = next(item for item in organization['members'] if item['user_id'] == first)
+        [entry] = member['assessment_history']
+        assert entry['assignment_id'] == historical and entry['execution_available'] is False
+        assert ref not in member['assessment_stages'] and not member['assessment_prepared']
+        path = f'/users/assessment/assignments/{historical}'
+        assert owner.get(path + '/assessment').status_code == 404
+        assert owner.post(path + '/prepare').status_code == 404
+        profile_count = table_snapshot(release_db)['assessment_personalized_profiles']
+        profile = owner.post(f'/users/{first}/acquaintance/resolve-profile')
+        assert payload(profile, 409)['detail'] == 'W02_ACQUAINTANCE_NOT_READY'
+        assert table_snapshot(release_db)['assessment_personalized_profiles'] == profile_count
+        journey = payload(owner.get(f'/users/{first}/journey-state'))
+        assert journey['acquaintance']['readiness']['reason'] == 'assessment_execution_unavailable'
+
+        command = {'user_ids': [first, second], 'assignment_ref': ref,
+                   'program_definition_id': context.program['id'], 'operation_id': 'r1-existing-and-new'}
+        result = payload(admin.post(context.assign_path, json=command))
+        assert [(item['status'], item['reason_code']) for item in result['items']] == [
+            ('not_assigned', 'ASSIGNMENT_EXECUTION_UNAVAILABLE'), ('assigned', None),
+        ]
+        [current] = assignment_pins(release_db, context.organization, command['operation_id'])
+        assert current['recipient_user_id'] == second
+        assert payload(admin.post(context.assign_path, json=command)) == result
+        with release_db() as connection:
+            assert connection.execute('SELECT 1 FROM assessments WHERE assignment_id=%s', (historical,)).fetchone() is None
+            assert connection.execute('SELECT * FROM organization_assessment_source_bindings WHERE assignment_id=%s',
+                                      (historical,)).fetchall() == [binding]
+
+
+def test_future_program_can_use_versioned_assessment_execution_contract(release_db, assignment_context):
+    context = assignment_context
+    with release_db() as connection:
+        future = assessment_programs.publish_definition(
+            connection, program={**context.program, 'code': 'r1_future_program', 'version': '1.0'},
+            role_ids=[context.role_id], publisher_user_id=context.publisher,
+        )
+        assert future['id'] in {row['id'] for row in assessment_programs.list_assignable(connection)}
+    with TestClient(context.app) as admin, TestClient(context.app) as root:
+        sign_in(admin, context.administrator)
+        sign_in(root, context.publisher)
+        connection = connect_program(root, context, future['id'], 'r1-future-connection')
+        assert connection['runtime_kind'] == 'assessment'
+        confirm_questionnaire(admin, context)
+        command = {'user_ids': [context.participants[0]], 'assignment_ref': future['assignment_ref'],
+                   'program_definition_id': future['id'], 'operation_id': 'r1-future-assignment'}
+        [issued] = payload(admin.post(context.assign_path, json=command))['items']
+        [row] = assignment_pins(release_db, context.organization, command['operation_id'])
+        assert issued['status'] == 'assigned' and row['assignment_id'] == issued['assignment_id']
+        assert row['program_definition_id'] == future['id'] and row['program_checksum'] == future['definition_checksum']

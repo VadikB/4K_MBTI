@@ -76,8 +76,8 @@ def test_public_program_projection_does_not_expose_internal_approval_or_observat
     assert value == original
     assert public_program(None) is None
     legacy = {"id": 3, "source_refs_json": {"methodology_version_id": 1}}
-    assert public_program(legacy) == legacy
-    assert public_program({"id": 4}) == {"id": 4}
+    assert public_program(legacy) == {**legacy, "available_for_new_assignments": False}
+    assert public_program({"id": 4}) == {"id": 4, "available_for_new_assignments": False}
 
 
 @pytest.mark.parametrize("mutate", [

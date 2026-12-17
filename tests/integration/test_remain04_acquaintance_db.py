@@ -95,7 +95,6 @@ def stand(test_database_url, monkeypatch):
         monkeypatch.setattr(acquaintance, '_competency_explanation',lambda *a,**k: {})
         monkeypatch.setattr(acquaintance, '_onboarding_progress',lambda *a,**k: {})
         monkeypatch.setattr(acquaintance, 'resolve_display_timing',lambda *a,**k: {})
-        monkeypatch.setattr(acquaintance, '_prepared_plan_snapshot',lambda *a,**k: None)
         app=FastAPI();app.include_router(routes.router)
         with TestClient(app,raise_server_exceptions=False) as http:
             http.cookies.set(routes.SESSION_COOKIE_NAME,'synthetic-owner')

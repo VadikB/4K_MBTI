@@ -71,6 +71,8 @@ test('AC09 actual HTTP+PostgreSQL: double click, committed lost response, reload
     const afterDouble = inputs('readback');
     expect(afterDouble.assignments).toHaveLength(1);
     expect(afterDouble.bindings).toHaveLength(1);
+    expect(afterDouble.assessments).toHaveLength(1);
+    expect(afterDouble.assessments[0].assignment_id).toBe(afterDouble.assignments[0].id);
     expect(afterDouble.cycles).toBe(0);
     events.push({ phase: 'double_click', actual_post_requests: requests, sql: afterDouble });
     expect(requests).toBe(1); // Actual UI in-flight guard, in addition to server concurrency tests.
@@ -91,6 +93,9 @@ test('AC09 actual HTTP+PostgreSQL: double click, committed lost response, reload
     const afterLost = inputs('readback');
     expect(afterLost.assignments).toHaveLength(2);
     expect(afterLost.bindings).toHaveLength(2);
+    expect(afterLost.assessments.map((item) => item.assignment_id).sort()).toEqual(
+      afterLost.assignments.map((item) => item.id).sort(),
+    );
     expect(afterLost.cycles).toBe(0);
     events.push({ phase: 'committed_response_aborted', status: committed.status, items: committed.items, sql: afterLost });
 

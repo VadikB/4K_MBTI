@@ -6,6 +6,7 @@ from decimal import Decimal
 from math import ceil
 from typing import Any
 from uuid import UUID
+from Api import m7_planning_repository
 from Api.m5_case_runtime import checksum
 
 
@@ -79,11 +80,24 @@ def _composition(connection,cycle):
     return sessions,situations,identity,checksum(identity)
 
 
+def saved_cycle_plan(connection, cycle: dict) -> tuple[dict, list[dict]] | None:
+    try:
+        saved = m7_planning_repository.read_plan(connection, str(cycle["cycle_id"]))
+    except ValueError:
+        # A missing/invalid saved plan is unknown, never a materialized-AS fallback.
+        return None
+    content = saved["content_json"]
+    route = content.get("route") if isinstance(content, dict) else None
+    if (saved["cycle_db_id"] != cycle["id"] or not isinstance(route, list) or not route
+            or not all(isinstance(item, dict) for item in route)
+            or saved["profile_ref_json"] != cycle["profile_ref_json"]):
+        return None
+    return saved, route
+
+
 def read_status(connection,cycle_id):
     cycle=read_cycle_record(connection,cycle_id);state=read_cycle(connection,cycle_id)
     latest=connection.execute('SELECT status FROM m7_c46_revisions WHERE cycle_db_id=%s ORDER BY revision_no DESC LIMIT 1',(cycle['id'],)).fetchone()
-    from Api.participant_dashboard import saved_cycle_plan
-
     plan = saved_cycle_plan(connection, cycle)
     completed, total = None, None
     if plan is not None:

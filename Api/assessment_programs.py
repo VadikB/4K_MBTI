@@ -266,10 +266,10 @@ def list_published(connection) -> list[dict]:
 
 
 def allows_new_assignment(program: dict) -> bool:
-    """Keep earlier editions of the current programs out of new issuance."""
+    """Use the same execution contract for selection, connection and issuance."""
     from Api.assessment.assignment import supports_program
 
-    return program.get('assignment_ref') not in {'specialist-pilot', 'student-pilot'} or supports_program(program)
+    return supports_program(program)
 
 
 def list_assignable(connection) -> list[dict]:
@@ -366,24 +366,10 @@ def connect(connection, *, organization_id: int, program_definition_id: int,
     current = current_connection(connection, organization_id=organization_id)
     if current and int(current['program_definition_id']) == program_definition_id:
         return current
-    from Api.assessment.assignment import supports_program
-
     if (program.get('source_refs_json') or {}).get('pilot_plan_admission') is not None:
         from Api.pilot_plan_binding import validate_published_program
 
-        snapshot = validate_published_program(connection, dict(program))
-        if not supports_program(program):
-            # The older path serializes connection changes with its timing record.
-            connection.execute("""SELECT id FROM organization_assessment_program_connections
-                WHERE organization_id=%s AND is_current=TRUE FOR UPDATE""", (organization_id,)).fetchall()
-            from Api.pilot_plan_admission import validate_snapshot
-            from Api.m7_parameter_resolution import save_revision
-
-            timing = validate_snapshot(snapshot)['timing_basis']
-            save_revision(connection, source_scope='program', organization_id=organization_id,
-                assessment_configuration_id=program['assessment_configuration_id'],
-                values={name: timing[name] for name in ('time_budget_seconds', 'calendar_window_seconds')},
-                created_by=actor_user_id, bootstrap_schema=False)
+        validate_published_program(connection, dict(program))
     connection.execute("""UPDATE organization_assessment_program_connections
         SET is_current=FALSE,superseded_at=NOW()
         WHERE organization_id=%s AND is_current=TRUE""", (organization_id,))
@@ -398,11 +384,10 @@ def public_program(value: dict | None) -> dict | None:
     """Program choice/connection APIs expose a ref, not hidden plan conditions."""
     if value is None:
         return None
-    if not allows_new_assignment(value):
+    available = allows_new_assignment(value)
+    if not available or value.get('program_status') == 'retired':
         value = {**value, 'available_for_new_assignments': False}
-    from Api.assessment.assignment import supports_program
-
-    if supports_program(value):
+    if available:
         value = {**value, 'runtime_kind': 'assessment'}
     sources = dict(value.get('source_refs_json') or {})
     snapshot = sources.get('pilot_plan_admission')

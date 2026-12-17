@@ -59,7 +59,8 @@ def _confirmation_scope(connection, readiness: dict) -> tuple[str, tuple]:
             WHERE b.assignment_id=assignment.id ORDER BY b.id DESC LIMIT 1) binding ON TRUE
         WHERE assignment.id=%s AND assignment.recipient_user_id=confirmation.user_id
           AND assignment.organization_id=confirmation.organization_id
-          AND assignment.assignment_ref=confirmation.assignment_ref AND ''' +
+          AND assignment.assignment_ref=confirmation.assignment_ref
+          AND binding.questionnaire_revision_id=confirmation.questionnaire_revision_id AND ''' +
         assignment_sources.confirmation_assignment_scope_sql(connection) + ')', (readiness['assignment_id'],))
 
 
@@ -91,6 +92,21 @@ def early_readiness(connection, *, user_id: int) -> dict:
         (user_id, organization["id"], user_id, organization["id"]),
     ).fetchall()
     managed = assignment_sources.schema_available(connection)
+    if managed and assignment_rows:
+        from Api.assessment.assignment import schema_available as assessment_schema
+
+        if assessment_schema(connection):
+            active = connection.execute("""SELECT oa.assignment_ref, a.assessment_id
+                FROM organization_assessment_assignments oa
+                LEFT JOIN assessments a ON a.assignment_id=oa.id AND a.owner_user_id=oa.recipient_user_id
+                WHERE oa.recipient_user_id=%s AND oa.organization_id=%s
+                  AND oa.status='active' AND oa.revoked_at IS NULL
+                  AND oa.assignment_ref<>'specialist-23-research-06'""", (user_id, organization["id"])).fetchall()
+            current_refs = {row["assignment_ref"] for row in active if row["assessment_id"] is not None}
+            if current_refs:
+                assignment_rows = [row for row in assignment_rows if row["assignment_ref"] in current_refs]
+            elif active:
+                return _waiting('assessment_execution_unavailable', university=False, organization=organization)
     if managed and len(assignment_rows) > 1:
         from Api.assessment.current import completed_assignment_refs
 
@@ -241,6 +257,10 @@ def _waiting(reason: str, *, university: bool, organization: dict | None = None)
         title = 'Нужно дополнить анкету назначения'
         message = ('В анкете назначенной оценки отсутствуют обязательные сведения. '
                    'Обратитесь к администратору организации.')
+    elif reason == 'assessment_execution_unavailable':
+        title = 'Прохождение оценки недоступно'
+        message = ('Сохранено прежнее назначение без действующей оценки. '
+                   'Обратитесь к администратору организации.')
     elif reason == 'assessment_assignment':
         title = 'Нужно уточнить назначение оценки'
         message = ('Найдено несколько назначений: нельзя безопасно выбрать одно автоматически. '
@@ -309,8 +329,6 @@ def read_state(connection, *, user_id: int) -> dict:
     assignment_id = int(binding["assignment_id"]) if binding else assignment_id if assigned else None
     assessment = connection.execute('SELECT name FROM assessment_configurations WHERE id=%s',
         (binding['assessment_configuration_id'],)).fetchone() if binding else None
-    from Api.assessment.preparation_history import latest_scope_operation
-
     if assigned:
         timing = {"status": "resolved", **assigned["timing"]} if "timing" in assigned else None
     else:
@@ -324,12 +342,8 @@ def read_state(connection, *, user_id: int) -> dict:
         "mandatory_complete": mandatory_complete(readiness, state),
         "late_readiness": late,
         "assigned_timing": timing,
-        "prepared_plan": _prepared_plan_snapshot(connection, personalized_profile_id=profile_id,
-            assignment_id=assignment_id) if not assigned else None,
-        "preparation_operation": latest_scope_operation(connection, user_id=user_id, profile_id=profile_id,
-            assignment_ref=readiness['assignment_ref'], questionnaire_revision_id=readiness.get('questionnaire_revision_id'),
-            assignment_id=assignment_id)
-            if profile_id is not None and not assigned else None,
+        "prepared_plan": None,
+        "preparation_operation": None,
         "competency_explanation": _competency_explanation(connection, user_id=user_id, readiness=readiness,
             profile_id=profile_id),
         "onboarding": _onboarding_progress(connection, user_id=user_id),
@@ -389,37 +403,6 @@ def resolve_display_timing(connection, *, personalized_profile_id: int | None) -
     }
 
 
-def _prepared_plan_snapshot(connection, *, personalized_profile_id: int | None,
-                            assignment_id: int | None = None) -> dict | None:
-    if personalized_profile_id is None:
-        return None
-    from Api.qa_orchestration import usage_scope
-    row = connection.execute(
-        """SELECT cycle_id FROM m5_cycles
-           WHERE personalized_profile_id=%s AND usage_scope=%s AND status='prepared'
-             AND assignment_id IS NOT DISTINCT FROM %s
-             AND EXISTS (SELECT 1 FROM m5_assessment_situations s
-                         WHERE s.cycle_db_id=m5_cycles.id AND s.status='admitted')
-           ORDER BY created_at DESC,id DESC LIMIT 1""",
-        (int(personalized_profile_id), usage_scope(), assignment_id),
-    ).fetchone()
-    if row is None:
-        return None
-    from Api.m7_planning_repository import read_plan_history as read_plan
-    snapshot = read_plan(connection, str(row["cycle_id"]))
-    from Api.assessment_start_readiness import read as start_readiness
-    owner = connection.execute("SELECT owner_user_id FROM m5_cycles WHERE cycle_id=%s",
-                               (row["cycle_id"],)).fetchone()
-    from Api.assessment.presentation import participant_plan
-    return {
-        "cycle_id": str(snapshot["cycle_id"]),
-        "revision_id": str(snapshot["revision_id"]),
-        "revision_no": int(snapshot["revision_no"]),
-        "plan": participant_plan(snapshot)["plan"],
-        "start_readiness": start_readiness(connection, cycle_id=str(row["cycle_id"]), user_id=int(owner["owner_user_id"])),
-    }
-
-
 def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = False) -> dict:
     readiness = early_readiness(connection, user_id=user_id)
     if readiness["status"] != "ready":
@@ -461,17 +444,9 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         'current_step': max(int(existing.get('current_step') or 0), 4), 'answers_json': merged,
         'answers_confirmed_at': datetime.now(timezone.utc).replace(tzinfo=None) if confirm else None,
     })
-    confirmation = None
     if confirm:
-        confirmation = _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness,
-                                                answers=merged, bind_profile=False)
-    from Api import cycle_review_store
-
-    run = cycle_review_store.for_assignment(connection, readiness.get("assignment_id"), user_id=user_id)
-    if run:
-        cycle_review_store.append(connection, run["run_no"], "acquaintance", {},
-            {"briefing": readiness["briefing"], "input": normalized, "answers": merged,
-             "confirmed": confirm, "confirmation": confirmation})
+        _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness,
+                                answers=merged, bind_profile=False)
     return dict(row)
 
 
@@ -543,12 +518,12 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
         return dict(prior)
     if binding:
         # Preserve a pre-upgrade frozen profile only when its full source scope
-        # and chronology (or exact Cycle pointer) prove this assignment. A later
+        # and chronology or an exact Assessment link prove this assignment. A later
         # generation must form its own profile instead of reusing that receipt.
         legacy = connection.execute('''SELECT confirmation.*
             FROM participant_acquaintance_confirmations confirmation
             JOIN organization_assessment_assignments assignment ON assignment.id=%s
-            JOIN organization_assessment_source_bindings binding ON binding.assignment_id=assignment.id
+            JOIN organization_assessment_source_bindings binding ON binding.id=%s AND binding.assignment_id=assignment.id
             JOIN assessment_personalized_profiles profile ON profile.id=confirmation.personalized_profile_id
               AND profile.user_id=confirmation.user_id AND profile.organization_id=confirmation.organization_id
             WHERE confirmation.user_id=%s AND confirmation.organization_id=%s
@@ -558,7 +533,7 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
               AND profile.organization_context_version_id=%s
               AND ''' + assignment_sources.confirmation_assignment_scope_sql(connection) + '''
             ORDER BY confirmation.confirmed_at DESC,confirmation.id DESC LIMIT 1''',
-            (binding['assignment_id'], user_id, readiness['organization_id'], readiness['assignment_ref'],
+            (binding['assignment_id'], binding['id'], user_id, readiness['organization_id'], readiness['assignment_ref'],
              legacy_checksum, readiness.get('questionnaire_revision_id'), binding['assessment_configuration_id'],
              binding['role_profile_version_id'], readiness['organization_context_version_id'])).fetchone()
         if legacy:
@@ -619,7 +594,6 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
          json.dumps(answer_set, ensure_ascii=False), checksum, user_context_version_id, profile_id),
     ).fetchone()
     if profile_id is not None:
-        from Api import cycle_review_provenance, cycle_review_store
         from Api.assessment import assignment as assessment, incidents
 
         assignment_id = readiness.get("assignment_id")
@@ -632,10 +606,6 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
             scope = incidents.profile_scope(connection, assignment_id, user_id)
             incidents.transition(connection, scope, 'profile', 'prepare', 'resolved')
 
-        run = cycle_review_store.for_assignment(connection, binding["assignment_id"], user_id=user_id)
-        if run:
-            cycle_review_provenance.record_profile(connection, run["run_no"], row,
-                                                   source_position=position)
     return dict(row)
 
 
@@ -673,15 +643,7 @@ def resolve_confirmed_profile(connection, *, user_id: int) -> dict:
             raise ValueError('W02_CONFIRMATION_REQUIRED')
     else:
         answers = {f'answer_{index}': item['raw_answer'] for index, item in enumerate(items, 1)}
-    result = _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness, answers=answers)
-    from Api import cycle_review_store
-
-    run = cycle_review_store.for_assignment(connection, readiness.get("assignment_id"), user_id=user_id)
-    if run:
-        cycle_review_store.append(connection, run["run_no"], "profile_resolved", {},
-            {"confirmation_id": result["id"], "personalized_profile_id": result["personalized_profile_id"],
-             "user_context_version_id": result["user_context_version_id"], "answers_checksum": result["answers_checksum"]})
-    return result
+    return _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness, answers=answers)
 
 
 def preparation_scope(connection, *, user_id: int, profile_id: int | None = None) -> dict | None:

@@ -250,8 +250,7 @@ def test_public_projection_excludes_nested_private_data():
             assert forbidden not in str(projected)
 
 
-def test_support_report_readback_and_exact_access(test_database_url, monkeypatch):
-    from Api import support_reports
+def test_retired_support_report_routes_leave_exact_customer_access_intact(test_database_url, monkeypatch):
     from Api.typst_pdf_renderer import TypstRenderError
 
     with psycopg.connect(test_database_url, row_factory=dict_row) as setup:
@@ -310,13 +309,6 @@ def test_support_report_readback_and_exact_access(test_database_url, monkeypatch
                     db.execute('SET TRANSACTION READ ONLY')
                 yield db
 
-        with connect(read_only=True) as db:
-            queue = support_reports.list_problems(db, organization_id=1)
-            assert [item['state'] for item in queue['items']] == ['delayed', 'failed']
-            failure = support_reports.read(db, failed, report_id=None, user_id=23, can_recover=True)
-            assert failure['results_revision_id'] == revisions[2] and failure['results_status'] == 'saved'
-            assert failure['report_status'] == 'not_created' and failure['recovery_revision'] is None
-
         monkeypatch.setattr(routes, 'get_connection', connect)
         monkeypatch.setattr(routes.web_session_service, 'get_user_by_token',
                             lambda token: SimpleNamespace(id=int(token)) if token else None)
@@ -346,27 +338,17 @@ def test_support_report_readback_and_exact_access(test_database_url, monkeypatch
                 client.cookies.set(routes.SESSION_COOKIE_NAME, role)
                 assert client.get(ready_path).status_code == 403
             client.cookies.set(routes.SESSION_COOKIE_NAME, '23')
-            opened = client.get(ready_path)
-            assert opened.headers['cache-control'] == 'no-store'
-            assert opened.json()['report_id'] == str(current_report) and opened.json()['state'] == 'limited'
-            assert opened.json()['report_revision'] == 2 and opened.json()['report_access'] == 'denied'
-            assert 'skills' not in opened.text
-            normal = client.get(f'{support}/{no_result}').json()
-            assert normal['state'] == 'no_result' and normal['recovery_revision'] is None
-            exact = client.get(ready_path, params={'report_id': str(old_report)}).json()
-            assert exact['report_id'] == str(old_report) and exact['state'] == 'ready'
-            mismatch = client.get(ready_path, params={'report_id': str(foreign_report)}).json()
-            assert mismatch['report_id'] is None and mismatch['report_status'] == 'not_found'
-            assert mismatch['requested_report_id'] == str(foreign_report)
-            assert client.get(f'{support}/{uuid4()}').status_code == 404
-            assert client.get(f'{support}/{failed}').json()['recovery_revision'] is None
+            assert client.get(support).status_code == 410
+            assert client.get(ready_path).status_code == 410
+            assert client.get(ready_path, params={'report_id': str(old_report)}).status_code == 410
+            assert client.get(f'{support}/{uuid4()}').status_code == 410
             assert client.post(f'/users/admin/assessment/m8/cycles/{failed}/processing-recovery',
                                json={'idempotency_key': 'denied', 'expected_pipeline_revision': 7}).status_code == 404
             for denied in ('21', '23'):
                 client.cookies.set(routes.SESSION_COOKIE_NAME, denied)
                 assert client.get(exact_url).status_code == client.get(exact_url + '/pdf').status_code == 403
             client.cookies.set(routes.SESSION_COOKIE_NAME, '24')
-            assert client.get(f'{support}/{failed}').json()['recovery_revision'] is None
+            assert client.get(f'{support}/{failed}').status_code == 410
             client.cookies.set(routes.SESSION_COOKIE_NAME, '20')
             assert client.get(exact_url).json()['id'] == str(old_report)
             assert client.get(exact_url + '/pdf').status_code == 503

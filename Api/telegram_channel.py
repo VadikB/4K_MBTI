@@ -1,4 +1,4 @@
-"""Telegram transport over current 4K admission, acquaintance and M10 services."""
+"""Telegram transport for Assessment admission, acquaintance and execution."""
 
 from __future__ import annotations
 
@@ -217,6 +217,14 @@ def program_options(c, row: dict) -> list[dict]:
     ]
 
 
+def _read_assignment_assessment(c, assignment_id: int | None, owner_user_id: int) -> dict | None:
+    from Api.assessment.assignment import read_assignment
+
+    if assignment_id is None:
+        return None
+    return read_assignment(c, assignment_id=assignment_id, owner_user_id=owner_user_id)
+
+
 def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) -> dict:
     reject_contacts(snapshot)
     if (
@@ -313,6 +321,12 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
             ),
         )
     row = context(c, ref)
+    assignment_id = row["assessment_assignment_id"]
+    owner_user_id = row["recipient_user_id"]
+    if (assignment_id is not None or row["external_cycle_id"]) and not _read_assignment_assessment(
+        c, assignment_id, owner_user_id
+    ):
+        raise ValueError("ASSIGNMENT_EXECUTION_UNAVAILABLE")
     reasons = []
     binding = None
     c.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
@@ -326,6 +340,8 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         if int(binding["assessment_configuration_id"]) != selected["id"]:
             raise ValueError("PROGRAM_SOURCE_SELECTION_STALE")
     except ValueError as exc:
+        if str(exc) == "PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS":
+            raise
         reasons.append(str(exc))
     readiness = questionnaire_sources.assignment_readiness(
         c, organization_id=organization_id, assignment_ref=row["runtime_assignment_ref"]
@@ -334,30 +350,39 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         reasons.append("QUESTIONNAIRE_NOT_CONFIRMED")
     if not reasons:
         actor = service_actor(c, organization_id)
-        c.execute(
+        assignment = c.execute(
             """INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
             created_by_user_id,questionnaire_revision_id,status,operation_id,request_fingerprint)
             VALUES(%s,%s,%s,%s,%s,'active',%s,%s)
             ON CONFLICT(organization_id,recipient_user_id,assignment_ref) WHERE status='active' AND revoked_at IS NULL
-            DO NOTHING""",
+            DO NOTHING RETURNING id""",
             (
                 organization_id,
-                row["recipient_user_id"],
+                owner_user_id,
                 row["runtime_assignment_ref"],
                 actor,
                 readiness["questionnaire_revision_id"],
                 "tg:" + snapshot_checksum,
                 snapshot_checksum,
             ),
-        )
-        assignment = c.execute(
-            """SELECT id FROM organization_assessment_assignments WHERE organization_id=%s
-            AND recipient_user_id=%s AND assignment_ref=%s AND status='active' AND revoked_at IS NULL""",
-            (organization_id, row["recipient_user_id"], row["runtime_assignment_ref"]),
         ).fetchone()
+        new_assignment = assignment is not None
+        if not new_assignment:
+            assignment = c.execute(
+                """SELECT id FROM organization_assessment_assignments WHERE organization_id=%s
+                AND recipient_user_id=%s AND assignment_ref=%s AND status='active' AND revoked_at IS NULL
+                FOR UPDATE""",
+                (organization_id, owner_user_id, row["runtime_assignment_ref"]),
+            ).fetchone()
+            assessment = _read_assignment_assessment(c, assignment["id"], owner_user_id) if assignment else None
+            if not assessment:
+                raise ValueError("ASSIGNMENT_EXECUTION_UNAVAILABLE")
+            if assessment["program"]["checksum"] != binding["definition_checksum"]:
+                raise ValueError("ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN")
+        assignment_id = assignment["id"]
         assessment_assignment_sources.bind(
             c,
-            assignment_id=assignment["id"],
+            assignment_id=assignment_id,
             organization_id=organization_id,
             configuration_id=selected["id"],
             role_version_id=role["id"],
@@ -365,20 +390,22 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
             actor_user_id=actor,
             operation_id="tg:" + snapshot_checksum,
             program_binding=binding,
+            new_assignment=new_assignment,
         )
+        if new_assignment and not _read_assignment_assessment(c, assignment_id, owner_user_id):
+            raise ValueError("ASSIGNMENT_EXECUTION_UNAVAILABLE")
         c.execute(
             "UPDATE external_educational_contexts SET assessment_assignment_id=%s WHERE id=%s",
-            (assignment["id"], row["id"]),
+            (assignment_id, row["id"]),
         )
-    assignment_id = row.get("assessment_assignment_id")
-    if not assignment_id:
-        current = context(c, ref)
-        assignment_id = current.get("assessment_assignment_id")
     scope = None
     if not reasons:
         try:
-            scope = acquaintance.preparation_scope(c, user_id=row["recipient_user_id"])
+            scope = acquaintance.preparation_scope(c, user_id=owner_user_id)
+            if scope is not None and scope.get("assignment_id") != assignment_id:
+                raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
         except ValueError as exc:
+            scope = None
             reasons.append(str(exc))
     return {
         "operation_id": "telegram-context:" + str(row["id"]),
@@ -390,8 +417,40 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         "reasons": reasons,
         "cycle_id": row["external_cycle_id"],
         "preparation_request": scope,
-        "recipient_user_id": row["recipient_user_id"],
+        "recipient_user_id": owner_user_id,
     }
+
+
+def _require_completed_repeat_source(c, previous: dict) -> None:
+    from Api.assessment import assignment, results
+
+    assignment_id = previous["assessment_assignment_id"]
+    assessment = None
+    if assignment.schema_available(c):
+        assessment = c.execute(
+            "SELECT assessment_id,owner_user_id FROM assessments WHERE assignment_id=%s FOR UPDATE",
+            (assignment_id,),
+        ).fetchone()
+    if assessment is not None:
+        if assessment["owner_user_id"] != previous["recipient_user_id"]:
+            raise ValueError("EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
+        if not results.has_saved_completion(c, assessment["assessment_id"]):
+            raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
+        return
+
+    # Compatibility for the operator's historical generation change only.
+    cycles = c.execute(
+        """SELECT owner_user_id,organization_id,status,started_at
+           FROM m5_cycles WHERE assignment_id=%s FOR UPDATE""",
+        (assignment_id,),
+    ).fetchall()
+    if not cycles or any(
+        row["status"] != "calculated" or row["started_at"] is None
+        or row["owner_user_id"] != previous["recipient_user_id"]
+        or row["organization_id"] != previous["organization_id"]
+        for row in cycles
+    ):
+        raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
 
 
 def repeat_completed_assignment(
@@ -402,81 +461,80 @@ def repeat_completed_assignment(
     snapshot: dict,
     snapshot_checksum: str,
 ) -> dict:
-    """Replace a calculated Telegram assignment in one operator transaction."""
-    previous = context(c, previous_ref)
-    c.execute("SELECT pg_advisory_xact_lock(%s)", (previous["recipient_user_id"],))
-    previous = context(c, previous_ref)
-    project = previous["snapshot_json"].get("project") or {}
-    next_project = snapshot.get("project") or {}
-    subject_ref = (snapshot.get("participant") or {}).get("external_subject_ref")
-    next_ref = snapshot.get("assignment_ref")
-    if (
-        previous["organization_id"] != organization_id
-        or str(previous["external_subject_ref"]) != subject_ref
-        or not project.get("code")
-        or project.get("code") != next_project.get("code")
-        or not project.get("local_ref")
-        or project.get("local_ref") != next_project.get("local_ref")
-        or not next_ref
-        or next_ref == previous_ref
-        or not previous["assessment_assignment_id"]
-    ):
-        raise ValueError("EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
+    """Archive the previous Telegram generation and issue its replacement atomically."""
+    with c.transaction():
+        c.execute("SELECT pg_advisory_xact_lock_shared(%s)", (8_044_001,))
+        previous = context(c, previous_ref)
+        c.execute("SELECT pg_advisory_xact_lock(%s)", (previous["recipient_user_id"],))
+        previous = context(c, previous_ref)
+        project = previous["snapshot_json"].get("project") or {}
+        next_project = snapshot.get("project") or {}
+        subject_ref = (snapshot.get("participant") or {}).get("external_subject_ref")
+        next_ref = snapshot.get("assignment_ref")
+        if (
+            previous["organization_id"] != organization_id
+            or str(previous["external_subject_ref"]) != subject_ref
+            or not project.get("code")
+            or project.get("code") != next_project.get("code")
+            or not project.get("local_ref")
+            or project.get("local_ref") != next_project.get("local_ref")
+            or not next_ref
+            or next_ref == previous_ref
+            or not previous["assessment_assignment_id"]
+        ):
+            raise ValueError("EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
 
-    assignment_id = previous["assessment_assignment_id"]
-    actor_id = service_actor(c, organization_id)
-    operation_id = "tg-repeat:" + checksum({
-        "previous": previous_ref, "next": next_ref, "checksum": snapshot_checksum,
-    })
-    if previous["archived_at"] is None:
-        cycles = c.execute(
-            "SELECT status,started_at FROM m5_cycles WHERE assignment_id=%s FOR UPDATE",
-            (assignment_id,),
-        ).fetchall()
-        if not cycles or any(row["status"] != "calculated" or row["started_at"] is None for row in cycles):
-            raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
-        changed = c.execute(
-            """UPDATE organization_assessment_assignments SET status='archived'
-               WHERE id=%s AND organization_id=%s AND recipient_user_id=%s
-                 AND assignment_ref=%s AND status='active' AND revoked_at IS NULL
-               RETURNING id""",
-            (assignment_id, organization_id, previous["recipient_user_id"], previous["runtime_assignment_ref"]),
+        assignment_id = previous["assessment_assignment_id"]
+        actor_id = service_actor(c, organization_id)
+        operation_id = "tg-repeat:" + checksum({
+            "previous": previous_ref, "next": next_ref, "checksum": snapshot_checksum,
+        })
+        if previous["archived_at"] is None:
+            # Match the runtime's lock order: assignment before Assessment.
+            active = c.execute(
+                """SELECT 1 FROM organization_assessment_assignments
+                   WHERE id=%s AND organization_id=%s AND recipient_user_id=%s
+                     AND assignment_ref=%s AND status='active' AND revoked_at IS NULL FOR UPDATE""",
+                (assignment_id, organization_id, previous["recipient_user_id"], previous["runtime_assignment_ref"]),
+            ).fetchone()
+            if active is None:
+                raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_ACTIVE")
+            _require_completed_repeat_source(c, previous)
+            c.execute("UPDATE organization_assessment_assignments SET status='archived' WHERE id=%s",
+                      (assignment_id,))
+            c.execute(
+                """INSERT INTO organization_assessment_assignment_audit
+                   (organization_id,assignment_id,recipient_user_id,actor_user_id,
+                    operation_id,previous_status,new_status)
+                   VALUES(%s,%s,%s,%s,%s,'active','archived')""",
+                (organization_id, assignment_id, previous["recipient_user_id"], actor_id, operation_id),
+            )
+            c.execute("UPDATE external_educational_contexts SET archived_at=NOW() WHERE id=%s",
+                      (previous["id"],))
+        elif not c.execute(
+            """SELECT 1 FROM organization_assessment_assignment_audit
+               WHERE organization_id=%s AND actor_user_id=%s AND operation_id=%s
+                 AND assignment_id=%s AND new_status='archived'""",
+            (organization_id, actor_id, operation_id, assignment_id),
+        ).fetchone():
+            raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
+
+        result = prepare(c, snapshot=snapshot, snapshot_checksum=snapshot_checksum,
+                         organization_id=organization_id)
+        current = context(c, next_ref)
+        new_assignment = c.execute(
+            """SELECT request_fingerprint FROM organization_assessment_assignments
+               WHERE id=%s AND status='active' AND revoked_at IS NULL""",
+            (result["assignment_id"],),
         ).fetchone()
-        if changed is None:
-            raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_ACTIVE")
-        c.execute(
-            """INSERT INTO organization_assessment_assignment_audit
-               (organization_id,assignment_id,recipient_user_id,actor_user_id,
-                operation_id,previous_status,new_status)
-               VALUES(%s,%s,%s,%s,%s,'active','archived')""",
-            (organization_id, assignment_id, previous["recipient_user_id"], actor_id, operation_id),
-        )
-        c.execute("UPDATE external_educational_contexts SET archived_at=NOW() WHERE id=%s",
-                  (previous["id"],))
-    elif not c.execute(
-        """SELECT 1 FROM organization_assessment_assignment_audit
-           WHERE organization_id=%s AND actor_user_id=%s AND operation_id=%s
-             AND assignment_id=%s AND new_status='archived'""",
-        (organization_id, actor_id, operation_id, assignment_id),
-    ).fetchone():
-        raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
-
-    result = prepare(c, snapshot=snapshot, snapshot_checksum=snapshot_checksum,
-                     organization_id=organization_id)
-    current = context(c, next_ref)
-    new_assignment = c.execute(
-        """SELECT request_fingerprint FROM organization_assessment_assignments
-           WHERE id=%s AND status='active' AND revoked_at IS NULL""",
-        (result["assignment_id"],),
-    ).fetchone()
-    if (
-        not new_assignment
-        or new_assignment["request_fingerprint"] != snapshot_checksum
-        or result["assignment_id"] == assignment_id
-        or current["runtime_assignment_ref"] != previous["runtime_assignment_ref"]
-    ):
-        raise ValueError("EDUCATIONAL_NEXT_ASSIGNMENT_NOT_READY")
-    return result
+        if (
+            not new_assignment
+            or new_assignment["request_fingerprint"] != snapshot_checksum
+            or result["assignment_id"] == assignment_id
+            or current["runtime_assignment_ref"] != previous["runtime_assignment_ref"]
+        ):
+            raise ValueError("EDUCATIONAL_NEXT_ASSIGNMENT_NOT_READY")
+        return result
 
 
 def preview_project_context(c, *, assignment_ref: str, terms: dict) -> dict:
@@ -671,11 +729,8 @@ def read_channel_state(connection, *, assignment_ref: str) -> dict:
     }
     if context["archived_at"] is not None:
         return {**base, "state": "historical"}
-    from Api.assessment.assignment import read_assignment
-
     assignment_id = context["assessment_assignment_id"]
-    assessment = read_assignment(connection, assignment_id=assignment_id,
-        owner_user_id=int(context["recipient_user_id"])) if assignment_id else None
+    assessment = _read_assignment_assessment(connection, assignment_id, int(context["recipient_user_id"]))
     if assessment and assessment['status']!='awaiting_profile':
         from Api.assessment import runtime as execution
         view=execution.read(connection,assessment['assessment_id'],int(context['recipient_user_id']))
@@ -700,8 +755,11 @@ def read_channel_state(connection, *, assignment_ref: str) -> dict:
                         'remaining':max(0,view['planned_total']-view['position']),'next_available_at':None}}
     if base["cycle_id"]:
         return {**base, "state": "historical"}
+    if not assessment:
+        return {**base, "state": "awaiting_admission",
+                **({"reasons": ["ASSIGNMENT_EXECUTION_UNAVAILABLE"]} if assignment_id is not None else {})}
     return _read_acquaintance_channel_state(connection, assignment_ref=assignment_ref,
-        runtime_ref=str(context["runtime_assignment_ref"]),
+        runtime_ref=str(context["runtime_assignment_ref"]), assignment_id=assignment_id,
         user_id=int(context["recipient_user_id"]), base=base)
 
 
@@ -824,9 +882,12 @@ def _apply_channel_action(
         dispatcher.notify()
     elif not cycle_id:
         with connection_factory() as connection:
-            _action_context(connection, assignment_ref, context_id)
+            owner_context = _action_context(connection, assignment_ref, context_id)
+            assignment_id = owner_context["assessment_assignment_id"]
+            if not _read_assignment_assessment(connection, assignment_id, user_id):
+                raise ValueError("ASSIGNMENT_EXECUTION_UNAVAILABLE")
             readiness = acquaintance.early_readiness(connection, user_id=user_id)
-            if readiness.get("assignment_ref") != runtime_ref:
+            if readiness.get("assignment_id") != assignment_id or readiness.get("assignment_ref") != runtime_ref:
                 raise ValueError("ACTION_NOT_CURRENT")
             if action_type == "acquaintance_consent":
                 acquaintance.accept_consent(
@@ -885,11 +946,12 @@ def preparation_key(row: dict) -> str:
 
 
 def _read_acquaintance_channel_state(
-    connection, *, assignment_ref: str, runtime_ref: str, user_id: int, base: dict
+    connection, *, assignment_ref: str, runtime_ref: str, assignment_id: int, user_id: int, base: dict
 ) -> dict:
     value = acquaintance.read_state(connection, user_id=user_id)
     readiness = value["readiness"]
-    if readiness["status"] != "ready" or readiness.get("assignment_ref") != runtime_ref:
+    if (readiness["status"] != "ready" or readiness.get("assignment_id") != assignment_id
+            or readiness.get("assignment_ref") != runtime_ref):
         return {**base, "state": "awaiting_admission"}
     saved = value["state"]
     briefing = readiness["briefing"]

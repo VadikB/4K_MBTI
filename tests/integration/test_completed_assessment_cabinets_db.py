@@ -47,6 +47,62 @@ def published_report(scenario):
     return publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
 
 
+def test_organization_summary_distinguishes_report_status_completeness_and_access(scenario, published_report, monkeypatch):
+    from uuid import uuid4
+
+    from psycopg.types.json import Jsonb
+    from Api import m8_results
+    from Api.m5_case_runtime import checksum
+
+    def platform_counts():
+        summary = payload(scenario.platform.get("/users/admin/dashboard"))
+        organizations = payload(scenario.platform.get("/users/admin/organizations"))["items"]
+        organization = next(item for item in organizations if item["id"] == scenario.organization)
+        return organization["reports_count"], {item["label"]: item["value"] for item in summary["metrics"]}
+
+    report_id = published_report[1]["id"]
+    assert published_report[1]["status"] == "ready"
+    [card] = _cabinet(scenario)["completed_assessments"]
+    assert card["report_id"] == report_id
+    assert card["result_summary"]["limited"]
+    completed = {"Готовых отчётов": "1", "Прохождение оценки": "Завершено 1 из 1"}
+    assert platform_counts() == (1, completed)
+
+    # A supported stored "limited" edition shares the same partial C56.
+    # The fixture adds a new edition and preserves the immutable ready edition.
+    limited_id = uuid4()
+    with scenario.connect() as connection:
+        content = connection.execute("SELECT c67_json FROM m8_reports WHERE id=%s", (report_id,)).fetchone()["c67_json"]
+        content.update(report_id=str(limited_id), report_revision_no=2)
+        connection.execute("""INSERT INTO m8_reports
+            (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,
+             request_key,request_hash,created_by)
+            SELECT %s,result_revision_id,2,audience,template_version,%s,%s,'limited','ac-r3-limited',%s,created_by
+            FROM m8_reports WHERE id=%s""", (limited_id, Jsonb(content), checksum(content), checksum(content), report_id))
+    assert platform_counts() == (0, completed)
+    latest, _, pdf = _report_paths(scenario, limited_id)
+    assert payload(scenario.admin.get(latest))["id"] == str(limited_id)
+    assert scenario.platform.get(pdf).status_code == 403
+
+    def temporarily_unavailable(*_args):
+        raise OSError("Синтетический временный сбой чтения C67")
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(m8_results, "read_report", temporarily_unavailable)
+        failed_read = scenario.admin.get(pdf)
+        assert failed_read.status_code == 409 and "временно недоступен" in failed_read.json()["detail"]
+        assert platform_counts() == (0, completed)
+    retry = scenario.admin.get(pdf)
+    assert retry.status_code == 200 and retry.content.startswith(b"%PDF")
+
+    with scenario.connect() as connection:
+        connection.execute("UPDATE organizations SET is_active=FALSE WHERE id=%s", (scenario.organization,))
+    assert platform_counts() == (0, {
+        "Готовых отчётов": "0", "Прохождение оценки": "Оценки ещё не начинались",
+    })
+    assert scenario.admin.get(pdf).status_code == 401
+
+
 _CUSTOMER_REGISTRY = "/users/admin/m8-access/reports"
 _OWNER_HISTORY = "/users/assessment/m8/history?assessment_only=true"
 
@@ -358,22 +414,34 @@ def test_new_assignment_and_two_completions_keep_their_own_identity(scenario):
         assert exact["items"][0]["assessment_id"] == card["assessment_id"]
 
 
-def test_processing_failure_is_not_a_ready_or_restarted_assessment(scenario):
+@pytest.mark.parametrize("failure_stage", ["calculation", "report"])
+def test_processing_failure_is_not_a_ready_or_restarted_assessment(scenario, failure_stage):
     from datetime import timedelta
+    from uuid import uuid4
 
     scenario.clock.now += timedelta(days=4)
     closed = payload(scenario.owner.get(scenario.url + "/runtime"))
     assert closed["state"] == "collection_closed" and closed["close_reason"] == "time_budget"
     with scenario.connect() as connection:
-        connection.execute("""INSERT INTO assessment_result_failures(assessment_id,error_code)
-            VALUES(%s,'ADM04_SYNTHETIC_FAILURE')""", (scenario.identity,))
+        if failure_stage == "report":
+            connection.execute("""INSERT INTO assessment_work
+                (id,assessment_id,kind,priority,work_key,payload,state,error_code)
+                VALUES(%s,%s,'report',3,'ac-r3-generation-failure','{}','failed','R3_SYNTHETIC_REPORT_FAILURE')""",
+                (uuid4(), scenario.identity))
+        else:
+            connection.execute("""INSERT INTO assessment_result_failures(assessment_id,error_code)
+                VALUES(%s,'ADM04_SYNTHETIC_FAILURE')""", (scenario.identity,))
     [card] = _cabinet(scenario)["completed_assessments"]
-    assert card["status"] == "failed" and card["failure_stage"] == "calculation"
+    assert card["status"] == "failed" and card["failure_stage"] == failure_stage
     assert card["report_id"] is None and card["action"] == "open_processing"
     assert card["close_reason"] == "time_budget" and card["completed_cases"] == 0
     stage = _stage(scenario.admin, scenario)
-    assert stage["failure_stage"] == "calculation"
+    assert stage["failure_stage"] == failure_stage
     assert stage["action"] == "open_processing" and not stage["can_cancel"]
     [item] = payload(scenario.admin.get("/users/admin/m8-access/reports",
                       params={"organization_id": scenario.organization, "status": "failed"}))["items"]
     assert item["assessment_id"] == scenario.identity and item["report_id"] is None
+    summary = payload(scenario.platform.get("/users/admin/dashboard"))
+    assert {item["label"]: item["value"] for item in summary["metrics"]} == {
+        "Готовых отчётов": "0", "Прохождение оценки": "Завершено 1 из 1",
+    }

@@ -1,13 +1,10 @@
 """Profile origins and evidence levels for the actual messages in each call."""
 
 import json
-from contextlib import nullcontext
-from types import SimpleNamespace
+from hashlib import sha256
 
-from Api import cycle_review_capture as capture
 from Api import cycle_review_provenance as provenance
 from Api.cycle_review_html import _call_provenance, _model_calls, _provenance
-from Api.llm.contracts import LlmResponse
 
 
 def test_context_proof_tracks_the_field_and_distinguishes_preparation_from_delivery(monkeypatch):
@@ -18,14 +15,6 @@ def test_context_proof_tracks_the_field_and_distinguishes_preparation_from_deliv
     }}
     queries = []
     monkeypatch.setattr(provenance, "_profile", lambda *_args: queries.append("loaded") or profile)
-    monkeypatch.setattr(capture.store, "put", lambda _connection, _run_no, value: capture.store.digest(value.encode()))
-
-    def append(_connection, _run_no, kind, scope, body):
-        ident = len(events) + 1
-        events.append({"kind": kind, "id": ident, "scope": scope, "body": body})
-        return ident
-
-    monkeypatch.setattr(capture.store, "append", append)
     prepared = [{"role": "user", "content": json.dumps({"sources": {
         "context": {"user_context": {"regular_tasks": "Да"}},
         "selection": {"user_context": {"decision_situations": "Да"}},
@@ -34,17 +23,25 @@ def test_context_proof_tracks_the_field_and_distinguishes_preparation_from_deliv
         "context": {"user_context": {"decision_situations": "Да"}},
     }})}]
 
-    def traced(messages, **_options):
-        capture.transport_started(1, {"messages": messages}, 3)
-        capture.transport_finished(1, "timeout")
-        capture.transport_started(2, {"messages": sent}, 3)
-        capture.transport_finished(2, "http_error", status=429)
-        return LlmResponse("{}", {}, {})
-
     scope = {"role": "context_review", "frozen_profile_id": 8}
-    with capture.observing({"run_no": "run"}, nullcontext, **scope):
-        capture.invoke(SimpleNamespace(chat=lambda *_args: "{}"), prepared, role="context_review")
-        capture.invoke(SimpleNamespace(chat_with_trace=traced), prepared, role="context_review", trace=True)
+    cache = {}
+
+    def saved_exchange(kind, messages, details, **references):
+        event_scope = {**scope, **references}
+        if messages is not None:
+            event_scope["provenance"] = provenance.capture(None, "run", event_scope, messages, cache=cache)
+            event_scope["messages"] = [
+                {"role": message["role"], "content_sha256": sha256(message["content"].encode()).hexdigest()}
+                for message in messages
+            ]
+        events.append({"id": len(events) + 1, "kind": kind, "scope": event_scope, "body": details})
+
+    saved_exchange("request_prepared", prepared, {})
+    saved_exchange("request_prepared", prepared, {})
+    saved_exchange("transport_started", prepared, {}, attempt_id=2, transport_attempt=1)
+    saved_exchange("transport_finished", None, {"outcome": "timeout"}, attempt_id=2, transport_attempt=1)
+    saved_exchange("transport_started", sent, {}, attempt_id=2, transport_attempt=2)
+    saved_exchange("transport_finished", None, {"outcome": "http_error"}, attempt_id=2, transport_attempt=2)
 
     assert len(queries) == 1
     prepared_call, delivered_call = _model_calls({"events": events})

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 
 const html = fs.readFileSync('web/index.html', 'utf8');
 const processing = fs.readFileSync('web/js/screens/processing.js', 'utf8');
@@ -8,7 +9,6 @@ const failureCopy = fs.readFileSync('web/js/assessment-processing-status.js', 'u
 const main = fs.readFileSync('web/js/main.js', 'utf8');
 const report = fs.readFileSync('web/js/screens/report.js', 'utf8');
 const styles = fs.readFileSync('web/styles/screens/processing.css', 'utf8');
-const routes = fs.readFileSync('Api/routes.py', 'utf8');
 
 test('E02 exposes the accepted completion, waiting, ready and failure copy', () => {
   assert.match(html, /Проверяем завершение оценки/);
@@ -26,11 +26,24 @@ test('E02 does not expose pipeline stages, invented percentages or participant r
   assert.match(processing, /Посмотреть результат/);
 });
 
-test('E02 keeps calculated results waiting until an owned assessee report is ready', () => {
-  assert.match(routes, /'calculated':'results_ready'/);
-  assert.match(routes, /r\.audience='assessee'/);
-  assert.match(routes, /pipeline\['status'\] == 'failed'/);
-  assert.match(routes, /report_status = 'ready'/);
+test('E02 waits for a published Assessment report after calculation', () => {
+  const constants = processing.slice(processing.indexOf('const COLLECTION_CLOSED'),
+    processing.indexOf('const cycleSnapshotsByScope'));
+  const select = processing.slice(processing.indexOf('const hasConfirmedClosure'),
+    processing.indexOf('const addOutcomeButton'));
+  const outcome = vm.runInNewContext(`${constants}\n${select}\ncycleOutcomeKind`);
+  const calculated = {
+    assessment_id: 'assessment-a', collection_status: 'collection_closed', close_reason: 'participant_finish',
+    results_status: 'ready', latest_results_revision_id: 'results-a', report_status: 'not_created',
+    report_id: null, processing: { status: 'processing' },
+  };
+  assert.equal(outcome(calculated), 'waiting');
+  assert.equal(outcome({ ...calculated, report_status: 'ready' }), 'waiting');
+  assert.equal(outcome({ ...calculated, processing: { status: 'failed' } }), 'failed');
+  const published = { ...calculated, report_id: 'report-a', processing: { status: 'completed' } };
+  assert.equal(outcome({ ...published, report_status: 'ready' }), 'ready');
+  assert.equal(outcome({ ...published, report_status: 'limited' }), 'limited');
+  assert.equal(outcome({ ...published, report_status: 'no_result' }), 'noResult');
 });
 
 test('E02 restores an explicit M8 report after URL identifiers become strings', () => {

@@ -308,42 +308,23 @@ def _gateway_output_failure(error: LlmGatewayError) -> str | None:
 
 def _validated_response(gateway, *, prompt, body, schema, execution, routing_key, validate,
                         corrections: dict[str, str]) -> dict:
-    from Api import cycle_review_capture
-
-    def receive(instruction, route, *, attempt, previous=None):
+    def receive(instruction, route):
         system = _with_output_schema(instruction, schema) if schema is not None else instruction
         traced = hasattr(gateway, "chat_with_trace")
-        response = cycle_review_capture.invoke(
-            gateway, [{"role": "system", "content": system}, {"role": "user", "content": body}],
-            role=routing_key.split(":", 1)[0], trace=traced,
-            capture_refs={"call_attempt": attempt, "retry_of_attempt_id": previous},
+        call = gateway.chat_with_trace if traced else gateway.chat
+        response = call(
+            [{"role": "system", "content": system}, {"role": "user", "content": body}],
             temperature=0, timeout_seconds=execution["timeout_seconds"],
             max_tokens=execution["max_tokens"], routing_key=route, response_format={"type": "json_object"},
         )
-        call_id = cycle_review_capture.last_attempt_id()
-        try:
-            result = validate(response.content if traced else response)
-        except Exception as error:
-            code = str(error) if type(error) is ValueError else ""
-            cycle_review_capture.record_processing(
-                {"status": "rejected", "code": code if FAILURE_CODE.fullmatch(code) else type(error).__name__},
-                attempt_id=call_id,
-            )
-            raise
-        cycle_review_capture.record_processing(
-            {"status": result.get("status", "accepted"), "kind": "m8_validation",
-             **{key: result[key] for key in ("claim_decisions", "summary_decisions") if key in result}}, attempt_id=call_id,
-        )
-        return result
+        return validate(response.content if traced else response)
 
     try:
-        return receive(prompt, routing_key, attempt=1)
+        return receive(prompt, routing_key)
     except LlmGatewayError as error:
         code = _gateway_output_failure(error)
         if code is None or schema is None or execution["max_attempts"] < 2:
             raise
-        cycle_review_capture.record_processing({"status": "technical_failure", "code": code},
-                                                attempt_id=cycle_review_capture.last_attempt_id())
         instruction = "Верни компактный, полный JSON-объект по приложенной схеме без лишнего текста."
     except ValueError as error:
         code = str(error)
@@ -352,8 +333,7 @@ def _validated_response(gateway, *, prompt, body, schema, execution, routing_key
             raise
     logger.info("M8 descriptive response technical correction code=%s", code)
     retry_prompt = f"{prompt.rstrip()}\n\nТехническое уточнение формата ответа\n{instruction}"
-    return receive(retry_prompt, routing_key + ":technical-correction", attempt=2,
-                   previous=cycle_review_capture.last_attempt_id())
+    return receive(retry_prompt, routing_key + ":technical-correction")
 
 
 

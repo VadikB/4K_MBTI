@@ -158,16 +158,21 @@ for (const width of [1440, 390, 320]) {
   test('UX-05 case queue, stale read and handoff at ' + width + 'px', async ({ page, context }, info) => {
     await page.setViewportSize({ width, height: width === 1440 ? 1000 : 844 });
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const issue = { ...nativeProblem(3, 1), reference, assignment_id: 41,
+      assessment_id: 'synthetic-assessment', situation_id: 'synthetic-situation',
+      stage_label: 'Допуск', position_number: 2, current_position_number: 2, route_length: 5,
+      allowed_actions: ['contact_support'], outcome_label: 'Требуется исправление кандидата',
+      summary: 'Материалы не прошли проверку', diagnosis: { reason: 'Материалы не прошли проверку' },
+      last_confirmed_at: '2026-11-21T07:21:00+00:00' };
     const packet = [
-      'Подготовка следующей ситуации',
+      'Проблема Assessment',
+      'Номер: ' + reference,
       'Контур: local · ' + preview.base,
       'Версия продукта при чтении: ' + release,
       'Организация: #3 · ' + preview.base + '/?screen=admin-organizations&org=3',
-      'Поколение назначения: #41',
-      'Номер подготовки: ' + reference,
-      'Последний этап: Проверяем материалы ситуации',
-      'Время подтверждённого факта: 2026-11-21T07:21:00+00:00',
-      'Класс отказа: ASSESSMENT_AS_NOT_ADMITTED',
+      'Назначение: #41',
+      'Оценка: synthetic-assessment',
+      'Исход: Требуется исправление кандидата',
     ].join('\n');
     const reads = [], errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -176,12 +181,11 @@ for (const width of [1440, 390, 320]) {
       const request = route.request();
       const url = new URL(request.url());
       reads.push({ method: request.method(), pathname: url.pathname, organization: url.searchParams.get('organization_id') });
-      if (url.pathname === endpoint) return route.fulfill({ json: { items: [failure], next_before: null } });
+      if (url.pathname === endpoint) return route.fulfill({ json: { items: [issue], next_before: null } });
       expect(url.pathname).toBe(endpoint + '/' + reference);
       if (outcome === 'lost') return route.abort('failed');
-      const detail = outcome === 'confirmed' ? { ...failure, state: 'result_confirmed',
-        result_confirmed_at: '2026-11-21T07:26:00+00:00', last_confirmed_at: '2026-11-21T07:26:00+00:00',
-        result_source: 'm7_route_assignments' } : failure;
+      const detail = outcome === 'confirmed' ? { ...issue, active: false, outcome: 'resolved',
+        outcome_label: 'Допуск восстановлен', last_confirmed_at: '2026-11-21T07:26:00+00:00' } : issue;
       return route.fulfill({ json: { ...detail, handoff_text: packet } });
     });
     const root = page.locator('#platform-problems');
@@ -199,15 +203,15 @@ for (const width of [1440, 390, 320]) {
     };
     await page.goto(preview.base + '/demo/superadmin/confirmed/');
     await page.getByRole('link', { name: 'Проблемы', exact: true }).click();
-    const row = root.getByRole('link', { name: 'Следующая ситуация не допущена' });
+    const row = root.getByRole('link', { name: 'Допуск' });
     await expect(row).toBeVisible();
     await expect(page.locator('.platform-navigation [aria-current="page"]')).toHaveText('Проблемы');
     await screenshot('problems');
     await row.focus();
     await page.keyboard.press('Enter');
-    await expect(root.getByRole('heading', { name: 'Следующая ситуация не допущена' })).toBeVisible();
+    await expect(root.getByRole('heading', { name: 'Допуск' })).toBeVisible();
     await expect(root.locator('.support-grid h2')).toHaveText([
-      'Наблюдаемое поведение', 'Сведения для поиска', 'Что видят в продукте', 'Ход операции',
+      'Диагностика Assessment', 'Сведения для поиска',
     ]);
     await expect(root).toContainText(reference);
     await expect(root).toContainText('#41');
@@ -217,7 +221,6 @@ for (const width of [1440, 390, 320]) {
     await check.focus();
     await page.keyboard.press('Enter');
     await expect(root.getByRole('status')).toContainText('Показан последний подтверждённый факт');
-    await expect(root).toContainText('Исход не подтверждён');
     await expect(root).toContainText('10:21');
     await expect(check).toBeFocused();
     await expect(check).toBeEnabled();
@@ -237,9 +240,9 @@ for (const width of [1440, 390, 320]) {
     await root.getByRole('link', { name: 'К карточке проблемы' }).click();
     outcome = 'confirmed';
     await check.click();
-    await expect(root.getByRole('heading', { name: 'Следующая ситуация допущена' })).toBeVisible();
+    await expect(root.getByText('Допуск восстановлен', { exact: true })).toBeVisible();
     await expect(root).toContainText('#41');
-    await expect(root.locator('.support-grid section').first()).toContainText('10:26');
+    await expect(root.locator('.support-grid section').last()).toContainText('10:26');
     await screenshot('confirmed');
     await root.getByRole('link', { name: 'К организации' }).click();
     await expect(page).toHaveURL(/org=3/);
@@ -254,73 +257,11 @@ for (const width of [1440, 390, 320]) {
     await expect.poll(() => reads.at(-1)?.organization).toBe('3');
     await root.getByRole('searchbox').fill(reference.toLowerCase());
     await root.getByRole('button', { name: 'Найти' }).click();
-    await expect(root.getByRole('heading', { name: 'Следующая ситуация допущена' })).toBeVisible();
+    await expect(root.getByText('Допуск восстановлен', { exact: true })).toBeVisible();
     expect(reads.map(item => item.method)).toEqual(reads.map(() => 'GET'));
     expect(errors).toEqual([]);
   });
 }
-
-test('Specialist alarms remain visible after a successful start and count in the organization', async ({ page }, info) => {
-  const routeRef = 'P4K-111111111111111111111111';
-  const deficitRef = 'P4K-222222222222222222222222';
-  const scope = {
-    organization_id: 3, assignment_id: 41, cycle_id: 'a25eb9f2-6af3-41cb-be81-06feb57f0287',
-    questionnaire_revision_id: '71', preparation_reference: reference, status: 'alarm', state: 'alarm',
-    operation_status: 'completed', last_confirmed_at: '2026-11-21T07:21:00+00:00', handoff_text: 'Синтетическая запись',
-  };
-  const routeAlarm = {
-    ...scope, kind: 'route', reference: routeRef, outcome: 'started', outcome_label: 'Оценка началась',
-    coverage: { available_target_count: 30, available_required_target_count: 30, required_target_count: 39,
-      minimum_target_count: 39, minimum_target_count_met: false, missing_required_target_ids: ['K4.I17'],
-      excluded_cases: [{ case_id: 'CASE.SPEC.09', reason_code: 'case_profile_data_insufficient',
-        criteria: [{ label: 'Не указан рабочий образец', status: 'unspecified' }] }],
-      battery_cases: [{ case_id: 'CASE.SPEC.01', target_ids: ['K4.I03'] }, { case_id: 'CASE.SPEC.09', target_ids: ['K4.I17'] }],
-      selected_cases: [{ case_id: 'CASE.SPEC.01', target_ids: ['K4.I03'] }], case_discrepancies: [] },
-  };
-  const deficitAlarm = {
-    ...scope, kind: 'deficit', reference: deficitRef, case_id: 'CASE.SPEC.02', case_version: 'v0.10-pilot.1',
-    outcome: 'completed', outcome_label: 'Подготовка завершена', summary: 'Горизонт расчёта стоимости не задан',
-    position: 1, situation_id: 'eef6879d-b384-4c48-9f35-6c8c0bd566b7', route_alarm_reference: routeRef,
-    gaps: [{ label: 'Горизонт расчёта стоимости', material_id: 'M01', applied: true,
-      supplement: 'Сравнить затраты за 12 месяцев', source: { kind: 'situation_condition' } }],
-  };
-  const reads = [];
-  await page.route('**' + endpoint + '**', async intercepted => {
-    const url = new URL(intercepted.request().url());
-    if (url.pathname === endpoint) {
-      reads.push(url.searchParams.get('organization_id'));
-      await intercepted.fulfill({ json: { items: [routeAlarm, deficitAlarm], next_before: null } });
-    } else {
-      const item = url.pathname.endsWith(routeRef) ? routeAlarm : deficitAlarm;
-      await intercepted.fulfill({ json: item });
-    }
-  });
-  await page.goto(preview.base + '/demo/superadmin/confirmed/');
-  await expect(page.getByRole('link', { name: /^Проблемы · Синтетическая ИТ-организация/u })).toHaveText('2 проблемы');
-  await page.getByRole('link', { name: 'Синтетическая ИТ-организация', exact: true }).click();
-  const card = page.locator('[data-organization-id="3"]');
-  await expect(card.locator('[data-org-problem-count]')).toHaveText('2 проблемы');
-  await card.getByRole('link', { name: 'Открыть список' }).click();
-  const root = page.locator('#platform-problems');
-  const deficitLink = root.getByRole('link', { name: 'SPEC.02 · дефицит данных' });
-  await expect(deficitLink).toBeVisible();
-  expect(reads).toContain('3');
-  await expect(root).toContainText('Доступны 30 из 39 обязательных индикаторов · Не вошли SPEC.09');
-  await expect(root).toContainText('Оценка началась');
-  await deficitLink.click();
-  await expect(root.getByRole('heading', { name: 'Горизонт расчёта стоимости' })).toBeVisible();
-  for (const text of ['Подготовка завершена', 'alarm', 'Сравнить затраты за 12 месяцев', 'M01', 'Условие ситуации']) {
-    await expect(root.getByText(text, { exact: true })).toBeVisible();
-  }
-  await page.screenshot({ path: info.outputPath('specialist-deficit-alarm.png'), fullPage: true });
-  await root.getByRole('link', { name: 'Расхождение маршрута' }).click();
-  await expect(root.getByRole('heading', { name: 'Расхождение маршрута оценки' })).toBeVisible();
-  await expect(root).toContainText('K4.I17');
-  await expect(root).toContainText('Недостаточно подтверждённых сведений');
-  await expect(root).toContainText('Не указан рабочий образец');
-  await expect(root.getByRole('heading', { name: 'Принятый маршрут' })).toBeVisible();
-  await page.screenshot({ path: info.outputPath('specialist-route-alarm.png'), fullPage: true });
-});
 
 test('UX-05 organization administrator sees the same case number but cannot open the platform queue', async ({ page }, info) => {
   let called = false;
@@ -597,48 +538,4 @@ test('S02 скрывает несвязанные цели и сохраняет
   await root.getByRole('button', { name: 'Повторить М6' }).click();
   await expect(root.getByRole('status')).toHaveText('Повтор поставлен в очередь.');
   expect(posts).toEqual([{ method: 'POST', body: null }]);
-});
-
-test('Карточка расхождения показывает основание и исход в мобильной очереди', async ({ page }, info) => {
-  const card = JSON.parse(await readFile(new URL(
-    '../../docs/evc/evidence/context-case-alerts/student-card.json', import.meta.url,
-  ), 'utf8'));
-  const detail = { ...card, organization_id: 3, handoff_text: 'Синтетическая запись' };
-  const closed = {
-    ...detail, active: false, outcome: 'corrected', outcome_label: 'Выбранная версия устранила расхождение',
-  };
-  let resolved = false;
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**' + endpoint + '**', async intercepted => {
-    const url = new URL(intercepted.request().url());
-    const item = resolved ? closed : detail;
-    if (url.pathname === endpoint) {
-      const history = url.searchParams.get('history') === 'true';
-      return intercepted.fulfill({ json: { items: history === resolved ? [item] : [], next_before: null } });
-    }
-    expect(url.pathname).toBe(endpoint + '/' + detail.reference);
-    return intercepted.fulfill({ json: item });
-  });
-  const root = page.locator('#platform-problems');
-  await page.goto(preview.base + '/demo/superadmin/confirmed/');
-  await page.getByRole('link', { name: 'Проблемы', exact: true }).click();
-  const open = root.getByRole('link', { name: 'STUD.01 · расхождение контекста' });
-  await expect(root).toContainText(detail.summary);
-  await open.click();
-  await expect(root.getByRole('heading', { name: 'Недостаточно данных' })).toBeVisible();
-  await expect(root).toContainText(detail.finding.evidence[0].quote);
-  await expect(root).toContainText(detail.finding.consequence);
-  await expect(root).toContainText(detail.outcome_label);
-  await expect(root).toContainText(detail.preparation_reference);
-  await expect(root.getByRole('heading', { name: 'История находки' })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await page.screenshot({ path: info.outputPath('student-context-case-alarm.png'), fullPage: true });
-
-  resolved = true;
-  await root.getByRole('link', { name: 'К проблемам' }).click();
-  await expect(open).toHaveCount(0);
-  await root.getByRole('link', { name: 'История исправлений' }).click();
-  await expect(open).toBeVisible();
-  await open.click();
-  await expect(root).toContainText(closed.outcome_label);
 });

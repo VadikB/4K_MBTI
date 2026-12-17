@@ -2949,16 +2949,23 @@ const renderMemberList = (items, {
         const otherVersion = Boolean(programId && (item.assessment_history || []).some((entry) =>
           entry.assignment_ref === selectedAssessmentRef && entry.assignment_status === 'active' &&
           entry.program_definition_id != null && Number(entry.program_definition_id) !== programId));
-        const hasAssignment = hasActiveAssignment && !otherVersion &&
+        const executionUnavailable = hasActiveAssignment && !scopedStage && (item.assessment_history || []).some((entry) =>
+          entry.assignment_ref === selectedAssessmentRef && entry.assignment_status === 'active' &&
+          !entry.assignment_revoked_at && entry.execution_available === false);
+        const hasAssignment = hasActiveAssignment && !otherVersion && !executionUnavailable &&
           (selectedProgram?.runtime_kind !== 'assessment' || Boolean(scopedStage));
-        const stageView = assessmentStageView(scopedStage, hasAssignment);
+        const stageView = executionUnavailable ? {
+          label: 'Прохождение оценки недоступно',
+          description: 'У участника есть прежнее назначение без действующей оценки. Обратитесь к суперадминистратору.',
+          critical: true,
+        } : assessmentStageView(scopedStage, hasAssignment);
         const { label: currentStage, critical } = stageView;
         const stageDescription = otherVersion
           ? 'У участника есть действующее назначение другой версии программы.' : stageView.description;
         const assignmentHistory = (item.assessment_history || [])
           .filter((entry) => (!selectedAssessmentRef || entry.assignment_ref === selectedAssessmentRef) &&
             (entry.program_definition_id != null ? Number(entry.program_definition_id) === programId
-              : selectedProgram?.runtime_kind !== 'assessment'))
+              : selectedProgram?.runtime_kind !== 'assessment' || entry.execution_available === false))
           .map((entry) => {
             const status = entry.assignment_status === 'active' ? 'назначено' :
               entry.assignment_status === 'revoked' ? 'отменено' : entry.assignment_status || 'статус неизвестен';
@@ -2967,7 +2974,7 @@ const renderMemberList = (items, {
             const cycle = entry.assessment_status ? (entry.assessment_id
               ? 'Assessment ' + entry.assessment_id + ' (' + entry.assessment_status + ')' : '')
               : entry.cycle_id ? 'Cycle ' + entry.cycle_id +
-              (entry.cycle_status ? ' (' + entry.cycle_status + ')' : '') : 'Cycle ещё не создан';
+              (entry.cycle_status ? ' (' + entry.cycle_status + ')' : '') : 'Действующая оценка отсутствует';
             return ['Назначение #' + entry.assignment_id + ': ' + status, created ? 'создано ' + created : '',
               revoked ? 'отменено ' + revoked : '', cycle].filter(Boolean).join(', ');
           }).join(' · ') || 'История точного назначения отсутствует';
@@ -3010,7 +3017,7 @@ const renderMemberList = (items, {
           ? pendingCheck : '') || savedCheck;
         const resend = delivery === 'accepted' && link === 'active' && invitationId;
         const awaitingParticipant = !scopedStage || ['assigned', 'cancelled'].includes(preparationStatus);
-        const invitationCandidate = activeOrganization && !registered && awaitingParticipant && !otherVersion &&
+        const invitationCandidate = activeOrganization && !registered && awaitingParticipant && !otherVersion && !executionUnavailable &&
           !checkInvitation && !(separateReceipt && savedReceiptUnresolved && !linkClosed) &&
           (!['unknown', 'pending'].includes(delivery) || linkClosed);
         const canSend = invitationCandidate && selectedAssessmentRef;
@@ -3029,7 +3036,7 @@ const renderMemberList = (items, {
             '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '">Назначить оценку</button>' : '';
         const primary = checkPreparationButton || processingButton || checkInvitation || (resend ? assign : send || assign);
 
-        const invitationStage = !otherVersion && !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
+        const invitationStage = !otherVersion && !executionUnavailable && !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
           link === 'expired' ? 'Срок ссылки истёк' : delivery === 'accepted' ? 'Письмо отправлено' :
           delivery === 'failed' ? 'Не удалось отправить приглашение' : delivery === 'pending' ? 'Приглашение отправляется' :
           checkInvitation || delivery === 'unknown' ? 'Исход отправки уточняется' : !assign ? 'Не приглашён' : '');

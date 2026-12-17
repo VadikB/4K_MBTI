@@ -43,7 +43,6 @@ def write_system_log(
     request_path: str | None = None,
     status_code: int | None = None,
     user_id: int | None = None,
-    session_id: int | None = None,
     client_ip: str | None = None,
     payload: dict[str, Any] | None = None,
     traceback_text: str | None = None,
@@ -56,10 +55,6 @@ def write_system_log(
         with get_connection() as connection:
             if user_id is not None and not connection.execute(
                 "SELECT id FROM users WHERE id=%s FOR KEY SHARE", (user_id,),
-            ).fetchone():
-                return
-            if session_id is not None and not connection.execute(
-                "SELECT id FROM user_sessions WHERE id=%s FOR KEY SHARE", (session_id,),
             ).fetchone():
                 return
             connection.execute(
@@ -75,12 +70,11 @@ def write_system_log(
                     request_path,
                     status_code,
                     user_id,
-                    session_id,
                     client_ip,
                     payload_json,
                     traceback_text
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     created_at or _utc_now(),
@@ -93,7 +87,6 @@ def write_system_log(
                     request_path[:512] if request_path else None,
                     status_code,
                     user_id,
-                    session_id,
                     client_ip[:128] if client_ip else None,
                     _safe_json_dumps(payload),
                     traceback_text[:12000] if traceback_text else None,

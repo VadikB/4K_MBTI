@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 
 from Api.assessment_authoring_service import assessment_authoring_service
 from Api.assessment_configuration import load_default_execution_configuration
@@ -58,55 +57,9 @@ def publish_complete_configuration(connection, *, actor_user_id: int) -> dict:
     return complete
 
 
-def repair_failed_session(connection, *, session_id: int, configuration: dict) -> None:
-    row = connection.execute(
-        """
-        SELECT id, status, execution_snapshot_json, error_message
-        FROM user_sessions
-        WHERE id = %s
-        FOR UPDATE
-        """,
-        (session_id,),
-    ).fetchone()
-    if row is None:
-        raise RuntimeError("Assessment session was not found.")
-    if row["status"] != "failed":
-        raise RuntimeError("Only a failed assessment session can be repaired.")
-    old_snapshot = dict(row["execution_snapshot_json"] or {})
-    missing = _missing_agent_codes(old_snapshot)
-    if not missing or "Frozen agent definition is missing" not in str(row["error_message"] or ""):
-        raise RuntimeError("Session did not fail because of an incomplete frozen agent bundle.")
-    new_snapshot = configuration["snapshot"]
-    for section in ("methodology", "scenario"):
-        old_ref = old_snapshot.get(section) or {}
-        new_ref = new_snapshot.get(section) or {}
-        if (old_ref.get("code"), old_ref.get("version")) != (new_ref.get("code"), new_ref.get("version")):
-            raise RuntimeError(f"Refusing repair: {section} version differs from the failed session.")
-    connection.execute(
-        """
-        UPDATE user_sessions
-        SET assessment_configuration_id = %s,
-            methodology_version_id = %s,
-            scenario_version_id = %s,
-            execution_snapshot_json = %s::jsonb,
-            execution_checksum = %s
-        WHERE id = %s
-        """,
-        (
-            configuration["configuration_id"],
-            configuration["methodology_version_id"],
-            configuration["scenario_version_id"],
-            json.dumps(new_snapshot, ensure_ascii=False),
-            configuration["checksum"],
-            session_id,
-        ),
-    )
-
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Публикация полного agent bundle и ремонт failed test-сессии.")
+    parser = argparse.ArgumentParser(description="Публикация полного agent bundle в изолированной тестовой базе.")
     parser.add_argument("--actor-email", required=True)
-    parser.add_argument("--session-id", type=int)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if not args.apply:
@@ -114,7 +67,7 @@ def main() -> None:
     with get_connection() as connection:
         database_name = str(connection.execute("SELECT current_database() AS name").fetchone()["name"])
         if "test" not in database_name.lower() and "pytest" not in database_name.lower():
-            raise RuntimeError("Repair is allowed only in a database whose name contains test or pytest.")
+            raise RuntimeError("Publication is allowed only in a database whose name contains test or pytest.")
         actor = connection.execute(
             "SELECT id FROM users WHERE lower(email) = lower(%s)",
             (args.actor_email,),
@@ -122,14 +75,11 @@ def main() -> None:
         if actor is None:
             raise RuntimeError("Actor user was not found.")
         configuration = publish_complete_configuration(connection, actor_user_id=int(actor["id"]))
-        if args.session_id is not None:
-            repair_failed_session(connection, session_id=args.session_id, configuration=configuration)
         connection.commit()
         print(
             {
                 "configuration_id": configuration["configuration_id"],
                 "configuration_code": configuration["snapshot"]["configuration"]["code"],
-                "repaired_session_id": args.session_id,
             }
         )
 

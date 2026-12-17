@@ -149,7 +149,7 @@ CLOSED_ASSESSMENT_SQL = """a.status='collection_closed' AND a.closed_at IS NOT N
     AND a.plan_json->>'test_research' IS NULL"""
 # Publication belongs to the frozen Assessment, including after the recipient leaves.
 _ARCHIVED_ASSESSMENT_SQL = f"""({CLOSED_ASSESSMENT_SQL}) AND ({assignment.CABINET_BINDING_SQL})
-    AND assignment.status='active' AND assignment.revoked_at IS NULL
+    AND assignment.status IN ('active','archived') AND assignment.revoked_at IS NULL
     AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
     AND EXISTS (
         SELECT 1 FROM jsonb_array_elements({assignment.PLAN_ROUTE_SQL}) AS route(item)
@@ -200,6 +200,41 @@ CABINET_RESULT_JOINS_SQL = f"""
     LEFT JOIN assessment_result_failures failed_total ON failed_total.assessment_id=a.assessment_id
         AND completion.confirmed AND latest_result.id IS NULL
 """
+
+
+def organization_metrics(connection, organization_ids=None):
+    """Count ordinary Assessments and their latest authorized C-67 per organization."""
+    if organization_ids is not None and not organization_ids:
+        return []
+    scope = " AND assignment.organization_id=ANY(%s)" if organization_ids is not None else ""
+    params = (list(organization_ids),) if organization_ids is not None else ()
+    return connection.execute(f"""SELECT assignment.organization_id,
+            COUNT(*) FILTER (WHERE a.started_at IS NOT NULL)::int AS started,
+            COUNT(*) FILTER (WHERE completion.confirmed)::int AS closed,
+            COUNT(published.id)::int AS ready,
+            COUNT(published.id) FILTER (WHERE published.status='ready')::int AS full_status
+        FROM assessments a
+        {assignment.CABINET_BINDING_JOINS_SQL}
+        JOIN organizations organization ON organization.id=assignment.organization_id AND organization.is_active
+        CROSS JOIN LATERAL (SELECT COALESCE(({_ARCHIVED_ASSESSMENT_SQL}), FALSE) AS confirmed) completion
+        LEFT JOIN m8_results registered ON registered.assessment_id=a.assessment_id AND completion.confirmed
+        LEFT JOIN LATERAL ({_REPORT_SELECTION_SQL}) published ON TRUE
+        WHERE ({assignment.CABINET_BINDING_SQL})
+          AND assignment.status='active' AND assignment.revoked_at IS NULL
+          AND assignment.assignment_ref<>'{research.ASSIGNMENT_REF}'
+          AND a.plan_json->>'test_research' IS NULL
+          {scope}
+        GROUP BY assignment.organization_id""", params).fetchall()
+
+
+def has_saved_completion(c, identity):
+    """Check that the frozen Assessment has a saved Results revision for history."""
+    return c.execute(f"""SELECT EXISTS (
+        SELECT 1 FROM assessments a {assignment.CABINET_BINDING_JOINS_SQL}
+        JOIN m8_results registered ON registered.assessment_id=a.assessment_id
+        JOIN m8_result_revisions revision ON revision.results_id=registered.id
+        WHERE a.assessment_id=%s AND ({_ARCHIVED_ASSESSMENT_SQL})
+    ) AS saved""", (UUID(str(identity)),)).fetchone()["saved"]
 
 
 def latest_report_id(c, identity):

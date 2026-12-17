@@ -603,10 +603,11 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
     in_progress = 0
     from Api import assessment_assignment_sources as assignment_sources
     from Api.acquaintance import late_readiness
-    from Api.admin_assignment_projection import preparation_for_assignment
+    from Api.assessment.assignment import schema_available as assessment_schema
     from Api.assessment.current import for_assignment
     assessment_states = {}
     managed = assignment_sources.schema_available(connection)
+    requires_assessment = managed and assessment_schema(connection)
     for row in participant_rows:
         user_id = int(row["user_id"])
         binding = row if row.get("assignment_id") is not None else (
@@ -630,6 +631,9 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
             if status != "awaiting_profile":
                 reason_counts["verification_error"] = reason_counts.get("verification_error", 0) + 1
                 continue
+        if requires_assessment and binding and projection is None:
+            reason_counts["execution_unavailable"] = reason_counts.get("execution_unavailable", 0) + 1
+            continue
         if managed and binding is None:
             selected_readiness = {"status": "draft", "reason": "assignment_sources"}
         else:
@@ -650,10 +654,6 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
                     or reason == "assignment_sources" else "verification_error"
             )
             reason_counts[category] = reason_counts.get(category, 0) + 1
-        if binding and not projection:
-            preparation = preparation_for_assignment(connection, assignment_id=int(binding["assignment_id"]))
-            if preparation.get("status") in {"queued", "running"}:
-                in_progress += 1
     if total_roles == 0:
         roles_state = "not_started"
         roles_message = "Для выбранной оценки ещё нет назначенных участников."
@@ -670,6 +670,9 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
             details.append(f"нужно проверить связку профиля и роли: {profile}")
         if verification:
             details.append(f"ошибка проверки готовности: {verification}")
+        unavailable = reason_counts.get("execution_unavailable", 0)
+        if unavailable:
+            details.append(f"прежних назначений без действующей оценки: {unavailable}")
         roles_message = (
             f"К подготовке готовы {ready_roles} из {total_roles}. " + "; ".join(details) + "."
         )

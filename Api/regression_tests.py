@@ -1,65 +1,17 @@
 from __future__ import annotations
 
-import json
-
-import secrets
-
 import time
-
-from datetime import datetime
-
+from datetime import datetime, timezone
 from pathlib import Path
-
 from threading import Lock
 
-from Api.agent import interviewer_agent
-
-from Api.assessment_configuration import canonical_json, load_default_execution_configuration
-
 from Api.database import get_connection
+from Api.schemas import AdminRegressionTestRunResponse, AdminRegressionTestStatusResponse, AdminRegressionTestStep
 
-from Api.schemas import AdminRegressionTestRunResponse, AdminRegressionTestStatusResponse, AdminRegressionTestStep, UserResponse
-
-from Api.web_session_service import USER_SELECT_SQL
-
-AUTOTEST_ORG_CODE = "__autotest__smoke"
-
-AUTOTEST_ORG_NAME = "__autotest__ Smoke Regression"
-
-AUTOTEST_DOMAIN = "autotest.local"
-
-AUTOTEST_EMAIL_PREFIX = "__autotest__"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
 _last_run: AdminRegressionTestRunResponse | None = None
-
 _lock = Lock()
-
-FULL_RUN_MAX_TURNS_PER_USER = 24
-
-FULL_RUN_STEP_NAMES = [
-    "cleanup",
-    "organization",
-    "assessment_linear_employee",
-    "assessment_manager",
-    "assessment_leader",
-    "assertions",
-    "summary",
-]
-
-OFFLINE_CASES_PER_USER = 2
-
-OFFLINE_SKILLS_PER_USER = 3
-
-OFFLINE_RUN_STEP_NAMES = [
-    "cleanup",
-    "organization",
-    "fixtures",
-    "sessions",
-    "assertions",
-    "summary",
-]
 
 TECHNICAL_TABLE_CHECKS = [
     "users",
@@ -69,84 +21,24 @@ TECHNICAL_TABLE_CHECKS = [
     "organization_memberships",
     "roles",
     "skills",
-    "assessment_level_weights",
     "user_role_profiles",
-    "user_sessions",
-    "session_cases",
-    "session_case_messages",
-    "session_case_results",
-    "session_skill_assessments",
-    "session_case_skill_analysis",
-    "session_case_skills",
-    "session_skills",
+    "assessments",
+    "assessment_situations",
+    "assessment_work",
+    "assessment_actions",
+    "assessment_history",
+    "assessment_clock_intervals",
+    "assessment_program_definitions",
+    "assessment_personalized_profiles",
     "cases_registry",
     "case_texts",
     "case_type_passports",
 ]
 
-def _cleanup_autotest_data(connection) -> dict[str, int]:
-    user_rows = connection.execute(
-        """
-        SELECT id
-        FROM users
-        WHERE LOWER(email) LIKE %s ESCAPE %s
-        """,
-        (r"\_\_autotest\_\_%@autotest.local", "\\"),
-    ).fetchall()
-    user_ids = [int(row["id"]) for row in user_rows]
-    counts = {"users": len(user_ids), "organizations": 0, "sessions": 0}
-    if user_ids:
-        session_rows = connection.execute("SELECT id FROM user_sessions WHERE user_id = ANY(%s)", (user_ids,)).fetchall()
-        counts["sessions"] = len(session_rows)
-        sessions_sql = "SELECT id FROM user_sessions WHERE user_id = ANY(%s)"
-        cases_sql = "SELECT id FROM session_cases WHERE user_id = ANY(%s) OR session_id IN (" + sessions_sql + ")"
-        connection.execute(
-            "DELETE FROM session_case_messages WHERE session_case_id IN (" + cases_sql + ") OR session_id IN (" + sessions_sql + ")",
-            (user_ids, user_ids, user_ids),
-        )
-        connection.execute(
-            "DELETE FROM session_case_results WHERE user_id = ANY(%s) OR session_case_id IN (" + cases_sql + ") OR session_id IN (" + sessions_sql + ")",
-            (user_ids, user_ids, user_ids, user_ids),
-        )
-        connection.execute(
-            "DELETE FROM session_case_skill_analysis WHERE user_id = ANY(%s) OR session_case_id IN (" + cases_sql + ")",
-            (user_ids, user_ids, user_ids),
-        )
-        connection.execute("DELETE FROM session_case_skills WHERE session_case_id IN (" + cases_sql + ")", (user_ids, user_ids))
-        connection.execute(
-            "DELETE FROM session_prompts WHERE session_case_id IN (" + cases_sql + ") OR session_id IN (" + sessions_sql + ")",
-            (user_ids, user_ids, user_ids),
-        )
-        connection.execute("DELETE FROM session_skill_assessments WHERE user_id = ANY(%s) OR session_id IN (" + sessions_sql + ")", (user_ids, user_ids))
-        connection.execute("DELETE FROM session_skills WHERE session_id IN (" + sessions_sql + ")", (user_ids,))
-        connection.execute("DELETE FROM session_cases WHERE user_id = ANY(%s) OR session_id IN (" + sessions_sql + ")", (user_ids, user_ids))
-        connection.execute("DELETE FROM agent_conversation_sessions WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM user_skill_coverage WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM user_case_assignments WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM web_user_sessions WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM organization_memberships WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM user_identities WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute(
-            "DELETE FROM auth_magic_links WHERE LOWER(email) LIKE %s ESCAPE %s",
-            (r"\_\_autotest\_\_%@autotest.local", "\\"),
-        )
-        connection.execute("DELETE FROM user_sessions WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("UPDATE users SET active_profile_id = NULL WHERE id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM user_role_profiles WHERE user_id = ANY(%s)", (user_ids,))
-        connection.execute("DELETE FROM users WHERE id = ANY(%s)", (user_ids,))
 
-    org_row = connection.execute("SELECT id FROM organizations WHERE code = %s", (AUTOTEST_ORG_CODE,)).fetchone()
-    if org_row is not None:
-        counts["organizations"] = 1
-        connection.execute("DELETE FROM organization_email_domains WHERE organization_id = %s", (int(org_row["id"]),))
-        connection.execute("DELETE FROM organizations WHERE id = %s", (int(org_row["id"]),))
-    return counts
+def _step(name: str, status: str, message: str) -> AdminRegressionTestStep:
+    return AdminRegressionTestStep(name=name, status=status, message=message)
 
-def cleanup_autotest_data() -> dict[str, int]:
-    with get_connection() as connection:
-        counts = _cleanup_autotest_data(connection)
-        connection.commit()
-        return counts
 
 def _technical_file_step(name: str, relative_path: str) -> AdminRegressionTestStep:
     path = BASE_DIR / relative_path
@@ -172,7 +64,7 @@ def run_technical_regression() -> AdminRegressionTestRunResponse:
     global _last_run
 
     with _lock:
-        started_at = datetime.utcnow()
+        started_at = datetime.now(timezone.utc)
         start_time = time.monotonic()
         steps: list[AdminRegressionTestStep] = [
             _technical_file_step("file_index_html", "web/index.html"),
@@ -202,24 +94,10 @@ def run_technical_regression() -> AdminRegressionTestRunResponse:
                         ),
                         _technical_data_step(
                             connection,
-                            "data_level_weights",
-                            "SELECT COUNT(*)::int AS count FROM assessment_level_weights WHERE level_code IN ('L1', 'L2', 'L3')",
-                            "Веса уровней оценки найдены",
-                            "Не найдены веса уровней L1/L2/L3.",
-                        ),
-                        _technical_data_step(
-                            connection,
                             "data_case_registry",
                             "SELECT COUNT(*)::int AS count FROM cases_registry",
                             "Кейсы в registry найдены",
                             "В cases_registry нет кейсов.",
-                        ),
-                        _technical_data_step(
-                            connection,
-                            "data_prompt_profiles",
-                            "SELECT COUNT(*)::int AS count FROM assessment_agent_prompt_profiles WHERE is_active IS TRUE",
-                            "Активные prompt profiles найдены",
-                            "Не найдены активные prompt profiles.",
                         ),
                     ]
                 )
@@ -228,12 +106,12 @@ def run_technical_regression() -> AdminRegressionTestRunResponse:
 
         failed_steps = [step for step in steps if str(step.status).lower() != "passed"]
         status = "failed" if failed_steps else "passed"
-        finished_at = datetime.utcnow()
+        finished_at = datetime.now(timezone.utc)
         run = AdminRegressionTestRunResponse(
             status=status,
-            title="Technical regression 30",
+            title="Техническая проверка",
             summary=(
-                "Техническая проверка 30 контуров прошла успешно."
+                "Техническая проверка прошла успешно."
                 if status == "passed"
                 else f"Техническая проверка нашла проблем: {len(failed_steps)}."
             ),
@@ -250,5 +128,5 @@ def get_regression_status() -> AdminRegressionTestStatusResponse:
         title="Регрессионные тесты",
         subtitle="Технические проверки продукта. Проверки прохождения выполняются по контракту Assessment на выделенном синтетическом стенде.",
         last_run=_last_run,
-        cleanup_hint="Удаляются только данные с префиксом __autotest__.",
+        cleanup_hint="",
     )

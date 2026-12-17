@@ -114,7 +114,6 @@ export const adminRegressionTestsRunButton = document.getElementById('admin-regr
 export const adminRegressionTestsRunOfflineButton = document.getElementById('admin-regression-tests-run-offline-button');
 export const adminRegressionTestsRunTechnicalButton = document.getElementById('admin-regression-tests-run-technical-button');
 export const adminRegressionTestsRunFullButton = document.getElementById('admin-regression-tests-run-full-button');
-export const adminRegressionTestsCleanupButton = document.getElementById('admin-regression-tests-cleanup-button');
 export const adminRegressionTestsMetrics = document.getElementById('admin-regression-tests-metrics');
 export const adminRegressionTestsResultTitle = document.getElementById('admin-regression-tests-result-title');
 export const adminRegressionTestsStatus = document.getElementById('admin-regression-tests-status');

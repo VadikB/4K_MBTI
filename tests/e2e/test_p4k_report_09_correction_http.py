@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from Api import routes
@@ -12,43 +12,17 @@ from Api import routes
 pytestmark = pytest.mark.e2e
 
 
-def test_correction_commands_require_superadmin_before_storage(monkeypatch):
-    @contextmanager
-    def connection():
-        yield SimpleNamespace(commit=lambda: None)
-    monkeypatch.setattr(routes, 'get_connection', connection)
-    monkeypatch.setattr(routes.web_session_service, 'get_user_by_token',
-                        lambda token: SimpleNamespace(id=7 if token == 'service' else 8) if token else None)
-    def authorize(_connection, user):
-        if user is None:
-            raise HTTPException(401)
-        if user.id != 7:
-            raise HTTPException(403)
-    monkeypatch.setattr(routes, '_require_superadmin', authorize)
-    calls = []
-    monkeypatch.setattr(routes.m8_report_corrections, 'prepare',
-                        lambda *_args, **kwargs: calls.append(('prepare', kwargs)) or {'candidate_id': 'saved'})
-    monkeypatch.setattr(routes.m8_report_corrections, 'publish',
-                        lambda *_args, **kwargs: calls.append(('publish', kwargs)) or {'id': 'saved'})
-    app = FastAPI(); app.include_router(routes.router)
-    prepare = {'expected_report_id': str(uuid4()), 'result_revision_id': str(uuid4()),
-               'kind': 'explanation', 'incident_ref': 'INC-SYNTHETIC',
-               'participant_reason': 'Уточнение формулировки.', 'descriptive': {'summary': [], 'claims': []}}
-    publish = {'candidate_id': str(uuid4()), 'expected_report_id': prepare['expected_report_id'],
-               'idempotency_key': 'synthetic-key'}
+def test_historical_correction_writers_do_not_dispatch(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('A retired report correction endpoint accessed storage')
+
+    monkeypatch.setattr(routes, 'get_connection', forbidden)
+    app = FastAPI()
+    app.include_router(routes.router)
     with TestClient(app) as client:
-        for token, status in ((None, 401), ('owner', 403), ('org-admin', 403)):
-            if token:
-                client.cookies.set(routes.SESSION_COOKIE_NAME, token)
-            else:
-                client.cookies.clear()
-            assert client.post('/users/admin/m8-report-corrections/candidates', json=prepare).status_code == status
-            assert client.post('/users/admin/m8-report-corrections', json=publish).status_code == status
-        assert calls == []
         client.cookies.set(routes.SESSION_COOKIE_NAME, 'service')
-        assert client.post('/users/admin/m8-report-corrections/candidates', json=prepare).status_code == 201
-        assert client.post('/users/admin/m8-report-corrections', json=publish).status_code == 201
-        assert [name for name, _ in calls] == ['prepare', 'publish']
+        assert client.post('/users/admin/m8-report-corrections/candidates', json={}).status_code == 404
+        assert client.post('/users/admin/m8-report-corrections', json={}).status_code == 404
 
 
 def test_public_correction_notice_excludes_incident_and_internal_fields(monkeypatch):

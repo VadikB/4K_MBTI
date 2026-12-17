@@ -50,24 +50,19 @@ def _gateway_for(operation: dict | None, gateway: Any | None) -> Any:
     return resolved
 
 def _call_with_trace(gateway: Any, messages: list[dict], *, operation: dict, routing_key: str,
-                     response_contract: dict | None = None, capture_refs: dict | None = None) -> tuple[str, dict]:
+                     response_contract: dict | None = None) -> tuple[str, dict]:
     params = operation_parameters(operation)
     intended = {key: operation.get(key) for key in ("provider", "endpoint", "model", "parameters", "prompt_ref", "response_format", "thinking", "provider_contract")}
     if response_contract is not None:
         intended["response_contract"] = response_contract
-    from Api import cycle_review_capture
-
-    role = routing_key.split(":", 1)[0]
     try:
         if hasattr(gateway, "chat_with_trace"):
-            response = cycle_review_capture.invoke(gateway, messages, role=role, trace=True,
-                routing_key=routing_key, capture_refs=capture_refs, **params)
+            response = gateway.chat_with_trace(messages, routing_key=routing_key, **params)
             sent = dict(response.sent)
             provider = dict(response.provider)
             content = response.content
         else:
-            content = cycle_review_capture.invoke(gateway, messages, role=role, routing_key=routing_key,
-                                                   capture_refs=capture_refs, **params)
+            content = gateway.chat(messages, routing_key=routing_key, **params)
             sent = {"provider": operation["provider"], "endpoint": operation["endpoint"],
                     "model": operation["model"], "parameters": params, "messages": messages}
             provider = {"request_id": None, "model": None, "revision": None, "finish_reason": None, "usage": None}

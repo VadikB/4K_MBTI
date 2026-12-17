@@ -25,6 +25,20 @@ def payload(response, expected=200):
     assert response.status_code == expected, response.text
     return response.json()
 
+
+def synthetic_catalog_execution(connection, catalog_id, *, role_code):
+    from Api.m5_catalog_integrity import catalog_readback
+
+    catalog = catalog_readback(connection, catalog_id)
+    route = connection.execute("""SELECT case_id AS id,case_version AS version,content_checksum AS checksum
+        FROM m5_case_versions WHERE id=ANY(%s) AND base_role=%s ORDER BY case_id,case_version""",
+        (catalog['manifest']['case_version_ids'], role_code)).fetchall()
+    assert catalog['status'] == 'published' and route
+    return {'schema_version': 1, 'catalog_checksum': catalog['manifest_checksum'],
+            'route': [dict(case) for case in route],
+            'timing': {'time_budget_seconds': 3600, 'calendar_window_seconds': 259200}}
+
+
 def publish_cabinet_program_successor(scenario):
     with scenario.connect() as connection:
         initial = connection.execute("""SELECT p.* FROM assessments a

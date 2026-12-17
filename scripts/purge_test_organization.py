@@ -590,21 +590,25 @@ def _stage_preparation_observations(connection, tables: dict[int, TableRef]) -> 
     observations = by_name.get("preparation_observations")
     if observations is None:
         return
-    # These are the persisted joins used by the writers of the problem and
-    # progress projections. A canonical program's assignment_ref is not an
-    # identity for these rows.
+    # Assignment and outbox ownership are checked against the writer's
+    # organization. Older observations are reachable only during an explicit
+    # purge and through an already selected historical owner.
+    current_problems = "o.source='alarm' AND o.kind='assessment_case'"
+    historical_findings = "(o.source='context_case_selection' OR (o.source='alarm' AND o.kind<>'assessment_case'))"
     links = (
         ("organization_assessment_assignments", "id", "o.scope_json->>'assignment_id'",
-         "(o.source='assessment_incident' OR (o.source='alarm' AND o.kind='assessment_case'))"),
+         f"(o.source='assessment_incident' OR ({current_problems})) "
+         "AND p.organization_id::text=o.scope_json->>'organization_id'"),
         ("assessment_problem_outbox", "problem_id", "o.operation_id",
-         "o.source='alarm' AND o.kind='assessment_case'"),
-        ("m5_cycles", "cycle_id", "o.scope_json->>'cycle_id'", "o.source IN ('alarm','context_case_selection')"),
+         f"{current_problems} AND p.payload->>'organization_id'=o.scope_json->>'organization_id' "
+         "AND p.payload->>'assignment_id'=o.scope_json->>'assignment_id'"),
+        ("m5_cycles", "cycle_id", "o.scope_json->>'cycle_id'", historical_findings),
         ("m5_assessment_situations", "assessment_situation_id", "o.scope_json->>'situation_id'",
-         "o.source IN ('alarm','context_case_selection') AND NOT o.scope_json ? 'cycle_id'"),
+         f"{historical_findings} AND NOT o.scope_json ? 'cycle_id'"),
         ("m5_cycles", "cycle_id", "o.operation_id", "o.source IN ('report','recovery')"),
         ("product_cycle_preparation_operations", "operation_id", "o.operation_id", "o.source='cycle'"),
         ("product_cycle_preparation_operations", "operation_id", "o.scope_json->>'operation_id'",
-         "o.source IN ('alarm','context_case_selection') AND NOT o.scope_json ? 'cycle_id'"),
+         f"{historical_findings} AND NOT o.scope_json ? 'cycle_id'"),
         ("users", "id", "o.scope_json->>'user_id'", "o.source='sync'"),
     )
     for parent_name, column, reference, source in links:
@@ -613,21 +617,21 @@ def _stage_preparation_observations(connection, tables: dict[int, TableRef]) -> 
             continue
         connection.execute(sql.SQL("""
             INSERT INTO organization_purge_rows(table_oid,row_ctid)
-            SELECT %s,o.ctid FROM {}.{} o WHERE {} AND EXISTS (
+            SELECT %s,o.ctid FROM {}.{} o WHERE EXISTS (
               SELECT 1 FROM {}.{} p JOIN organization_purge_rows selected ON selected.row_ctid=p.ctid
-                AND selected.table_oid=%s WHERE p.{}::text=({})
+                AND selected.table_oid=%s WHERE p.{}::text=({}) AND {}
             ) ON CONFLICT DO NOTHING
-            """).format(sql.Identifier(observations.schema), sql.Identifier(observations.name), sql.SQL(source),
+            """).format(sql.Identifier(observations.schema), sql.Identifier(observations.name),
                         sql.Identifier(parent.schema), sql.Identifier(parent.name), sql.Identifier(column),
-                        sql.SQL(reference)), (observations.oid, parent.oid))
+                        sql.SQL(reference), sql.SQL(source)), (observations.oid, parent.oid))
 
 
 def _freeze_purge_plan(connection, tables: dict[int, TableRef], foreign_keys: list[ForeignKey],
                        *, organization_id: int | None = None) -> None:
     _expand_foreign_keys(connection, tables, foreign_keys)
     _stage_user_attributions(connection, tables, foreign_keys)
+    _stage_preparation_observations(connection, tables)
     if organization_id is not None:
-        _stage_preparation_observations(connection, tables)
         registry = next((table for table in tables.values() if table.name == PROJECT_REGISTRY), None)
         if registry is not None:
             connection.execute(sql.SQL("""
@@ -646,8 +650,7 @@ def _freeze_purge_plan(connection, tables: dict[int, TableRef], foreign_keys: li
         # Once the closure is stable, FK inserts are blocked by these row locks.
         _expand_foreign_keys(connection, tables, foreign_keys)
         _stage_user_attributions(connection, tables, foreign_keys)
-        if organization_id is not None:
-            _stage_preparation_observations(connection, tables)
+        _stage_preparation_observations(connection, tables)
         after = connection.execute("""SELECT
             (SELECT COUNT(*) FROM organization_purge_rows) AS owned,
             (SELECT COUNT(*) FROM organization_purge_attribution_rows) AS attribution""").fetchone()

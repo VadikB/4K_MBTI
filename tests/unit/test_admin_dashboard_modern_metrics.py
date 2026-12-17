@@ -2,68 +2,37 @@ from Api import routes
 from Api.org_access import AdminScope
 
 
-class Result:
-    def __init__(self, *, one=None, many=None):
-        self._one = one
-        self._many = many or []
-
-    def fetchone(self):
-        return self._one
-
-    def fetchall(self):
-        return self._many
-
-
-class ModernDashboardConnection:
-    def __init__(self):
-        self.sql = []
+class DashboardConnection:
+    def __init__(self, rows):
+        self.rows = rows
 
     def execute(self, sql, params=()):
-        self.sql.append((sql, params))
-        if "COUNT(*) FILTER" in sql:
-            return Result(one={"started": 3, "closed": 2})
-        if "COUNT(DISTINCT cycle.id)" in sql:
-            return Result(one={"ready": 1})
-        if "WITH axis AS" in sql:
-            return Result(many=[{"bucket_label": "08.11", "session_count": 2}])
-        raise AssertionError(sql)
+        assert "FROM assessments a" in sql and "m8_reports" in sql
+        assert "registered.assessment_id=a.assessment_id" in sql
+        assert "m5_cycles" not in sql and "m10_pipeline_runs" not in sql
+        self.params = params
+        return self
+
+    def fetchall(self):
+        return self.rows
 
 
-def test_admin_dashboard_uses_modern_cycles_and_has_honest_empty_skills():
-    connection = ModernDashboardConnection()
+def test_admin_dashboard_uses_assessment_counts_and_scopes_organizations():
+    connection = DashboardConnection([{"started": 3, "closed": 2, "ready": 1}])
     dashboard = routes._build_admin_dashboard(
-        connection, AdminScope(is_superadmin=True, actor_user_id=7), "30d")
-
+        connection, AdminScope(organization_ids=(23,), actor_user_id=7), "30d",
+    )
+    assert connection.params == ([23],)
     metrics = {item.label: (item.value, item.delta) for item in dashboard.metrics}
     assert metrics == {
         "Готовых отчётов": ("1", "За всё время"),
         "Прохождение оценки": ("Завершено 2 из 3", "За всё время"),
     }
-    assert dashboard.competency_average == []
-    assert dashboard.insights == []
-    assert dashboard.activity_points == []
-    combined_sql = "\n".join(sql for sql, _params in connection.sql)
-    assert "m5_cycles" in combined_sql
-    assert "m8_reports" in combined_sql
-    assert "collection_closed_at" in combined_sql
-    assert "user_sessions" not in combined_sql
+    assert dashboard.competency_average == dashboard.insights == dashboard.activity_points == []
 
 
-def test_admin_dashboard_zero_started_has_no_fake_percentage_or_score():
-    connection = ModernDashboardConnection()
-
-    def empty_execute(sql, params=()):
-        connection.sql.append((sql, params))
-        if "COUNT(*) FILTER" in sql:
-            return Result(one={"started": 0, "closed": 0})
-        if "COUNT(DISTINCT cycle.id)" in sql:
-            return Result(one={"ready": 0})
-        return Result(many=[])
-
-    connection.execute = empty_execute
+def test_admin_dashboard_without_assessments_has_no_fake_percentage_or_score():
+    connection = DashboardConnection([])
     dashboard = routes._build_admin_dashboard(connection, AdminScope(is_superadmin=True), "30d")
-    values = " ".join(item.value for item in dashboard.metrics)
-    labels = " ".join(item.label for item in dashboard.metrics)
-    assert "Оценки ещё не начинались" in values
-    assert "%" not in values
-    assert "Средний индекс" not in labels
+    assert connection.params == ()
+    assert [item.value for item in dashboard.metrics] == ["0", "Оценки ещё не начинались"]

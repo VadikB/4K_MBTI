@@ -334,10 +334,6 @@ const bootApp = async () => {
           await (await loadAssessmentRun()).openAssignedAssessment();
           return;
         }
-        if (journey?.next_action === 'resume_assessment' && state.assessmentSessionCode) {
-          await openPrechatScreen();
-          return;
-        }
         if (['show_processing', 'show_assessment_error'].includes(journey?.next_action)) {
           await openProcessingScreen();
           return;

@@ -1,6 +1,5 @@
 import { readApiResponse } from '../../api.js';
 import {
-  adminRegressionTestsCleanupButton,
   adminRegressionTestsMetrics,
   adminRegressionTestsPanel,
   adminRegressionTestsResultTitle,
@@ -76,10 +75,7 @@ const setButtonsDisabled = (disabled) => {
   }
   if (adminRegressionTestsRunTechnicalButton) {
     adminRegressionTestsRunTechnicalButton.disabled = disabled;
-    adminRegressionTestsRunTechnicalButton.textContent = disabled ? 'Проверяем...' : 'Техническая 30';
-  }
-  if (adminRegressionTestsCleanupButton) {
-    adminRegressionTestsCleanupButton.disabled = disabled;
+    adminRegressionTestsRunTechnicalButton.textContent = disabled ? 'Проверяем...' : 'Техническая проверка';
   }
 };
 
@@ -97,7 +93,7 @@ const renderSteps = (steps = []) => {
     return;
   }
   if (!steps.length) {
-    adminRegressionTestsSteps.innerHTML = '<p class="report-empty-state">Запустите smoke-тест, чтобы увидеть шаги проверки.</p>';
+    adminRegressionTestsSteps.innerHTML = '<p class="report-empty-state">Запустите проверку, чтобы увидеть её шаги.</p>';
     return;
   }
   adminRegressionTestsSteps.innerHTML = steps
@@ -169,13 +165,11 @@ export const renderAdminRegressionTests = () => {
   }
   if (adminRegressionTestsSubtitle) {
     adminRegressionTestsSubtitle.textContent =
-      data.subtitle || 'Быстрые проверки организации, пользователей и отчетов.';
+      data.subtitle || 'Локальные проверки файлов, схемы и справочников.';
   }
   if (adminRegressionTestsMetrics) {
     adminRegressionTestsMetrics.innerHTML =
-      renderMetric('Последний запуск', lastRun ? lastRun.status : 'Нет', lastRun ? lastRun.duration_seconds + ' сек' : 'Smoke еще не запускался') +
-      renderMetric('Тестовые данные', '__autotest__', data.cleanup_hint || 'Удаляются отдельно') +
-      renderMetric('Режимы', 'Smoke / Offline / Tech / Full', 'Offline и Tech не вызывают LLM');
+      renderMetric('Последний запуск', lastRun ? lastRun.status : 'Нет', lastRun ? lastRun.duration_seconds + ' сек' : '');
   }
   if (adminRegressionTestsResultTitle) {
     adminRegressionTestsResultTitle.textContent = lastRun
@@ -223,7 +217,7 @@ export const loadAdminRegressionTests = async () => {
 
 export const runAdminTechnicalRegressionTests = async () => {
   setButtonsDisabled(true);
-  setStatus('Запускаем техническую проверку 30 контуров...', 'muted');
+  setStatus('Запускаем техническую проверку…', 'muted');
   try {
     const response = await fetch('/users/admin/regression-tests/run-technical', {
       method: 'POST',
@@ -246,35 +240,6 @@ export const runAdminTechnicalRegressionTests = async () => {
 };
 
 
-
-export const cleanupAdminRegressionTests = async () => {
-  setButtonsDisabled(true);
-  setStatus('Удаляем __autotest__ данные...', 'muted');
-  try {
-    const response = await fetch('/users/admin/regression-tests/cleanup', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    const data = await readApiResponse(response, 'Не удалось очистить __autotest__ данные.');
-    await loadAdminRegressionTests();
-    const deleted = data.deleted || {};
-    setStatus(
-      'Удалено: пользователей ' +
-        Number(deleted.users || 0) +
-        ', сессий ' +
-        Number(deleted.sessions || 0) +
-        ', организаций ' +
-        Number(deleted.organizations || 0) +
-        '.',
-      'success',
-    );
-  } catch (error) {
-    setStatus(error.message || 'Не удалось очистить __autotest__ данные.', 'error');
-  } finally {
-    setButtonsDisabled(false);
-  }
-};
 
 export const openAdminRegressionTests = async () => {
   setCurrentScreen('admin-regression-tests');

@@ -36,6 +36,7 @@ from Api.config import settings
 from Api.database import close_connection_pool, get_connection
 from Api.routes import SESSION_COOKIE_NAME
 from Api.web_session_service import web_session_service
+from tests.assessment_assignment_fixtures import synthetic_catalog_execution
 
 EVENTS = []
 SNAPSHOTS = []
@@ -86,7 +87,7 @@ def table_snapshot(connection, tables):
 
 
 def snapshot():
-    tables = ('organization_assessment_assignments', 'organization_assessment_source_bindings',
+    tables = ('organization_assessment_assignments', 'organization_assessment_source_bindings', 'assessments',
         'questionnaire_response_revisions', 'assessment_personalized_profiles', 'm5_cycles',
         'assessment_preparation_jobs', 'product_cycle_preparation_operations')
     with get_connection() as connection:
@@ -201,9 +202,12 @@ def main(base):
         config = connection.execute("""SELECT id,catalog_version_id,methodology_version_id,
             scenario_version_id,prompt_bundle_checksum FROM assessment_configurations
             WHERE code='e102_controlled_catalog'""").fetchone()
-        role = connection.execute('''SELECT v.id FROM assessment_role_profile_versions v
-            JOIN assessment_role_profiles r ON r.id=v.role_profile_id
-            WHERE r.code='specialist_expert' AND v.status='published' ''').fetchone()['id']
+        role = connection.execute('''SELECT rv.id,r.code FROM m5_catalog_case_versions member
+            JOIN m5_case_versions cv ON cv.id=member.case_version_id
+            JOIN assessment_role_profiles r ON r.code=cv.base_role AND r.scope='base'
+            JOIN assessment_role_profile_versions rv ON rv.role_profile_id=r.id AND rv.status='published'
+            WHERE member.catalog_db_id=%s ORDER BY cv.case_id,rv.version LIMIT 1''',
+            (config['catalog_version_id'],)).fetchone()
         student = connection.execute('''SELECT v.id FROM assessment_role_profile_versions v
             JOIN assessment_role_profiles r ON r.id=v.role_profile_id WHERE r.code='student' ''').fetchone()['id']
     member_id = users['participant@example.test']
@@ -231,14 +235,16 @@ def main(base):
         connection.commit()
     ref = 'remarks-participation-synthetic'
     with get_connection() as connection:
+        sources = {key: config[key] for key in (
+            'methodology_version_id', 'scenario_version_id', 'prompt_bundle_checksum')}
+        sources['assessment_execution'] = synthetic_catalog_execution(
+            connection, config['catalog_version_id'], role_code=role['code'])
         program = assessment_programs.publish_definition(
             connection,
             program={'code': ref, 'version': '1', 'name': 'Synthetic participation checks',
                 'assignment_ref': ref, 'mode': 'dialogue', 'assessment_configuration_id': config['id'],
-                'catalog_version_id': config['catalog_version_id'],
-                'source_refs_json': {key: config[key] for key in (
-                    'methodology_version_id', 'scenario_version_id', 'prompt_bundle_checksum')}},
-            role_ids=[role], publisher_user_id=publisher,
+                'catalog_version_id': config['catalog_version_id'], 'source_refs_json': sources},
+            role_ids=[role['id']], publisher_user_id=publisher,
         )
         connection.commit()
     connected = superadmin.request('PUT', org_path + '/assessment-program', payload={
@@ -252,6 +258,13 @@ def main(base):
         'user_ids': [member_id, admin_id], 'assignment_ref': ref, 'operation_id': 'remarks-initial-assign',
         'program_definition_id': program['id']})
     assert len(assigned['items']) == 2 and all(item['status'] == 'assigned' for item in assigned['items'])
+    with get_connection() as connection:
+        rows = connection.execute('''SELECT owner_user_id,program_definition_id,program_checksum,status
+            FROM assessments WHERE assignment_id=ANY(%s)''',
+            ([item['assignment_id'] for item in assigned['items']],)).fetchall()
+    assert {row['owner_user_id'] for row in rows} == {member_id, admin_id}
+    assert all((row['program_definition_id'], row['program_checksum'], row['status'])
+               == (program['id'], program['definition_checksum'], 'awaiting_profile') for row in rows)
     frozen = snapshot()
     for client, email, user_id in [(member, 'participant@example.test', member_id),
                                    (admin, 'other@example.test', admin_id)]:

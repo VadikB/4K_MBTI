@@ -25,11 +25,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from Api import invitation_outcomes
 from Api import assessment_assignment_operations
 from Api.m5_situation_review_policy import ReviewMode
-from Api.admin_assignment_projection import ADMIN_ASSIGNMENT_STAGES_SQL
+from Api.admin_assignment_projection import unbound_admin_rows
 from Api.assessment import current as current_assessment
-from Api.assessment.assignment import supports_program
 from Api.assessment_processing_status import (
-    PARTICIPANT_MESSAGES, failure_stage, read_interim_failed_turn_id, read_processing_status,
+    PARTICIPANT_MESSAGES, read_processing_status,
 )
 from Api.invitation_outcomes import InvitationRefusal
 from Api.app_version import get_app_version
@@ -40,11 +39,8 @@ from Api import m5_generation_lab
 from Api import m5_catalog_integrity
 from Api.m5_case_type_catalog import M5CaseTypeCatalogError
 from Api import m5_storage
-from Api.assessment import legacy_situation_history as m5_scenario_runtime
-from Api.m7_planning_repository import read_plan_history
-from Api import m7_clarification_repository as m7_clarification
 from Api.assessment import history as assessment_history
-from Api import m6_cycle_aggregation_repository
+from Api.assessment import results as assessment_results
 from Api.profile_access import require_unchanged_email
 from Api import participant_profile
 from Api import acquaintance
@@ -58,9 +54,6 @@ from Api import m8_report_access
 from Api import m8_report_corrections
 from Api import m8_report_comparison
 from Api.typst_pdf_renderer import TypstRenderError
-from Api.m8_results_contracts import (CreateReportRequest,
-    PrepareReportCorrectionRequest, PublishReportCorrectionRequest)
-from Api.assessment import presentation as assessment_presentation
 from scripts.build_m5_case_package import OUTPUT as M5_PACKAGE_DIR
 from Api.assessment_role_profiles import (
     create_organization_role_profile_draft,
@@ -69,9 +62,7 @@ from Api.assessment_role_profiles import (
     publish_base_roles,
     select_role_profile_for_user,
 )
-from Api.assessment.preparation_history import read_operation, public_operation
-from Api import preparation_observation as preparation_observation, support_invitations, support_preparation, support_reports
-from Api.assessment.legacy_analysis import get_status as legacy_analysis_status
+from Api import preparation_observation as preparation_observation, support_invitations, support_preparation
 from Api.assessment_authoring_service import assessment_authoring_service, ENTITY_CONFIG
 from Api.assessment_methodology_publication import publish_m2_qa_configuration
 from Api.assessment_shadow_repository import assessment_shadow_repository
@@ -116,13 +107,11 @@ from Api.report_growth_logic import (
     build_response_pattern_text,
 )
 from Api.regression_tests import (
-    cleanup_autotest_data,
     get_regression_status,
     run_technical_regression,
 )
 from Api.web_session_service import web_session_service
 from Api.user_journey import (
-    determine_cycle_next_action,
     evaluate_profile_state,
     read_onboarding_state,
     update_onboarding_state,
@@ -221,9 +210,6 @@ from Api.schemas import (
     AssessmentMessageRequest,
     AssessmentMessageResponse,
     AssessmentPreparationEnqueueResponse,
-    AssessmentPreparationBatchEnqueueResponse,
-    AssessmentPreparationBatchParticipant,
-    AssessmentPreparationBatchStatusResponse,
     AssessmentPreparationStatusResponse,
     AssessmentTimerControlRequest,
     AssessmentSessionLookupResponse,
@@ -728,8 +714,7 @@ def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessm
 
 
 def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> UserDashboard:
-    from Api.qa_orchestration import usage_scope
-    from Api.participant_dashboard import assessment_rules, assignment_contact, cycle_progress, preparation_state
+    from Api.participant_dashboard import assessment_rules, assignment_contact, preparation_state
     assessments = current_assessment.owned(connection, user.id)
     scoped = [item for item in assessments if item["closed_at"] is None]
     candidates = scoped or assessments
@@ -737,21 +722,6 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
         readiness = {"id": candidates[0]["profile_id"], "status": "ready", "message": ""}
     else:
         readiness = participant_profile.readiness(connection, user_id=user.id, profile_id=profile_id)
-    cycle_rows = connection.execute("""SELECT c.id,c.cycle_id,c.status,c.started_at,c.collection_closed_at,
-        c.personalized_profile_id,c.assignment_id,c.profile_ref_json,c.organization_id,
-        configuration.name AS assessment_title,organization.name AS organization_name,
-        COUNT(position.id) FILTER (WHERE position.state='completed')::int AS completed_cases
-        FROM m5_cycles c
-        JOIN assessment_personalized_profiles p ON p.id=c.personalized_profile_id
-        JOIN assessment_configurations configuration ON configuration.id=p.assessment_configuration_id
-        JOIN organizations organization ON organization.id=c.organization_id
-        LEFT JOIN m7_route_positions position ON position.cycle_db_id=c.id
-        WHERE c.owner_user_id=%s AND c.usage_scope=%s
-          AND (c.collection_closed_at IS NOT NULL OR (organization.is_active=TRUE
-            AND EXISTS (SELECT 1 FROM organization_memberships member
-              WHERE member.user_id=c.owner_user_id AND member.organization_id=c.organization_id)))
-        GROUP BY c.id,configuration.name,organization.name
-        ORDER BY c.created_at DESC,c.id DESC""", (user.id, usage_scope())).fetchall()
     acquaintance_state = (acquaintance.read_state(connection, user_id=user.id)
                            if not assessments or any(item["status"] == "awaiting_profile" for item in assessments)
                            else {"readiness": {}})
@@ -769,59 +739,20 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
             if not current_assessments:
                 help_organization_id = item["organization_id"]
             current_assessments.append(card)
-    if not assessments:
-        for cycle in cycle_rows:
-            if cycle["collection_closed_at"] is not None:
-                continue
-            progress = cycle_progress(connection, cycle)
-            deadline = None
-            if cycle['started_at'] and cycle['status'] in {'active', 'paused', 'interrupted'}:
-                try:
-                    deadline = assessment_history.read_status(connection, str(cycle['cycle_id'])).get('calendar_deadline')
-                except ValueError:
-                    pass
-            if not current_assessments:
-                help_organization_id = cycle['organization_id']
-            current_assessments.append(ParticipantAssessmentCard(
-                cycle_id=str(cycle['cycle_id']), title=cycle['assessment_title'],
-                organization_name=cycle['organization_name'], status=cycle['status'], journey_state='historical',
-                status_label='Сохранённая оценка', description='Материалы прежнего прохождения сохранены.',
-                completed_cases=int(cycle['completed_cases'] or 0), total_cases=progress['planned_total'],
-                **progress, calendar_deadline=deadline))
     completed_assessments.sort(
         key=lambda card: (
             card.closed_at.timestamp() if card.closed_at is not None else 0,
-            card.assessment_id or card.cycle_id or '',
+            card.assessment_id or '',
         ),
         reverse=True,
     )
 
-    # Closed Assessment history must not replace the current assignment card.
-    assignment_id = acquaintance_state.get('assignment_id')
-    has_assignment_cycle = any(
-        row['assignment_id'] == assignment_id if assignment_id is not None else
-        row['personalized_profile_id'] == readiness.get('id') for row in cycle_rows)
-    if not assessments and not current_assessments and not has_assignment_cycle:
-        if early.get('organization_id') is not None:
-            status, label, description, action, button = preparation_state(acquaintance_state)
-            if (early['status'] == 'ready' and assignment_id is None
-                    and early.get('questionnaire_revision_id') is None
-                    and acquaintance_state.get('mandatory_complete')
-                    and acquaintance_state.get('onboarding', {}).get('status') in {'completed', 'skipped'}
-                    and not assessment_assignment_sources.has_managed_assignment(connection, user_id=int(user.id))):
-                # Answers are answers_confirmed, not completed. The legacy entry
-                # follows saved onboarding and the existing M4 gate; managed W02 never uses it.
-                status, label, description, action, button = ('acquaintance', 'Знакомство с оценкой',
-                    'Перед началом познакомьтесь с форматом оценки.',
-                    'open_legacy_acquaintance' if readiness['status'] == 'ready' else 'start',
-                    'Продолжить знакомство')
-            timing = acquaintance_state.get('assigned_timing') or {}
-            current_assessments.append(ParticipantAssessmentCard(
-                rules=assessment_rules(timing) if timing.get('status') == 'resolved' else None,
-                preparation=(acquaintance_state.get('preparation_operation') or {}).get('preparation'),
-                title=acquaintance_state.get('assessment_name') or 'Оценка 4К',
-                organization_name=early.get('organization_name'), status=status, journey_state=status,
-                status_label=label, description=description, action=action, button_label=button))
+    if not assessments and early.get('organization_id') is not None:
+        status, label, description, action, button = preparation_state(acquaintance_state, has_assessment=False)
+        current_assessments.append(ParticipantAssessmentCard(
+            title=acquaintance_state.get('assessment_name') or 'Оценка 4К',
+            organization_name=early.get('organization_name'), status=status, journey_state=status,
+            status_label=label, description=description, action=action, button_label=button))
 
     latest_card = next(iter(current_assessments or completed_assessments), None)
     completed_cases = latest_card.completed_cases or 0 if latest_card else 0
@@ -832,7 +763,7 @@ def _build_dashboard(connection, user: UserResponse, *, profile_id=None) -> User
     reports = [AssessmentReport(title=card.title, summary=card.description, badge="Готов", format_label="PDF")
                for card in published[:5]]
     reports_total_row = {"reports_total": len(published)}
-    assessment_allowed = bool(latest_card and latest_card.plan_revision_id) if assessments else readiness['status'] == 'ready'
+    assessment_allowed = bool(latest_card and latest_card.plan_revision_id)
     available_assessments: list[AvailableAssessment] = []
     if assessment_allowed and not is_complete:
         available_assessments.append(
@@ -1191,121 +1122,6 @@ def _project_admin_current_assessment(row: dict, *, customer_access: bool) -> di
     }
 
 
-def _project_admin_assessment_stage(row: dict) -> dict:
-    cycle_status = row.get("cycle_status")
-    preparation_status = row.get("preparation_status")
-    acquaintance_status = row.get("acquaintance_status") or "not_started"
-    plan_status = row.get("plan_status")
-    admission = row.get('start_readiness') if isinstance(row.get('start_readiness'), dict) else {}
-    planned = int(row.get("planned_positions") or 0)
-    completed = int(row.get("completed_positions") or 0)
-    progress = {"completed": completed, "planned": planned} if planned else None
-    blocker = None
-    failure = failure_stage(collection_closed_at=row.get("collection_closed_at"), cycle_status=cycle_status,
-                            pipeline_status=row.get("pipeline_status"), pipeline_stage=row.get("pipeline_stage"),
-                            failed_turn_id=row.get("failed_turn_id"))
-
-    if row.get("assignment_status") == "revoked" or row.get("revoked_at") is not None:
-        code, label, action = "cancelled", "Назначение отменено", None
-    elif row.get("report_ready"):
-        code, label = "report_ready", "Отчёт готов"
-        action = "open_report" if row.get("report_access") else None
-    elif cycle_status == "failed" or row.get("pipeline_status") == "failed":
-        code, label, action = "failed", "Обработка завершилась с ошибкой", "open_processing"
-        blocker = {"reason": "Техническая обработка не завершена.", "responsible": "Система"}
-    elif cycle_status in {"collection_closed", "calculation_pending", "calculated"}:
-        code, label, action = "processing", "Готовится отчёт", "open_processing"
-    elif cycle_status == "active":
-        code, label, action = "active", "Оценка выполняется", "resume_assessment"
-    elif cycle_status == "paused":
-        code, label, action = "paused", "Оценка приостановлена", "resume_assessment"
-        blocker = {"reason": "Оценка поставлена на разрешённую паузу.", "responsible": "Участник"}
-    elif cycle_status == "interrupted":
-        code, label, action = "interrupted", "Оценка прервана", "resume_assessment"
-        blocker = {"reason": "Для продолжения требуется восстановить сессию.", "responsible": "Участник"}
-    elif preparation_status == "failed":
-        code, label, action = "preparation_failed", "Подготовка завершилась с ошибкой", "retry_preparation"
-        blocker = {"reason": "Подготовка оценки не завершена.", "responsible": "Организатор оценки"}
-    elif preparation_status in {"queued", "running"}:
-        code, label, action = "preparing", "Идёт подготовка оценки", "check_preparation"
-    elif (cycle_status == "prepared" and plan_status in {"READY", "LIMITED"} and planned > 0
-          and row.get('admitted_situation') is True
-          and admission.get('contract') == 'm7_start_readiness/1' and admission.get('can_start') is True
-          and admission.get('cycle_id') == str(row.get('cycle_id')) and admission.get('reasons') == []):
-        code, label, action = "ready_to_start", "Готов к прохождению оценки", "start_assessment"
-    elif cycle_status == "prepared":
-        code, label, action = "start_blocked", "Старт оценки заблокирован", None
-        reason = "Для Cycle не подтверждён исполнимый план."
-        if plan_status == "LIMITED":
-            reason = "План ограничен и не разрешает старт полного маршрута."
-        elif plan_status == "NO_ROUTE":
-            reason = "Для Cycle не найден допустимый маршрут."
-        elif not row.get('admitted_situation'):
-            reason = "Первая оценочная ситуация ещё не допущена для участника."
-        if admission.get('reasons'):
-            reason = "Сервер не подтвердил условия старта: " + ", ".join(admission['reasons']) + "."
-        blocker = {"reason": reason, "responsible": "Организатор оценки"}
-    elif preparation_status == "completed":
-        code, label, action = "preparation_complete", "Подготовка завершена, старт ещё не подтверждён", None
-        blocker = {"reason": "Точный Cycle и исполнимый план ещё не подтверждены.", "responsible": "Организатор оценки"}
-    elif acquaintance_status in {"answers_confirmed", "completed"}:
-        code, label, action = "acquaintance_complete", "Знакомство завершено", "prepare_assessment"
-    elif acquaintance_status == "in_progress":
-        code, label, action = "acquaintance", "Проходит знакомство", "continue_acquaintance"
-    else:
-        code, label, action = "assigned", "Оценка назначена", "send_invitation"
-
-    result_summary = None
-    payload = row.get("results_payload") or {}
-    skills = payload.get("assessed_skill_profile") or [] if isinstance(payload, dict) else []
-    outcomes = {str(item.get("outcome")) for item in skills if item.get("outcome")}
-    report_status = row.get("report_status")
-    if outcomes or report_status == "no_result":
-        if outcomes == {"no_result"} or (not outcomes and report_status == "no_result"):
-            result_summary = {"kind": "insufficient", "label": "Недостаточно оснований для результата"}
-        elif "result_without_score" in outcomes and not outcomes.intersection({"full_score", "partial_score"}):
-            result_summary = {"kind": "without_score", "label": "Есть наблюдения без общего балла"}
-        elif outcomes == {"full_score"} and report_status != "limited" and not any(
-            (payload.get("partial_result") or {}).get(key)
-            for key in ("is_incomplete", "plan_scope_limited", "observation_limited", "source_limited", "technical_failure")
-        ):
-            result_summary = {"kind": "full", "label": "Полный результат"}
-        else:
-            result_summary = {"kind": "partial", "label": "Частичный или ограниченный результат"}
-        processing = payload.get("processing") or {}
-        result_summary["technical_failure"] = processing.get("status") == "failed"
-
-    description_parts = []
-    if progress:
-        description_parts.append(f"Прогресс: {completed} из {planned} AS плана.")
-    if blocker:
-        description_parts.append(f"{blocker['reason']} Ответственный: {blocker['responsible']}.")
-    if result_summary:
-        description_parts.append(result_summary["label"] + ".")
-        if result_summary["technical_failure"]:
-            description_parts.append("Есть отдельное техническое ограничение обработки.")
-    return {
-        "preparation": row.get("preparation"),
-        "failure_stage": failure if code in {"failed", "report_ready"} else None,
-        "code": code, "label": label, "action": action,
-        "cycle_id": str(row["cycle_id"]) if row.get("cycle_id") else None,
-        "operation_id": row.get("preparation_operation_id"),
-        "preparation_status": preparation_status,
-        "start_readiness": row.get('start_readiness'),
-        "profile_readiness": {
-            "personalized_profile_id": int(row["personalized_profile_id"]),
-            "status": row["profile_status"],
-        } if row.get("personalized_profile_id") is not None else None,
-        "acquaintance_status": acquaintance_status,
-        "report_id": str(row["report_id"]) if row.get("report_id") and row.get("report_access") else None,
-        "report_access": row.get("report_access_kind") if row.get("report_access") else None,
-        "assignment_id": int(row["assignment_id"]),
-        "can_cancel": row.get("can_cancel") is True,
-        "progress": progress, "blocker": blocker, "result_summary": result_summary,
-        "description": " ".join(description_parts) or None,
-    }
-
-
 def _project_member_scope_compatibility(stages: dict) -> dict:
     """Legacy flat fields are truthful only when one exact assignment is known."""
     stage = next(iter(stages.values())) if len(stages) == 1 else {}
@@ -1374,7 +1190,6 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
     members_by_org_list: dict[int, list[dict]] = {org_id: [] for org_id in org_ids}
     members_by_org: dict[int, int] = {org_id: 0 for org_id in org_ids}
     reports_by_org: dict[int, int] = {org_id: 0 for org_id in org_ids}
-    latest_batch_by_org: dict[int, str] = {}
     programs_by_org: dict[int, dict] = {}
     assessment_stages: dict[tuple[int, int], dict[str, dict]] = {}
     assessment_history: dict[tuple[int, int], list[dict]] = {}
@@ -1428,14 +1243,12 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 programs_by_org[organization_id] = program
 
         stage_rows = [
-            *connection.execute(ADMIN_ASSIGNMENT_STAGES_SQL, (org_ids,)).fetchall(),
+            *unbound_admin_rows(connection, org_ids),
             *current_assessment.admin_rows(connection, org_ids),
         ]
         for row in sorted(stage_rows, key=lambda row: row["assignment_id"], reverse=True):
             row = dict(row)
             modern = row.get("runtime_kind") == "assessment"
-            if not modern and row.get("collection_closed_at"):
-                continue
             member_key = (int(row["organization_id"]), int(row["recipient_user_id"]))
             assessment_history.setdefault(member_key, []).append({
                 "assignment_id": int(row["assignment_id"]),
@@ -1443,50 +1256,24 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 "assignment_status": str(row["assignment_status"]),
                 "assignment_created_at": row.get("assignment_created_at"),
                 "assignment_revoked_at": row.get("revoked_at"),
-                "cycle_id": str(row["cycle_id"]) if row.get("cycle_id") else None,
-                "cycle_status": row.get("cycle_status"),
+                "cycle_id": None,
+                "cycle_status": None,
                 **({"assessment_id": row["assessment_id"], "assessment_status": row["status"],
                     "program_definition_id": row["program_definition_id"], "program_version": row["program_version"],
                     "report_id": row["outcome"]["report_id"] if customer_access and row["outcome"] else None,
                     "results_revision_id": (row["outcome"]["results_revision_id"]
                                             if customer_access and row["outcome"] else None)}
-                   if modern else {}),
+                   if modern else {"execution_available": False}),
             })
             program = programs_by_org.get(member_key[0])
             if modern:
-                if program and program["program_definition_id"] == row["program_definition_id"]:
+                if (row["assignment_status"] != "archived" and program
+                        and program["program_definition_id"] == row["program_definition_id"]):
                     _remember_newest_assessment_stage(
                         assessment_stages, member_key, str(row["assignment_ref"]),
                         _project_admin_current_assessment(row, customer_access=customer_access),
                     )
                 continue
-            if program and program["assignment_ref"] == row["assignment_ref"] and supports_program(program):
-                continue
-            row['failed_turn_id'] = read_interim_failed_turn_id(connection, row)
-            if row.get('cycle_id'):
-                from Api.assessment.preparation_history import latest_next_operation
-                try:
-                    next_operation = latest_next_operation(connection, cycle_id=str(row['cycle_id']), user_id=int(row['recipient_user_id']))
-                except ValueError:
-                    next_operation = None
-                if next_operation and next_operation['status'] in {'queued','running','failed'}:
-                    row['preparation'] = next_operation.get('preparation')
-            if not row.get('preparation') and row.get('preparation_operation_id'):
-                operation = read_operation(str(row['preparation_operation_id']), int(row['recipient_user_id']))
-                row['preparation'] = operation.get('preparation') if operation else None
-            if row.get('cycle_status') == 'prepared':
-                from Api.assessment_start_readiness import read as read_start_readiness
-                row['start_readiness'] = read_start_readiness(
-                    connection, cycle_id=str(row['cycle_id']), user_id=int(row['recipient_user_id']))
-            # Rows are newest first. Preserve the current generation while keeping every
-            # older generation in assessment_history; an old revocation must not replace
-            # the stage of a later active assignment with the same assignment_ref.
-            _remember_newest_assessment_stage(
-                assessment_stages,
-                (int(row["organization_id"]), int(row["recipient_user_id"])),
-                str(row["assignment_ref"]),
-                _project_admin_assessment_stage(dict(row)),
-            )
 
         member_detail_rows = connection.execute(
             f"""
@@ -1625,36 +1412,8 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
         for row in member_rows:
             members_by_org[int(row["organization_id"])] = int(row["member_count"] or 0)
 
-        report_rows = connection.execute(
-            """
-            SELECT cycle.organization_id, COUNT(DISTINCT cycle.id)::int AS reports_count
-            FROM m5_cycles cycle
-            JOIN m8_results result ON result.cycle_db_id=cycle.id
-            JOIN m8_result_revisions revision ON revision.results_id=result.id
-            JOIN m8_reports report ON report.result_revision_id=revision.id
-            WHERE cycle.organization_id = ANY(%s) AND cycle.usage_scope='assessment'
-              AND report.status='ready'
-              AND NOT EXISTS (SELECT 1 FROM m10_pipeline_runs pipeline
-                              WHERE pipeline.cycle_db_id=cycle.id AND pipeline.status='failed')
-            GROUP BY cycle.organization_id
-            """,
-            (org_ids,),
-        ).fetchall()
-        for row in report_rows:
-            reports_by_org[int(row["organization_id"])] = int(row["reports_count"] or 0)
-
-        batch_rows = connection.execute(
-            """
-            SELECT DISTINCT ON (organization_id) organization_id, batch_id
-            FROM assessment_preparation_batches
-            WHERE organization_id = ANY(%s)
-            ORDER BY organization_id, created_at DESC, id DESC
-            """,
-            (org_ids,),
-        ).fetchall()
-        for row in batch_rows:
-            latest_batch_by_org[int(row["organization_id"])] = str(row["batch_id"])
-
+        for row in assessment_results.organization_metrics(connection, org_ids):
+            reports_by_org[int(row["organization_id"])] = int(row["full_status"])
 
     return AdminOrganizationsResponse(
         title="Организации",
@@ -1683,7 +1442,6 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
                 members=members_by_org_list.get(int(row["id"]), []),
                 members_count=members_by_org.get(int(row["id"]), 0),
                 reports_count=reports_by_org.get(int(row["id"]), 0),
-                assessment_preparation_batch_id=latest_batch_by_org.get(int(row["id"])),
                 assessment_program=assessment_programs.public_program(programs_by_org.get(int(row["id"]))),
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
@@ -2055,32 +1813,12 @@ def _csv_value(row: dict[str, str], *names: str) -> str | None:
 
 
 def _build_admin_dashboard(connection, scope: AdminScope, period_key: str = "30d") -> AdminDashboard:
-    organization_filter = "" if scope.is_superadmin else " AND cycle.organization_id=ANY(%s)"
-    organization_params: tuple = () if scope.is_superadmin else (list(scope.organization_ids),)
-    cycle_counts = connection.execute(
-        f"""SELECT COUNT(*) FILTER (WHERE cycle.started_at IS NOT NULL)::int AS started,
-                   COUNT(*) FILTER (WHERE cycle.started_at IS NOT NULL
-                                      AND cycle.collection_closed_at IS NOT NULL)::int AS closed
-            FROM m5_cycles cycle
-            WHERE cycle.usage_scope='assessment' {organization_filter}""",
-        organization_params,
-    ).fetchone()
-    report_counts = connection.execute(
-        f"""SELECT COUNT(DISTINCT cycle.id)::int AS ready
-            FROM m5_cycles cycle
-            JOIN m8_results result ON result.cycle_db_id=cycle.id
-            JOIN m8_result_revisions revision ON revision.results_id=result.id
-            JOIN m8_reports report ON report.result_revision_id=revision.id
-            WHERE cycle.usage_scope='assessment' AND report.status IN ('ready','limited','no_result')
-              AND NOT EXISTS (
-                SELECT 1 FROM m10_pipeline_runs pipeline
-                WHERE pipeline.cycle_db_id=cycle.id AND pipeline.status='failed')
-              {organization_filter}""",
-        organization_params,
-    ).fetchone()
-    started = int(cycle_counts["started"] or 0)
-    closed = int(cycle_counts["closed"] or 0)
-    ready = int(report_counts["ready"] or 0)
+    rows = assessment_results.organization_metrics(
+        connection, None if scope.is_superadmin else scope.organization_ids,
+    )
+    started = sum(row["started"] for row in rows)
+    closed = sum(row["closed"] for row in rows)
+    ready = sum(row["ready"] for row in rows)
     return AdminDashboard(
         title="Сводный отчет",
         subtitle="Современные оценки организации и готовность результатов.",
@@ -3471,23 +3209,6 @@ def _require_unmanaged_profile_path(connection, *, user_id: int) -> None:
         raise HTTPException(409, detail='W02_MANAGED_ASSIGNMENT: Продолжите знакомство; источники оценки назначает организация.')
 
 
-def _require_assessment_session_owner(request: Request, session_code: str) -> UserResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Сессия не найдена. Войдите заново.")
-    with get_connection() as connection:
-        session_row = connection.execute(
-            "SELECT user_id FROM user_sessions WHERE session_code = %s LIMIT 1",
-            (session_code,),
-        ).fetchone()
-    if session_row is None:
-        raise HTTPException(status_code=404, detail="Assessment session not found")
-    if int(session_row["user_id"]) != int(user.id):
-        raise HTTPException(status_code=403, detail="Нет доступа к состоянию другого пользователя.")
-    return user
-
-
 def _onboarding_response(payload: dict) -> OnboardingStateResponse:
     return OnboardingStateResponse(
         status=str(payload["status"]),
@@ -3501,7 +3222,6 @@ def _onboarding_response(payload: dict) -> OnboardingStateResponse:
 
 @router.get("/{user_id}/journey-state", response_model=UserJourneyStateResponse)
 def get_user_journey_state(user_id: int, request: Request, personalized_profile_id: int | None = None) -> UserJourneyStateResponse:
-    from Api.qa_orchestration import usage_scope
     user = _require_matching_session_user(request, user_id)
     with get_connection() as connection:
         onboarding = read_onboarding_state(connection, user_id)
@@ -3548,58 +3268,8 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
         profile = (participant_profile.readiness(connection, user_id=user.id, profile_id=effective_profile_id)
             if effective_profile_id is not None or not assignment_scope else
             {'status': 'not_ready', 'id': None, 'organization_id': early.get('organization_id')})
-        cycle = connection.execute("""SELECT c.status,c.cycle_id,
-            latest_as.assessment_situation_id,latest_as.as_status,latest_as.session_id
-            FROM m5_cycles c
-            JOIN assessment_personalized_profiles p ON p.id=c.personalized_profile_id
-            LEFT JOIN LATERAL (
-                SELECT s.assessment_situation_id,s.status AS as_status,cs.session_id
-                FROM m5_assessment_situations s
-                JOIN m5_cycle_sessions cs ON cs.id=s.session_db_id
-                WHERE s.cycle_db_id=c.id
-                ORDER BY s.created_at DESC,s.id DESC LIMIT 1
-            ) latest_as ON TRUE
-            WHERE c.owner_user_id=%s AND c.organization_id=%s AND c.usage_scope=%s
-              AND ((%s::text IS NOT NULL AND EXISTS (
-                     SELECT 1 FROM participant_acquaintance_confirmations confirmation
-                     WHERE confirmation.personalized_profile_id=p.id AND confirmation.user_id=c.owner_user_id
-                       AND confirmation.organization_id=c.organization_id AND confirmation.assignment_ref=%s)
-                    AND (c.status<>'prepared' OR p.id=%s))
-                   OR (%s::text IS NULL AND p.assessment_configuration_id=%s))
-            ORDER BY c.created_at DESC,c.id DESC LIMIT 1""",
-            (user.id, profile.get('organization_id') or early.get('organization_id'), usage_scope(),
-             assignment_scope, assignment_scope, effective_profile_id, assignment_scope,
-             profile.get('assessment_configuration_id'))).fetchone()
     ready = profile['status'] == 'ready'
-    assessment_status = ({'prepared':'preparing','active':'in_progress','paused':'in_progress',
-        'interrupted':'in_progress','collection_closed':'analyzing','calculation_pending':'analyzing',
-        'calculated':'results_ready','failed':'failed'}.get(cycle['status'], 'not_started') if cycle else 'not_started')
-    report_status = 'not_ready'
-    if cycle:
-        with get_connection() as connection:
-            pipeline = connection.execute("""SELECT p.status FROM m10_pipeline_runs p
-                JOIN m5_cycles c ON c.id=p.cycle_db_id WHERE c.cycle_id=%s""", (cycle['cycle_id'],)).fetchone()
-            report = connection.execute("""SELECT r.status FROM m8_reports r
-                JOIN m8_result_revisions rr ON rr.id=r.result_revision_id
-                JOIN m8_results mr ON mr.id=rr.results_id
-                JOIN m5_cycles c ON c.id=mr.cycle_db_id
-                WHERE c.cycle_id=%s AND r.audience='assessee'
-                ORDER BY r.revision_no DESC LIMIT 1""", (cycle['cycle_id'],)).fetchone()
-        if pipeline and pipeline['status'] == 'failed':
-            assessment_status = 'failed'
-            report_status = 'limited' if report else 'not_ready'
-        elif report and report['status'] == 'ready':
-            assessment_status = 'report_ready'
-            report_status = 'ready'
-    if cycle and cycle['status'] == 'prepared' and canonical_assignment:
-        next_action = 'show_onboarding'
-    elif cycle:
-        next_action = determine_cycle_next_action(
-            profile_status='complete', onboarding_status=str(onboarding['status']),
-            cycle_status=str(cycle['status']),
-            assessment_situation_status=str(cycle['as_status']) if cycle['as_status'] else None,
-        )
-    elif acquaintance_state["readiness"]["status"] != "ready":
+    if acquaintance_state["readiness"]["status"] != "ready":
         next_action = "wait_for_acquaintance_data"
     elif not canonical_assignment and str(onboarding['status']) in {'completed', 'skipped'}:
         # Released, genuinely unmanaged M4 clients keep their confirmation route.
@@ -3609,23 +3279,12 @@ def get_user_journey_state(user_id: int, request: Request, personalized_profile_
         # Acquaintance owns the participant's recovery, including old completed/skipped
         # flags with missing mandatory steps or late organizational dependencies.
         next_action = "show_onboarding"
-    # A stored Cycle owns the confirmed M4 snapshot. Reading this projection must
-    # not reopen M4 or mutate Cycle intervals/time budgets.
     return UserJourneyStateResponse(
         profile=ProfileStateResponse(status='complete' if ready else 'incomplete',
             missing_fields=[] if ready else ['personalized_profile']),
         onboarding=_onboarding_response(onboarding),
-        assessment=JourneyAssessmentState(
-            status=assessment_status,
-            runtime_kind='cycle' if cycle else None,
-            cycle_id=str(cycle['cycle_id']) if cycle else None,
-            cycle_session_id=str(cycle['session_id']) if cycle and cycle['session_id'] else None,
-            assessment_situation_id=(
-                str(cycle['assessment_situation_id'])
-                if cycle and cycle['assessment_situation_id'] else None
-            ),
-        ),
-        report_status=report_status,
+        assessment=JourneyAssessmentState(status="not_started"),
+        report_status="not_ready",
         next_action=next_action,
         can_open_dashboard=bool(acquaintance_state.get('mandatory_complete')
             and str(onboarding['status']) in {'completed', 'skipped'}),
@@ -3848,16 +3507,6 @@ def run_admin_technical_regression_tests(request: Request) -> AdminRegressionTes
 
 
 
-@router.post("/admin/regression-tests/cleanup")
-def cleanup_admin_regression_tests(request: Request) -> dict[str, object]:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token)
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-    counts = cleanup_autotest_data()
-    return {"ok": True, "deleted": counts}
-
-
 def _require_platform_support_access(connection, user: UserResponse | None) -> None:
     if user is None:
         raise HTTPException(status_code=401, detail="Сессия не найдена. Войдите заново.")
@@ -3937,9 +3586,7 @@ def list_support_reports(request: Request, response: Response,
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     with get_connection() as connection:
         _require_platform_support_access(connection, user)
-        result = support_reports.list_problems(connection, before=before, organization_id=organization_id)
-    response.headers["Cache-Control"] = "no-store"
-    return result
+    raise HTTPException(status_code=410, detail="Исторический маршрут поддержки закрыт.")
 
 
 @router.get("/admin/support/reports/{cycle_id}")
@@ -3948,16 +3595,7 @@ def read_support_report(cycle_id: UUID, request: Request, response: Response,
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     with get_connection() as connection:
         _require_platform_support_access(connection, user)
-        problem = support_reports.read(
-            connection, cycle_id, report_id=report_id, user_id=int(user.id),
-            can_recover=has_platform_permission(connection, user, "configuration.publish"),
-        )
-    if problem is None:
-        raise HTTPException(status_code=404, detail="Закрытый Cycle организации не найден.")
-    response.headers["Cache-Control"] = "no-store"
-    environment = {"mode": settings.app_origin_mode, "origin": settings.public_app_origin,
-                   "version": get_app_version()}
-    return {**problem, "handoff_text": support_reports.handoff(problem, **environment)}
+    raise HTTPException(status_code=410, detail="Исторический маршрут поддержки закрыт.")
 
 
 @router.get("/admin/organizations", response_model=AdminOrganizationsResponse)
@@ -4896,11 +4534,13 @@ def assign_organization_assessment(
                     readiness.get("questionnaire_revision_id"), payload.operation_id, fingerprint,
                 ),
             ).fetchone()
-            if row is None:
+            new_assignment = row is not None
+            if not new_assignment:
                 row = connection.execute(
                     """SELECT assignment.id, pinned.program_definition_id
                        FROM organization_assessment_assignments assignment
                        LEFT JOIN assessments pinned ON pinned.assignment_id=assignment.id
+                         AND pinned.owner_user_id=assignment.recipient_user_id
                        WHERE assignment.organization_id=%s AND assignment.recipient_user_id=%s
                          AND assignment.assignment_ref=%s AND assignment.status='active'
                          AND assignment.revoked_at IS NULL FOR UPDATE OF assignment""",
@@ -4908,8 +4548,14 @@ def assign_organization_assessment(
                 ).fetchone()
                 if row is None:
                     raise HTTPException(409, detail='ASSIGNMENT_STATE_STALE')
-                if (row["program_definition_id"] is not None
-                        and row["program_definition_id"] != program_binding["program_definition_id"]):
+                if row["program_definition_id"] is None:
+                    results.append(AssessmentAssignmentResultItem(
+                        user_id=user_id, status="not_assigned", assignment_id=int(row["id"]),
+                        reason_code="ASSIGNMENT_EXECUTION_UNAVAILABLE",
+                        error="У участника есть прежнее назначение без действующей оценки. Обратитесь к суперадминистратору.",
+                    ))
+                    continue
+                if row["program_definition_id"] != program_binding["program_definition_id"]:
                     raise HTTPException(409, detail="ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN")
                 if payload.situation_review_mode is not None and (
                     assessment_assignment_operations.situation_review_mode(connection, assignment_id=int(row["id"]))
@@ -4937,7 +4583,7 @@ def assign_organization_assessment(
                         role_version_id=int(program_binding['role_profile_version_id']),
                         questionnaire_revision_id=readiness['questionnaire_revision_id'],
                         actor_user_id=int(current_user.id), operation_id=payload.operation_id,
-                        program_binding=program_binding)
+                        program_binding=program_binding, new_assignment=new_assignment)
                 except ValueError as exc:
                     raise HTTPException(409, detail=str(exc)) from exc
         response = AssessmentAssignmentBatchResponse(items=results)
@@ -5705,104 +5351,6 @@ def reset_admin_organization_member_password(organization_id: int, email: str, r
             normalized_email,
         )
         return _build_admin_organizations(connection)
-
-
-
-
-def _build_assessment_preparation_batch_status(
-    connection,
-    batch_id: str,
-) -> AssessmentPreparationBatchStatusResponse | None:
-    batch = connection.execute(
-        """
-        SELECT batch_id, organization_id
-        FROM assessment_preparation_batches
-        WHERE batch_id = %s
-        """,
-        (batch_id,),
-    ).fetchone()
-    if batch is None:
-        return None
-    rows = connection.execute(
-        """
-        SELECT
-            item.user_id,
-            u.full_name,
-            u.email,
-            item.operation_id,
-            CASE
-                WHEN item.operation_id IS NULL THEN item.initial_status
-                ELSE COALESCE(job.status, item.initial_status)
-            END AS status,
-            COALESCE(progress.title, '') AS progress_title,
-            COALESCE(progress.message, item.status_message, '') AS progress_message
-        FROM assessment_preparation_batch_items item
-        JOIN users u ON u.id = item.user_id
-        LEFT JOIN assessment_preparation_jobs job ON job.operation_id = item.operation_id
-        LEFT JOIN operation_progress progress ON progress.operation_id = item.operation_id
-        WHERE item.batch_id = %s
-        ORDER BY item.id ASC
-        """,
-        (batch_id,),
-    ).fetchall()
-    participants = [
-        AssessmentPreparationBatchParticipant(
-            user_id=int(row["user_id"]),
-            full_name=row["full_name"],
-            email=str(row["email"] or ""),
-            status=str(row["status"] or "queued"),
-            operation_id=row["operation_id"],
-            progress_title=str(row["progress_title"] or "") or None,
-            progress_message=str(row["progress_message"] or "") or None,
-        )
-        for row in rows
-    ]
-    terminal_statuses = {"completed", "failed", "skipped"}
-    completed = sum(item.status == "completed" for item in participants)
-    failed = sum(item.status == "failed" for item in participants)
-    skipped = sum(item.status == "skipped" for item in participants)
-    processed = completed + failed + skipped
-    current = next((item for item in participants if item.status == "running"), None)
-    if current is None:
-        current = next((item for item in participants if item.status == "queued"), None)
-    if not participants or all(item.status in terminal_statuses for item in participants):
-        status = "failed" if failed and not completed else "completed"
-    else:
-        status = "in_progress"
-    return AssessmentPreparationBatchStatusResponse(
-        batch_id=str(batch["batch_id"]),
-        organization_id=int(batch["organization_id"]),
-        status=status,
-        total_participants=len(participants),
-        processed_participants=processed,
-        remaining_participants=max(0, len(participants) - processed),
-        completed_participants=completed,
-        failed_participants=failed,
-        skipped_participants=skipped,
-        current_participant=current,
-        participants=participants,
-    )
-
-
-
-
-@router.get(
-    "/admin/organizations/{organization_id}/prepare-assessments/{batch_id}",
-    response_model=AssessmentPreparationBatchStatusResponse,
-)
-def get_admin_organization_assessment_preparation_batch(
-    organization_id: int,
-    batch_id: str,
-    request: Request,
-) -> AssessmentPreparationBatchStatusResponse:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    current_user = web_session_service.get_user_by_token(token)
-    with get_connection() as connection:
-        _require_superadmin(connection, current_user)
-        result = _build_assessment_preparation_batch_status(connection, batch_id)
-    if result is None or result.organization_id != organization_id:
-        raise HTTPException(status_code=404, detail="Assessment preparation batch not found")
-    return result
 
 
 @router.post("/admin/organizations/{organization_id}/members/import", response_model=AdminOrganizationImportResult)
@@ -6655,21 +6203,6 @@ def get_m5_lab_catalog(request: Request) -> dict:
         return m5_storage.qa_lab_catalog(connection, package)
 
 
-@router.post("/admin/m5-lab/migrate-current-profile")
-def migrate_current_profile_to_m4(request: Request) -> dict:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token) if token else None
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-        try:
-            result = m5_storage.migrate_legacy_test_profile(
-                connection, user_id=int(user.id), authorized_by=int(user.id))
-            connection.commit()
-            return result
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
 @router.post("/admin/m5-lab/publish-m3-base-roles")
 def publish_m3_base_roles_for_m5_lab(request: Request) -> dict:
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -6710,77 +6243,11 @@ def publish_m2_qa_configuration_for_m5_lab(request: Request) -> dict:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.get("/admin/m5-lab/runs/{run_id}")
-def get_m5_lab_run(run_id: UUID, request: Request) -> dict:
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token) if token else None
-    with get_connection() as connection:
-        _require_superadmin(connection, user)
-        runtime_row = connection.execute("""
-            SELECT r.*, s.assessment_situation_id, s.status AS as_status, s.snapshot_json
-            FROM m5_runtime_lab_runs r JOIN m5_assessment_situations s ON s.id=r.assessment_situation_db_id
-            WHERE r.run_id=%s
-        """, (run_id,)).fetchone()
-        if runtime_row is None:
-            raise HTTPException(status_code=404, detail="Прогон M5 не найден")
-        result = dict(runtime_row)
-        result["trace"] = m5_scenario_runtime.trace(connection, str(runtime_row["assessment_situation_id"]))
-        return result
-
-
 def _m5_superadmin(request: Request):
     token = request.cookies.get(SESSION_COOKIE_NAME)
     user = web_session_service.get_user_by_token(token) if token else None
     with get_connection() as connection:
         _require_superadmin(connection, user)
-    return user
-
-
-def _m5_owned_situation(request: Request, assessment_situation_id: str) -> None:
-    from Api.qa_orchestration import permits
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token) if token else None
-    if user is None:
-        raise HTTPException(status_code=401, detail="Сессия не найдена. Войдите заново.")
-    with get_connection() as connection:
-        row = connection.execute("""
-            SELECT p.user_id, s.usage_scope
-            FROM m5_assessment_situations s
-            JOIN assessment_personalized_profiles p ON p.id=s.personalized_profile_id
-            WHERE s.assessment_situation_id=%s
-        """, (UUID(assessment_situation_id),)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="M5_AS_NOT_FOUND")
-    if int(row["user_id"]) != int(user.id):
-        raise HTTPException(status_code=403, detail="Нет доступа к чужой Assessment Situation.")
-    if not permits(row["usage_scope"]):
-        raise HTTPException(status_code=403, detail="QA_AS_NOT_AVAILABLE_IN_PRODUCT_ROUTE")
-    return user
-
-
-def _m7_owned_cycle(request:Request,cycle_id:str):
-    from Api.qa_orchestration import permits
-    token=request.cookies.get(SESSION_COOKIE_NAME);user=web_session_service.get_user_by_token(token) if token else None
-    if user is None:raise HTTPException(status_code=401,detail='Сессия не найдена. Войдите заново.')
-    with get_connection() as connection:
-        row=connection.execute('SELECT owner_user_id,usage_scope FROM m5_cycles WHERE cycle_id=%s',(UUID(cycle_id),)).fetchone()
-    if not row:raise HTTPException(status_code=404,detail='M7_CYCLE_NOT_FOUND')
-    if int(row['owner_user_id'])!=int(user.id):raise HTTPException(status_code=403,detail='Нет доступа к чужому Assessment Cycle.')
-    if not permits(row['usage_scope']):raise HTTPException(status_code=403,detail='QA_CYCLE_NOT_AVAILABLE_IN_PRODUCT_ROUTE')
-    return user
-
-
-def _m7_owned_clarification(request:Request,decision_id:str):
-    from Api.qa_orchestration import permits
-    token=request.cookies.get(SESSION_COOKIE_NAME);user=web_session_service.get_user_by_token(token) if token else None
-    if user is None:raise HTTPException(status_code=401,detail='Сессия не найдена. Войдите заново.')
-    with get_connection() as connection:
-        row=connection.execute("""SELECT c.owner_user_id,c.usage_scope FROM m7_clarification_decisions d
-            JOIN m5_assessment_situations s ON s.id=d.assessment_situation_db_id
-            JOIN m5_cycles c ON c.id=s.cycle_db_id WHERE d.id=%s""",(UUID(decision_id),)).fetchone()
-    if not row:raise HTTPException(status_code=404,detail='M7_CLARIFICATION_NOT_FOUND')
-    if int(row['owner_user_id'])!=int(user.id):raise HTTPException(status_code=403,detail='Нет доступа к чужому уточнению.')
-    if not permits(row['usage_scope']):raise HTTPException(status_code=403,detail='QA_CLARIFICATION_NOT_AVAILABLE_IN_PRODUCT_ROUTE')
     return user
 
 
@@ -6797,80 +6264,6 @@ def import_m5_runtime_package(request: Request) -> dict:
     return {"result": result, "readback": readback}
 
 
-
-
-@router.get("/admin/m5-runtime/situations/{assessment_situation_id}/trace")
-def get_m5_runtime_trace(assessment_situation_id: UUID, request: Request) -> dict:
-    _m5_superadmin(request)
-    with get_connection() as connection:
-        try:
-            return m5_scenario_runtime.trace(connection, str(assessment_situation_id))
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-
-
-
-
-@router.post("/admin/m5-runtime/situations/{assessment_situation_id}/qa-evidence")
-def record_m5_runtime_qa_evidence(assessment_situation_id: UUID, payload: M5QAEvidenceRequest, request: Request) -> dict:
-    user = _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            result = m5_storage.record_technical_qa_evidence(
-                connection, assessment_situation_id=str(assessment_situation_id), trajectory=payload.trajectory,
-                expected=payload.expected, actual=payload.actual, defects=payload.defects, performed_by=int(user.id))
-            connection.commit()
-            return result
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-
-
-
-
-
-
-@router.get('/assessment/m5/situations/{assessment_situation_id}/draft')
-def get_owned_answer_draft(assessment_situation_id: UUID, request: Request, response: FastAPIResponse):
-    user = _m5_owned_situation(request, str(assessment_situation_id))
-    from Api import assessment_drafts
-    response.headers['Cache-Control'] = 'no-store'
-    try:
-        with get_connection() as connection:
-            return assessment_drafts.read(connection, assessment_situation_id=str(assessment_situation_id),
-                                          owner_user_id=int(user.id))
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-
-
-@router.get("/assessment/m5/situations/{assessment_situation_id}/answer-status")
-def get_owned_assessment_answer_status(assessment_situation_id: UUID, request: Request, response: FastAPIResponse,
-                                     request_id: str, turn_id: UUID,
-                                     clarification_id: UUID | None = None) -> dict:
-    _m5_owned_situation(request, str(assessment_situation_id))
-    if not request_id.strip() or len(request_id) > 200:
-        raise HTTPException(status_code=422, detail="ANSWER_STATUS_REQUEST_ID_INVALID")
-    from Api.assessment_answer_status import read
-    response.headers['Cache-Control'] = 'no-store'
-    try:
-        with get_connection() as connection:
-            return read(connection, assessment_situation_id=str(assessment_situation_id),
-                        request_id=request_id, turn_id=str(turn_id),
-                        clarification_id=str(clarification_id) if clarification_id else None)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/assessment/m5/situations/{assessment_situation_id}/trace")
-def get_owned_m5_trace(assessment_situation_id: UUID, request: Request) -> dict:
-    user = _m5_owned_situation(request, str(assessment_situation_id))
-    with get_connection() as connection:
-        return assessment_presentation.participant_trace(m5_scenario_runtime.trace(connection, str(assessment_situation_id)))
 
 
 @router.get('/assessment/assignments/{assignment_id}/assessment')
@@ -6928,70 +6321,6 @@ def prepare_assignment_assessment(assignment_id: int, request: Request):
         raise HTTPException(404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
-
-
-@router.get('/assessment/cycles/preparation/{operation_id}')
-def read_owned_assessment_cycle_preparation(operation_id: str, request: Request):
-    token=request.cookies.get(SESSION_COOKIE_NAME);user=web_session_service.get_user_by_token(token) if token else None
-    if user is None:raise HTTPException(status_code=401,detail='Сессия не найдена. Войдите заново.')
-    operation=read_operation(operation_id, int(user.id))
-    if operation is None:raise HTTPException(status_code=404,detail='Операция подготовки Cycle не найдена.')
-    saved_scope = operation.get('request_json') or {}
-    if saved_scope.get('assignment_ref'):
-        with get_connection() as connection:
-            readiness = acquaintance.early_readiness(connection, user_id=int(user.id))
-            if any(readiness.get(key) != saved_scope.get(key) for key in
-                   ('organization_id', 'assignment_ref', 'questionnaire_revision_id')):
-                raise HTTPException(409, detail='W02_PREPARATION_ASSIGNMENT_SCOPE_MISMATCH')
-            from Api import assessment_assignment_sources
-            binding = assessment_assignment_sources.current_binding(connection, user_id=int(user.id),
-                organization_id=readiness.get('organization_id'),
-                assignment_ref=readiness.get('assignment_ref'),
-                questionnaire_revision_id=readiness.get('questionnaire_revision_id'))
-            assignment_id = int(binding['assignment_id']) if binding else None
-            legacy_cycle = ((operation.get('result_json') or {}).get('plan') or {}).get('cycle_id')
-            legacy_match = False
-            if assignment_id is not None and 'assignment_id' not in saved_scope and operation['status'] == 'completed' and legacy_cycle:
-                legacy_match = connection.execute('''SELECT 1 FROM m5_cycles
-                    WHERE cycle_id=%s AND owner_user_id=%s AND assignment_id=%s''',
-                    (str(legacy_cycle), int(user.id), assignment_id)).fetchone() is not None
-            if saved_scope.get('assignment_id') != assignment_id and not legacy_match:
-                raise HTTPException(409, detail='W02_PREPARATION_ASSIGNMENT_SCOPE_MISMATCH')
-    return public_operation(operation)
-
-
-@router.get('/assessment/cycles/{cycle_id}/runtime')
-def read_owned_assessment_runtime(cycle_id:UUID,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            return {'historical': True, **assessment_history.read_status(connection, str(cycle_id)), 'next_action': None}
-    except ValueError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
-
-
-@router.get('/assessment/m7/cycles/{cycle_id}')
-def get_owned_m7_cycle(cycle_id:UUID,request:Request):
-    _m7_owned_cycle(request,str(cycle_id))
-    with get_connection() as connection:return assessment_history.read_status(connection,str(cycle_id))
-
-
-@router.get('/assessment/m7/cycles/{cycle_id}/return-state')
-def get_owned_m7_return_state(cycle_id:UUID,request:Request):
-    user=_m7_owned_cycle(request,str(cycle_id))
-    try:
-        with get_connection() as connection:
-            return assessment_history.read_return_state(connection,cycle_id=str(cycle_id),owner_user_id=int(user.id))
-    except ValueError as exc:raise HTTPException(status_code=409,detail=str(exc)) from exc
-
-
-@router.get('/admin/m7-cycles/{cycle_id}/c46')
-def read_m7_c46(cycle_id:UUID,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:return assessment_history.read_c46(connection,str(cycle_id))
-    except ValueError as exc:raise HTTPException(status_code=404,detail=str(exc)) from exc
-
-
 
 
 @router.post("/admin/prompt-lab/prompts", response_model=PromptLabPromptVersion)
@@ -7818,68 +7147,6 @@ def confirm_agent_profile(payload: AgentProfileConfirmRequest, request: Request,
 
 
 
-@router.get(
-    "/assessment/preparation/{operation_id}",
-    response_model=AssessmentPreparationStatusResponse,
-)
-def get_assessment_preparation(operation_id: str, request: Request) -> AssessmentPreparationStatusResponse:
-    with get_connection() as connection:
-        saved=connection.execute('SELECT * FROM assessment_preparation_jobs WHERE operation_id=%s',(operation_id,)).fetchone()
-        job=dict(saved) if saved else None
-    if job is None:
-        raise HTTPException(status_code=404, detail="Задание подготовки ассессмента не найдено.")
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    user = web_session_service.get_user_by_token(token) if token else None
-    if user is None:
-        raise HTTPException(status_code=401, detail="Сессия не найдена. Войдите заново.")
-    if int(job["user_id"]) != int(user.id):
-        raise HTTPException(status_code=403, detail="Нет доступа к чужой подготовке ассессмента.")
-    result_payload = job.pop("result_json", None)
-    if isinstance(result_payload, str):
-        result_payload = json.loads(result_payload)
-    return AssessmentPreparationStatusResponse(
-        **job,
-        result=AssessmentStartResponse.model_validate(result_payload) if result_payload else None,
-    )
-
-
-
-
-@router.get(
-    "/{user_id}/assessment/{session_id}/analysis-status",
-    response_model=AssessmentAnalysisStatusResponse,
-)
-def get_assessment_analysis_status(
-    user_id: int,
-    session_id: int,
-    request: Request,
-) -> AssessmentAnalysisStatusResponse:
-    _require_matching_session_user(request, user_id)
-    job = legacy_analysis_status(session_id=session_id, user_id=user_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Задание итогового анализа не найдено.")
-    return AssessmentAnalysisStatusResponse(**job)
-
-
-
-
-@router.post("/assessment/client-event")
-def log_assessment_client_event(payload: AssessmentClientEventRequest, request: Request) -> dict:
-    _require_assessment_session_owner(request, payload.session_code)
-    assessment_logger.info(
-        "Assessment client event event=%s message_type=%s session_code=%s case_number=%s error_type=%s user_agent=%s",
-        payload.event[:64],
-        (payload.message_type or "")[:32],
-        payload.session_code[:64],
-        payload.case_number,
-        (payload.error_type or "")[:64],
-        (request.headers.get("user-agent") or "")[:240],
-    )
-    return {"ok": True}
-
-
-
-
 @router.get("/{user_id}/assessment/{session_id}/skill-assessments", response_model=list[SkillAssessmentResponse])
 def get_skill_assessments(user_id: int, session_id: int, request: Request) -> list[SkillAssessmentResponse]:
     _require_matching_session_user(request, user_id)
@@ -8137,119 +7404,20 @@ def retired_skill_assessment_pdf(user_id: int, session_id: int, request: Request
 
 
 # PM-05: restricted QA evidence processing. Never produces IA or a user report.
-from Api.assessment import legacy_m6 as m6_repository
 
 from fastapi import BackgroundTasks
 
 
 
 
-@router.get('/admin/m6-evidence/requests/{request_id}')
-def get_m6_evidence_request(request_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            return m6_repository.read_request(connection, request_id)
-    except ValueError as exc:
-        raise HTTPException(404, detail='M6_REQUEST_NOT_FOUND') from exc
-
-
-@router.get('/admin/m6-evidence/analyses/{revision_id}')
-def get_m6_evidence_analysis(revision_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            return m6_repository.read_analysis(connection, revision_id)
-    except ValueError as exc:
-        raise HTTPException(404, detail='M6_ANALYSIS_UNAVAILABLE') from exc
-
-
 # PM-05 M6-B: restricted synthetic QA path for interim analysis, IA and C-54.
-from Api.assessment import legacy_m6 as m6_assessment_repository
 
 
 
-
-
-@router.get('/admin/m6-assessments/requests/{request_id}')
-def get_m6_assessment_request(request_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            return m6_assessment_repository.read_assessment_request(connection, request_id)
-    except ValueError as exc:
-        raise HTTPException(404, detail='M6_ASSESSMENT_REQUEST_NOT_FOUND') from exc
-
-
-@router.get('/admin/m6-assessments/results/{revision_id}')
-def get_m6_assessment_result(revision_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            return m6_assessment_repository.read_result(connection, revision_id)
-    except ValueError as exc:
-        raise HTTPException(404, detail='M6_ASSESSMENT_UNAVAILABLE') from exc
-
-
-
-
-
-
-@router.get('/admin/m6-cycles/{cycle_id}/calculations/latest')
-def get_latest_m6_cycle_calculation(cycle_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            return m6_cycle_aggregation_repository.read_latest_for_cycle(connection, str(cycle_id))
-    except ValueError as exc:
-        raise HTTPException(404, detail=str(exc)) from exc
 
 
 # PM-06/PM-07 M8: versioned Results and C-67. Creation remains an explicit
 # authorized operation until the Task 10 orchestration path is accepted.
-
-
-@router.post('/admin/m8-reports', status_code=201)
-def create_m8_report(payload: CreateReportRequest, request: Request):
-    user = _m5_superadmin(request)
-    try:
-        return m8_results.create_report_detached(
-            results_revision_id=payload.results_revision_id, audience=payload.audience,
-            key=payload.idempotency_key,
-            target_profile=payload.target_profile.model_dump() if payload.target_profile else None,
-            created_by=int(user.id), connection_factory=get_connection)
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-
-
-@router.post('/admin/m8-report-corrections/candidates', status_code=201)
-def prepare_m8_report_correction(payload: PrepareReportCorrectionRequest, request: Request):
-    user = _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            prepared = m8_report_corrections.prepare(connection,
-                expected_report_id=payload.expected_report_id, result_revision_id=payload.result_revision_id,
-                kind=payload.kind, incident_ref=payload.incident_ref,
-                participant_reason=payload.participant_reason, descriptive=payload.descriptive,
-                created_by=int(user.id))
-            connection.commit()
-            return prepared
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-
-
-@router.post('/admin/m8-report-corrections', status_code=201)
-def publish_m8_report_correction(payload: PublishReportCorrectionRequest, request: Request):
-    user = _m5_superadmin(request)
-    try:
-        with get_connection() as connection:
-            report = m8_report_corrections.publish(connection,
-                candidate_id=payload.candidate_id, expected_report_id=payload.expected_report_id,
-                key=payload.idempotency_key, created_by=int(user.id))
-            connection.commit()
-            return report
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.get('/admin/m8-reports/{report_id}')
@@ -8273,11 +7441,14 @@ def download_admin_m8_report(report_id: UUID, request: Request):
                     headers={'Content-Disposition': f'attachment; filename="4k-report-{report_id}.pdf"'})
 
 
-def _m8_owned_cycle(request: Request, cycle_id: str):
+def _m8_owned_cycle(request: Request, cycle_id: str) -> bool:
+    """Authorize the report route and identify whether its key belongs to Assessment."""
+    from Api.assessment.assignment import schema_available
+    from Api.qa_orchestration import permits
+
     user = web_session_service.get_user_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     if user is None:
         raise HTTPException(401, detail='Требуется авторизация')
-    from Api.assessment.assignment import schema_available
     with get_connection() as connection:
         if schema_available(connection):
             assessment = connection.execute('SELECT owner_user_id FROM assessments WHERE assessment_id=%s',
@@ -8285,12 +7456,14 @@ def _m8_owned_cycle(request: Request, cycle_id: str):
             if assessment:
                 if assessment['owner_user_id'] != user.id:
                     raise HTTPException(403, detail='Нет доступа к этой оценке.')
-                return user
-    user = _m7_owned_cycle(request, cycle_id)
-    with get_connection() as connection:
-        if not m8_results.owner_can_read_cycle(connection, cycle_id, user.id):
+                return True
+        cycle = connection.execute('SELECT owner_user_id,usage_scope FROM m5_cycles WHERE cycle_id=%s',
+                                   (UUID(cycle_id),)).fetchone()
+        if not cycle:
+            raise HTTPException(404, detail='M7_CYCLE_NOT_FOUND')
+        if cycle['owner_user_id'] != user.id or not permits(cycle['usage_scope']):
             raise HTTPException(403, detail='Нет доступа к Cycle этой организации.')
-    return user
+        return False
 
 
 @router.get('/assessment/m8/history', response_model=M8HistoryResponse)
@@ -8311,13 +7484,10 @@ def read_owned_m8_history(request: Request, assessment_only: bool = False):
 
 @router.get('/assessment/m8/cycles/{cycle_id}/status')
 def read_owned_m8_status(cycle_id: UUID, request: Request):
-    _m8_owned_cycle(request, str(cycle_id))
+    assessment = _m8_owned_cycle(request, str(cycle_id))
     with get_connection() as connection:
-        from Api.assessment.assignment import schema_available
-        if schema_available(connection) and connection.execute(
-                'SELECT 1 FROM assessments WHERE assessment_id=%s',(cycle_id,)).fetchone():
-            from Api.assessment.results import status
-            return status(connection, cycle_id)
+        if assessment:
+            return assessment_results.status(connection, cycle_id)
         cycle = assessment_history.read_status(connection, str(cycle_id))
         pipeline, failure, _ = read_processing_status(connection, str(cycle_id))
         cycle = {**cycle, 'failure_stage': failure,
@@ -8340,9 +7510,6 @@ def read_owned_m8_status(cycle_id: UUID, request: Request):
         try:
             report = m8_results.read_latest_report(connection, str(cycle_id), 'assessee')
             partial = report['c67'].get('partial_result')
-            new_cycle = ({'action':'start_new_cycle','method':'POST','href':'/assessment/cycles/start',
-                          'availability':'requires_current_profile_configuration_catalog_and_membership'}
-                         if partial and partial.get('is_incomplete') else None)
             skills = report['c67'].get('skills')
             no_result = isinstance(skills, list) and all(
                 isinstance(skill, dict) and skill.get('outcome') == 'no_result' for skill in skills)
@@ -8352,8 +7519,8 @@ def read_owned_m8_status(cycle_id: UUID, request: Request):
                     'processing':{'contract_version':'m10-processing-recovery/1.0.0',
                         'status':'recovered' if pipeline and pipeline['stage']=='recovered_report_ready' else 'completed',
                         'message':'Обработка восстановлена.' if pipeline and pipeline['stage']=='recovered_report_ready' else 'Обработка завершена.',
-                        'allowed_actions':([new_cycle] if new_cycle else [])},
-                    'partial_result':partial,'new_cycle':new_cycle}
+                        'allowed_actions':[]},
+                    'partial_result':partial,'new_cycle':None}
         except ValueError:
             try:
                 m8_results.read_latest_results(connection, str(cycle_id))
@@ -8372,29 +7539,25 @@ def read_owned_m8_status(cycle_id: UUID, request: Request):
 
 @router.get('/assessment/m8/cycles/{cycle_id}/results')
 def read_owned_m8_results(cycle_id: UUID, request: Request):
-    _m8_owned_cycle(request, str(cycle_id))
+    assessment = _m8_owned_cycle(request, str(cycle_id))
     try:
         with get_connection() as connection:
-            saved=m8_results.read_latest_results(connection,str(cycle_id))
-            if saved.get('assessment_id'):
-                from Api.assessment.results import public_result
-                return public_result(saved)
-            return saved
+            if assessment:
+                return assessment_results.public_result(assessment_results.latest(connection, cycle_id))
+            return m8_results.read_latest_results(connection, str(cycle_id))
     except ValueError as exc: raise HTTPException(404, detail=str(exc)) from exc
 
 
 @router.get('/assessment/m8/cycles/{cycle_id}/reports/latest')
 def read_owned_m8_report(cycle_id: UUID, request: Request):
-    _m8_owned_cycle(request, str(cycle_id))
+    assessment = _m8_owned_cycle(request, str(cycle_id))
     try:
         with get_connection() as connection:
-            from Api.assessment import assignment, results
-            if assignment.schema_available(connection) and connection.execute(
-                    "SELECT 1 FROM assessments WHERE assessment_id=%s", (cycle_id,)).fetchone():
-                report_id = results.latest_report_id(connection, cycle_id)
+            if assessment:
+                report_id = assessment_results.latest_report_id(connection, cycle_id)
                 if report_id is None:
                     raise ValueError("M8_REPORT_NOT_FOUND")
-                report = results.read_report(connection, report_id)
+                report = assessment_results.read_report(connection, report_id)
                 return {**m8_report_access.public_projection(report), "correction": None}
             report = m8_results.read_latest_report(connection, str(cycle_id), 'assessee')
             return {**m8_report_access.public_projection(report),
@@ -8629,19 +7792,3 @@ def download_customer_m8_report(report_id: UUID, request: Request):
 
 
 # PM-04 M7: restricted QA path for executable Cycle plan and next AS.
-
-
-@router.get('/admin/m7-plans/{cycle_id}')
-def get_m7_plan(cycle_id: UUID, request: Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:return read_plan_history(connection,str(cycle_id))
-    except ValueError as exc:raise HTTPException(404,detail=str(exc)) from exc
-
-
-@router.get('/admin/m7-clarifications/{decision_id}')
-def read_m7_clarification(decision_id:UUID,request:Request):
-    _m5_superadmin(request)
-    try:
-        with get_connection() as connection:return m7_clarification.read(connection,str(decision_id))
-    except ValueError as exc:raise HTTPException(404,detail=str(exc)) from exc

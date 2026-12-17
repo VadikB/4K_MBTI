@@ -218,6 +218,34 @@ def test_telegram_project_purge_binds_actor_scope_and_preserves_registration(
         assert_reconciled(c, str(ledger))
 
 
+def test_account_purge_removes_its_assessment_incidents_and_preserves_control(assigned):
+    connect, identity, user, _ = assigned
+    with connect() as connection:
+        scope = storage.assessment(connection, identity)
+        control = create_organization(connection, "observation-account-control")
+        other_user = connection.execute(
+            "INSERT INTO users(email) VALUES('observation-control@example.test') RETURNING id",
+        ).fetchone()['id']
+        control_assignment = connection.execute("""INSERT INTO organization_assessment_assignments
+            (organization_id,recipient_user_id,assignment_ref,operation_id,request_fingerprint)
+            VALUES(%s,%s,'observation-control','observation-control','observation-control') RETURNING id""",
+            (control, other_user)).fetchone()['id']
+        incidents.transition(connection, scope, 'calculation', 'account-test', 'failed', at=T)
+        incidents.transition(connection, {'assignment_id': control_assignment, 'organization_id': control},
+                             'assignment', 'account-control', 'failed', at=T)
+        incidents.deliver(connection)
+
+    with connect() as connection:
+        counts = purge_test_organization.purge_account(connection, user_id=user)
+        assert counts['public.preparation_observations'] == 2
+        rows = connection.execute("""SELECT source, scope_json->>'assignment_id' AS assignment_id
+            FROM preparation_observations ORDER BY source""").fetchall()
+        assert rows == [{'source': source, 'assignment_id': str(control_assignment)}
+                        for source in ('alarm', 'assessment_incident')]
+        assert not connection.execute('SELECT 1 FROM assessments WHERE assessment_id=%s', (identity,)).fetchone()
+        assert connection.execute('SELECT 1 FROM users WHERE id=%s', (other_user,)).fetchone()
+
+
 def test_purge_verifies_full_assessment_and_derived_problems(assessed, session_factory):
     connect, identity, user, actor, _ = assessed
     signed_in, _ = session_factory

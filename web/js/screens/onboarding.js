@@ -1,11 +1,10 @@
-import { renderPreparation } from '../preparation-status.js';
 import { state, persistAssessmentContext, setCurrentScreen } from '../state.js';
 import { stepBadgeLabel, onboardingTitle, onboardingDescription, featureList, onboardingVisual, onboardingNext, onboardingSkip, onboardingStepBackButton, onboardingPanel } from '../dom.js';
 import { hideAllPanels, syncUrlState, openAcquaintanceWaiting } from '../router.js';
 import { readApiResponse, createOperationId, fetchWithDeadline as fetch } from '../api.js';
 import { participantReportAudience, readinessIcon, waitingPresentation } from '../readiness-presentation.js';
 import { acquaintanceErrorMessage } from '../acquaintance-errors.js';
-import { hasOptionalAnswers, resumeOnboardingIndex, onboardingScopeKey } from '../onboarding-flow.js';
+import { hasOptionalAnswers, hasAssignedPlan, resumeOnboardingIndex, onboardingScopeKey } from '../onboarding-flow.js';
 import { openParticipantReplies } from '../components/participant-appeals.js';
 
 const repliesLink = onboardingPanel?.querySelector('#onboarding-appeals');
@@ -27,9 +26,7 @@ let generation = 0;
 let dialogState = null;
 let dialogReturnFocus = null;
 const issueDrafts = new Map();
-let localOperation = null;
 let progressTail = Promise.resolve();
-const operationKeys = new Set();
 const draftKeys = new Set();
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -40,7 +37,6 @@ const questionButton = (key) => optionalAnswers() && !String(answers[key] || '')
 const summaryIndex = () => 2 + questions().length;
 const explanationIndex = () => summaryIndex() + 1;
 const readinessIndex = () => explanationIndex() + 2;
-const operationKey = () => 'agent4k.onboardingOperation:' + scopeKey + ':' + (model?.late_readiness?.personalized_profile_id || '');
 const draftKey = () => 'agent4k.onboardingDraft:' + scopeKey;
 const readDraft = () => {
   if (!scopeKey) return {};
@@ -55,18 +51,6 @@ const writeDraft = () => {
     if (Object.keys(dirty).length) window.sessionStorage.setItem(key, JSON.stringify(dirty));
     else window.sessionStorage.removeItem(key);
   } catch { /* The in-memory draft remains available until navigation. */ }
-};
-const storeOperation = (operation) => {
-  if (operation.preparation?.reference === localOperation?.preparation?.reference &&
-      Date.parse(operation.preparation?.read_at) < Date.parse(localOperation?.preparation?.read_at)) return;
-  localOperation = { operation_id: operation.operation_id, status: operation.status,
-    retry_allowed: operation.retry_allowed === true,
-    ...(operation.error ? { error: operation.error } : {}),
-    ...(operation.preparation ? { preparation: operation.preparation } : operation.operation_id === localOperation?.operation_id && localOperation?.preparation ? { preparation: localOperation.preparation } : {}) };
-  model.preparation_operation = localOperation;
-  const key = operationKey();
-  operationKeys.add(key);
-  try { window.sessionStorage.setItem(key, JSON.stringify(localOperation)); } catch { /* Server recovery remains authoritative. */ }
 };
 const paragraph = (text) => '<p>' + escape(text) + '</p>';
 const resizeAnswer = (input) => {
@@ -121,14 +105,8 @@ const competenciesHtml = () => {
   }).join('') + '</div>' + paragraph('Оценка покажет, как эти компетенции проявляются в предложенных ситуациях. Один ответ не определяет общую картину.');
 };
 
-const timing = () => {
-  const preparedPlanSnapshot = model?.prepared_plan;
-  const preparedPlan = preparedPlanSnapshot?.plan || preparedPlanSnapshot;
-  const assignedTiming = model?.assigned_timing?.status === 'resolved' ? model.assigned_timing : null;
-  return preparedPlan || assignedTiming;
-};
 const processHtml = () => {
-  const effective = timing();
+  const effective = model?.assigned_timing?.status === 'resolved' ? model.assigned_timing : null;
   const hours = Number(effective?.calendar_window_seconds || 0) / 3600;
   const actions = [
     'Прочитайте ситуацию и опишите, как будете действовать. Поясните своё решение.',
@@ -143,12 +121,11 @@ const processHtml = () => {
     (hours > 0 ? paragraph(`Завершить оценку нужно в течение ${hours} ч. после её начала.`) : '');
 };
 let passiveDashboardEntry = false;
-let dashboardEntryCycleId = null;
 let dashboardEntryAssignmentId = null;
 
 const readinessStep = () => {
   const assigned=model?.assigned_assessment;
-  if (assigned && assigned.status!=='awaiting_profile') return {title:'Оценка назначена',
+  if (hasAssignedPlan(model)) return {title:'Оценка назначена',
     description:'Ситуаций в плане: '+assigned.route.length+'. '+Math.ceil(assigned.timing.time_budget_seconds/60)+' мин на ответы. План и профиль закреплены.',
     button:'Перейти к оценке',action:'assessment_run'};
   if (preparationError?.kind === 'assigned_profile') return {title:'Готовность к оценке',
@@ -157,6 +134,10 @@ const readinessStep = () => {
   if (!preparationError && model?.late_readiness?.status !== 'ready_to_prepare') {
     const step = waitingPresentation(model?.late_readiness);
     return {...step, body:paragraph(step.detail), status:'organization', action:'refresh'};
+  }
+  if (!assigned && model?.readiness?.status === 'ready') {
+    const step = waitingPresentation({ status: 'waiting_for_assignment' });
+    return { ...step, body: paragraph(step.detail), status: 'organization', action: 'refresh' };
   }
   return {title:'Готовность к оценке',description:preparationError ? 'Не удалось проверить готовность. Повторите проверку.' : 'Проверяем профиль и назначение оценки.',button:'Проверить готовность',action:'refresh'};
 };
@@ -221,12 +202,6 @@ const loadAcquaintance = async () => {
     answers = { ...savedAnswers, ...readDraft(), ...dirty };
   }
   loadFailed = false;
-  if (next.preparation_operation) localOperation = next.preparation_operation;
-  else {
-    try { localOperation = JSON.parse(window.sessionStorage.getItem(operationKey()) || 'null'); }
-    catch { localOperation = null; }
-    if (localOperation?.operation_id) model.preparation_operation = localOperation;
-  }
   return next;
 };
 const saveProgress = (status, index = state.onboardingIndex) => {
@@ -419,25 +394,9 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   number.textContent = step.questionNumber || ''; number.hidden = !step.questionNumber;
   onboardingVisual.replaceChildren();
   const bubble = onboardingPanel.querySelector('.onboarding-copy > .onboarding-bubble');
-  bubble.querySelector(':scope > .onboarding-diagnostics')?.remove();
-  const preparationOpen = featureList.querySelector('[data-preparation-status] details')?.open;
-  const previousReference = featureList.querySelector('[data-preparation-status]')?.dataset.preparationReferenceId;
   const readinessActions = document.getElementById('onboarding-actions');
-  // Preserve the existing action nodes before replacing the readiness body.
   if (featureList.contains(readinessActions)) bubble.append(readinessActions);
   featureList.innerHTML = step.body || '';
-  if (!loading && !loadFailed && !reviewMode && index === readinessIndex() && step.status !== 'ready') {
-    renderPreparation(featureList, model?.preparation_operation?.preparation, { failureMessage: step.failureMessage, readError: Boolean(preparationError && ['read', 'network', 'service'].includes(preparationError.kind)) });
-    const preparationRoot = featureList.querySelector('[data-preparation-status]');
-    if (preparationRoot) {
-      preparationRoot.querySelector('details').open = Boolean(preparationOpen && previousReference === preparationRoot.dataset.preparationReferenceId);
-      const timeNotice = featureList.querySelector('.onboarding-time-notice');
-      if (timeNotice) preparationRoot.querySelector('[data-preparation-time]').append(timeNotice);
-      preparationRoot.querySelector('[data-preparation-actions]').append(readinessActions);
-    }
-  }
-  const diagnostics = featureList.querySelector('.onboarding-diagnostics');
-  diagnostics?.remove();
   const input = onboardingPanel.querySelector('.onboarding-answer');
   input.value = step.answerKey ? answers[step.answerKey] || '' : '';
   input.disabled = !step.answerKey || busy || reviewMode || Boolean(model?.mandatory_complete);
@@ -455,9 +414,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   if (step.answerKey) composer.append(onboardingNext);
   window.requestAnimationFrame(() => resizeAnswer(input));
   const copy = onboardingPanel.querySelector('.onboarding-copy');
-  const readinessActionSlot = featureList.querySelector('[data-preparation-actions]');
-  (standalone && readinessActionSlot ? readinessActionSlot : standalone ? bubble : copy).append(actions);
-  if (standalone && diagnostics) bubble.append(diagnostics);
+  (standalone ? bubble : copy).append(actions);
   const tail = document.getElementById('onboarding-status-tail');
   tail.replaceChildren(); tail.hidden = true;
   actions.querySelectorAll('[data-secondary]').forEach((node) => node.remove());
@@ -467,7 +424,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
       button.className = ['issue', 'history'].includes(kind) ? 'onboarding-text-action' : 'ghost-button'; button.dataset.secondary = ''; button.textContent = label; button.disabled = busy;
       button.addEventListener('click', async () => {
         if (kind === 'refresh') { await advance({ action: 'refresh' }); return; }
-        if (kind === 'history') { await openOnboarding({ reviewMode: true, readOnlyEntry: passiveDashboardEntry, expectedCycleId: dashboardEntryCycleId, expectedAssignmentId: dashboardEntryAssignmentId }); return; }
+        if (kind === 'history') { await openOnboarding({ reviewMode: true, readOnlyEntry: passiveDashboardEntry, expectedAssignmentId: dashboardEntryAssignmentId }); return; }
         if (kind === 'logout') { const { logoutAndReturnToStart } = await import('../session.js'); await logoutAndReturnToStart(button); return; }
         openDialog(kind, button);
       });
@@ -515,38 +472,30 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   });
 };
 
-const beginPreparation = ({ retry = false } = {}) => {
+const beginPreparation = () => {
+  const assignmentId = model?.assigned_assessment?.assignment_id;
+  if (!assignmentId || hasAssignedPlan(model)) return;
   if (preparationTask?.generation === generation) return preparationTask.promise;
   const owner = identity(), epoch = state.identityEpoch, run = generation;
-  let scope = scopeKey;
+  const scope = scopeKey;
   const current = () => isCurrent(owner, epoch, run) && scopeKey === scope && state.currentScreen === 'onboarding';
   const controller = new AbortController();
   const task = { generation: run, controller, promise: null };
   task.promise = Promise.resolve().then(async () => {
-    if (!current()) return;
-    preparationError = null;
     try {
-      if (model?.prepared_plan && (!model.preparation_operation || model.preparation_operation.status === 'completed')) return;
-      if (retry || !(model?.preparation_operation || localOperation)) {
-        const resolved = await api('/acquaintance/resolve-profile', { method: 'POST' });
-        if (!current()) return;
-        const resolvedScope = onboardingScopeKey(owner, resolved);
-        if (resolvedScope !== scope) {
-          scopeKey = resolvedScope; scope = resolvedScope; localOperation = null;
-        }
-        model = resolved;
-        try { localOperation = JSON.parse(window.sessionStorage.getItem(operationKey()) || 'null'); }
-        catch { localOperation = null; }
-      }
-      if (model.assigned_assessment) {
-        const response = await fetch('/users/assessment/assignments/' + encodeURIComponent(model.assigned_assessment.assignment_id) + '/prepare', {
+      if (!current() || model?.assigned_assessment?.assignment_id !== assignmentId) return;
+      preparationError = null;
+      const resolved = await api('/acquaintance/resolve-profile', { method: 'POST', signal: controller.signal });
+      if (!current() || onboardingScopeKey(owner, resolved) !== scope) return;
+      if (resolved.assigned_assessment?.assignment_id !== assignmentId) return;
+      model = resolved;
+      if (!hasAssignedPlan(model)) {
+        const response = await fetch('/users/assessment/assignments/' + encodeURIComponent(assignmentId) + '/prepare', {
           method: 'POST', credentials: 'same-origin', signal: controller.signal,
         });
         const assigned = await readApiResponse(response, 'Не удалось прочитать план оценки.');
-        if (!current()) return;
+        if (!current() || assigned.assignment_id !== assignmentId) return;
         model.assigned_assessment = assigned;
-        renderOnboarding();
-        return;
       }
       renderOnboarding();
     } catch (error) {
@@ -559,12 +508,8 @@ const beginPreparation = ({ retry = false } = {}) => {
         if (!current()) return;
       }
       preparationError = error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
-        : error.name === 'PreparationWaitLimit' ? null : error.name === 'PreparationFailed' ? { kind: 'failed' }
         : error.status === 403 ? { kind: 'access' } : error.status === 409 ? { kind: 'conflict' }
           : error.status >= 500 ? { kind: 'service' } : { kind: 'network' };
-      if (error.lastOperation?.preparation && ![403, 409].includes(error.status)) preparationError = { kind: 'read' };
-      if (error.status === 404 && localOperation) storeOperation({ ...localOperation, status: 'unknown' });
-      if (error.name === 'PreparationFailed') storeOperation({ ...model?.preparation_operation, operation_id: error.operationId, status: 'failed', error: error.operationError, retry_allowed: error.retryAllowed === true });
       renderOnboarding();
     } finally { if (preparationTask === task) preparationTask = null; }
   });
@@ -572,8 +517,8 @@ const beginPreparation = ({ retry = false } = {}) => {
   return task.promise;
 };
 
-export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false, expectedCycleId = null, expectedAssignmentId = null } = {}) => {
-  passiveDashboardEntry = Boolean(readOnlyEntry); dashboardEntryCycleId = expectedCycleId; dashboardEntryAssignmentId = expectedAssignmentId;
+export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false, expectedAssignmentId = null } = {}) => {
+  passiveDashboardEntry = Boolean(readOnlyEntry); dashboardEntryAssignmentId = expectedAssignmentId;
   closeDialog();
   generation += 1; preparationTask?.controller.abort(); busy = false; progressTail = Promise.resolve();
   const owner = identity(), epoch = state.identityEpoch, run = generation;
@@ -614,8 +559,7 @@ const advance = async (override = null) => {
   busy = true; errorMessage = ''; notice = ''; renderOnboarding();
   try {
     if (loadFailed) {
-      await openOnboarding({ readOnlyEntry: passiveDashboardEntry, expectedCycleId: dashboardEntryCycleId,
-        expectedAssignmentId: dashboardEntryAssignmentId });
+      await openOnboarding({ readOnlyEntry: passiveDashboardEntry, expectedAssignmentId: dashboardEntryAssignmentId });
       return;
     }
     if (reviewMode) {
@@ -657,7 +601,7 @@ const advance = async (override = null) => {
     } else if (step.action === 'process') {
       await saveProgress('completed', readinessIndex()); state.onboardingIndex = readinessIndex();
       void beginPreparation();
-    } else if (['refresh', 'retry'].includes(step.action)) {
+    } else if (step.action === 'refresh') {
       await loadAcquaintance();
       if (!isCurrent(owner, epoch, run)) return;
       if (model.readiness.status !== 'ready') { openAcquaintanceWaiting(model.readiness); return; }
@@ -665,8 +609,6 @@ const advance = async (override = null) => {
       if (!model.mandatory_complete) {
         state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
         preparationError = null;
-      } else if (step.action === 'retry' && model.preparation_operation?.retry_allowed === true) {
-        void beginPreparation({ retry: true });
       }
     } else if (step.action === 'assessment_run') {
       const { openAssessmentRun } = await import('./assessment-run.js');
@@ -681,10 +623,9 @@ const advance = async (override = null) => {
     persistAssessmentContext();
   } catch (error) {
     if (isCurrent(owner, epoch, run)) {
-      errorMessage = ['refresh', 'retry'].includes(step.action) && model?.preparation_operation?.preparation ? '' : acquaintanceErrorMessage(error);
+      errorMessage = acquaintanceErrorMessage(error);
       const refusalStatus = error.status || error.cause?.status;
-      if (['refresh', 'retry', 'start', 'check_start'].includes(step.action) &&
-          (error.name !== 'AssessmentStartUnknown' || [403, 409].includes(refusalStatus))) {
+      if (step.action === 'refresh') {
         preparationError = { kind: refusalStatus === 403 ? 'access' : refusalStatus === 409 ? 'conflict' : refusalStatus >= 500 ? 'service' : 'network' };
         if ([403, 409].includes(refusalStatus)) {
           const refusal = preparationError;
@@ -747,10 +688,9 @@ export const initOnboarding = () => {
     closeDialog(); issueDrafts.clear();
     generation += 1; preparationTask?.controller.abort(); preparationTask = null;
     progressTail = Promise.resolve();
-    for (const key of operationKeys) { try { window.sessionStorage.removeItem(key); } catch { /* No storage access. */ } }
     for (const key of draftKeys) { try { window.sessionStorage.removeItem(key); } catch { /* No storage access. */ } }
     draftKeys.clear();
-    operationKeys.clear(); model = null; answers = {}; savedAnswers = {}; scopeKey = ''; localOperation = null;
+    model = null; answers = {}; savedAnswers = {}; scopeKey = '';
     busy = false; loading = false; errorMessage = ''; notice = ''; preparationError = null;
   });
 };

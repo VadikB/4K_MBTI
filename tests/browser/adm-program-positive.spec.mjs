@@ -73,7 +73,6 @@ for (const channel of ['product_form', 'csv']) {
     try {
       cli('create'); created = true;
       cli('bootstrap');
-      cli('seed');
       run('scripts/adm28_browser_fixture.py', ['--state', statePath]);
       const baseline = readDb();
       save('baseline', baseline);

@@ -9,29 +9,29 @@ ASSIGNMENT_SCOPE_CHANGED = "PRODUCT_CYCLE_PREPARATION_ASSIGNMENT_SCOPE_CHANGED"
 SPECIALIST_POLICY_REF = "specialist_preparation_policy_ref"
 
 
-# Both timestamps use the source/confirmation NOW() clock. An assignment's UTC
-# display timestamp is not interchangeable with that historical provenance.
-CYCLE_CONFIRMATION_PROOF_SQL = """EXISTS (SELECT 1 FROM m5_cycles confirmed_cycle
-            WHERE confirmed_cycle.assignment_id=assignment.id
-              AND confirmed_cycle.personalized_profile_id=confirmation.personalized_profile_id
-              AND confirmed_cycle.owner_user_id=confirmation.user_id
-              AND confirmed_cycle.organization_id=confirmation.organization_id
-              AND confirmed_cycle.usage_scope='assessment')"""
-CONFIRMATION_ASSIGNMENT_SCOPE_SQL = """(
+# An explicit assignment ID or the existing source/confirmation clock proves
+# the scope. A frozen Assessment can also identify an older confirmation.
+ASSESSMENT_CONFIRMATION_PROOF_SQL = """EXISTS (SELECT 1 FROM assessments confirmed_assessment
+            WHERE confirmed_assessment.assignment_id=assignment.id
+              AND confirmed_assessment.profile_id=confirmation.personalized_profile_id
+              AND confirmed_assessment.owner_user_id=confirmation.user_id)"""
+_CONFIRMATION_ASSIGNMENT_SCOPE_SQL = """(
     to_jsonb(confirmation)->'answers_json'->>'assignment_id'=assignment.id::text
     OR (to_jsonb(confirmation)->'answers_json'->>'assignment_id' IS NULL AND (
         (to_jsonb(confirmation)->>'confirmed_at')::timestamp >=
             (to_jsonb(binding)->>'created_at')::timestamp
-        OR """ + CYCLE_CONFIRMATION_PROOF_SQL + """
+        OR {assessment_proof}
     ))
 )"""
 
 
 def confirmation_assignment_scope_sql(connection) -> str:
-    """PM-02 can run before PM-04 exists; absent Cycle storage proves nothing."""
-    row = connection.execute("SELECT to_regclass(current_schema()||'.m5_cycles') AS relation").fetchone()
-    return (CONFIRMATION_ASSIGNMENT_SCOPE_SQL if row and row.get('relation') else
-            CONFIRMATION_ASSIGNMENT_SCOPE_SQL.replace(CYCLE_CONFIRMATION_PROOF_SQL, 'FALSE'))
+    """Check the exact assignment before accepting an existing confirmation."""
+    from Api.assessment.assignment import schema_available
+
+    return _CONFIRMATION_ASSIGNMENT_SCOPE_SQL.format(
+        assessment_proof=ASSESSMENT_CONFIRMATION_PROOF_SQL if schema_available(connection) else 'FALSE',
+    )
 
 
 def ensure_schema(connection) -> None:
@@ -207,7 +207,7 @@ def current_binding(connection, *, user_id: int, organization_id: int,
 
 def bind(connection, *, assignment_id: int, organization_id: int, configuration_id: int,
          role_version_id: int, questionnaire_revision_id: int, actor_user_id: int,
-         operation_id: str, program_binding: dict | None = None) -> dict:
+         operation_id: str, program_binding: dict | None = None, new_assignment: bool = False) -> dict:
     """Caller enforces tenant-admin permission; lock serializes changes and M4 binding."""
     assignment = connection.execute("""SELECT * FROM organization_assessment_assignments
         WHERE id=%s AND organization_id=%s AND status='active' AND revoked_at IS NULL
@@ -215,18 +215,32 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     if not assignment:
         raise ValueError('ASSIGNMENT_NOT_AVAILABLE')
     from Api.assessment import research
+    from Api.assessment.assignment import record_assignment, schema_available as assessment_schema, supports_program
 
     prior = connection.execute("""SELECT * FROM organization_assessment_source_bindings
         WHERE assignment_id=%s AND operation_id=%s""", (assignment_id, operation_id)).fetchone()
     expected_sources = (configuration_id, role_version_id, questionnaire_revision_id)
-    if assignment['assignment_ref'] == research.ASSIGNMENT_REF:
-        if not prior:
-            raise ValueError('ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED')
-        # A previous operation already recorded its questionnaire and source IDs.
+    if prior:
         if (prior['assessment_configuration_id'], prior['role_profile_version_id'],
                 prior['questionnaire_revision_id']) != expected_sources:
             raise ValueError('ASSIGNMENT_SOURCE_IDEMPOTENCY_CONFLICT')
         return dict(prior)
+    if assignment['assignment_ref'] == research.ASSIGNMENT_REF:
+        raise ValueError('ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED')
+    if not new_assignment:
+        pinned = (connection.execute("""SELECT program_definition_id FROM assessments
+            WHERE assignment_id=%s AND owner_user_id=%s""",
+            (assignment_id, assignment['recipient_user_id'])).fetchone() if assessment_schema(connection) else None)
+        if pinned is None:
+            raise ValueError('ASSIGNMENT_EXECUTION_UNAVAILABLE')
+        if not program_binding or pinned['program_definition_id'] != program_binding.get('program_definition_id'):
+            raise ValueError('ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN')
+    if not program_binding or not supports_program(program_binding):
+        raise ValueError('PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS')
+    if (program_binding.get('organization_id'), program_binding.get('assignment_ref'),
+            program_binding.get('assessment_configuration_id'), program_binding.get('role_profile_version_id')) != (
+            organization_id, assignment['assignment_ref'], configuration_id, role_version_id):
+        raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     # A new command must validate admission even when it reuses historical refs.
     available = options(connection, organization_id=organization_id)
     if configuration_id not in {row['id'] for row in available['configurations']}:
@@ -252,11 +266,6 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
         (questionnaire_revision_id, organization_id, assignment['assignment_ref'])).fetchone()
     if not revision or (revision_fields != 'id' and (revision.get('briefing_json') or {}).get(ref_key) != ref):
         raise ValueError('ASSIGNMENT_QUESTIONNAIRE_SCOPE_MISMATCH')
-    if prior:
-        if (prior['assessment_configuration_id'], prior['role_profile_version_id'],
-                prior['questionnaire_revision_id']) != expected_sources:
-            raise ValueError('ASSIGNMENT_SOURCE_IDEMPOTENCY_CONFLICT')
-        return dict(prior)
     latest = connection.execute("""SELECT * FROM organization_assessment_source_bindings
         WHERE assignment_id=%s ORDER BY id DESC LIMIT 1""", (assignment_id,)).fetchone()
     if latest and (latest['assessment_configuration_id'], latest['role_profile_version_id'],
@@ -280,9 +289,8 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     )
     if latest and specialist and latest["assessment_configuration_id"] != configuration_id:
         raise ValueError("M5_SPECIALIST_PREPARATION_ASSIGNMENT_CONFIGURATION_CHANGED")
-    from Api.assessment.assignment import record_assignment
-
-    record_assignment(connection, assignment, program_binding)
+    if new_assignment:
+        record_assignment(connection, assignment, program_binding)
     values = (assignment_id, questionnaire_revision_id, configuration_id, role_version_id, actor_user_id, operation_id)
     if specialist is None:
         return dict(connection.execute("""INSERT INTO organization_assessment_source_bindings

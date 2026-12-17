@@ -5,6 +5,9 @@ import subprocess
 import sys
 import pytest
 
+from Api import database
+from tests.assessment_assignment_fixtures import release_db
+
 pytestmark=pytest.mark.integration
 
 
@@ -72,3 +75,29 @@ def test_bootstrap_rejects_unknown_state_and_detects_structural_drift(tmp_path):
         state['owner_marker']=original;state_path.write_text(json.dumps(state))
     finally:
         run('destroy')
+
+
+def test_repeat_boot_preserves_incomplete_legacy_session_case_snapshots(release_db):
+    with release_db() as connection:
+        registry = connection.execute("""INSERT INTO cases_registry (case_id_code, case_type_passport_id, title)
+            SELECT 'LEGACY02.SYNTHETIC', id, 'Синтетический кейс'
+            FROM case_type_passports ORDER BY id LIMIT 1 RETURNING id""").fetchone()['id']
+        owner = connection.execute("INSERT INTO users (email) VALUES ('legacy02-boot@example.test') RETURNING id").fetchone()['id']
+        sessions = connection.execute("""INSERT INTO user_sessions (session_code, user_id)
+            VALUES ('legacy02-linked', %s), ('legacy02-unlinked', %s) RETURNING id""", (owner, owner)).fetchall()
+        connection.execute('CREATE TABLE case_templates (id INTEGER PRIMARY KEY, case_code TEXT NOT NULL)')
+        connection.execute("INSERT INTO case_templates VALUES (1, 'LEGACY02.SYNTHETIC')")
+        connection.execute('ALTER TABLE session_cases ADD COLUMN case_template_id INTEGER REFERENCES case_templates(id)')
+        connection.execute('ALTER TABLE user_case_assignments ADD COLUMN case_template_id INTEGER REFERENCES case_templates(id)')
+        connection.execute('ALTER TABLE user_skill_coverage ADD COLUMN source_case_template_id INTEGER REFERENCES case_templates(id)')
+        connection.execute("""INSERT INTO session_cases
+            (session_id, user_id, case_template_id, case_registry_id, case_registry_version)
+            VALUES (%s, %s, NULL, %s, 17), (%s, %s, 1, NULL, NULL)""",
+            (sessions[0]['id'], owner, registry, sessions[1]['id'], owner))
+        originals = connection.execute('SELECT to_jsonb(sc) AS value FROM session_cases sc ORDER BY id').fetchall()
+
+    database.ensure_core_schema()
+
+    with release_db() as connection:
+        assert connection.execute('SELECT to_jsonb(sc) AS value FROM session_cases sc ORDER BY id').fetchall() == originals
+        assert connection.execute('SELECT 1 FROM cases_registry WHERE id=%s', (registry,)).fetchone()
