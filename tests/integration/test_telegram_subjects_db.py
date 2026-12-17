@@ -167,6 +167,7 @@ def test_legacy_program_is_hidden_but_its_exact_connection_receipt_can_replay(db
         VALUES(1,'specialist_pilot','2.2','Historical','published',11,'specialist-pilot','program-checksum')""")
     c.execute("INSERT INTO assessment_program_allowed_roles VALUES(1,2)")
     row = {
+        "archived_at": None,
         "organization_id": 17,
         "runtime_assignment_ref": "specialist-pilot",
         "snapshot_json": {
@@ -181,7 +182,7 @@ def test_legacy_program_is_hidden_but_its_exact_connection_receipt_can_replay(db
             raise ValueError("PROGRAM_NOT_AVAILABLE")
         return {"program_code": "specialist_pilot", "program_version": "2.2"}
 
-    monkeypatch.setattr(channel, "context", lambda *_args: row)
+    monkeypatch.setattr(channel, "context", lambda *_args, **_kwargs: row)
     monkeypatch.setattr(channel, "service_actor", lambda *_args: 21)
     monkeypatch.setattr(channel.assessment_programs, "connect", replay)
 
@@ -200,8 +201,9 @@ def test_legacy_program_is_hidden_but_its_exact_connection_receipt_can_replay(db
         )
 
 
+@pytest.mark.parametrize("repeat_mode", ["revoked", "calculated"])
 def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
-    db, monkeypatch
+    db, monkeypatch, repeat_mode,
 ):
     c, _, _ = db
     subject = str(uuid4())
@@ -230,6 +232,7 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
         "schema_version": 1,
         "kind": "educational_project_assessment_context",
         "assignment_ref": "external-bot-ref",
+        "project": {"code": "SYNTHETIC", "local_ref": "project:17"},
         "participant": {"external_subject_ref": subject},
         "role": {
             "agent4k_role_profile_version_id": 2,
@@ -303,6 +306,18 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
     ).fetchone()
     assert assignment["assignment_ref"] == "canonical-ref"
     assert channel.context(c, "external-bot-ref")["snapshot_json"] == snapshot
+    old_id = assignment["id"]
+    next_snapshot = {**snapshot, "assignment_ref": "external-next-ref"}
+    # Recreate the legacy constraint and upgrade with a live, bound snapshot.
+    c.execute("""ALTER TABLE external_educational_contexts ADD UNIQUE
+        (organization_id,recipient_user_id,runtime_assignment_ref)""")
+    channel.ensure_schema(c)
+    channel.ensure_schema(c)
+    assert channel.context(c, "external-bot-ref")["archived_at"] is None
+    with pytest.raises(ValueError, match="EDUCATIONAL_CONTEXT_ALREADY_ACTIVE"):
+        channel.prepare(c, snapshot=next_snapshot,
+                        snapshot_checksum=channel.checksum(next_snapshot), organization_id=17)
+    assert channel.context(c, "external-bot-ref")["assessment_assignment_id"] == old_id
     changed = {**snapshot, "extra": "new"}
     with pytest.raises(ValueError, match="ASSIGNMENT_REF_CONFLICT"):
         channel.prepare(
@@ -311,3 +326,49 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(
             snapshot_checksum=channel.checksum(changed),
             organization_id=17,
         )
+
+
+    def prepare_next():
+        return channel.prepare(c, snapshot=next_snapshot,
+                               snapshot_checksum=channel.checksum(next_snapshot), organization_id=17)
+
+    def repeat_completed():
+        return channel.repeat_completed_assignment(c, organization_id=17, previous_ref="external-bot-ref",
+            snapshot=next_snapshot, snapshot_checksum=channel.checksum(next_snapshot))
+
+    if repeat_mode == "revoked":
+        # Reproduce the result of the separate canonical cancellation operation.
+        c.execute("""UPDATE organization_assessment_assignments
+            SET status='revoked',revoked_at=NOW() WHERE id=%s""", (old_id,))
+        repeat = prepare_next
+    else:
+        from Api.assessment_assignment_cancellation import ensure_schema
+        ensure_schema(c)
+        c.execute("CREATE TABLE m5_cycles(assignment_id BIGINT,status TEXT,started_at TIMESTAMPTZ)")
+        c.execute("INSERT INTO m5_cycles VALUES(%s,'active',NOW())", (old_id,))
+        with pytest.raises(ValueError, match="EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED"):
+            repeat_completed()
+        c.execute("UPDATE m5_cycles SET status='calculated' WHERE assignment_id=%s", (old_id,))
+        repeat = repeat_completed
+
+    first = repeat()
+    assert first["assignment_id"] != old_id
+    assert repeat()["assignment_id"] == first["assignment_id"]
+    if repeat_mode == "calculated":
+        assert c.execute("SELECT status FROM m5_cycles WHERE assignment_id=%s", (old_id,)).fetchone() == {
+            "status": "calculated",
+        }
+        assert c.execute("""SELECT previous_status,new_status FROM organization_assessment_assignment_audit
+             WHERE assignment_id=%s""", (old_id,)).fetchall() == [
+            {"previous_status": "active", "new_status": "archived"},
+        ]
+    old_context = channel.context(c, "external-bot-ref")
+    assert old_context["archived_at"] is not None
+    assert old_context["snapshot_json"] == snapshot
+    assert old_context["snapshot_checksum"] == channel.checksum(snapshot)
+    assert old_context["assessment_assignment_id"] == old_id
+    assert channel.read_channel_state(c, assignment_ref="external-bot-ref")["state"] == "historical"
+    with pytest.raises(ValueError, match="EDUCATIONAL_CONTEXT_ARCHIVED"):
+        channel.prepare(c, snapshot=snapshot,
+                        snapshot_checksum=channel.checksum(snapshot), organization_id=17)
+    assert c.execute("SELECT COUNT(*) AS n FROM organization_assessment_assignments").fetchone()["n"] == 2

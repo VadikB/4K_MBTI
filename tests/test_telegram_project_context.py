@@ -12,8 +12,8 @@ def test_project_context_rejects_contact_fields_before_database(field):
 
 
 def test_changed_project_preview_cannot_be_confirmed(monkeypatch):
-    monkeypatch.setattr(channel, "context", lambda *args: {
-        "organization_id": 17, "runtime_assignment_ref": "canonical", "snapshot_checksum": "a" * 64})
+    monkeypatch.setattr(channel, "context", lambda *args, **kwargs: {
+        "archived_at": None, "organization_id": 17, "runtime_assignment_ref": "canonical", "snapshot_checksum": "a" * 64})
     old = {"C02a": {"participant_text": "Synthetic reviewed purpose"}}
     changed = {"C02a": {"participant_text": "Synthetic changed purpose"}}
 
@@ -49,12 +49,13 @@ def test_project_preview_uses_frozen_project_and_explicit_owner_terms(monkeypatc
         "course": {"name": "Synthetic course", "cohort": "pytest"},
     }
     row = {
+        "archived_at": None,
         "organization_id": 17,
         "runtime_assignment_ref": "canonical",
         "snapshot_json": snapshot,
         "snapshot_checksum": "a" * 64,
     }
-    monkeypatch.setattr(channel, "context", lambda *args: row)
+    monkeypatch.setattr(channel, "context", lambda *args, **kwargs: row)
     monkeypatch.setattr(channel, "service_actor", lambda *args: 42)
     calls = []
 

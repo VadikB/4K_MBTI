@@ -35,12 +35,18 @@ def ensure_schema(c) -> None:
         recipient_user_id BIGINT NOT NULL REFERENCES users(id),
         external_subject_ref UUID NOT NULL REFERENCES telegram_assessment_subjects(external_subject_ref),
         runtime_assignment_ref TEXT NOT NULL,
-        UNIQUE(organization_id,recipient_user_id,runtime_assignment_ref),
+        archived_at TIMESTAMPTZ,
         assessment_assignment_id BIGINT REFERENCES organization_assessment_assignments(id),
         status TEXT NOT NULL CHECK(status IN ('awaiting_admission','preparing','prepared')),
         snapshot_json JSONB NOT NULL,snapshot_checksum TEXT NOT NULL,
         admission_reasons_json JSONB NOT NULL DEFAULT '[]'::jsonb,external_cycle_id TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+    c.execute("ALTER TABLE external_educational_contexts ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ")
+    c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS telegram_current_context_scope
+        ON external_educational_contexts(organization_id,recipient_user_id,runtime_assignment_ref)
+        WHERE archived_at IS NULL""")
+    c.execute("""ALTER TABLE external_educational_contexts DROP CONSTRAINT IF EXISTS
+        external_educational_contexts_organization_id_recipient_use_key""")
     c.execute("""CREATE OR REPLACE FUNCTION protect_telegram_context() RETURNS trigger AS $$ BEGIN
         IF TG_OP='DELETE' OR NEW.source_system IS DISTINCT FROM OLD.source_system
           OR NEW.assignment_ref IS DISTINCT FROM OLD.assignment_ref
@@ -49,7 +55,8 @@ def ensure_schema(c) -> None:
           OR NEW.recipient_user_id IS DISTINCT FROM OLD.recipient_user_id
           OR NEW.runtime_assignment_ref IS DISTINCT FROM OLD.runtime_assignment_ref
           OR NEW.snapshot_json IS DISTINCT FROM OLD.snapshot_json
-          OR NEW.snapshot_checksum IS DISTINCT FROM OLD.snapshot_checksum THEN
+          OR NEW.snapshot_checksum IS DISTINCT FROM OLD.snapshot_checksum
+          OR (OLD.archived_at IS NOT NULL AND NEW IS DISTINCT FROM OLD) THEN
           RAISE EXCEPTION 'External assessment snapshots are immutable'; END IF; RETURN NEW;
         END $$ LANGUAGE plpgsql""")
     c.execute(
@@ -131,11 +138,21 @@ def context(c, assignment_ref: str, *, expected_id: int | None = None) -> dict:
     return dict(row)
 
 
+def _active_context(c, assignment_ref: str, *, expected_id: int | None = None) -> dict:
+    row = context(c, assignment_ref, expected_id=expected_id)
+    if row["archived_at"] is not None:
+        raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
+    return row
+
+
 def _action_context(c, assignment_ref: str, expected_id: int | None) -> dict:
     # Each write phase revalidates the same context under the lock shared with
     # other account writers. Purge can proceed between phases.
     c.execute("SELECT pg_advisory_xact_lock_shared(%s)", (8_044_001,))
-    return context(c, assignment_ref, expected_id=expected_id)
+    row = _active_context(c, assignment_ref, expected_id=expected_id)
+    # Share the recipient lock with preparation and the canonical cancellation.
+    c.execute("SELECT pg_advisory_xact_lock(%s)", (row["recipient_user_id"],))
+    return _active_context(c, assignment_ref, expected_id=expected_id)
 
 
 def project_role_for_cycle(c, *, assignment_id: int, profile: dict) -> dict | None:
@@ -234,6 +251,7 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
     ):
         raise ValueError("EDUCATIONAL_CONTEXT_CONFIGURATION_UNAVAILABLE")
     ref = snapshot["assignment_ref"]
+    c.execute("SELECT pg_advisory_xact_lock(%s)", (subject["runtime_owner_id"],))
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("tg-context:" + ref,)
     )
@@ -245,6 +263,14 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         if (previous["snapshot_checksum"] != snapshot_checksum or previous["organization_id"] != organization_id
                 or previous["recipient_user_id"] != subject["runtime_owner_id"]):
             raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
+        if previous["archived_at"] is not None:
+            raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
+        if previous["assessment_assignment_id"] is not None and c.execute(
+            """SELECT 1 FROM organization_assessment_assignments
+               WHERE id=%s AND status='revoked' AND revoked_at IS NOT NULL""",
+            (previous["assessment_assignment_id"],),
+        ).fetchone():
+            raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
     else:
         # A pre-FK orphan must never become the replay record of a new context.
         if c.execute("SELECT 1 FROM educational_channel_operations WHERE assignment_ref=%s LIMIT 1", (ref,)).fetchone():
@@ -258,6 +284,20 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         refs = {item["assignment_ref"] for item in refs if assessment_programs.allows_new_assignment(item)}
         if len(refs) != 1:
             raise ValueError("EDUCATIONAL_PROGRAM_SCOPE_SELECTION_REQUIRED")
+        runtime_ref = next(iter(refs))
+        prior = c.execute(
+            """SELECT x.id, a.status, a.revoked_at
+               FROM external_educational_contexts x
+               LEFT JOIN organization_assessment_assignments a ON a.id=x.assessment_assignment_id
+               WHERE x.organization_id=%s AND x.recipient_user_id=%s AND x.runtime_assignment_ref=%s
+                 AND x.archived_at IS NULL FOR UPDATE OF x""",
+            (organization_id, subject["runtime_owner_id"], runtime_ref),
+        ).fetchone()
+        if prior:
+            if prior["status"] != "revoked" or prior["revoked_at"] is None:
+                raise ValueError("EDUCATIONAL_CONTEXT_ALREADY_ACTIVE")
+            c.execute("UPDATE external_educational_contexts SET archived_at=NOW() WHERE id=%s",
+                      (prior["id"],))
         c.execute(
             """INSERT INTO external_educational_contexts(source_system,assignment_ref,organization_id,
             recipient_user_id,external_subject_ref,runtime_assignment_ref,status,snapshot_json,snapshot_checksum)
@@ -267,7 +307,7 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
                 organization_id,
                 subject["runtime_owner_id"],
                 subject["external_subject_ref"],
-                next(iter(refs)),
+                runtime_ref,
                 json.dumps(snapshot, ensure_ascii=False),
                 snapshot_checksum,
             ),
@@ -354,13 +394,98 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
     }
 
 
+def repeat_completed_assignment(
+    c,
+    *,
+    organization_id: int,
+    previous_ref: str,
+    snapshot: dict,
+    snapshot_checksum: str,
+) -> dict:
+    """Replace a calculated Telegram assignment in one operator transaction."""
+    previous = context(c, previous_ref)
+    c.execute("SELECT pg_advisory_xact_lock(%s)", (previous["recipient_user_id"],))
+    previous = context(c, previous_ref)
+    project = previous["snapshot_json"].get("project") or {}
+    next_project = snapshot.get("project") or {}
+    subject_ref = (snapshot.get("participant") or {}).get("external_subject_ref")
+    next_ref = snapshot.get("assignment_ref")
+    if (
+        previous["organization_id"] != organization_id
+        or str(previous["external_subject_ref"]) != subject_ref
+        or not project.get("code")
+        or project.get("code") != next_project.get("code")
+        or not project.get("local_ref")
+        or project.get("local_ref") != next_project.get("local_ref")
+        or not next_ref
+        or next_ref == previous_ref
+        or not previous["assessment_assignment_id"]
+    ):
+        raise ValueError("EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
+
+    assignment_id = previous["assessment_assignment_id"]
+    actor_id = service_actor(c, organization_id)
+    operation_id = "tg-repeat:" + checksum({
+        "previous": previous_ref, "next": next_ref, "checksum": snapshot_checksum,
+    })
+    if previous["archived_at"] is None:
+        cycles = c.execute(
+            "SELECT status,started_at FROM m5_cycles WHERE assignment_id=%s FOR UPDATE",
+            (assignment_id,),
+        ).fetchall()
+        if not cycles or any(row["status"] != "calculated" or row["started_at"] is None for row in cycles):
+            raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
+        changed = c.execute(
+            """UPDATE organization_assessment_assignments SET status='archived'
+               WHERE id=%s AND organization_id=%s AND recipient_user_id=%s
+                 AND assignment_ref=%s AND status='active' AND revoked_at IS NULL
+               RETURNING id""",
+            (assignment_id, organization_id, previous["recipient_user_id"], previous["runtime_assignment_ref"]),
+        ).fetchone()
+        if changed is None:
+            raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_ACTIVE")
+        c.execute(
+            """INSERT INTO organization_assessment_assignment_audit
+               (organization_id,assignment_id,recipient_user_id,actor_user_id,
+                operation_id,previous_status,new_status)
+               VALUES(%s,%s,%s,%s,%s,'active','archived')""",
+            (organization_id, assignment_id, previous["recipient_user_id"], actor_id, operation_id),
+        )
+        c.execute("UPDATE external_educational_contexts SET archived_at=NOW() WHERE id=%s",
+                  (previous["id"],))
+    elif not c.execute(
+        """SELECT 1 FROM organization_assessment_assignment_audit
+           WHERE organization_id=%s AND actor_user_id=%s AND operation_id=%s
+             AND assignment_id=%s AND new_status='archived'""",
+        (organization_id, actor_id, operation_id, assignment_id),
+    ).fetchone():
+        raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
+
+    result = prepare(c, snapshot=snapshot, snapshot_checksum=snapshot_checksum,
+                     organization_id=organization_id)
+    current = context(c, next_ref)
+    new_assignment = c.execute(
+        """SELECT request_fingerprint FROM organization_assessment_assignments
+           WHERE id=%s AND status='active' AND revoked_at IS NULL""",
+        (result["assignment_id"],),
+    ).fetchone()
+    if (
+        not new_assignment
+        or new_assignment["request_fingerprint"] != snapshot_checksum
+        or result["assignment_id"] == assignment_id
+        or current["runtime_assignment_ref"] != previous["runtime_assignment_ref"]
+    ):
+        raise ValueError("EDUCATIONAL_NEXT_ASSIGNMENT_NOT_READY")
+    return result
+
+
 def preview_project_context(c, *, assignment_ref: str, terms: dict) -> dict:
     """Adapt the frozen project to existing Questionnaire, never a company fixture.
 
     Purpose/usage/case rules are supplied and approved by the project owner;
     there is no embedded substantive default in this adapter.
     """
-    row = context(c, assignment_ref)
+    row = _active_context(c, assignment_ref)
     snapshot = row["snapshot_json"]
     project, course = snapshot["project"], snapshot["course"]
     activity = {
@@ -414,7 +539,7 @@ def preview_project_context(c, *, assignment_ref: str, terms: dict) -> dict:
 def confirm_project_context(
     c, *, assignment_ref: str, revision_id: int, preview_checksum: str
 ) -> dict:
-    row = context(c, assignment_ref)
+    row = _active_context(c, assignment_ref)
     preview = c.execute(
         """SELECT * FROM questionnaire_response_revisions
         WHERE id=%s AND organization_id=%s AND assignment_ref=%s
@@ -444,7 +569,7 @@ def confirm_project_context(
 def connect_program(
     c, *, assignment_ref: str, program_definition_id: int, operation_id: str
 ) -> dict:
-    row = context(c, assignment_ref)
+    row = _active_context(c, assignment_ref)
     if program_definition_id not in {x["id"] for x in _compatible_programs(c, row)}:
         raise ValueError("EDUCATIONAL_CONTEXT_PROGRAM_NOT_COMPATIBLE")
     value = assessment_programs.connect(
@@ -544,6 +669,8 @@ def read_channel_state(connection, *, assignment_ref: str) -> dict:
         "next_action": None,
         "progress": None,
     }
+    if context["archived_at"] is not None:
+        return {**base, "state": "historical"}
     from Api.assessment.assignment import read_assignment
 
     assignment_id = context["assessment_assignment_id"]
