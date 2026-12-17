@@ -201,7 +201,7 @@ def assignment_counts(s):
         bindings = c.execute('''SELECT b.id,b.assignment_id FROM organization_assessment_source_bindings b
             JOIN organization_assessment_assignments a ON a.id=b.assignment_id WHERE a.organization_id=%s AND a.assignment_ref=%s''', (s['org'], s['ref'])).fetchall()
         cycles = c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']
-        assessments = c.execute('''SELECT a.assessment_id, a.assignment_id, a.program_definition_id
+        assessments = c.execute('''SELECT a.assessment_id::text AS assessment_id, a.assignment_id, a.program_definition_id
             FROM assessments a JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
             WHERE assignment.organization_id=%s AND assignment.assignment_ref=%s ORDER BY a.assignment_id''',
             (s['org'], s['ref'])).fetchall()
