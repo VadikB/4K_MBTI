@@ -177,7 +177,7 @@ export const openProcessing = ({ assessmentId, cycleId = state.productCycleId, c
       window.sessionStorage.setItem(budgetKey, String(deadline));
     } catch { /* Use the in-memory deadline when storage is unavailable. */ }
     cycleView = {
-      cycleId, ownerId, scopeKey, identityEpoch: state.identityEpoch,
+      cycleId, assessmentId: assessmentId || previous?.assessmentId, ownerId, scopeKey, identityEpoch: state.identityEpoch,
       snapshot: cycleSnapshotsByScope.get(scopeKey) ?? null,
       completionPending: Boolean(completion),
       deadline: deadline ?? Date.now() + 60000, delay: CYCLE_POLL_INTERVAL_MS, polling: false,
@@ -340,7 +340,8 @@ const renderCycleOutcome = (view, kind, { readError = false } = {}) => {
       if (!isCycleViewCurrent(view) || availableReport(view.snapshot) !== reportId) return;
       clearProcessingTimer();
       view.request?.abort();
-      openReport({ m8CycleId: view.cycleId, m8ReportId: reportId });
+      openReport({ m8CycleId: view.cycleId,
+        m8AssessmentId: view.snapshot?.assessment_id || view.assessmentId, m8ReportId: reportId });
     });
   }
   if (retry) {

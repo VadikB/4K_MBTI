@@ -1416,8 +1416,9 @@ export const downloadSelectedReportPdf = () => {
 };
 
 export const openReport = (options = {}) => {
-  const { returnTarget = 'home', returnToManagement = false, m8CycleId = null, m8ReportId = null, customerAccess = false,
+  const { returnTarget = 'home', returnToManagement = false, m8AssessmentId = null, m8ReportId = null, customerAccess = false,
     previousReportId = '', comparisonView = false } = options;
+  const m8CycleId = m8AssessmentId || options.m8CycleId;
   const managementNavigation = customerAccess
     ? options.managementNavigation ?? window.history.state?.managementNavigation : null;
   const adminReportsView = customerAccess && returnTarget === 'admin-reports' ? window.history.state?.adminReportsView : null;
@@ -1466,6 +1467,7 @@ export const openReport = (options = {}) => {
     for (const id of ['m8-report-detail', 'm8-report-summary', 'm8-report-partial', 'm8-report-update', 'report-download-status', 'm8-report-metadata', 'm8-report-tabs', 'm8-report-tab-select', 'm8-report-chart', 'm8-report-chart-note', 'm8-report-skills', 'm8-report-coverage', 'm8-report-limitations', 'm8-report-recommendations', 'm8-report-recommendation-notices']) {
       document.getElementById(id)?.replaceChildren();
     }
+    document.querySelector('.m8-comparison')?.classList.toggle('hidden', customerAccess || Boolean(m8AssessmentId));
     const comparisonButton = document.getElementById('m8-comparison-open');
     if (comparisonButton) { comparisonButton.disabled = true; comparisonButton.onclick = null; }
     const comparisonSelect = document.getElementById('m8-comparison-select');
@@ -1486,7 +1488,10 @@ export const openReport = (options = {}) => {
     delete download.dataset.m8ReportId;
     delete download.dataset.m8ReportAccess;
     download.disabled = true;
-    const url = new URL(window.location.href); url.searchParams.set('screen', 'report'); url.searchParams.set('cycle_id', m8CycleId);
+    const url = new URL(window.location.href);
+    url.searchParams.set('screen', 'report');
+    url.searchParams.delete('cycle_id');
+    url.searchParams.set(m8AssessmentId ? 'assessment_id' : 'cycle_id', m8CycleId);
     if (m8ReportId) url.searchParams.set('report_id', m8ReportId);
     else url.searchParams.delete('report_id');
     if (customerAccess) url.searchParams.set('report_access', 'customer');
@@ -1514,7 +1519,8 @@ export const openReport = (options = {}) => {
         }
       };
       void loadM8Report(m8CycleId, selectedReportId, isCurrent, ownerId, customerAccess,
-        { previousReportId, comparisonView: comparisonView && !customerAccess, comparisonState, selectReport }).then(
+        { assessmentId: m8AssessmentId, previousReportId,
+          comparisonView: comparisonView && !customerAccess && !m8AssessmentId, comparisonState, selectReport }).then(
         () => refocus(document.getElementById('m8-report-title')), (error) => {
           if (!isCurrent()) return;
           if ([401, 403].includes(error.status)) {
@@ -2070,7 +2076,8 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
   if (!isCurrent()) return;
   if (
     (!customerAccess && Number(report.owner_user_id) !== Number(ownerId))
-    || String(report.cycle_id) !== String(cycleId)
+    || String(report.assessment_id || report.cycle_id) !== String(cycleId)
+    || (comparisonOptions.assessmentId && String(report.assessment_id) !== String(comparisonOptions.assessmentId))
     || (reportId && String(report.id) !== String(reportId))
   ) throw new Error('Сессия или выбранный отчёт изменились.');
   const c67 = report.c67;
@@ -2079,16 +2086,19 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
     const checkFreshness = async () => {
       if (!isCurrent() || document.visibilityState === 'hidden') return;
       try {
+        const customerSource = report.assessment_id ? 'assessments' : 'cycles';
         const response = await fetch(customerAccess
-          ? `/users/admin/m8-access/cycles/${encodeURIComponent(cycleId)}/reports/latest`
+          ? `/users/admin/m8-access/${customerSource}/${encodeURIComponent(cycleId)}/reports/latest`
           : `/users/assessment/m8/cycles/${encodeURIComponent(cycleId)}/reports/latest`);
         const latest = await readApiResponse(response, 'Не удалось проверить актуальность отчёта.');
-        if (!isCurrent() || String(latest.id) === String(report.id)) return;
+        if (!isCurrent() || String(latest.id) === String(report.id)
+          || (report.assessment_id && String(latest.assessment_id) !== String(report.assessment_id))) return;
         const update = document.getElementById('m8-report-update');
         update.innerHTML = '<h3>Отчёт обновлён</h3><p>Откройте актуальный отчёт, чтобы увидеть исправление.</p><button class="ghost-button compact-ghost" type="button">Открыть актуальный отчёт</button>';
         update.classList.remove('hidden');
         update.querySelector('button')?.addEventListener('click', () => openReport({
-          m8CycleId: cycleId, m8ReportId: latest.id, returnTarget: state.reportReturnTarget, customerAccess,
+          m8CycleId: cycleId, m8AssessmentId: report.assessment_id, m8ReportId: latest.id,
+          returnTarget: state.reportReturnTarget, customerAccess,
           returnToManagement: window.history.state?.returnToManagement === true,
         }), { once: true });
       } catch { /* The saved view remains stable when freshness is unavailable. */ }
@@ -2150,7 +2160,8 @@ const loadM8Report = async (cycleId, reportId, isCurrent, ownerId, customerAcces
   download.dataset.m8ReportId = report.id;
   download.dataset.m8ReportAccess = customerAccess ? 'customer' : 'owner';
   download.disabled = false;
-  if (!customerAccess) void setupM8ComparisonOptions(cycleId, report.id, isCurrent, comparisonOptions);
+  document.querySelector('.m8-comparison')?.classList.toggle('hidden', customerAccess || Boolean(report.assessment_id));
+  if (!customerAccess && !report.assessment_id) void setupM8ComparisonOptions(cycleId, report.id, isCurrent, comparisonOptions);
 };
 
 export const resolveAssessmentSessionIdByCode = async () => {

@@ -26,12 +26,18 @@ export const renderAdminReports = () => {
   if (!data) return;
   adminReportsSearch.value = state.adminReportsSearch || '';
   organization.innerHTML = (data.organizations || []).map((item) => option(item.id, item.name, data.organization_id)).join('');
-  const programs = new Set(data.programs || []);
-  if (state.adminReportsProgram) programs.add(state.adminReportsProgram);
   const exactValue = scopedProgram ? 'program-definition:' + scopedProgram.id : '';
+  const variants = new Map((data.program_versions || []).map((item) => [item.program_definition_id, item]));
+  if (scopedProgram && !variants.has(scopedProgram.id)) {
+    variants.set(scopedProgram.id, { program_definition_id: scopedProgram.id, title: scopedProgram.label });
+  }
+  const exactOptions = [...variants.values()].map((item) =>
+    option('program-definition:' + item.program_definition_id,
+      [item.title, item.program_version].filter(Boolean).join(' · '), exactValue));
+  const names = new Set(data.program_versions ? [] : data.programs || []);
+  if (state.adminReportsProgram) names.add(state.adminReportsProgram);
   program.innerHTML = option('', 'Все программы', exactValue || state.adminReportsProgram || '') +
-    (scopedProgram ? option(exactValue, scopedProgram.label, exactValue) : '') +
-    [...programs].map((item) => option(item, item, state.adminReportsProgram)).join('');
+    exactOptions.join('') + [...names].map((item) => option(item, item, state.adminReportsProgram)).join('');
   status.value = state.adminReportsStatus || '';
   adminReportsFound.textContent = 'Найдено: ' + data.total;
   adminReportsList.innerHTML = '';
@@ -45,17 +51,19 @@ export const renderAdminReports = () => {
       '<div class="admin-report-cell admin-report-date">' + escapeHtml(dateLabel(item.collection_closed_at)) + '</div>' +
       '<div class="admin-report-cell admin-report-status"><span class="admin-status-pill ' +
       (item.status === 'ready' ? 'done' : item.status === 'failed' ? 'draft' : 'active') + '">' +
-      statusLabels[item.status] + '</span></div>' +
+      statusLabels[item.status] + '</span>' +
+      (item.result_summary?.label ? '<div>' + escapeHtml(item.result_summary.label) + '</div>' : '') + '</div>' +
       '<div class="admin-report-cell admin-report-download-action"></div>';
     if (ready) {
       const actions = row.lastElementChild;
       const open = document.createElement('button');
       open.className = 'ghost-button compact-ghost';
       open.type = 'button';
-      open.textContent = 'Открыть';
+      open.textContent = ['insufficient', 'without_score'].includes(item.result_summary?.kind)
+        ? 'Открыть пояснение' : 'Открыть';
       open.addEventListener('click', async () => {
         const module = await import('../report.js');
-        module.openReport({ m8CycleId: item.cycle_id, m8ReportId: item.report_id,
+        module.openReport({ m8CycleId: item.cycle_id, m8AssessmentId: item.assessment_id, m8ReportId: item.report_id,
           customerAccess: true, returnTarget: 'admin-reports',
           returnToManagement: window.history.state?.returnToManagement === true });
       });
@@ -183,8 +191,10 @@ organization?.addEventListener('change', () => {
   refresh();
 });
 program?.addEventListener('change', () => {
-  scopedProgram = null;
-  state.adminReportsProgram = program.value;
+  const match = /^program-definition:(\d+)$/.exec(program.value);
+  const known = match && state.adminReports?.program_versions?.find((item) => item.program_definition_id === Number(match[1]));
+  scopedProgram = match ? { id: Number(match[1]), label: known?.title || program.selectedOptions[0]?.textContent } : null;
+  state.adminReportsProgram = scopedProgram ? '' : program.value;
   state.adminReportsPage = 1;
   persistAssessmentContext();
   refresh();

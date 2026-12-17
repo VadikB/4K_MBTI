@@ -122,6 +122,15 @@ const performCardAction = async (card, _event) => {
     return;
   }
   if (card.runtime_kind === 'assessment' && card.assessment_id) {
+    if (card.action === 'open_report' && card.report_id) {
+      const ownerId = state.pendingUser?.id;
+      const epoch = state.identityEpoch;
+      const { openReportScreen } = await import('../screen-loaders.js');
+      if (state.currentScreen === 'dashboard' && state.pendingUser?.id === ownerId && state.identityEpoch === epoch) {
+        await openReportScreen({ returnTarget: 'home', m8AssessmentId: card.assessment_id, m8ReportId: card.report_id });
+      }
+      return;
+    }
     if (card.action === 'open_processing') {
       const ownerId = state.pendingUser?.id;
       const identityEpoch = state.identityEpoch;

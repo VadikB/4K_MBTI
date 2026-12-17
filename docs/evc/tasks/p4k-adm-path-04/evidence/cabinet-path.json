@@ -1,0 +1,459 @@
+{
+  "base_sha": "07bb04ce7d074c512411c5126a1123c2423f2813",
+  "product_sha": "fca6306cb72a1d390b8ab7e78edbfea24dc5effc",
+  "frontend_main_sha256": "a5948ed635f143efe78321f896daa318a0b44318dbb0740eeaf10a3181861385",
+  "frontend_assets_verified": 85,
+  "postgresql_major": 15,
+  "mode": "Chromium plus actual HTTP and isolated PostgreSQL with controlled provider",
+  "node": "v22.23.5",
+  "browser": "153.0.8010.12",
+  "started_utc": "2026-12-17T05:07:19.468Z",
+  "finished_utc": "2026-12-17T05:09:19.585Z",
+  "baseline_chromium": {
+    "scenario": "adm04-specialist-finish",
+    "expected": "processing",
+    "observed": "collection_closed",
+    "completed": 2,
+    "planned": 9,
+    "assertion": "FAIL"
+  },
+  "completed_assessments": [
+    {
+      "name": "adm04-specialist-finish",
+      "status": "PASS",
+      "assessment_id": "1b554ffb-5a5f-42ec-ad5f-3027f8433853",
+      "assignment_id": 1,
+      "owner_role": "admin",
+      "planned": 9,
+      "completed": 2,
+      "command_kinds": [
+        "prepare",
+        "start",
+        "submit",
+        "next",
+        "submit",
+        "finish"
+      ],
+      "program": {
+        "id": 2,
+        "version": "2.3",
+        "assignment_ref": "specialist-pilot"
+      },
+      "before": {
+        "state": "between",
+        "positions": [
+          {
+            "position": 0,
+            "case_id": "CASE.SPEC.01",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:23.024767+03:00",
+            "closed_at": "2026-12-17T08:07:43.024767+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "8e0d17bef534c20ef5a8e9c2e1d77af68a9a17b7c0b1ce3b5aa39c176af6a41f",
+            "submission_checksum": "cfc82063081fbab12924996c75a3406b05da220c22b3601659ef0f93e885e2d6",
+            "submission_count": 1
+          },
+          {
+            "position": 1,
+            "case_id": "CASE.SPEC.02",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:43.024767+03:00",
+            "closed_at": "2026-12-17T08:08:03.024767+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "249fe13dae7c39b492dedd187a09a3f89473f4df521ce8c531ba713210e35847",
+            "submission_checksum": "8e2e621df578745982a6b7cf4963984d397e6ea04e174ef9344c9a4af748db46",
+            "submission_count": 1
+          },
+          {
+            "position": 2,
+            "case_id": "CASE.SPEC.03",
+            "state": "ready",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null,
+            "final_checksum": null
+          }
+        ]
+      },
+      "closure": {
+        "state": "collection_closed",
+        "close_reason": "participant_finished",
+        "positions": [
+          {
+            "position": 0,
+            "case_id": "CASE.SPEC.01",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:23.024767+03:00",
+            "closed_at": "2026-12-17T08:07:43.024767+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "8e0d17bef534c20ef5a8e9c2e1d77af68a9a17b7c0b1ce3b5aa39c176af6a41f",
+            "submission_checksum": "cfc82063081fbab12924996c75a3406b05da220c22b3601659ef0f93e885e2d6",
+            "submission_count": 1
+          },
+          {
+            "position": 1,
+            "case_id": "CASE.SPEC.02",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:43.024767+03:00",
+            "closed_at": "2026-12-17T08:08:03.024767+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "249fe13dae7c39b492dedd187a09a3f89473f4df521ce8c531ba713210e35847",
+            "submission_checksum": "8e2e621df578745982a6b7cf4963984d397e6ea04e174ef9344c9a4af748db46",
+            "submission_count": 1
+          },
+          {
+            "position": 2,
+            "case_id": "CASE.SPEC.03",
+            "state": "cancelled",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null,
+            "final_checksum": null
+          }
+        ]
+      },
+      "after": {
+        "positions": [
+          {
+            "position": 0,
+            "case_id": "CASE.SPEC.01",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:23.024767+03:00",
+            "closed_at": "2026-12-17T08:07:43.024767+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "8e0d17bef534c20ef5a8e9c2e1d77af68a9a17b7c0b1ce3b5aa39c176af6a41f",
+            "submission_checksum": "cfc82063081fbab12924996c75a3406b05da220c22b3601659ef0f93e885e2d6",
+            "submission_count": 1
+          },
+          {
+            "position": 1,
+            "case_id": "CASE.SPEC.02",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:43.024767+03:00",
+            "closed_at": "2026-12-17T08:08:03.024767+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "249fe13dae7c39b492dedd187a09a3f89473f4df521ce8c531ba713210e35847",
+            "submission_checksum": "8e2e621df578745982a6b7cf4963984d397e6ea04e174ef9344c9a4af748db46",
+            "submission_count": 1
+          },
+          {
+            "position": 2,
+            "case_id": "CASE.SPEC.03",
+            "state": "cancelled",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null,
+            "final_checksum": null
+          }
+        ],
+        "work": [
+          {
+            "kind": "m6",
+            "state": "completed",
+            "count": 2
+          },
+          {
+            "kind": "m6_indicator",
+            "state": "completed",
+            "count": 13
+          },
+          {
+            "kind": "prepare",
+            "state": "completed",
+            "count": 3
+          },
+          {
+            "kind": "report",
+            "state": "completed",
+            "count": 1
+          },
+          {
+            "kind": "review",
+            "state": "completed",
+            "count": 3
+          }
+        ],
+        "legacy": {
+          "cycles": 0,
+          "sessions": 0
+        }
+      },
+      "pending": {
+        "status": "processing",
+        "processing_stage": "m6",
+        "report_id": null,
+        "presented_cases": 2,
+        "completed_cases": 2
+      },
+      "ready": {
+        "status": "report_ready",
+        "report_id": "de88df4a-d2d7-45b1-96a3-73379b5549f3",
+        "results_revision_id": "31e90ee6-5f98-4e54-9c48-d3d15fa0b97b",
+        "presented_cases": 2,
+        "completed_cases": 2,
+        "result_summary": {
+          "kind": "partial",
+          "label": "Частичный или ограниченный результат",
+          "limited": true,
+          "technical_failure": false
+        }
+      },
+      "publication": {
+        "assessment_id": "1b554ffb-5a5f-42ec-ad5f-3027f8433853",
+        "results_id": "26a914d4-e6a2-4a47-ba91-75775bd1c7b1",
+        "results_revision_id": "31e90ee6-5f98-4e54-9c48-d3d15fa0b97b",
+        "report_id": "de88df4a-d2d7-45b1-96a3-73379b5549f3",
+        "status": "ready",
+        "progress": {
+          "closed": 2,
+          "formula": "submitted AS / immutable Assessment plan route",
+          "planned": 9,
+          "completed": 2,
+          "presented": 2,
+          "interrupted": 0,
+          "not_presented": 7
+        }
+      },
+      "registry": {
+        "pending": {
+          "assessment_id": "1b554ffb-5a5f-42ec-ad5f-3027f8433853",
+          "assignment_id": 1,
+          "program_definition_id": 2,
+          "program_version": "2.3",
+          "status": "preparing",
+          "report_id": null,
+          "results_revision_id": null
+        },
+        "ready": {
+          "assessment_id": "1b554ffb-5a5f-42ec-ad5f-3027f8433853",
+          "assignment_id": 1,
+          "program_definition_id": 2,
+          "program_version": "2.3",
+          "status": "ready",
+          "report_id": "de88df4a-d2d7-45b1-96a3-73379b5549f3",
+          "results_revision_id": "31e90ee6-5f98-4e54-9c48-d3d15fa0b97b"
+        }
+      }
+    },
+    {
+      "name": "adm04-student-finish",
+      "status": "PASS",
+      "assessment_id": "86786fda-654a-499c-be51-02c09fe30e75",
+      "assignment_id": 1,
+      "owner_role": "member",
+      "planned": 5,
+      "completed": 1,
+      "command_kinds": [
+        "prepare",
+        "start",
+        "submit",
+        "finish"
+      ],
+      "program": {
+        "id": 2,
+        "version": "1.0",
+        "assignment_ref": "student-pilot"
+      },
+      "before": {
+        "state": "between",
+        "positions": [
+          {
+            "position": 0,
+            "case_id": "CASE.STUD.01",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:43.925903+03:00",
+            "closed_at": "2026-12-17T08:08:03.925903+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "a146871669c20cd476bf271e2dfe2d77e1917bbaa91e233cc5ce1b4b8b0574ca",
+            "submission_checksum": "e5a8fa2ef173a05ef6903d43bdc562ccafde4ff72e5a06248f4e17f211b36f68",
+            "submission_count": 1
+          },
+          {
+            "position": 1,
+            "case_id": "CASE.STUD.02",
+            "state": "ready",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null,
+            "final_checksum": null
+          }
+        ]
+      },
+      "closure": {
+        "state": "collection_closed",
+        "close_reason": "participant_finished",
+        "positions": [
+          {
+            "position": 0,
+            "case_id": "CASE.STUD.01",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:43.925903+03:00",
+            "closed_at": "2026-12-17T08:08:03.925903+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "a146871669c20cd476bf271e2dfe2d77e1917bbaa91e233cc5ce1b4b8b0574ca",
+            "submission_checksum": "e5a8fa2ef173a05ef6903d43bdc562ccafde4ff72e5a06248f4e17f211b36f68",
+            "submission_count": 1
+          },
+          {
+            "position": 1,
+            "case_id": "CASE.STUD.02",
+            "state": "cancelled",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null,
+            "final_checksum": null
+          }
+        ]
+      },
+      "after": {
+        "positions": [
+          {
+            "position": 0,
+            "case_id": "CASE.STUD.01",
+            "state": "closed",
+            "presented_at": "2026-12-17T08:07:43.925903+03:00",
+            "closed_at": "2026-12-17T08:08:03.925903+03:00",
+            "close_reason": "explicit_submission",
+            "final_checksum": "a146871669c20cd476bf271e2dfe2d77e1917bbaa91e233cc5ce1b4b8b0574ca",
+            "submission_checksum": "e5a8fa2ef173a05ef6903d43bdc562ccafde4ff72e5a06248f4e17f211b36f68",
+            "submission_count": 1
+          },
+          {
+            "position": 1,
+            "case_id": "CASE.STUD.02",
+            "state": "cancelled",
+            "presented_at": null,
+            "closed_at": null,
+            "close_reason": null,
+            "final_checksum": null
+          }
+        ],
+        "work": [
+          {
+            "kind": "m6",
+            "state": "completed",
+            "count": 1
+          },
+          {
+            "kind": "m6_indicator",
+            "state": "completed",
+            "count": 8
+          },
+          {
+            "kind": "prepare",
+            "state": "completed",
+            "count": 2
+          },
+          {
+            "kind": "report",
+            "state": "completed",
+            "count": 1
+          },
+          {
+            "kind": "review",
+            "state": "completed",
+            "count": 2
+          }
+        ],
+        "legacy": {
+          "cycles": 0,
+          "sessions": 0
+        }
+      },
+      "pending": {
+        "status": "processing",
+        "processing_stage": "m6",
+        "report_id": null,
+        "presented_cases": 1,
+        "completed_cases": 1
+      },
+      "ready": {
+        "status": "report_ready",
+        "report_id": "bccbb734-a561-4870-8083-350f6df9c4bd",
+        "results_revision_id": "23fdc758-3ca1-457a-98d2-c293c564229d",
+        "presented_cases": 1,
+        "completed_cases": 1,
+        "result_summary": {
+          "kind": "partial",
+          "label": "Частичный или ограниченный результат",
+          "limited": true,
+          "technical_failure": false
+        }
+      },
+      "publication": {
+        "assessment_id": "86786fda-654a-499c-be51-02c09fe30e75",
+        "results_id": "fadff91a-ad04-4afa-b11e-e3ec0d203652",
+        "results_revision_id": "23fdc758-3ca1-457a-98d2-c293c564229d",
+        "report_id": "bccbb734-a561-4870-8083-350f6df9c4bd",
+        "status": "ready",
+        "progress": {
+          "closed": 1,
+          "formula": "submitted AS / immutable Assessment plan route",
+          "planned": 5,
+          "completed": 1,
+          "presented": 1,
+          "interrupted": 0,
+          "not_presented": 4
+        }
+      },
+      "registry": {
+        "pending": {
+          "assessment_id": "86786fda-654a-499c-be51-02c09fe30e75",
+          "assignment_id": 1,
+          "program_definition_id": 2,
+          "program_version": "1.0",
+          "status": "preparing",
+          "report_id": null,
+          "results_revision_id": null
+        },
+        "ready": {
+          "assessment_id": "86786fda-654a-499c-be51-02c09fe30e75",
+          "assignment_id": 1,
+          "program_definition_id": 2,
+          "program_version": "1.0",
+          "status": "ready",
+          "report_id": "bccbb734-a561-4870-8083-350f6df9c4bd",
+          "results_revision_id": "23fdc758-3ca1-457a-98d2-c293c564229d"
+        }
+      }
+    }
+  ],
+  "regressions": [
+    {
+      "name": "adm04-specialist-finish",
+      "status": "PASS"
+    },
+    {
+      "name": "adm04-student-finish",
+      "status": "PASS"
+    },
+    {
+      "name": "adm03-specialist-between",
+      "status": "PASS"
+    },
+    {
+      "name": "adm03-student-resume",
+      "status": "PASS"
+    },
+    {
+      "name": "resolved-answer-member-keep",
+      "status": "PASS"
+    },
+    {
+      "name": "resolved-answer-member-use-saved",
+      "status": "PASS"
+    },
+    {
+      "name": "resolved-answer-admin-keep",
+      "status": "PASS"
+    },
+    {
+      "name": "resolved-answer-admin-use-saved",
+      "status": "PASS"
+    },
+    {
+      "name": "receipt-after-draft-choice",
+      "status": "PASS"
+    }
+  ]
+}

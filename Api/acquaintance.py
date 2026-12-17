@@ -91,6 +91,13 @@ def early_readiness(connection, *, user_id: int) -> dict:
         (user_id, organization["id"], user_id, organization["id"]),
     ).fetchall()
     managed = assignment_sources.schema_available(connection)
+    if managed and len(assignment_rows) > 1:
+        from Api.assessment.current import completed_assignment_refs
+
+        completed = completed_assignment_refs(connection, organization_id=organization["id"], user_id=user_id)
+        remaining = [row for row in assignment_rows if row["assignment_ref"] not in completed]
+        if remaining:
+            assignment_rows = remaining
     if not assignment_rows:
         if managed or str(organization.get("role") or "") == "admin":
             return _waiting_assignment(organization)

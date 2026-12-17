@@ -44,6 +44,7 @@ def test_registered_new_source_reads_saved_m6_quotes_without_legacy_entities(ass
             with c.transaction():c.execute("UPDATE m8_result_revisions SET reason='rewrite' WHERE id=%s",(revision_id,))
 
 
+@pytest.mark.parametrize("assessed", ["cabinet"], indirect=True)
 def test_customer_registry_keeps_closed_assessment_waiting_for_real_m6(assessed):
     from Api import m8_report_access
     connect,identity,owner,administrator,_=assessed
@@ -64,6 +65,7 @@ def test_customer_registry_keeps_closed_assessment_waiting_for_real_m6(assessed)
         assert results.owned_history(c,owner)[0]['report_id'] is None
 
 
+@pytest.mark.parametrize("assessed", ["cabinet"], indirect=True)
 def test_total_waits_for_last_m6_then_reuses_registered_revision_and_existing_report(assessed,monkeypatch):
     from Api.assessment import total,worker,report
     from datetime import datetime,timezone
@@ -352,6 +354,7 @@ def test_historical_revision_and_report_survive_additive_schema_without_old_exec
         assert not hasattr(legacy,'create')
 
 
+@pytest.mark.parametrize("assessed", ["cabinet"], indirect=True)
 def test_technical_total_failure_retries_without_re_evaluating_m6(assessed,monkeypatch):
     from Api.assessment import total
     connect,identity,owner,_,_=assessed

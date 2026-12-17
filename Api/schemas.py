@@ -409,6 +409,10 @@ class ParticipantAssessmentCard(BaseModel):
     between_situations: bool = False
     calendar_deadline: datetime | None = None
     report_id: str | None = None
+    results_revision_id: str | None = None
+    result_summary: dict | None = None
+    processing_stage: str | None = None
+    failure_stage: str | None = None
     closed_at: datetime | None = None
 
 

@@ -112,15 +112,13 @@ def test_historical_full_plan_eight_not_materialized_one_and_read_entry_has_no_w
     assert len(db.positions) == 1
 
 
-def test_closed_cycle_card_uses_saved_program_name(cabinet):
+def test_closed_legacy_cycle_is_not_rendered_in_the_cabinet(cabinet):
     _client, db, _model, _admission, _returning, history = cabinet
     db.cycle.update(status='calculated', collection_closed_at=datetime(2026, 11, 15, tzinfo=timezone.utc),
                     assessment_title='Current renamed program')
     history.append({'cycle_id': db.cycle_id, 'program_name': 'Saved program at completion',
                     'status': 'report_ready', 'report_id': str(uuid4())})
-    card = dashboard(cabinet)['completed_assessments'][0]
-    assert card['title'] == 'Saved program at completion'
-    assert card['action'] == 'open_report'
+    assert dashboard(cabinet)['completed_assessments'] == []
 
 
 def test_presented_three_of_eight_is_independent_of_completed_and_catalogue(cabinet):
@@ -163,19 +161,18 @@ def test_historical_return_is_read_only_without_continue_route(cabinet):
     assert card['current_position_no'] == 3
 
 
-def test_closed_cycle_uses_one_owned_history_entry_and_new_assignment_is_visible(cabinet):
+def test_new_assignment_is_visible_after_a_closed_legacy_cycle(cabinet):
     _client, db, model, _admission, _returning, history = cabinet
     db.cycle.update(status='calculated', collection_closed_at=datetime(2026, 11, 16, tzinfo=timezone.utc))
     history.append({'cycle_id': db.cycle_id, 'status': 'report_ready', 'report_id': 'saved-report'})
     result = dashboard(cabinet)
     assert result['current_assessments'] == []
-    assert len(result['completed_assessments']) == 1
-    assert result['completed_assessments'][0]['action'] == 'open_report'
+    assert result['completed_assessments'] == []
     model['assignment_id'] = 92
     result = dashboard(cabinet)
     assert len(result['current_assessments']) == 1
     assert result['current_assessments'][0]['journey_state'] == 'preparing'
-    assert len(result['completed_assessments']) == 1
+    assert result['completed_assessments'] == []
 
 
 def test_owner_bootstrap_rejects_missing_and_foreign_identity(cabinet):

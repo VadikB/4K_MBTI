@@ -62,7 +62,7 @@ test('server dashboard journey preserves safe profile and reports subroutes on r
   assert.match(dashboardJourney, /openProfileScreen\(\)/);
   assert.match(dashboardJourney, /state\.currentScreen === 'reports'/);
   assert.match(dashboardJourney, /openReportsScreen\(\)/);
-  assert.match(main, /screen === 'report' && params\.get\('cycle_id'\)[\s\S]*m8CycleId: params\.get\('cycle_id'\)/);
+  assert.match(main, /screen === 'report' && \(params\.get\('assessment_id'\) \|\| params\.get\('cycle_id'\)\)[\s\S]*m8AssessmentId: params\.get\('assessment_id'\)/);
   assert.match(main, /if \(screen === 'report'\) \{[\s\S]*openReportsScreen\(\)[\s\S]*Старая ссылка/);
   assert.doesNotMatch(main, /requestedLegacyReportSessionId/);
 });

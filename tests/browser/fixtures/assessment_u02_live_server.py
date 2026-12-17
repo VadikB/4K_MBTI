@@ -21,6 +21,7 @@ from Api.config import settings
 from Api.m5_case_runtime import checksum
 from Api.assessment import routes as assessment_routes, storage
 from tests.assessment_assignment_fixtures import isolated_release_db, publish_cabinet_program_successor
+from tests.assessment_report_fixture import publish_controlled_result
 from tests.integration.test_assessment_assignment_db import _controlled_as
 from tests.integration.test_assessment_recovery_db import _fail, _work, recovery_scenario
 from tests.integration.test_assessment_runtime_db import drain
@@ -73,7 +74,12 @@ def build(scenario, *, versions=None):
                 'situation_id': scenario.current['situation_id'] if scenario.current else None}
 
     @app.post('/__u02/control/{action}')
-    def control(action: Literal['fail-turn', 'drain', 'tick', 'expire', 'revoke', 'stop']):
+    def control(action: Literal['fail-turn', 'drain', 'tick', 'expire', 'revoke', 'stop', 'publish-result']):
+        if action == 'publish-result':
+            saved, published = publish_controlled_result(scenario.connect, scenario.identity, at=scenario.clock.now)
+            return {'assessment_id': saved['assessment_id'], 'results_id': saved['id'],
+                    'results_revision_id': saved['revision_id'], 'report_id': published['id'],
+                    'status': published['status'], 'partial_result': saved['results']['partial_result']}
         if action == 'fail-turn':
             work = _fail(scenario, _work(scenario, 0, 'dialogue'))
             return {'work_id': str(work['id']), 'failure_version': work['attempt']}
@@ -121,6 +127,7 @@ def build(scenario, *, versions=None):
                     position['submission_count'] = len(submissions)
                 return storage.encoded({
                     'assessment_id': row['assessment_id'], 'assignment_id': row['assignment_id'], 'state': row['status'],
+                    'close_reason': row['close_reason'],
                     'program_definition_id': row['program_definition_id'], 'plan_checksum': row['plan_checksum'],
                     'position': row['position'], 'positions': positions, 'started_at': row['started_at'],
                     'actions': actions, 'receipts': receipts,

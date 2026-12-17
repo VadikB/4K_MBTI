@@ -17,6 +17,34 @@ _M6_VERSION = "3.8.3"
 _M6_CHECKSUM = "f216d3c1d3558c8e4f70db8198e5c6103d5d8af0efa0a1b5f08b16def2bd3021"
 
 
+# Shared identity check for cabinet reads. Current membership is a separate access decision.
+CABINET_BINDING_JOINS_SQL = """JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+JOIN assessment_program_definitions program ON program.id=a.program_definition_id
+LEFT JOIN assessment_personalized_profiles profile ON profile.id=a.profile_id"""
+CABINET_BINDING_SQL = """a.owner_user_id=assignment.recipient_user_id
+    AND program.status IN ('published','retired')
+    AND program.assignment_ref=assignment.assignment_ref
+    AND program.catalog_version_id=a.catalog_version_id
+    AND program.definition_checksum=a.program_checksum
+    AND CASE WHEN a.plan_json IS NULL THEN EXISTS (
+        SELECT 1 FROM organization_assessment_source_bindings b
+        WHERE b.assignment_id=a.assignment_id
+          AND b.assessment_configuration_id=program.assessment_configuration_id
+    ) ELSE a.plan_json->'program'->>'id'=program.id::text
+        AND a.plan_json->'program'->>'checksum'=a.program_checksum
+        AND a.plan_json->'program'->>'version'=program.version
+        AND a.plan_json->'program'->>'code'=program.code
+        AND a.plan_json->'catalog'->>'db_id'=a.catalog_version_id::text
+        AND a.plan_json->'profile'->>'id'=a.profile_id::text
+        AND a.plan_json->'profile'->>'checksum'=profile.checksum
+        AND profile.user_id=a.owner_user_id AND profile.organization_id=assignment.organization_id
+        AND profile.frozen_at IS NOT NULL END"""
+PLAN_ROUTE_SQL = """CASE WHEN jsonb_typeof(a.plan_json->'route')='array'
+    THEN a.plan_json->'route' END"""
+PLAN_CASE_VALID_SQL = """COALESCE(item->'case'->>'id','') <> ''
+    AND COALESCE(item->'case'->>'version','') <> ''"""
+
+
 def ensure_schema(connection) -> None:
     connection.execute("""CREATE TABLE IF NOT EXISTS assessments (
         assessment_id UUID PRIMARY KEY,

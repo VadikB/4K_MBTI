@@ -134,37 +134,12 @@ def test_owner_and_admin_http_scope_ignores_legacy_recipient_list(test_database_
         assert not m8_report_access.customer_can_read_report(connection, report_id=str(report_id), user_id=22)
         assert not m8_report_access.customer_can_read_report(connection, report_id=str(report_id), user_id=23)
         assert m8_report_access.customer_can_read_report(connection, report_id=str(report_id), user_id=21)
-        pending_cycle, failed_cycle = uuid4(), uuid4()
-        connection.execute("""INSERT INTO m5_cycles(id,cycle_id,owner_user_id,organization_id,
-            personalized_profile_id,usage_scope,status,display_snapshot_json,collection_closed_at)
-            VALUES(4,%s,11,1,500,'assessment','calculation_pending',
-              '{"program_name":"Программа B"}'::jsonb,now()-interval '4 days'),
-              (5,%s,11,1,500,'assessment','failed',
-              '{"program_name":"Программа B"}'::jsonb,now()-interval '5 days')""",
-            (pending_cycle, failed_cycle))
+        # The organization cabinet lists Assessment only. Old report links and
+        # comparison retain their historical ACL and are tested below.
         page = m8_report_access.page_customer_reports(connection, user_id=21)
-        assert page['total'] == 4 and page['items'][0]['program_name'] == 'Программа A'
-        assert page['items'][0]['report_id'] == str(correction_report_id)
-        assert len(page['items']) == 4 and page['organization_id'] == 1
-        assert m8_report_access.page_customer_reports(connection, user_id=21, page_size=1, page=2)['items'][0]['cycle_id'] == str(previous_cycle)
-        assert m8_report_access.page_customer_reports(connection, user_id=21, program='Программа B')['total'] == 3
-        assert m8_report_access.page_customer_reports(connection, user_id=21, status='preparing')['items'][0]['report_id'] is None
-        assert m8_report_access.page_customer_reports(connection, user_id=21, status='failed')['items'][0]['cycle_id'] == str(failed_cycle)
-        assert m8_report_access.page_customer_reports(connection, user_id=21, query='Другой')['total'] == 2
-        assert m8_report_access.page_customer_reports(connection, user_id=21, query='несуществующий')['total'] == 0
+        assert page["items"] == [] and page["total"] == 0 and page["organization_id"] == 1
         with pytest.raises(PermissionError):
             m8_report_access.page_customer_reports(connection, user_id=21, organization_id=2)
-        connection.execute('INSERT INTO m7_cycle_plans VALUES(1,1),(2,2),(3,3)')
-        connection.execute("""INSERT INTO m7_plan_revisions VALUES
-            (1,1,'{"pilot_plan_binding":{"contract":"m7_pilot_plan_binding/1","program_ref":{"id":701}}}'),
-            (1,2,'{}'),
-            (2,1,'{"pilot_plan_binding":{"contract":"m7_pilot_plan_binding/1","program_ref":{"id":702}}}'),
-            (3,1,'{"pilot_plan_binding":{"contract":"m7_pilot_plan_binding/1","program_ref":{"id":701}}}')""")
-        for version, expected in ((701, cycle_id), (702, previous_cycle)):
-            exact = m8_report_access.page_customer_reports(connection, user_id=21, program_definition_id=version)
-            assert [item['cycle_id'] for item in exact['items']] == [str(expected)]
-        assert m8_report_access.page_customer_reports(connection, user_id=21, program_definition_id=999)['total'] == 0
-        assert m8_report_access.page_customer_reports(connection, user_id=21)['total'] == 4
 
         @contextmanager
         def get_connection():
@@ -224,7 +199,7 @@ def test_owner_and_admin_http_scope_ignores_legacy_recipient_list(test_database_
             assert client.get(comparison, params={'previous_report_id': str(previous_report)}).status_code == 403
             for token in ('admin', 'new'):
                 client.cookies.set(routes.SESSION_COOKIE_NAME, token)
-                assert client.get('/users/admin/m8-access/reports').json()['items'][0]['program_name'] == 'Программа A'
+                assert client.get('/users/admin/m8-access/reports').json()['items'] == []
                 detail = client.get(admin)
                 assert detail.status_code == 200 and detail.json()['participant_name'] == 'Участник'
                 assert 'validator_trace' not in detail.text and 'dialogue' not in detail.text
@@ -232,10 +207,10 @@ def test_owner_and_admin_http_scope_ignores_legacy_recipient_list(test_database_
             for token in ('removed', 'foreign'):
                 client.cookies.set(routes.SESSION_COOKIE_NAME, token)
                 items = client.get('/users/admin/m8-access/reports').json()['items']
-                if token == 'removed':
-                    assert items == []
-                else:
-                    assert [item['report_id'] for item in items] == [str(foreign_report)]
+                assert items == []
+                if token == 'foreign':
+                    other_report = f'/users/admin/m8-access/reports/{foreign_report}'
+                    assert client.get(other_report).status_code == 200
                 assert client.get(admin).status_code == client.get(admin + '/pdf').status_code == 403
         connection.rollback()
 

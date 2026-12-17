@@ -100,6 +100,8 @@ jobs:
         include:
           - lane: fast
             shard: ""
+          - lane: adm04
+            shard: ""
           - lane: runtime-1-of-4
             shard: "1/4"
           - lane: runtime-2-of-4
@@ -179,13 +181,13 @@ jobs:
         run: npx playwright install chromium
 
       - name: Browser acceptance — fast lane
-        if: matrix.shard == ''
+        if: matrix.lane == 'fast'
         env:
           BROWSER_SUITE: fast
         run: node tests/browser/fixtures/run-receipt.mjs
 
       - name: Assessment draft decisions over HTTP and PostgreSQL
-        if: matrix.shard == ''
+        if: matrix.lane == 'fast'
         shell: bash
         env:
           TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
@@ -204,18 +206,33 @@ jobs:
           exit "$draft_status"
 
       - name: Current Assessment in both cabinets
-        if: matrix.shard == ''
+        if: matrix.lane == 'fast'
         env:
           TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
           P4K_U02_BROWSER_EVIDENCE: ${{ runner.temp }}/assessment-cabinets-live.json
         run: node tests/browser/assessment-u02-live.mjs adm03-specialist-between adm03-student-resume
 
       - name: Current Assessment evidence
-        if: always() && matrix.shard == ''
+        if: always() && matrix.lane == 'fast'
         uses: actions/upload-artifact@v4
         with:
           name: assessment-cabinets-live
           path: ${{ runner.temp }}/assessment-cabinets-live.json
+          if-no-files-found: warn
+
+      - name: Completed Assessment in both cabinets
+        if: matrix.lane == 'adm04'
+        env:
+          TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
+          P4K_U02_BROWSER_EVIDENCE: ${{ runner.temp }}/assessment-completed-live.json
+        run: node tests/browser/assessment-u02-live.mjs adm04-specialist-finish adm04-student-finish
+
+      - name: Completed Assessment evidence
+        if: always() && matrix.lane == 'adm04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: assessment-completed-live
+          path: ${{ runner.temp }}/assessment-completed-live.json
           if-no-files-found: warn
 
       - name: Browser acceptance — runtime shard ${{ matrix.shard }}
@@ -229,7 +246,7 @@ jobs:
         run: python scripts/check_run_artifacts.py --clean
 
       - name: Browser evidence (no credentials or auth traces)
-        if: always()
+        if: always() && matrix.lane != 'adm04'
         uses: actions/upload-artifact@v4
         with:
           name: full-verification-browser-${{ matrix.lane }}

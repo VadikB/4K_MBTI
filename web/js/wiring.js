@@ -1944,6 +1944,7 @@ if (adminOrganizationsList) {
           returnTarget: state.adminOrganizations?.is_superadmin ? 'home' : 'admin-organizations',
           managementNavigation,
           m8CycleId: button.dataset.cycleId || null,
+          m8AssessmentId: button.dataset.assessmentId || null,
           m8ReportId: reportId,
           customerAccess: button.dataset.reportAccess === 'customer',
         }));
