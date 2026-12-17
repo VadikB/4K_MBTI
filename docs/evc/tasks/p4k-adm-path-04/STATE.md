@@ -77,3 +77,37 @@ contract №04, M8 v1.2 §§7–8 (FROZEN), M8 Results/Report и Partial Result 
 | `docs/methodology/source-sets/2026-10-01/derived/M8-v1.2.md` | `f0272e304f36dc2d58777080b753a5fcc55578d22947e3afbae308b8afb71e0e` |
 | `docs/architecture/product-4k/1.0/updates/2026-10-01/source.md` | `ee03f59d78e441f69964352bcd94a1e7c375c2ce306433a8d0cd056ba3af93d2` |
 | `docs/evc/tasks/p4k-postw02-04/evidence/glossary-sections.txt` | `0fddb7ca393795512c2e82229a10da5c0f02848f1bb463f6c965d472c2368658` |
+
+## Проверки продуктового дерева
+
+Продуктовый коммит `fca6306cb72a1d390b8ab7e78edbfea24dc5effc`.
+[Квитанция Chromium и PostgreSQL](evidence/cabinet-path.json) содержит точные
+Assessment, assignment, ProgramDefinition, Results, Results revision и Report,
+факты предъявления, причину завершения, счётчик finish и checksum ответов.
+В Specialist сохранены 2 из 9, в Student — 1 из 5. SPEC.03 не предъявлялась.
+При отказе в подтверждении finish не отправлялся. Из закрытого рабочего экрана
+открывались ожидание и затем тот же Report. Старая редакция и её PDF читаются
+по точным ID после публикации новой. Аудит customer-чтений сохранён.
+
+| Команда или сценарий | Фактический результат |
+| --- | --- |
+| `npm run lint:js`, `node --test tests/frontend/*.test.mjs` | PASS, 301 тест |
+| `npm run build:web`, `git diff --exit-code -- web/dist`, `scripts/frontend_manifest.py --compare-git` | PASS. Node.js 22.23.5, 85 assets, сборка совпала с Git |
+| `pytest -m 'not integration and not e2e and not llm'` | PASS, 1419. Повтор с доступом к localhost и тестовым файлам после локального ограничения sandbox |
+| `pytest -m e2e tests/e2e` | PASS, 206 |
+| `pytest --run-integration` для completed cabinets, ADM03, Assessment Results, customer ACL и отмены | PASS, 38 на продуктовом коммите. Две настоящие оценки одного владельца, две редакции, ACL и отказ после снятия прав, фильтр, pagination, таймер и отмена до старта |
+| Chromium + HTTP + PostgreSQL через `assessment-u02-live.mjs` | PASS, 9 на продуктовом коммите, включая Specialist/Student, ADM03 и ADM02 |
+| Playwright ADM-UI, ADM-VIS, Assessment, Report и PDF | Все сценарии успешны в адресном наборе из 92 и повторе трёх исправленных проверок. ADM-UI сохраняет точную программу и «Все программы», прежний Cycle отсутствует в реестре |
+| `git diff --check` | PASS |
+| GitHub Full verification | До Ready не запускается. Необходим после независимой приёмки |
+
+Нативная PostgreSQL 15 использовалась только на localhost с отдельной
+`p4k_adm04_pytest`. На GitHub задан PostgreSQL 16 из закреплённого ECR.
+Реальных вызовов LLM и писем нет. Отдельный выпуск приложения не выполнялся.
+
+Полный локальный набор `pytest --run-integration -q -m integration` дал
+400 PASS на рабочем составе до финальной сверки границ доступа. После уточнения
+личного архива и customer-доступа повторены 38 адресных интеграционных тестов
+на продуктовом SHA. Отдельный повтор HTTP и контрактных unit дал 240 PASS.
+Сборка и сквозная квитанция привязаны к продуктовому коммиту. Последующий коммит
+содержит только этот отчёт и артефакт доказательств.
