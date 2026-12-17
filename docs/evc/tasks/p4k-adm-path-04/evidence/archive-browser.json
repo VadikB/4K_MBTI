@@ -1,0 +1,167 @@
+{
+  "started_utc": "2026-12-17T05:33:15.047Z",
+  "finished_utc": "2026-12-17T05:34:34.290Z",
+  "mode": "Chromium plus actual HTTP and isolated PostgreSQL with controlled provider",
+  "node": "v22.23.5",
+  "browser": "153.0.8010.12",
+  "product_sha": "a6a36e51ce10c4ae9e23d30746b250c746c46a03",
+  "results": [
+    {
+      "name": "adm04-specialist-finish",
+      "status": "PASS",
+      "assessment_id": "941a4c91-ed5c-4434-a629-a81acd4519c7",
+      "assignment_id": 1,
+      "program": {
+        "id": 2,
+        "name": "Baseline",
+        "version": "2.3",
+        "assignment_ref": "specialist-pilot"
+      },
+      "planned": 9,
+      "completed": 2,
+      "close_reason": "participant_finished",
+      "plan_checksum": "eb0901027d7eaa4dd9bd3ee3cd6a3e9562e6d96c87dea221bf24f75dfe0f4f90",
+      "positions": [
+        {
+          "position": 0,
+          "case_id": "CASE.SPEC.01",
+          "state": "closed",
+          "final_checksum": "91d00428e61ca0ab73927b09c8344f97af656057c9fafd453a2fbd68cd39c5b0",
+          "submission_checksum": "65894bf253f8589b0ae72890577ccac730d21e22d3fca5dd154b0db26769201e"
+        },
+        {
+          "position": 1,
+          "case_id": "CASE.SPEC.02",
+          "state": "closed",
+          "final_checksum": "1b990f5608511d3dfee287dddfbefed37deee43b370fe849313e6c979a336dd3",
+          "submission_checksum": "a7e39438216b0d344209b747968ac1088730edd3256f7c2ea87a6af18423d4e5"
+        },
+        {
+          "position": 2,
+          "case_id": "CASE.SPEC.03",
+          "state": "cancelled",
+          "final_checksum": null
+        }
+      ],
+      "command_kinds": [
+        "prepare",
+        "start",
+        "submit",
+        "next",
+        "submit",
+        "finish"
+      ],
+      "owner_status": [
+        "processing",
+        "report_ready"
+      ],
+      "registry_status": [
+        "preparing",
+        "ready"
+      ],
+      "publication": {
+        "results_id": "a2d83825-c66d-457b-ac1f-c74931725112",
+        "results_revision_id": "0df69a70-a079-45e1-9133-b9d3fe92bd6f",
+        "report_id": "0d3e8c07-1876-498f-9fef-a752efa62842",
+        "status": "ready"
+      }
+    },
+    {
+      "name": "adm04-student-finish",
+      "status": "PASS",
+      "assessment_id": "b5083e5d-627e-47b2-8ce0-772fbfcfd569",
+      "assignment_id": 1,
+      "program": {
+        "id": 2,
+        "name": "Студенты · 5 кейсов",
+        "version": "1.0",
+        "assignment_ref": "student-pilot"
+      },
+      "planned": 5,
+      "completed": 1,
+      "close_reason": "participant_finished",
+      "plan_checksum": "a762055e6bcdeb512fe7a71b252279cf4b2b0d715942701b1ae3dcdebffcf30d",
+      "positions": [
+        {
+          "position": 0,
+          "case_id": "CASE.STUD.01",
+          "state": "closed",
+          "final_checksum": "57990b16289c80e8407907a9c521b3c8e57a850665934a15d9c2a4d14fb1fd72",
+          "submission_checksum": "4567b00cea39596db7b1cb1dfe41d2dd3fbc96330f42b9eb945663b75278ecaa"
+        },
+        {
+          "position": 1,
+          "case_id": "CASE.STUD.02",
+          "state": "cancelled",
+          "final_checksum": null
+        }
+      ],
+      "command_kinds": [
+        "prepare",
+        "start",
+        "submit",
+        "finish"
+      ],
+      "owner_status": [
+        "processing",
+        "report_ready"
+      ],
+      "registry_status": [
+        "preparing",
+        "ready"
+      ],
+      "publication": {
+        "results_id": "2afd15c0-9845-40f1-8c51-16f852c31c65",
+        "results_revision_id": "91b835f9-0614-4355-aa0f-12253c3cb7e1",
+        "report_id": "347ced9c-6a18-48f4-9ecc-80a536bd30ba",
+        "status": "ready"
+      }
+    },
+    {
+      "name": "adm03-specialist-between",
+      "status": "PASS",
+      "assessment_id": "5b0cf2e2-d4ae-41ed-93a4-459f6226cd79",
+      "assignment_id": 1,
+      "program": "specialist",
+      "planned": 9,
+      "completed": 2,
+      "program_definitions": {
+        "initial": {
+          "id": 2,
+          "name": "Baseline",
+          "version": "2.3",
+          "assignment_ref": "specialist-pilot"
+        },
+        "alternate": {
+          "id": 3,
+          "name": "Baseline",
+          "version": "2.3.903",
+          "assignment_ref": "specialist-pilot"
+        }
+      }
+    },
+    {
+      "name": "adm03-student-resume",
+      "status": "PASS",
+      "assessment_id": "bb072b39-d5a8-46c5-8932-d794d4b95af7",
+      "assignment_id": 1,
+      "program": "student",
+      "planned": 5,
+      "completed": 1,
+      "program_definitions": {
+        "initial": {
+          "id": 2,
+          "name": "Студенты · 5 кейсов",
+          "version": "1.0",
+          "assignment_ref": "student-pilot"
+        },
+        "alternate": {
+          "id": 3,
+          "name": "Студенты · 5 кейсов",
+          "version": "1.0.903",
+          "assignment_ref": "student-pilot"
+        }
+      }
+    }
+  ]
+}
