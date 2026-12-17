@@ -37,7 +37,6 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
       try { return (await fetch(base + '/health/ready')).status; } catch { return 0; }
     }, { timeout: 30000 }).toBe(200);
     await context.addCookies([{ name: fixture.cookie_name, value: fixture.session, url: base }]);
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const requests = [];
@@ -220,23 +219,23 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     expect(saved.request().postDataJSON()).toMatchObject({
       user_ids: [fixture.members.assign], assignment_ref: fixture.ref, role_profile_version_id: fixture.role,
     });
-    await expect(row('assign').locator('.admin-organization-current-stage')).toHaveText('Оценка назначена');
+    await expect(row('assign').locator('.admin-organization-current-stage')).toHaveText('Ожидаются сведения участника');
     await expect(panel.locator('#admin-organizations-status')).toContainText('Участник для назначения: оценка назначена');
 
     const before = requests.length;
-    await expect(row('running').locator('.admin-organization-current-stage')).toHaveText('Проверяем материалы ситуации');
-    await row('running').getByRole('button', { name: 'Проверить состояние' }).click();
+    await expect(row('running').locator('.admin-organization-current-stage')).toHaveText('Идёт подготовка оценки');
+    const firstCheck = row('first_failed').getByRole('button', { name: 'Проверить состояние' });
+    await firstCheck.click();
     await expect(dialog.locator('[data-card-check-feedback]')).toHaveText('Состояние обновлено.');
     await page.keyboard.press('Escape');
-    await expect(row('running').getByRole('button', { name: 'Проверить состояние' })).toBeFocused();
+    await expect(firstCheck).toBeFocused();
     await expect(row('active').locator('.admin-organization-current-stage')).toHaveText('Оценка выполняется');
-    await expect(row('failed').locator('.admin-organization-current-stage')).toHaveText('Не удалось завершить подготовку следующей ситуации');
+    await expect(row('failed').locator('.admin-organization-current-stage')).toHaveText('Ожидание следующей ситуации');
     await memberCard('failed').click();
-    await expect(dialog.locator('[data-card-description]')).toHaveText('Оценка приостановлена. Завершено 0 из 2 ситуаций.');
-    await expect(dialog).toContainText('Последний подтверждённый этап · Проверяем материалы ситуации');
-    await expect(dialog.locator('[data-card-case]')).toContainText(fixture.cases.failed);
-    await dialog.getByRole('button', { name: 'Скопировать номер' }).click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fixture.cases.failed);
+    await expect(dialog.locator('[data-card-description]')).toHaveText('Завершено 1 из 2 ситуаций. На текущем этапе подтверждён сбой.');
+    await expect(dialog.locator('[data-card-last-stage]')).toBeHidden();
+    await expect(dialog.locator('[data-card-case]')).toBeHidden();
+    await expect(dialog.getByRole('button', { name: 'Скопировать номер' })).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Проверить состояние' }).click();
     await expect(dialog.locator('[data-card-check-feedback]')).toHaveText('Состояние обновлено.');
     expect(requests.slice(before).filter((request) => request.method() !== 'GET')).toEqual([]);
@@ -251,7 +250,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     });
     const people = selectedOrganization.members;
     for (const [key, generalProfile, label, start] of [
-      ['profile_ready', false, 'Заполнены', 'Заблокирован'],
+      ['profile_ready', false, 'Заполнены', 'Нет подтверждённых сведений'],
       ['profile_pending', true, 'Нет подтверждённых сведений', 'Нет подтверждённых сведений'],
     ]) {
       const member = people.find((item) => item.user_id === fixture.members[key]);

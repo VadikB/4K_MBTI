@@ -50,6 +50,7 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     const baseline = fixture('readback');
     expect(baseline.membership).toEqual({ role: 'member', is_participant: true });
     expect(baseline.connections).toHaveLength(0);
+    expect(baseline.assessment).toBeNull();
     expect(baseline.cycles).toHaveLength(0);
     expect(baseline.superadmin_memberships).toBe(0);
     save('baseline', baseline);
@@ -72,7 +73,7 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     const superCard = superPage.locator(`[data-organization-id="${orgId}"]`);
     await expect(superCard).toBeVisible();
     const connect = superCard.locator('form[data-action="connect-assessment-program"]');
-    await connect.locator('[name="program_definition_id"]').selectOption(String(programA.id));
+    await connect.locator('[name="program_definition_id"]').selectOption(String(programA.id), { timeout: 10000 });
     await connect.getByRole('button', { name: 'Подключить', exact: true }).click();
     // Текст option виден до завершения команды; ждём точный readback подключения.
     await expect(connect.locator('[data-program-connection-state]'))
@@ -160,6 +161,10 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     const afterAssignment = fixture('readback');
     expect(afterAssignment.assignment).toBeTruthy();
     expect(afterAssignment.binding).toBeTruthy();
+    expect(afterAssignment.assessment).toMatchObject({
+      assessment_id: expect.any(String), assignment_id: afterAssignment.assignment.id,
+      program_definition_id: programA.id, program_checksum: programA.definition_checksum, status: 'awaiting_profile',
+    });
     expect(afterAssignment.cycles).toHaveLength(0);
     save('after-assignment', afterAssignment);
 
@@ -171,17 +176,37 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     await expect(userPage.locator('#admin-organizations-panel')).toBeVisible();
     expect(fixture('readback').cycles).toHaveLength(0);
 
-    const report = fixture('seed-cycle');
+    const report = fixture('seed-report');
     const ownedReport = `${base}/users/assessment/m8/reports/${report.report_id}`;
     const adminReport = `${base}/users/admin/m8-access/reports/${report.report_id}`;
+    const expectPdf = async (url) => {
+      const response = await userPage.request.get(url);
+      expect(response.status()).toBe(200);
+      expect((await response.body()).subarray(0, 4).toString()).toBe('%PDF');
+    };
     const beforeRevoke = await userPage.request.get(ownedReport);
     expect(beforeRevoke.status()).toBe(200);
-    expect((await userPage.request.get(adminReport)).status()).toBe(200);
+    const beforeRevokeAdmin = await userPage.request.get(adminReport);
+    expect(beforeRevokeAdmin.status()).toBe(200);
+    for (const response of [beforeRevoke, beforeRevokeAdmin]) {
+      expect(await response.json()).toMatchObject({
+        id: report.report_id, assessment_id: afterAssignment.assessment.assessment_id,
+        results_revision_id: report.results_revision_id,
+      });
+    }
+    await expectPdf(adminReport + '/pdf');
+    await expectPdf(ownedReport + '/pdf');
     const frozen = fixture('readback');
-    expect(frozen.cycles).toHaveLength(1);
+    expect(frozen.assessment).toMatchObject({
+      assessment_id: afterAssignment.assessment.assessment_id, program_definition_id: programA.id,
+      profile_id: expect.any(Number), plan_checksum: expect.any(String), status: 'collection_closed',
+    });
+    expect(frozen.cycles).toHaveLength(0);
+    expect(frozen.reports).toEqual([expect.objectContaining({ id: report.report_id,
+      results_revision_id: report.results_revision_id, c67_checksum: expect.any(String), payload_checksum: expect.any(String) })]);
     save('saved-a', frozen);
     await overview.click();
-    await connect.locator('[name="program_definition_id"]').selectOption(String(programB.id));
+    await connect.locator('[name="program_definition_id"]').selectOption(String(programB.id), { timeout: 10000 });
     await connect.getByRole('button', { name: 'Подключить', exact: true }).click();
     await expect(connect.locator('[data-program-connection-state]'))
       .toContainText('Подключено: Синтетическая программа 2.0 · 2.0');
@@ -194,6 +219,7 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     expect(switched.connections[0].superseded).toBe(true);
     expect(switched.assignment).toEqual(frozen.assignment);
     expect(switched.binding).toEqual(frozen.binding);
+    expect(switched.assessment).toEqual(frozen.assessment);
     expect(switched.cycles).toEqual(frozen.cycles);
     expect(switched.reports).toEqual(frozen.reports);
     expect(switched.control_connections).toBe(0);
@@ -208,12 +234,14 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     const stillOwnsReport = await userPage.request.get(ownedReport);
     expect(stillOwnsReport.status()).toBe(200);
     expect(await stillOwnsReport.json()).toEqual(await beforeRevoke.json());
+    await expectPdf(ownedReport + '/pdf');
     await userPage.reload();
     await expect(userPage.locator('#admin-organizations-panel')).toBeHidden();
     const revoked = fixture('readback');
     expect(revoked.membership).toEqual({ role: 'member', is_participant: true });
     expect(revoked.assignment).toEqual(frozen.assignment);
     expect(revoked.binding).toEqual(frozen.binding);
+    expect(revoked.assessment).toEqual(frozen.assessment);
     expect(revoked.cycles).toEqual(frozen.cycles);
     expect(revoked.reports).toEqual(frozen.reports);
     expect(revoked.superadmin_memberships).toBe(0);
@@ -226,8 +254,12 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     await grant.getByLabel('Рабочая почта').fill('participant@example.test');
     await grant.getByRole('button', { name: 'Добавить', exact: true }).click();
     await expect(participantAdmin).toContainText('Также участник оценки');
-    expect(fixture('readback').membership).toEqual({ role: 'admin', is_participant: true });
+    const restored = fixture('readback');
+    expect(restored.membership).toEqual({ role: 'admin', is_participant: true });
+    expect(restored.assessment).toEqual(frozen.assessment);
+    expect(restored.reports).toEqual(frozen.reports);
     expect((await userPage.request.get(adminReport)).status()).toBe(200);
+    await expectPdf(adminReport + '/pdf');
   } finally {
     try {
       await Promise.allSettled([superContext.close(), userContext.close()]);

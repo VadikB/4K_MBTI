@@ -101,13 +101,28 @@ test('ADM-UI-03 participant reads a reply after signing in again before completi
     await expect(returned.getByRole('heading', { name: step })).toBeVisible();
     const newCookie = (await returned.context().cookies()).find(cookie => cookie.name === 'agent4k_session_token');
     expect(Boolean(firstSession && newCookie && firstSession.value !== newCookie.value)).toBe(true);
+    const assignedUrl = base + '/users/assessment/assignments/' + fixture.assignment_id + '/assessment';
+    const assignedResponse = await returned.request.get(assignedUrl);
+    expect(assignedResponse.status()).toBe(200);
+    const assigned = await assignedResponse.json();
+    expect(assigned).toMatchObject({
+      assessment_id: expect.any(String), assignment_id: fixture.assignment_id,
+      status: 'awaiting_profile', position: 0, elapsed_seconds: 0,
+    });
+    expect(assigned).not.toHaveProperty('route');
     const readJourney = async () => (await returned.request.get(journeyUrl)).json();
     const before = await readJourney();
     expect(before).toMatchObject({
-      next_action: 'show_onboarding', can_open_dashboard: false,
+      next_action: 'show_onboarding', can_open_dashboard: true,
       onboarding: { status: 'in_progress', current_step: 1 },
-      assessment: { status: 'not_started', cycle_id: null },
-      acquaintance: { mandatory_complete: false, assessment_name: null, late_readiness: { personalized_profile_id: null } },
+      assessment: {
+        status: 'awaiting_profile', runtime_kind: 'assessment', assessment_id: assigned.assessment_id,
+        assignment_id: fixture.assignment_id, assessment_situation_id: null, cycle_id: null,
+      },
+      acquaintance: {
+        mandatory_complete: false, assessment_name: null, late_readiness: { personalized_profile_id: null },
+        assigned_assessment: assigned,
+      },
     });
     const mutations = [];
     returned.on('request', request => {
@@ -143,9 +158,13 @@ test('ADM-UI-03 participant reads a reply after signing in again before completi
     }
     await expect(returned.locator('#dashboard-panel')).toBeHidden();
     expect(await readJourney()).toMatchObject({
-      next_action: before.next_action, can_open_dashboard: false, onboarding: before.onboarding,
+      next_action: before.next_action, can_open_dashboard: before.can_open_dashboard, onboarding: before.onboarding,
       assessment: before.assessment,
+      acquaintance: {
+        mandatory_complete: false, late_readiness: { personalized_profile_id: null }, assigned_assessment: assigned,
+      },
     });
+    expect(await (await returned.request.get(assignedUrl)).json()).toEqual(assigned);
     expect(mutations).toEqual([]);
   } finally {
     await Promise.allSettled(contexts.map(context => context.close()));

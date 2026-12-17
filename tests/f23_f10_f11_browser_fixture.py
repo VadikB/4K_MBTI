@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,14 +28,17 @@ def readback(connection, state):
     binding = connection.execute("""SELECT assessment_configuration_id,role_profile_version_id,
         questionnaire_revision_id FROM organization_assessment_source_bindings
         WHERE assignment_id=%s ORDER BY id DESC LIMIT 1""", (assignment["id"],)).fetchone() if assignment else None
+    assessment = connection.execute("""SELECT assessment_id,assignment_id,owner_user_id,program_definition_id,
+        program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at,closed_at,close_reason
+        FROM assessments WHERE assignment_id=%s""", (assignment["id"],)).fetchone() if assignment else None
     cycles = connection.execute("""SELECT assignment_id,personalized_profile_id,
         profile_ref_json,selected_role_ref_json,target_set_json,parameter_sources_json,status
         FROM m5_cycles WHERE owner_user_id=%s AND organization_id=%s ORDER BY id""",
         (user_id, organization_id)).fetchall()
-    reports = connection.execute("""SELECT p.id,p.c67_checksum
+    reports = connection.execute("""SELECT p.id,p.c67_checksum,rr.id AS results_revision_id,rr.payload_checksum
         FROM m8_reports p JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-        JOIN m8_results r ON r.id=rr.results_id JOIN m5_cycles c ON c.id=r.cycle_db_id
-        WHERE c.owner_user_id=%s AND c.organization_id=%s ORDER BY p.id""", (user_id, organization_id)).fetchall()
+        JOIN m8_results r ON r.id=rr.results_id WHERE r.assessment_id=%s ORDER BY p.id""",
+        (assessment["assessment_id"],)).fetchall() if assessment else []
     return {
         "membership": dict(membership) if membership else None,
         "role_only": connection.execute("""SELECT u.email, m.role, m.is_participant
@@ -48,6 +50,7 @@ def readback(connection, state):
             (data["control_organization_id"],)).fetchone()["n"],
         "assignment": dict(assignment) if assignment else None,
         "binding": dict(binding) if binding else None,
+        "assessment": dict(assessment) if assessment else None,
         "cycles": [dict(row) for row in cycles],
         "reports": reports,
         "superadmin_memberships": connection.execute("""SELECT COUNT(*) AS n
@@ -57,13 +60,16 @@ def readback(connection, state):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["publish", "readback", "seed-cycle"])
+    parser.add_argument("action", choices=["publish", "readback", "seed-report"])
     parser.add_argument("--state", type=Path, required=True)
     args = parser.parse_args()
     state = json.loads(args.state.read_text())
     with owned(state):
         from Api.database import get_connection
         if args.action == "publish":
+            from Api import assessment_programs
+            from tests.assessment_assignment_fixtures import synthetic_catalog_execution
+
             with get_connection() as connection:
                 org = connection.execute("SELECT id FROM organizations WHERE code='e102_synthetic'").fetchone()
                 control = connection.execute("SELECT id FROM organizations WHERE code='e102_other'").fetchone()
@@ -72,20 +78,31 @@ def main():
                 state["f23_f10_f11"] = {"organization_id": org["id"],
                     "control_organization_id": control["id"], "user_id": user["id"],
                     "superadmin_id": superadmin["id"]}
-            for version in ("1.0", "2.0"):
-                command = [sys.executable, "scripts/publish_assessment_program.py",
-                    "--code", "f23-f10-f11-synthetic", "--version", version,
-                    "--name", "Синтетическая программа " + version,
-                    "--assignment-ref", "f23-f10-f11-synthetic", "--mode", "dialogue",
-                    "--configuration-code", "e102_controlled_catalog",
-                    "--role-code", "specialist_expert", "--publisher-user-id",
-                    str(state["f23_f10_f11"]["superadmin_id"]), "--publish"]
-                subprocess.run(command, cwd=Path(__file__).resolve().parents[1],
-                    env=environment(state), check=True, capture_output=True, text=True)
-            with get_connection() as connection:
-                rows = connection.execute("""SELECT id,version,definition_checksum FROM assessment_program_definitions
-                    WHERE code='f23-f10-f11-synthetic' ORDER BY version""").fetchall()
-                state["f23_f10_f11"]["programs"] = [dict(row) for row in rows]
+                config = connection.execute("""SELECT id,catalog_version_id,methodology_version_id,scenario_version_id,
+                    prompt_bundle_checksum FROM assessment_configurations
+                    WHERE code='e102_controlled_catalog' AND status='published'""").fetchone()
+                role = connection.execute("""SELECT version.id FROM assessment_role_profile_versions version
+                    JOIN assessment_role_profiles role ON role.id=version.role_profile_id
+                    WHERE role.code='specialist_expert' AND version.status='published'
+                    ORDER BY version.version DESC LIMIT 1""").fetchone()
+                source_refs = {key: config[key] for key in (
+                    "methodology_version_id", "scenario_version_id", "prompt_bundle_checksum")}
+                source_refs["assessment_execution"] = synthetic_catalog_execution(
+                    connection, config["catalog_version_id"], role_code="specialist_expert")
+                rows = []
+                for version in ("1.0", "2.0"):
+                    program = assessment_programs.publish_definition(connection, program={
+                        "code": "f23-f10-f11-synthetic", "version": version,
+                        "name": "Синтетическая программа " + version,
+                        "assignment_ref": "f23-f10-f11-synthetic", "mode": "dialogue",
+                        "assessment_configuration_id": config["id"], "catalog_version_id": config["catalog_version_id"],
+                        "source_refs_json": source_refs,
+                    }, role_ids=[role["id"]], publisher_user_id=superadmin["id"])
+                    rows.append({key: program[key] for key in ("id", "version", "definition_checksum")})
+                assignable = {row["id"] for row in assessment_programs.list_assignable(connection)}
+                assert {row["id"] for row in rows}.issubset(assignable)
+                state["f23_f10_f11"]["programs"] = rows
+                connection.commit()
             args.state.write_text(json.dumps(state))
             print(json.dumps({"program_versions": [row["version"] for row in rows],
                               "published": len(rows) == 2}))
@@ -94,33 +111,23 @@ def main():
                 print(json.dumps(readback(connection, state), default=str))
         else:
             from tests.path_admin_browser_inputs import seed_cabinet_report
+            from tests.path_admin_contract_checks import confirm_participant_profile
 
+            user_id = state["f23_f10_f11"]["user_id"]
+            profile_id = confirm_participant_profile({"member": user_id})
             with get_connection() as connection:
-                data = readback(connection, state)
-                if not data["assignment"] or not data["binding"]:
-                    raise RuntimeError("EXACT_ASSIGNMENT_AND_BINDING_REQUIRED")
-                profile = connection.execute("""SELECT id FROM assessment_personalized_profiles
-                    WHERE user_id=%s AND organization_id=%s ORDER BY id DESC LIMIT 1""",
-                    (state["f23_f10_f11"]["user_id"], state["f23_f10_f11"]["organization_id"])).fetchone()
-                if profile is None:
-                    raise RuntimeError("OWNED_PROFILE_REQUIRED")
-                cycle_id = uuid4()
-                cycle = connection.execute("""INSERT INTO m5_cycles(cycle_id,owner_user_id,organization_id,
-                    assignment_id,personalized_profile_id,profile_ref_json,selected_role_ref_json,
-                    target_set_json,target_set_checksum,time_budget_seconds,calendar_window_seconds,
-                    parameter_sources_json,usage_scope,status,created_by,started_at,collection_closed_at)
-                    VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s,600,3600,%s::jsonb,
-                        'assessment','calculated',%s,NOW(),NOW()) RETURNING id""",
-                    (cycle_id, state["f23_f10_f11"]["user_id"],
-                     state["f23_f10_f11"]["organization_id"], data["assignment"]["id"],
-                     profile["id"], json.dumps({"synthetic": True,
-                         "assessment_configuration_id": data["binding"]["assessment_configuration_id"]}),
-                     json.dumps({"role_profile_version_id": data["binding"]["role_profile_version_id"]}),
-                     json.dumps({"synthetic": True}), "synthetic-frozen-target",
-                     json.dumps({"synthetic": True}), state["f23_f10_f11"]["superadmin_id"])).fetchone()
-                report = seed_cabinet_report(connection, state["f23_f10_f11"]["user_id"], cycle["id"], cycle_id, "ready")
+                assessment = readback(connection, state)["assessment"]
+                assert assessment["profile_id"] == profile_id and assessment["status"] == "planned"
+                identity = assessment["assessment_id"]
+                # This scenario checks access across role changes. The report fixture
+                # preserves the actual assignment, confirmed profile and frozen plan.
+                connection.execute("""UPDATE assessments SET status='collection_closed',
+                    started_at=NOW()-INTERVAL '1 minute',closed_at=NOW(),close_reason='route_completed'
+                    WHERE assessment_id=%s""", (identity,))
+                report = seed_cabinet_report(
+                    connection, user_id, None, identity, "ready", is_assessment=True, pdf_ready=True)
                 connection.commit()
-            print(json.dumps(report))
+            print(json.dumps({**report, "assessment_id": str(identity)}))
 
 
 if __name__ == "__main__":
