@@ -7,7 +7,8 @@ from Api.assessment.validation import require
 from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION, FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION, DECISION_VERSIONS, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment import m6_fragments, m6_observation
+from Api.assessment import addressing, m6_fragments, m6_observation
+from Api.assessment.m6_result import ONE_REPLY_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
@@ -28,6 +29,7 @@ def prompt_package(version=LEGACY_VERSION):
                    FACTUAL_INITIAL_VERSION: 'v3', FACTUAL_PREVIOUS_VERSION: 'v4',
                    FACTUAL_PROOF_VERSION: 'v5', FACTUAL_RUBRIC_VERSION: 'v6',
                    ACTION_PROOF_VERSION: 'v7', MANIFESTATION_VERSION: 'v8', EPISODE_DECISION_VERSION: 'v9', EPISODE_ANCHOR_VERSION: 'v10', PROJECTED_WIRE_VERSION: 'v11', IDENTICAL_KEYS_VERSION: 'v12', FRAGMENT_REFERENCE_VERSION: 'v13', FRAGMENT_DECISION_VERSION: 'v14', FRAGMENT_RANGE_VERSION: 'v15', WIRE_RECOVERY_VERSION: 'v16'}
+    directories[ONE_REPLY_VERSION] = 'v17'
     require(version in directories, 'M6_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
     raw = (directory/'manifest.json').read_bytes()
@@ -121,6 +123,8 @@ def recording(final,problems):
     require([h['sequence_no'] for h in history] == list(range(1,len(history)+1)), 'M6_RECORDING_INCOMPLETE')
     require(all(h['situation_id'] == final['situation_id'] for h in history), 'M6_RECORDING_CROSS_AS')
     require(any(h['kind'] == 'opened' for h in history) and history[-1]['kind'] == 'closed', 'M6_RECORDING_NOT_CLOSED')
+    if addressing.one_reply(final['source']):
+        return _written_recording(final, history)
     return {'scene':body['scene'],'assignment':body['assignment'],
         'actors':[{k:a[k] for k in ('id','name','role','active')} for a in body['actors']],
         'prepared_materials':deepcopy(generated['items']), 'history':history,
@@ -129,9 +133,55 @@ def recording(final,problems):
         'close_reason':final['close_reason'],'problems':deepcopy(problems)}
 
 
+def _written_recording(final, history):
+    """Сверить каждый выданный материал и границу сдачи до проекции в запрос."""
+    body = final['generated']['body']
+    recipient = addressing.fixed_recipient(body)
+    reply = body['reply']
+    materials = body['materials']
+    order = [item['id'] for item in materials]
+    items = final['generated']['items']
+    require(order and len(set(order)) == len(order) and set(order) == items.keys()
+            and reply['material_id'] == order[-1], 'M6_OPENING_DELIVERY_UNCONFIRMED')
+    end = history[-1]['payload']
+    submitted = final['close_reason'] == 'explicit_submission'
+    has_text = end.get('has_text')
+    require(end.get('event_id') == body['end_event'] and end.get('reason') == final['close_reason']
+            and end.get('submission') is submitted and isinstance(has_text, bool)
+            and (submitted or not has_text), 'M6_SUBMISSION_MISMATCH')
+    kinds = ['opened', *(['material'] * len(order)), *(['turn'] if has_text else []), 'closed']
+    require([h['kind'] for h in history] == kinds, 'M6_RECORDING_INCOMPLETE')
+    if has_text:
+        turn = history[-2]
+        require(turn['author'] == 'participant' and turn['recipients'] == recipient
+                and turn['payload'].get('submission') is True and isinstance(turn['text'], str)
+                and turn['text'].strip(), 'M6_SUBMISSION_MISMATCH')
+    visible = []
+    for event in history:
+        kind = event['kind']
+        projected = {key: event[key] for key in ('id', 'sequence_no', 'kind', 'author', 'recipients')}
+        projected['text'] = event['text'] if kind == 'turn' else None
+        if kind == 'material':
+            card = materials[event['sequence_no'] - 2]
+            payload = event['payload']
+            require(event['recipients'] == ['participant'] and payload.get('complete') is True
+                    and payload.get('material_id') == card['id'] and payload.get('text') == items[card['id']]
+                    and isinstance(payload['text'], str) and payload['text'].strip(),
+                    'M6_OPENING_DELIVERY_UNCONFIRMED')
+            projected['payload'] = {'material_id': card['id'], 'title': card['title'],
+                                    'text': payload['text'], 'complete': True}
+        visible.append(projected)
+    return {'contract': addressing.ONE_REPLY, 'history': visible,
+            'reply': {key: reply[key] for key in ('author', 'label', 'material_id')},
+            'opening_delivery': {'unconfirmed_material_ids': [], 'confirmed_count': len(order)},
+            'close_reason': final['close_reason'], 'submission': submitted, 'has_text': has_text}
+
+
 def factual_recording(final, *, before_submission=False):
     """Project the same perspective as the participant runtime from the frozen history."""
     original = recording(final, [])
+    if original.get('contract') == addressing.ONE_REPLY:
+        return original
     history = []
     opened = next(h for h in original['history'] if h['kind'] == 'opened')
     boundary = next((h['sequence_no'] for h in original['history'] if h['kind'] == 'turn'
@@ -171,13 +221,28 @@ def build(row,final,source_checksum,target,criterion,problems,package):
             and final['plan_checksum'] == row['plan_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
     version = package['ref']['version']
     factual = version in FACTUAL_VERSIONS
-    observation_enabled = version == WIRE_RECOVERY_VERSION
+    written = addressing.one_reply(row['plan_json'])
+    require(written == (version == ONE_REPLY_VERSION) == addressing.one_reply(final['source']),
+            'M6_EXECUTION_MISMATCH')
+    observation_enabled = version == WIRE_RECOVERY_VERSION or written
     episode = (factual_recording(final, before_submission=observation_enabled)
                if factual else recording(final, problems))
     target_data = target_contract(target, criterion)
+    if written:
+        plan = row['plan_json']
+        entry = plan['route'][final['position']]
+        source = final['source']
+        expected = entry['source']['passport']['Сценарий']['Старт']['Последовательность предъявления']
+        require(source['execution'] == plan['execution'] and plan['m6_mechanism'] == package['ref']
+                and source['case'] == entry['case'] and source['targets'] == entry['targets']
+                and target in entry['targets'] and target['indicator_id'] == criterion['id']
+                and all(episode['reply'][key] == entry['reply'][key] for key in ('author', 'material_id'))
+                and [item['id'] for item in final['generated']['body']['materials']] == expected,
+                'M6_FROZEN_ROUTE_MISMATCH')
     observation = (m6_observation.project(final, episode, target_data, problems)
                    if observation_enabled else None)
-    return {'schema_version':2 if factual else 1,'assessment_id':str(row['assessment_id']),
+    return {'schema_version':3 if written else 2 if factual else 1,'assessment_id':str(row['assessment_id']),
+        **({'collection_checksum': row['collection_checksum'], 'plan_checksum': row['plan_checksum']} if written else {}),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
             'snapshot_checksum':source_checksum, 'recording':episode},
         **({'observation': observation} if observation is not None else {}),
@@ -207,7 +272,7 @@ def messages(source, *, repair=None, previous=None):
         opening['unconfirmed_count'] = len(opening.pop('unconfirmed_material_ids'))
     files = source['mechanism']['files']
     request = files['request.txt']
-    if 'observation' in source:
+    if 'observation' in source and source['mechanism']['ref']['version'] != ONE_REPLY_VERSION:
         request += ('\nПроверь место, условие и самостоятельное действие из target по фактической истории. '
                     'Граница наблюдения указана в observation.boundary_history_id. '
                     'Для условной цели absent означает отсутствие необходимой опоры: укажи no_opportunity '

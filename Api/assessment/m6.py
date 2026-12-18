@@ -4,7 +4,7 @@ from json import JSONDecodeError
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import m6_input, m6_result, m6_retry, problems, research
+from Api.assessment import addressing, m6_binding, m6_input, m6_result, m6_retry, problems, research
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -35,11 +35,24 @@ def related_problems(c,situation_id):
         'finding':x['payload']['finding'],'outcome':x['payload']['outcome']} for x in rows])
 
 
+def _waiting(row):
+    policy = row['plan_json'].get('execution', {}).get('m6_start')
+    return row['status'] != 'collection_closed' and (
+        research.marked(row) or policy == 'after_collection_closed' or addressing.one_reply(row['plan_json']))
+
+
 def fanout(c,row,root):
+    # Прямой вызов мог получить устаревшие данные до закрытия сбора.
+    row = db.assessment(c, row['assessment_id'])
+    if _waiting(row):
+        return
+    require(root['assessment_id'] == row['assessment_id'] and root['kind'] == 'm6', 'M6_PAIR_OWNER_MISMATCH')
     require(root['payload']['contract'] == 'assessment-closed-as/1', 'M6_CLOSE_CONTRACT_INVALID')
     situation = c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s AND assessment_id=%s',
                          (root['situation_id'],row['assessment_id'])).fetchone()
     require(situation is not None and situation['state'] == 'closed', 'M6_AS_NOT_CLOSED')
+    if addressing.one_reply(row['plan_json']):
+        m6_binding.verify_situation(row, situation)
     final = situation['final_json']
     require(situation['final_checksum'] == root['payload']['checksum'] == checksum(root['payload']['snapshot'])
             and final == root['payload']['snapshot'], 'M6_CLOSED_SOURCE_MISMATCH')
@@ -52,10 +65,14 @@ def fanout(c,row,root):
     require(not mechanism or package['ref'] == mechanism, 'M6_PROMPT_CHECKSUM_MISMATCH')
     issues = related_problems(c,situation['situation_id'])
     for ordinal,target in enumerate(targets):
-        existing = c.execute('SELECT source_checksum FROM assessment_m6_pairs WHERE situation_id=%s AND indicator_id=%s',
+        existing = c.execute('SELECT * FROM assessment_m6_pairs WHERE situation_id=%s AND indicator_id=%s',
                              (situation['situation_id'],target['indicator_id'])).fetchone()
         if existing:
             require(existing['source_checksum'] == situation['final_checksum'], 'M6_PAIR_SOURCE_CHANGED')
+            if addressing.one_reply(row['plan_json']):
+                accepted = c.execute('SELECT * FROM assessment_m6_results WHERE pair_id=%s',
+                                     (existing['id'],)).fetchone()
+                m6_binding.verify_pair(c, row, existing, criterion=criteria[target['indicator_id']], accepted=accepted)
             continue
         require(target['indicator_id'] in criteria, 'M6_CRITERION_NOT_FOUND')
         source = m6_input.build(row,final,situation['final_checksum'],target,criteria[target['indicator_id']],issues,package)
@@ -70,13 +87,15 @@ def fanout(c,row,root):
     c.execute("UPDATE assessment_work SET state='completed',finished_at=clock_timestamp(),error_code=NULL WHERE id=%s",(root['id'],))
 
 
-def fanout_pending(c):
-    # Keep the original schedule for work queued under a frozen research plan.
+def fanout_pending(c, *, limit=50):
     candidates = c.execute("""SELECT w.id,w.assessment_id FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE w.kind='m6' AND w.state='queued'
-          AND (a.plan_json->>'test_research' IS DISTINCT FROM %s OR a.status='collection_closed')
-        ORDER BY w.created_at,w.id LIMIT 50""", (research.ASSIGNMENT_REF,)).fetchall()
+          AND (a.status='collection_closed' OR (
+              a.plan_json->>'test_research' IS DISTINCT FROM %s
+              AND a.plan_json->'execution'->>'m6_start' IS DISTINCT FROM 'after_collection_closed'
+              AND a.plan_json->'execution'->>'contract' IS DISTINCT FROM %s))
+        ORDER BY w.created_at,w.id LIMIT %s""", (research.ASSIGNMENT_REF, addressing.ONE_REPLY, limit)).fetchall()
     for candidate in candidates:
         row = db.assessment(c,candidate['assessment_id'])
         root = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(candidate['id'],)).fetchone()
@@ -109,7 +128,7 @@ def decode_result(response, source, previous=None, *, wire_audit=None):
     key_audit = []
     if version in {m6_result.IDENTICAL_KEYS_VERSION,m6_result.FRAGMENT_REFERENCE_VERSION,*m6_result.DECISION_VERSIONS}:
         from Api.assessment.wire_projection import collapse_identical_json_keys
-        if version == m6_result.WIRE_RECOVERY_VERSION:
+        if version in m6_result.RECOVERY_VERSIONS:
             value, key_audit = m6_retry.decode_wire(content)
         else:
             value, key_audit = collapse_identical_json_keys(content)
@@ -163,8 +182,13 @@ def process(connect,job,provider):
     previous_value = None
     try:
         with connect() as c:
+            row = db.assessment(c, job['assessment_id'], lock=False)
+            if _waiting(row):
+                return
             item = pair(c,job)
-            if c.execute('SELECT 1 FROM assessment_m6_results WHERE pair_id=%s',(item['id'],)).fetchone():
+            saved = c.execute('SELECT * FROM assessment_m6_results WHERE pair_id=%s',(item['id'],)).fetchone()
+            m6_binding.verify_pair(c, row, item, accepted=saved)
+            if saved:
                 c.execute("UPDATE assessment_work SET state='completed',finished_at=clock_timestamp() WHERE id=%s",(job['id'],))
                 return
             source = item['input_json']
@@ -285,11 +309,17 @@ def retry(c,identity,work_id,*,revalidate=False):
 
 def collection(c,identity):
     row = db.assessment(c,identity)
-    closed = c.execute("SELECT situation_id,case_id,case_version,final_json,final_checksum FROM assessment_situations WHERE assessment_id=%s AND state='closed' ORDER BY position",(identity,)).fetchall()
+    closed = c.execute("SELECT situation_id,position,case_id,case_version,final_json,final_checksum FROM assessment_situations WHERE assessment_id=%s AND state='closed' ORDER BY position",(identity,)).fetchall()
+    written = addressing.one_reply(row['plan_json']) and row['status'] == 'collection_closed'
+    if written:
+        require([str(s['situation_id']) for s in closed] ==
+                [item['situation_id'] for item in m6_binding.presented(row)], 'M6_PRESENTED_SOURCE_MISMATCH')
     output = []
     total = 0
     accepted = 0
     for situation in closed:
+        if written:
+            m6_binding.verify_situation(row, situation)
         require(checksum(situation['final_json']) == situation['final_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
         targets = situation['final_json']['source']['targets']
         total += len(targets)

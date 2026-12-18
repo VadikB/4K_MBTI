@@ -2,7 +2,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from uuid import UUID,uuid4
-from Api.assessment import storage as db,m6,results,aggregation,m6_input,incidents
+from Api.assessment import storage as db,m6,results,aggregation,m6_input,incidents,addressing,m6_binding
 from Api.assessment.validation import require
 from Api.m5_case_runtime import checksum
 
@@ -29,10 +29,11 @@ def register(c,identity):
     observations=[]
     for situation in packet['closed_as']:
         for record in situation['records']:
-            pair=c.execute('SELECT input_json,input_checksum FROM assessment_m6_pairs WHERE id=%s',(UUID(record['id']),)).fetchone()
+            pair=c.execute('SELECT * FROM assessment_m6_pairs WHERE id=%s',(UUID(record['id']),)).fetchone()
             require(checksum(pair['input_json'])==pair['input_checksum']==record['input_checksum'],'TOTAL_INPUT_CHANGED')
             source=pair['input_json'];value=record['result_json']; outcome=value['result']
             require(source['criterion']==criteria[record['indicator_id']],'TOTAL_CRITERION_CHANGED')
+            m6_binding.verify_pair(c, row, pair, criterion=criteria[record['indicator_id']], accepted=record)
             from Api.assessment.m6_result import validate
             validate(outcome,source)
             observations.append({'revision_id':record['id'],'assessment_situation_id':situation['as_id'],
@@ -58,6 +59,9 @@ def register(c,identity):
             'state':situation.get('state','not_presented'),
             'reason':situation.get('close_reason') or (row['close_reason'] if not situation.get('presented_at') else None)})
     partial=_partial(row,route,calculated,template)
+    coverage_context = _coverage_context(criteria, planned, calculated)
+    if addressing.one_reply(row['plan_json']):
+        _written_scope(row['plan_json'], calculated, partial, coverage_context, catalog, packet)
     skills=[]
     for skill in calculated['skill_outcomes']:
         item={**catalog[skill['skill_id']],**skill,'comparison':{'status':'NO_TARGET_REQUIREMENT'}}
@@ -83,7 +87,7 @@ def register(c,identity):
         'full_target_set':[{'indicator_id':i} for i in criteria],'planned_target_set':[{'indicator_id':i} for i in planned],
         'assessed_skill_profile':skills,'competencies':[{'competency_id':k[0],'competency_name':k[1],
             'skill_ids':v,'score':None} for k,v in sorted(groups.items())],
-        'coverage':calculated['coverage'],'coverage_context':_coverage_context(criteria,planned,calculated),
+        'coverage':calculated['coverage'],'coverage_context':coverage_context,
         'indicator_contributions':calculated['indicator_contributions'],'observations':observations,
         'non_numeric_observations':calculated['non_numeric_observations'],
         'confidence':{'kind':'qualitative','m6_bases_preserved':True},'reliability':{'status':'not_verified','protocol_ref':None},
@@ -97,6 +101,36 @@ def register(c,identity):
     db.enqueue(c,row,kind='report',key=f'report:{revision_id}',payload={'results_revision_id':str(revision_id)})
     incidents.transition(c,row,'calculation','total','resolved')
     return results.read(c,revision_id)
+
+
+def _written_scope(plan, result, partial, context, catalog, packet):
+    """Глубина и ширина наблюдения выводятся отдельно от полноты навыка."""
+    scope = plan['report_scope']
+    require(scope['execution'] == plan['execution']['contract'], 'TOTAL_REPORT_SCOPE_MISMATCH')
+    coverage = result['coverage']
+    planned = coverage['cycle_plan']['indicator_assessments']
+    ids = set(planned['included_ids']) | set(planned['missing_ids'])
+    skills = {s['skill_id'] for s in result['skill_outcomes']
+              if any(ids.intersection(c['required_indicator_ids']) for c in s['components'])}
+    scored = {s['skill_id'] for s in result['skill_outcomes'] if 'score' in s}
+    full = {s['skill_id'] for s in result['skill_outcomes'] if s['outcome'] == 'full_score'}
+    competencies = {catalog[key]['competency_id'] for key in skills}
+    with_data = {catalog[key]['competency_id'] for key in scored}
+    context['assessment_plan'] = {
+        'planned_pairs': sum(len(entry['targets']) for entry in plan['route']),
+        'expected_pairs': packet['expected_pairs'], 'accepted_pairs': packet['accepted_pairs'],
+        'skills_with_score': {'numerator': len(scored), 'denominator': len(skills)},
+        'skills_complete': {'numerator': len(full), 'denominator': len(skills)},
+        'competencies_with_data': {'numerator': len(with_data), 'denominator': len(competencies)},
+    }
+    context['full_m2'] = {'skills': len(catalog), 'components': coverage['full_m2']['components_with_score']['denominator']}
+    reasons = partial['limitation_reasons']
+    reasons.append({'code': 'written_coverage', 'message': scope['coverage'].format(
+        observed=planned['numerator'], planned=planned['denominator'],
+        total=coverage['full_m2']['indicator_assessments']['denominator'])})
+    reasons.append({'code': 'written_scope', 'message': scope['scope']})
+    if scope['competency_id'] not in with_data:
+        reasons.append({'code': 'written_scope_missing', 'message': scope['missing']})
 
 
 def _partial(row,route,result,template):

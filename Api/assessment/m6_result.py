@@ -52,10 +52,14 @@ def validate(value, source):
             if status == 'absent' and boundary not in refs:
                 raise ResponseIssue('M6_CONDITIONAL_OPPORTUNITY_NOT_ESTABLISHED', ['opportunity', 'history_ids'],
                                     'reference the boundary of the closed episode', allowed_refs=[boundary])
-    if source.get('schema_version') == 2 and result.outcome in {'level', 'no_opportunity'}:
+    if source.get('schema_version') in (2, 3) and result.outcome in {'level', 'no_opportunity'}:
         require(not source['as']['recording']['opening_delivery']['unconfirmed_material_ids'],
                 'M6_OPENING_DELIVERY_UNCONFIRMED')
         require(bool(refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
+    if source.get('schema_version') == 3 and result.outcome == 'level':
+        # Повторный расчёт применяет ту же проверку, что и приём ответа.
+        require(source['as']['recording']['submission'], 'M6_INTERRUPTED_EPISODE')
+        require(any(history[ref]['kind'] == 'material' for ref in refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
     seen = set()
     for fragment in result.fragments:
         h = history.get(fragment.turn_id)
@@ -129,7 +133,9 @@ FRAGMENT_REFERENCE_VERSION = '3.8.0'
 FRAGMENT_DECISION_VERSION = '3.8.1'
 FRAGMENT_RANGE_VERSION = '3.8.2'
 WIRE_RECOVERY_VERSION = '3.8.3'
-RANGE_VERSIONS = {FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION}
+ONE_REPLY_VERSION = '3.9.0'
+RECOVERY_VERSIONS = {WIRE_RECOVERY_VERSION, ONE_REPLY_VERSION}
+RANGE_VERSIONS = {FRAGMENT_RANGE_VERSION, *RECOVERY_VERSIONS}
 DECISION_VERSIONS = {FRAGMENT_DECISION_VERSION, *RANGE_VERSIONS}
 
 
@@ -224,6 +230,8 @@ def _participant_turns(source):
 def apply_episode_decision(result, source, *, allow_opportunity_anchors):
     manifestation = result.action_proof.manifestation
     if manifestation == 'absent_in_complete_episode':
+        if source.get('schema_version') == 3:
+            require(result.level == 'L0' and not result.fragments, 'M6_EPISODE_DECISION_CONFLICT')
         extra_ids = {fragment.turn_id for fragment in result.fragments}
         anchors_only = allow_opportunity_anchors and extra_ids <= set(result.opportunity.history_ids)
         if (result.opportunity.status != 'present' or (extra_ids and not anchors_only)

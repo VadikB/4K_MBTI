@@ -524,9 +524,13 @@ def watchdog(c):
     queued = c.execute("""SELECT w.id,w.assessment_id,w.state FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE (a.status<>'collection_closed' OR w.kind IN ('m6','m6_indicator','report'))
+          AND (w.kind <> 'm6' OR a.status='collection_closed'
+               OR a.plan_json->'execution'->>'m6_start' IS DISTINCT FROM 'after_collection_closed')
           AND ((w.state='running' AND w.lease_until<=clock_timestamp())
             OR (w.state='queued' AND COALESCE(w.lease_until,w.created_at)<=clock_timestamp()
                 AND GREATEST(w.created_at, COALESCE(w.finished_at,w.created_at),
+                    CASE WHEN w.kind='m6' AND a.plan_json->'execution'->>'m6_start'='after_collection_closed'
+                         THEN a.closed_at ELSE w.created_at END,
                     COALESCE((SELECT max(t.created_at) FROM assessment_llm_attempts t WHERE t.work_id=w.id),
                              w.created_at),
                     COALESCE((SELECT max(r.created_at) FROM assessment_recovery_receipts r WHERE r.work_id=w.id),
