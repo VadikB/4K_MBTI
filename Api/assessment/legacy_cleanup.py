@@ -23,7 +23,7 @@ RETIRED_TABLES = frozenset('''
     product_cycle_preparation_operations
     m5_cycles m5_cycle_sessions m5_cycle_time_intervals m5_assessment_situations
     m5_admission_decisions m5_ai_attempts m5_c45_handoffs m5_c54_receipts m5_dialogue_turns
-    m5_effect_applications m5_qa_overrides m5_rule_decisions m5_runtime_lab_runs
+    m5_effect_applications m5_equivalent_generation_operations m5_qa_overrides m5_rule_decisions m5_runtime_lab_runs
     m5_scenario_events m5_scenario_states m5_semantic_operations m5_turn_operations
     m6_analysis_revisions m6_assessment_attempts m6_assessment_request_keys
     m6_assessment_requests m6_assessment_revisions m6_bundle_revisions m6_c54_revisions
@@ -34,7 +34,7 @@ RETIRED_TABLES = frozenset('''
     m7_clarification_decisions m7_clarification_deliveries m7_clarification_keys
     m7_clarification_responses m7_completion_commands m7_continuation_intents m7_cycle_plans
     m7_finalization_outbox m7_next_as_requests m7_plan_request_keys m7_plan_revisions
-    m7_return_absence_events m7_return_commands m7_route_assignments m7_route_decisions
+    m7_return_absence_events m7_return_commands m7_return_presence_clients m7_route_assignments m7_route_decisions
     m7_route_position_as_history m7_route_positions m7_transition_events
     m10_pipeline_revisions m10_pipeline_runs m10_processing_recoveries m10_report_claims
 '''.split())
@@ -45,7 +45,7 @@ M8_RETIRED_TABLES = frozenset('''
     m8_report_access_revisions_legacy_audit m8_report_access_recipients_legacy_audit
 '''.split())
 UNCLASSIFIED_TABLES = {'session_prompts', 'session_case_messages', 'session_case_results',
-                       'session_mbti_refinements', 'assessment_answers'}
+                       'session_mbti_refinements', 'assessment_answers', 'm7_return_infrastructure_incidents'}
 RETIRED_FUNCTIONS = (
     'prevent_m5_snapshot_change', 'prevent_m6_assessment_revision_change',
     'protect_m6_assessment_request_input', 'prevent_m6_revision_change',
@@ -468,6 +468,8 @@ def _plan(connection, *, locked=False):
         issues.append('LEGACY04_SOURCE_FOREIGN_KEY_TRIGGER_CONTRACT')
     if evidence['ddl_dependents']:
         issues.append('LEGACY04_UNEXPECTED_SCHEMA_DEPENDENCY')
+    if evidence['retired_relation_differences']:
+        issues.append('LEGACY04_SOURCE_RETIRED_RELATION_CONTRACT')
     _plan_step(connection, issues, lambda: _reject(connection, """
         SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relrowsecurity
         UNION ALL SELECT 1 FROM pg_rewrite r JOIN pg_class c ON c.oid=r.ev_class

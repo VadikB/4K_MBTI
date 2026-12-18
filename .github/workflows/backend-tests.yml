@@ -204,10 +204,19 @@ jobs:
         if: matrix.suite == 'upgrade'
         env:
           P4K_LEGACY04_PG16_BIN: /usr/lib/postgresql/16/bin
+          P4K_LEGACY04_CATALOG_DIR: ${{ runner.temp }}/legacy04-catalog
         run: >-
           python -m pytest --run-integration -s tests/integration/test_legacy04_upgrade_db.py
           tests/integration/test_legacy04_m8_db.py tests/integration/test_legacy04_ac8_db.py
           tests/integration/test_legacy04_runtime_schema_db.py tests/integration/test_legacy04_admin_journey_db.py
+      - name: Keep the synthetic C132 rehearsal catalogs
+        if: matrix.suite == 'upgrade'
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy04-synthetic-c132
+          path: ${{ runner.temp }}/legacy04-catalog/*.csv
+          if-no-files-found: error
+          retention-days: 14
       - name: Check migration run writes
         if: always()
         run: python scripts/check_run_artifacts.py --clean

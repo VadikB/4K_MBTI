@@ -120,12 +120,12 @@ def source_evidence(connection, tables, touched, report02):
             differences['triggers']['unexpected'].remove(row)
             differences['triggers']['missing'] = [item for item in differences['triggers']['missing']
                                                   if (item['relation'], item['name']) != (row['relation'], row['name'])]
-    return {'foreign_keys': incoming, 'triggers': observed_guards, 'differences': differences}
+    retired_relations = _source_retired_relation_differences(connection, contract['source_retired_relations'])
+    return {'foreign_keys': incoming, 'triggers': observed_guards, 'differences': differences,
+            'retired_relation_differences': retired_relations}
 
 
-def verify_target(connection):
-    """Compare against the independently installed v2 contract before stamping its marker."""
-    contract = load_contract()
+def _catalog_hashes(connection):
     observed = {}
     for category, rows in target_catalog(connection).items():
         groups = {}
@@ -133,7 +133,41 @@ def verify_target(connection):
             groups.setdefault(row['relation'], []).append(_encoded(row))
         for relation, values in groups.items():
             observed.setdefault(relation, {})[category] = hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
-    expected = contract['target_tables']
+    return observed
+
+
+def _source_retired_relation_differences(connection, expected):
+    # These optional legacy tables were installed by former runtime writers.
+    # Their exact definitions must match independently of the v1 marker.
+    relations = connection.execute("""
+        SELECT c.relname AS relation, c.relkind='r' AND c.relpersistence='p' AND c.reloftype=0
+            AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE c.oid IN (i.inhparent,i.inhrelid))
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_depend d JOIN pg_class s ON s.oid=d.objid AND s.relkind='S'
+                WHERE d.classid='pg_class'::regclass AND d.refclassid='pg_class'::regclass
+                  AND d.refobjid=c.oid AND d.deptype IN ('a','i')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM pg_publication_tables p WHERE p.schemaname='public' AND p.tablename=c.relname
+            ) AS ordinary_table
+        FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY(%s::text[])
+        ORDER BY c.relname
+    """, (sorted(expected),)).fetchall()
+    if not relations:
+        return []
+    observed = _catalog_hashes(connection)
+    differences = []
+    for row in relations:
+        name = row['relation']
+        actual = observed.get(name)
+        if not row['ordinary_table'] or actual != expected[name]:
+            differences.append({**row, 'observed': actual})
+    return differences
+
+
+def verify_target(connection):
+    """Compare against the independently installed v2 contract before stamping its marker."""
+    observed = _catalog_hashes(connection)
+    expected = load_contract()['target_tables']
     relations = set(observed) | set(expected)
     differences = [name for name in sorted(relations) if observed.get(name) != expected.get(name)]
     if differences:
