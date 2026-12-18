@@ -78,17 +78,20 @@ def start_application(database_url, *, expect_incompatible=False):
         assert result.returncode == 0, result.stderr
 
 
-@pytest.fixture(scope='session')
-def legacy03_tree(tmp_path_factory):
-    tree = tmp_path_factory.mktemp('legacy03-writer')
+def extract_legacy03(tree, *paths):
     # Stream the immutable bundle into the test directory without another checkout or archive on disk.
-    with subprocess.Popen(['git', '-C', str(ROOT), 'archive', LEGACY_SHA,
-                           'Api', 'database', 'assessment_definitions', 'docs/methodology', 'scripts'],
+    with subprocess.Popen(['git', '-C', str(ROOT), 'archive', LEGACY_SHA, '--', *paths],
                           stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode='r|*') as tar:
             tar.extractall(tree, filter='data')
         if archive.wait(timeout=45):
             raise RuntimeError(f'Cannot materialize {LEGACY_SHA}. Fetch the pinned LEGACY-03 history.')
+
+
+@pytest.fixture(scope='session')
+def legacy03_tree(tmp_path_factory):
+    tree = tmp_path_factory.mktemp('legacy03-writer')
+    extract_legacy03(tree, 'Api', 'database', 'assessment_definitions', 'docs/methodology', 'scripts')
     return tree
 
 

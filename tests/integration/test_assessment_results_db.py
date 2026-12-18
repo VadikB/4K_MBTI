@@ -46,9 +46,12 @@ def test_registered_new_source_reads_saved_m6_quotes_without_legacy_entities(ass
         assert len(basis['projections'])==len(observations)
         assert all(p['traces'][0]['fragments'][0]['quote']=='Это гипотеза. Нужна проверка.' for p in basis['projections'])
         assert all(p['criterion']['skill_id'] for p in basis['projections'])
-        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
-        assert c.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n']==0
-        assert c.execute('SELECT count(*) AS n FROM m7_c46_revisions').fetchone()['n']==0
+        retired = c.execute("""
+            SELECT to_regclass('public.m5_cycles') AS cycles,
+                   to_regclass('public.m6_cycle_calculations') AS calculations,
+                   to_regclass('public.m7_c46_revisions') AS composition
+        """).fetchone()
+        assert retired == {'cycles': None, 'calculations': None, 'composition': None}
         with pytest.raises(Exception,match='immutable'):
             with c.transaction():c.execute("UPDATE m8_result_revisions SET reason='rewrite' WHERE id=%s",(revision_id,))
 
