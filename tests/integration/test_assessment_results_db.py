@@ -23,9 +23,18 @@ def test_registered_new_source_reads_saved_m6_quotes_without_legacy_entities(ass
         assert packet['ready_for_total']
         observations=[{'revision_id':str(record['id']),'input_checksum':record['input_checksum'],
                        'm6_result':record['result_json']} for item in packet['closed_as'] for record in item['records']]
-        # Только fixture регистрации/чтения. Числовая политика здесь не задаётся.
-        payload={'observations':observations,'report_dependencies':results.freeze_report_dependencies()}
         logical_id,revision_id=uuid4(),uuid4()
+        # Фикстура проверяет передачу наблюдений. Привязка повторяет штатный C56.
+        frozen=db.assessment(c,identity)
+        plan=frozen['plan_json']
+        profile_ref={key:plan['profile'][key] for key in ('id','checksum')}
+        payload={'results_version':'assessment-results/1.0.0','assessment_id':str(identity),
+                 'subject_user_id':owner,'organization_id':frozen['organization_id'],
+                 'profile_ref':profile_ref,'personalized_profile_snapshot':{'ref':profile_ref,'content':plan['profile']['content']},
+                 'role_ref':plan['role'],'plan':plan,'plan_checksum':frozen['plan_checksum'],
+                 'collection_snapshot':frozen['collection_json'],'composition_checksum':frozen['collection_checksum'],
+                 'result_ref':{'id':str(revision_id),'assessment_id':str(identity)},'processing':{'status':'completed'},
+                 'observations':observations,'report_dependencies':results.freeze_report_dependencies()}
         c.execute('INSERT INTO m8_results(id,assessment_id) VALUES(%s,%s)',(logical_id,identity))
         c.execute('''INSERT INTO m8_result_revisions(id,results_id,revision_no,composition_checksum,
             payload_json,payload_checksum,reason,created_by) VALUES(%s,%s,1,%s,%s::jsonb,%s,'bridge-fixture',%s)''',
@@ -244,7 +253,11 @@ def test_program_and_successor_as_labels_keep_the_same_report_wire(assessed, mon
                                'checksum':program['definition_checksum']}
             plan['as_prompt_package'] = {'id':'assessment-case','version':label}
             payload = deepcopy(saved['results'])
-            payload.update(assessment_id=str(assessment_id), plan=plan, plan_checksum=checksum(plan),
+            plan_checksum = checksum(plan)
+            collection = {**payload['collection_snapshot'], 'plan': plan, 'plan_checksum': plan_checksum}
+            collection_checksum = checksum(collection)
+            payload.update(assessment_id=str(assessment_id), plan=plan, plan_checksum=plan_checksum,
+                           collection_snapshot=collection, composition_checksum=collection_checksum,
                            display_snapshot={'program_name':program['name']})
             payload['result_ref'].update(id=str(revision_id), assessment_id=str(assessment_id))
             with connect() as connection:
@@ -255,10 +268,12 @@ def test_program_and_successor_as_labels_keep_the_same_report_wire(assessed, mon
                      str(assessment_id),str(assessment_id))
                     ).fetchone()['id']
                 connection.execute('''INSERT INTO assessments(assessment_id,assignment_id,owner_user_id,
-                    program_definition_id,program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'collection_closed')''',
+                    program_definition_id,program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status,
+                    collection_json,collection_checksum)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'collection_closed',%s::jsonb,%s)''',
                     (assessment_id,assignment_id,owner,program['id'],program['definition_checksum'],
-                     program['catalog_version_id'],source['profile_id'],db.dump(plan),checksum(plan)))
+                     program['catalog_version_id'],source['profile_id'],db.dump(plan),plan_checksum,
+                     db.dump(collection),collection_checksum))
                 connection.execute('INSERT INTO m8_results(id,assessment_id) VALUES(%s,%s)', (result_id,assessment_id))
                 connection.execute('''INSERT INTO m8_result_revisions
                     (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)

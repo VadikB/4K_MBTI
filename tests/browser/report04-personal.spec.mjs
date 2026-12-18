@@ -8,7 +8,7 @@ test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18
 test.afterAll(async () => { await preview?.close(); });
 
 const report = {
-  id: 'r1', cycle_id: 'c1', owner_user_id: 18, status: 'ready',
+  id: 'r1', assessment_id: 'c1', owner_user_id: 18, status: 'ready',
   program_name: 'Программа во время прохождения', collection_closed_at: '2026-10-17T12:00:00Z',
   c67: {
     skills: [
@@ -45,13 +45,13 @@ const report = {
 
 async function open(page, id, cycleId = 'c1') {
   await page.evaluate(({ id, cycleId }) => {
-    window.__report04Open({ m8CycleId: cycleId, m8ReportId: id });
+    window.__report04Open({ m8AssessmentId: cycleId, m8ReportId: id });
   }, { id, cycleId });
 }
 
 test('REPORT-04 saved report shows historical header and one selected skill panel', async ({ page }, testInfo) => {
   await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: report }));
-  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { assessments: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -102,7 +102,7 @@ test('REPORT-04 ignores a late response and late history for the old report', as
     await route.fulfill({ json: report });
   });
   await page.route('**/users/assessment/m8/reports/r2', (route) => route.fulfill({ json: newer }));
-  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { assessments: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -133,7 +133,7 @@ test('REPORT-04 missing historical title and failed explanation keep the saved f
   const requests = [];
   page.on('request', (request) => requests.push(`${request.method()} ${request.url()}`));
   await page.route('**/users/assessment/m8/reports/r3', (route) => route.fulfill({ json: limited }));
-  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { assessments: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -153,7 +153,7 @@ test('REPORT-04 missing historical title and failed explanation keep the saved f
 
 const secondReport = () => {
   const newer = structuredClone(report);
-  newer.id = 'r2'; newer.cycle_id = 'c2'; newer.program_name = 'Контрольная программа Б';
+  newer.id = 'r2'; newer.assessment_id = 'c2'; newer.program_name = 'Контрольная программа Б';
   newer.c67.skills = [{ skill_id: 'B1', skill_name: 'Уникальный навык Б', competency_id: 'K1',
     competency_name: 'Группа Б', outcome: 'full_score', completeness: 'full',
     score: { value: 2.25, numerator: 9, denominator: 4 },
@@ -195,8 +195,8 @@ test('FIX-01 AC01 A to history to B503 clears all dependent content and retries 
   let failure = true;
   const seen = [];
   page.on('request', (r) => { if (r.url().includes('/users/')) seen.push(r.method()); });
-  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [report, newer].map((r) => ({
-    report_id: r.id, cycle_id: r.cycle_id, status: 'report_ready', program_name: r.program_name,
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { assessments: [report, newer].map((r) => ({
+    report_id: r.id, assessment_id: r.assessment_id, status: 'report_ready', program_name: r.program_name,
     collection_closed_at: r.collection_closed_at,
   })) } }));
   await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: report }));
@@ -204,10 +204,10 @@ test('FIX-01 AC01 A to history to B503 clears all dependent content and retries 
     ? route.fulfill({ status: 503, json: { detail: 'Synthetic render unavailable' } }) : route.fulfill({ json: newer }));
   await sourceReportApp(page);
   await page.evaluate(() => window.__fixHistory());
-  await page.locator('[data-cycle-id="c1"] .cycle-report-open').click();
+  await page.locator('[data-assessment-id="c1"] .cycle-report-open').click();
   await expect(page.locator('#m8-skill-detail')).toContainText('Взаимодействие');
   await page.locator('#report-back-button').click();
-  await page.locator('[data-cycle-id="c2"] .cycle-report-open').click();
+  await page.locator('[data-assessment-id="c2"] .cycle-report-open').click();
   await expect(page.locator('#m8-report-state')).toContainText('Не удалось открыть');
   expect(new URL(page.url()).searchParams.get('report_id')).toBe('r2');
   fs.mkdirSync(fixEvidence, { recursive: true });
@@ -246,7 +246,7 @@ for (const failure of [403, 404, 'network', 'timeout', 'admin503']) {
       const original = window.setTimeout;
       window.setTimeout = (fn, delay, ...args) => original(fn, delay === 30000 ? 30 : delay, ...args);
     });
-    await page.evaluate((customerAccess) => window.__report04Open({ m8ReportId: 'r2', m8CycleId: 'c2', customerAccess }), customer);
+    await page.evaluate((customerAccess) => window.__report04Open({ m8ReportId: 'r2', m8AssessmentId: 'c2', customerAccess }), customer);
     const message = failure === 403 ? 'Нет доступа к этой редакции отчёта.'
       : failure === 404 ? 'Сохранённая редакция отчёта не найдена.' : 'Не удалось открыть';
     await expect(page.locator('#m8-report-state')).toContainText(message);
@@ -257,15 +257,15 @@ for (const failure of [403, 404, 'network', 'timeout', 'admin503']) {
 }
 
 test('FIX-01 preparing and failed states use public copy', async ({ page }) => {
-  const status = { collection_status: 'calculated', results_status: 'ready', report_status: 'pending' };
-  await page.route('**/users/assessment/m8/cycles/c1/status', route => route.fulfill({ json: status }));
+  const status = { assessment_id: 'c1', collection_status: 'calculated', results_status: 'ready', report_status: 'pending' };
+  await page.route('**/users/assessment/m8/assessments/c1/status', route => route.fulfill({ json: status }));
   await sourceReportApp(page);
-  await page.evaluate(() => window.__report04Open({ m8CycleId: 'c1' }));
+  await page.evaluate(() => window.__report04Open({ m8AssessmentId: 'c1' }));
   await expect(page.locator('#m8-report-state')).toHaveText('Оценка завершена. Готовим ваш отчёт');
   status.report_status = 'failed';
-  await page.evaluate(() => window.__report04Open({ m8CycleId: 'c1' }));
+  await page.evaluate(() => window.__report04Open({ m8AssessmentId: 'c1' }));
   await expect(page.locator('#m8-report-state')).toHaveText('Произошла ошибка обработки. Подробности пока недоступны');
   Object.assign(status, { results_status: 'failed', report_status: 'not_created', failure_stage: 'report' });
-  await page.evaluate(() => window.__report04Open({ m8CycleId: 'c1' }));
+  await page.evaluate(() => window.__report04Open({ m8AssessmentId: 'c1' }));
   await expect(page.locator('#m8-report-state')).toHaveText('Прохождение завершено. Не удалось сформировать итоговый отчёт.');
 });

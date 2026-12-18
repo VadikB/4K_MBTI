@@ -6,7 +6,7 @@ test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18
 test.afterAll(async () => { await preview?.close(); });
 
 const base = {
-  id: 'r-old', cycle_id: 'c9', owner_user_id: 18, status: 'ready',
+  id: 'r-old', assessment_id: 'c9', owner_user_id: 18, status: 'ready',
   program_name: 'Синтетическая программа', collection_closed_at: '2026-11-15T12:00:00Z',
   c67: {
     skills: [{ skill_id: 'S1', skill_name: 'Взаимодействие', competency_id: 'K1',
@@ -42,8 +42,8 @@ test('REPORT-09 keeps old view stable, offers current and shows changed places a
   let current = 'r-old';
   await page.route('**/users/assessment/m8/reports/r-old', (route) => route.fulfill({ json: base }));
   await page.route('**/users/assessment/m8/reports/r-new', (route) => route.fulfill({ json: corrected }));
-  await page.route('**/users/assessment/m8/cycles/c9/reports/latest', (route) => route.fulfill({ json: { id: current } }));
-  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route('**/users/assessment/m8/assessments/c9/reports/latest', (route) => route.fulfill({ json: { id: current, assessment_id: 'c9' } }));
+  await page.route('**/users/assessment/m8/history', (route) => route.fulfill({ json: { assessments: [] } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
@@ -52,7 +52,7 @@ test('REPORT-09 keeps old view stable, offers current and shows changed places a
     state.pendingUser = { id: 18 };
     window.__report09Open = openReport;
   });
-  await page.evaluate(() => window.__report09Open({ m8CycleId: 'c9', m8ReportId: 'r-old' }));
+  await page.evaluate(() => window.__report09Open({ m8AssessmentId: 'c9', m8ReportId: 'r-old' }));
   await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
   await expect(page.locator('#m8-report-summary')).toContainText('Сохранённый вывод.');
   current = 'r-new';

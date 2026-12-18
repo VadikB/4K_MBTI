@@ -56,8 +56,8 @@ async function replay(page, fixture, { admin = false, closed = false } = {}) {
       profile: { status: 'complete' }, onboarding: { status: 'completed' } });
     if (pathname.endsWith('/return-state')) return json({ cycle_id: cycle, allowed_action: 'connected' });
     if (pathname.endsWith('/runtime')) return flow.failedRead ? route.abort('failed') : json(flow.runtime);
-    if (pathname === '/users/assessment/m8/cycles/' + fixture.report.cycle_id + '/status') {
-      return flow.failedRead ? route.abort('failed') : json(flow.status);
+    if (pathname === '/users/assessment/m8/assessments/' + fixture.report.cycle_id + '/status') {
+      return flow.failedRead ? route.abort('failed') : json({ ...flow.status, assessment_id: fixture.report.cycle_id });
     }
     if (pathname.endsWith('/presence')) return json({ heartbeat_interval_seconds: 10 });
     if (pathname.endsWith('/draft')) return json({ owner_id: String(id), cycle_id: cycle,

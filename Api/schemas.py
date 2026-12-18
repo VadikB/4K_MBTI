@@ -660,18 +660,6 @@ class AdminMethodologySinglePointSkillItem(BaseModel):
     ready_case_count: int
 
 
-class AdminMethodologyCaseQualityItem(BaseModel):
-    case_id_code: str
-    title: str
-    type_code: str
-    assessments_count: int
-    avg_red_flag_count: float
-    avg_missing_blocks_count: float
-    avg_block_coverage_percent: float | None = None
-    low_level_rate_percent: int
-    issue_label: str
-
-
 class AdminMethodologyPassportItem(BaseModel):
     type_code: str
     type_name: str
@@ -871,7 +859,6 @@ class AdminMethodologyResponse(BaseModel):
     coverage: list[AdminMethodologyCoverageRow]
     skill_gaps: list[AdminMethodologySkillGapItem]
     single_point_skills: list[AdminMethodologySinglePointSkillItem]
-    case_quality_hotspots: list[AdminMethodologyCaseQualityItem]
     passports: list[AdminMethodologyPassportItem]
     cases: list[AdminMethodologyCaseItem]
 
@@ -1188,41 +1175,6 @@ class CheckOrCreateUserResponse(BaseModel):
     organization: OrganizationInvitationPublicResponse | None = None
 
 
-class SessionCaseStructuredAnalysisResponse(BaseModel):
-    id: int
-    session_id: int
-    user_id: int
-    session_case_id: int
-    case_registry_id: int | None = None
-    case_id_code: str | None = None
-    case_title: str | None = None
-    skill_id: int
-    skill_code: str | None = None
-    skill_name: str
-    competency_name: str
-    expected_artifact_code: str | None = None
-    expected_artifact_name: str | None = None
-    detected_artifact_parts: str | None = None
-    missing_artifact_parts: str | None = None
-    artifact_compliance_percent: int | None = None
-    structural_elements: str | None = None
-    detected_required_blocks: str | None = None
-    missing_required_blocks: str | None = None
-    block_coverage_percent: int | None = None
-    red_flags: str | None = None
-    found_evidence: str | None = None
-    detected_signals: str | None = None
-    evidence_excerpt: str | None = None
-    source_message_count: int
-    analyzed_at: datetime
-    updated_at: datetime
-    requires_user_data: bool = False
-    agent: AgentReply
-    dashboard: UserDashboard | None = None
-    is_admin: bool = False
-    admin_dashboard: AdminDashboard | None = None
-
-
 class AgentMessageRequest(BaseModel):
     session_id: str
     message: str
@@ -1343,12 +1295,6 @@ class AssessmentPreparationBatchStatusResponse(BaseModel):
     participants: list[AssessmentPreparationBatchParticipant] = Field(default_factory=list)
 
 
-class AssessmentSessionLookupResponse(BaseModel):
-    user_id: int
-    session_id: int
-    session_code: str
-
-
 class AssessmentMessageRequest(BaseModel):
     session_code: str
     message: str
@@ -1415,58 +1361,9 @@ class AssessmentAnalysisStatusResponse(BaseModel):
     completed_at: datetime | None = None
 
 
-class SkillAssessmentResponse(BaseModel):
-    id: int
-    session_id: int
-    user_id: int
-    skill_id: int
-    competency_skill_id: int | None = None
-    competency_name: str | None = None
-    skill_code: str | None = None
-    skill_name: str
-    assessed_level_code: str
-    assessed_level_name: str
-    rubric_match_scores: str | None = None
-    structural_elements: str | None = None
-    red_flags: str | None = None
-    found_evidence: str | None = None
-    detected_required_blocks: str | None = None
-    missing_required_blocks: str | None = None
-    block_coverage_percent: int | None = None
-    expected_artifact_names: str | None = None
-    artifact_compliance_percent: int | None = None
-    rationale: str | None = None
-    evidence_excerpt: str | None = None
-    source_session_case_ids: str | None = None
-    created_at: datetime
-    updated_at: datetime
-
-
-class AssessmentReportInterpretationResponse(BaseModel):
-    insight_title: str
-    insight_text: str
-    basis_items: list[str]
-    growth_areas: list[str]
-    has_interpretation_signal: bool
-    has_confident_strongest: bool
-    response_pattern: str
-
-
-class UserAssessmentHistoryItem(BaseModel):
-    session_id: int
-    session_code: str
-    status: str
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-    completed_cases: int
-    total_cases: int
-    progress_percent: int
-    overall_score_percent: int | None = None
-    expert_comment: str | None = None
-
-
 class M8HistoryResponse(BaseModel):
     owner_user_id: int
+    assessments: list[dict[str, Any]]
     cycles: list[dict[str, Any]]
     assessments_total: int
     reports_total: int
@@ -1477,12 +1374,8 @@ class UserProfileSummaryResponse(BaseModel):
     user: UserResponse
     total_assessments: int
     completed_assessments: int
-    average_score_percent: int | None = None
-    latest_session_id: int | None = None
-    history: list[UserAssessmentHistoryItem]
-    cycle_reports: list[dict[str, Any]] = Field(default_factory=list)
-    cycle_history: list[dict[str, Any]] = Field(default_factory=list)
-    legacy_assessments_total: int = 0
+    current_assessments: list[dict[str, Any]]
+    completed_assessment_history: list[dict[str, Any]]
 
 
 class UserProfileUpdateRequest(BaseModel):

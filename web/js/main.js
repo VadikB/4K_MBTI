@@ -308,9 +308,9 @@ const bootApp = async () => {
           document.getElementById('profile-history-list')?.prepend(notice);
           return;
         }
-        const outcomeCycleId = screen === 'processing' && params.get('cycle_id');
-        if (outcomeCycleId) {
-          await openProcessingScreen({ cycleId: outcomeCycleId });
+        const outcomeAssessmentId = screen === 'processing' && (params.get('assessment_id') || params.get('cycle_id'));
+        if (outcomeAssessmentId) {
+          await openProcessingScreen({ assessmentId: outcomeAssessmentId });
           return;
         }
         const journey = await loadUserJourneyState();

@@ -31,13 +31,13 @@ const waiting = { collection_status: 'collection_closed', results_status: 'proce
 const ready = { ...waiting, collection_status: 'calculated', results_status: 'ready',
   report_status: 'ready', processing: { status: 'completed' } };
 const reportPath = (id) => '/users/assessment/m8/reports/' + id;
-const statusPath = (cycleId) => '/users/assessment/m8/cycles/' + cycleId + '/status';
+const statusPath = (cycleId) => '/users/assessment/m8/assessments/' + cycleId + '/status';
 const outcomeTitle = (page) => page.locator('#processing-outcome-title');
 const cardAction = (page, cycleId) => page.locator('#dashboard-panel button[data-cycle-id="' + cycleId + '"]');
 
 async function fixture(page) {
   const dashboard = { completed_assessments: [A, B].map((cycleId, index) => ({
-    cycle_id: cycleId, title: 'Оценка ' + (index === 0 ? 'А' : 'Б'), status: 'collection_closed',
+    assessment_id: cycleId, runtime_kind: 'assessment', cycle_id: cycleId, title: 'Оценка ' + (index === 0 ? 'А' : 'Б'), status: 'collection_closed',
     closed_at: '2026-11-19T12:00:00Z', planned_total: 3, action: 'open_processing', button_label: 'Проверить результат',
   })) };
   const run = {
@@ -63,7 +63,7 @@ async function fixture(page) {
     if (statusCycle && method === 'GET') {
       const snapshot = run.status[statusCycle];
       if (typeof snapshot === 'function') return snapshot(route);
-      return route.fulfill({ json: { cycle_id: statusCycle, ...snapshot } });
+      return route.fulfill({ json: { assessment_id: statusCycle, ...snapshot } });
     }
     if (url === '/users/assessment/m8/history') return route.fulfill({ json: { cycles: [] } });
     if (run.handlers[url]) return run.handlers[url](route);
@@ -74,7 +74,7 @@ async function fixture(page) {
   return run;
 }
 
-const openOutcome = (page, cycleId) => page.goto(preview.base + '/?screen=processing&cycle_id=' + cycleId);
+const openOutcome = (page, cycleId) => page.goto(preview.base + '/?screen=processing&assessment_id=' + cycleId);
 const openCabinet = (page) => page.goto(preview.base + '/?screen=dashboard');
 const outcomeButton = (page, name) => page.locator('#processing-panel').getByRole('button', { name, exact: true });
 const progress = (page) => page.locator('#processing-outcome-progress');
@@ -92,11 +92,11 @@ async function recordRequests(run, info) {
 
 function saveReport(run, cycleId, reportId, partial) {
   const report = structuredClone(shortProgramReport);
-  Object.assign(report, { id: reportId, cycle_id: cycleId, program_name: 'Программа ' + cycleId });
+  Object.assign(report, { id: reportId, assessment_id: cycleId, program_name: 'Программа ' + cycleId });
   report.c67.partial_result = partial;
   report.c67.skills[0].presentation.reasons = partial.limitation_reasons || [];
   run.reports[reportPath(reportId)] = report;
-  run.reports['/users/assessment/m8/cycles/' + cycleId + '/reports/latest'] = report;
+  run.reports['/users/assessment/m8/assessments/' + cycleId + '/reports/latest'] = report;
 }
 
 function delayed() {
@@ -115,7 +115,7 @@ test('05.1 cabinet, direct URL and a delayed response from A', async ({ page }, 
 
   await openOutcome(page, B);
   await expect(outcomeTitle(page)).toHaveText('Спасибо за ваши ответы');
-  expect(new URL(page.url()).searchParams.get('cycle_id')).toBe(B);
+  expect(new URL(page.url()).searchParams.get('assessment_id')).toBe(B);
   expect(run.calls.filter((call) => call === 'GET ' + statusPath(B))).toHaveLength(2);
 
   const gate = delayed();
@@ -123,7 +123,7 @@ test('05.1 cabinet, direct URL and a delayed response from A', async ({ page }, 
   run.status[A] = async (route) => {
     await gate.promise;
     try {
-      await route.fulfill({ json: { ...ready, cycle_id: A, report_id: 'report-a' } });
+      await route.fulfill({ json: { ...ready, assessment_id: A, report_id: 'report-a' } });
     } finally {
       answered.release();
     }
@@ -139,7 +139,7 @@ test('05.1 cabinet, direct URL and a delayed response from A', async ({ page }, 
   await answered.promise;
   await expect(outcomeTitle(page)).toHaveText('Спасибо за ваши ответы');
   await expect(outcomeButton(page, 'Посмотреть результат')).toBeHidden();
-  expect(new URL(page.url()).searchParams.get('cycle_id')).toBe(B);
+  expect(new URL(page.url()).searchParams.get('assessment_id')).toBe(B);
   await recordRequests(run, info);
 });
 
@@ -170,8 +170,8 @@ test('05.2 ready statuses open the exact full or limited report', async ({ page 
     await expect(page.locator('#m8-report-state')).toContainText('Результат готов');
     const selected = new URL(page.url()).searchParams;
     expect(selected.get('report_id')).toBe(reportId);
-    expect(selected.get('cycle_id')).toBe(cycleId);
-    run.navigations.push({ cycle_id: selected.get('cycle_id'), report_id: selected.get('report_id'), status: readback.status() });
+    expect(selected.get('assessment_id')).toBe(cycleId);
+    run.navigations.push({ cycle_id: selected.get('assessment_id'), report_id: selected.get('report_id'), status: readback.status() });
     if (cycleId === A) {
       await page.reload();
       await expect(page.locator('#m8-report-state')).toContainText('Результат готов');
@@ -236,7 +236,7 @@ test('05.3 historical collection: lost read, expiry, processing failure and acce
   const response = page.waitForResponse((value) => new URL(value.url()).pathname === reportPath('report-b'));
   await outcomeButton(page, 'Открыть отчёт с ограничениями').click();
   expect((await response).ok()).toBe(true);
-  expect(new URL(page.url()).searchParams.get('cycle_id')).toBe(B);
+  expect(new URL(page.url()).searchParams.get('assessment_id')).toBe(B);
 
   run.status[B] = (route) => route.abort('failed');
   await openOutcome(page, B);
@@ -283,7 +283,7 @@ test('05.3 historical collection: lost read, expiry, processing failure and acce
     saveReport(run, B, reportId, partialResult);
     run.status[B] = async (route) => {
       await retry.promise;
-      return route.fulfill({ json: { ...ready, cycle_id: B, report_id: reportId,
+      return route.fulfill({ json: { ...ready, assessment_id: B, report_id: reportId,
         route_progress: { completed: 2, total: 8 }, partial_result: partialResult } });
     };
     const retryStart = run.calls.length;
@@ -304,7 +304,7 @@ test('05.3 historical collection: lost read, expiry, processing failure and acce
     expect(opened.ok()).toBe(true);
     await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
     const selected = new URL(page.url()).searchParams;
-    expect(selected.get('cycle_id')).toBe(B);
+    expect(selected.get('assessment_id')).toBe(B);
     expect(selected.get('report_id')).toBe(reportId);
     run.navigations.push({ cycle_id: B, report_id: reportId, status: opened.status() });
 

@@ -140,7 +140,7 @@ test('FIX-02 P05/P06: mixed and roles, stale response, read failure, four PDF en
   frame = await openExample(page, 'P06');
   await expect(frame.locator('#m8-skill-detail')).toContainText('Пример A: уточнил срок');
   await page.getByRole('link', { name: 'История оценок', exact: true }).click();
-  await frame.locator(`[data-cycle-id="${preview.payload.reports['error-b'].cycle_id}"] .cycle-report-open`).click();
+  await frame.locator(`[data-assessment-id="${preview.payload.reports['error-b'].assessment_id}"] .cycle-report-open`).click();
   await expect(frame.locator('#m8-report-state')).toContainText('Не удалось открыть результат');
   await expect(frame.locator('#m8-report-shell')).not.toContainText('Пример A: уточнил срок');
   await expect(frame.locator('#m8-report-detail')).toBeEmpty();

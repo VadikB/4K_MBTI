@@ -4,7 +4,7 @@ import {
   profileName,
   profileRole,
   profileTotalAssessments,
-  profileAverageScore,
+  profileCompletedAssessments,
   profileFullName,
   profileEmail,
   profilePhone,
@@ -25,8 +25,8 @@ export const renderProfile = () => {
   renderProfileAvatar(user);
   profileName.textContent = user?.full_name || 'Пользователь';
   profileRole.textContent = profilePosition || 'Должность не указана';
-  profileTotalAssessments.textContent = String(summary?.total_assessments || 0);
-  profileAverageScore.textContent = summary?.average_score_percent != null ? summary.average_score_percent + '%' : '0%';
+  profileTotalAssessments.textContent = String(summary?.total_assessments ?? 'нет данных');
+  profileCompletedAssessments.textContent = String(summary?.completed_assessments ?? 'нет данных');
   profileFullName.value = user?.full_name || '';
   profileEmail.value = user?.email || '';
   profilePhone.value = user?.phone || 'Не указан';
@@ -107,8 +107,8 @@ export const openProfile = async () => {
   for (const field of [profileFullName, profileEmail, profilePhone, profileTelegram, profileJobDescription, profileCompanyIndustry]) field.value = '';
   profileName.textContent = '';
   profileRole.textContent = 'Загружаем профиль…';
-  profileTotalAssessments.textContent = '0';
-  profileAverageScore.textContent = '0%';
+  profileTotalAssessments.textContent = 'нет данных';
+  profileCompletedAssessments.textContent = 'нет данных';
   setProfileStatus('', '');
   renderProfileAvatar(null);
   try {

@@ -3360,8 +3360,8 @@ const renderPlatformOrganizationOverview = (org, publishedPrograms) => {
     '<section class="platform-org-summary-panel"><div class="platform-org-summary-heading"><h3>Проблемы организации</h3>' +
     '<a class="text-link" href="' + escapeHtml(preparationProblemsUrl(id)) + '">Открыть список</a></div>' +
     '<p data-org-problem-count="' + id + '"></p></section>' +
-    '<section class="platform-org-summary-panel"><h3>Доступ к отчётам и анкете</h3><p>Готовые отчёты: <strong>' +
-    Number(org.reports_count || 0) + '</strong>. Действующий администратор видит весь архив организации, включая прежние отчёты.</p>' +
+    '<section class="platform-org-summary-panel"><h3>Доступ к отчётам и анкете</h3><p>Опубликованные отчёты за всё время: <strong>' +
+    (Number.isSafeInteger(org.reports_count) ? org.reports_count : 'нет данных') + '</strong>.</p>' +
     '<p class="platform-org-note">Анкету загружает администратор в своём кабинете. Чтобы помочь с анкетой, ' +
     (org.is_active !== false ? '<a class="text-link"' + platformOrganizationLink(id, 'admins', 'platform-org-add-admin') +
       '>добавьте сотрудника вашей команды</a>' : 'после восстановления добавьте сотрудника вашей команды') +

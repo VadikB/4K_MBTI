@@ -141,9 +141,10 @@ export const navigateToScreen = (screen) => {
 };
 
 export const syncUrlState = (screen, options = {}) => {
-  const { replace = false, organizationId, organizationView, organizationAnchor } = options;
+  const { replace = false, organizationId, organizationView, organizationAnchor, assessmentId } = options;
   const params = new URLSearchParams();
   params.set('screen', screen);
+  if (screen === 'processing' && assessmentId) params.set('assessment_id', assessmentId);
   if (screen === 'admin-organizations' && organizationId) params.set('org', organizationId);
   if (screen === 'admin-organizations' && organizationView === 'create') params.set('view', 'create');
   if (screen === 'admin-organizations' && organizationId && ['admins', 'history'].includes(organizationView)) {

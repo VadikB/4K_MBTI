@@ -70,11 +70,6 @@ export const openReportScreen = async (options = {}) => {
   return module.openReport(options);
 };
 
-export const loadSkillAssessmentsForReport = async () => {
-  const module = await loadReport();
-  return module.loadSkillAssessments();
-};
-
 export const openOnboardingScreen = async (options = {}) => {
   const module = await loadOnboarding();
   return module.openOnboarding(options);

@@ -10,7 +10,7 @@ test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18
 test.afterAll(async () => { await preview?.close(); });
 
 const saved = {
-  id: 'report-pdf', cycle_id: 'cycle-pdf', owner_user_id: 18, status: 'ready',
+  id: 'report-pdf', assessment_id: 'cycle-pdf', owner_user_id: 18, status: 'ready',
   program_name: 'Программа взаимодействия', collection_closed_at: '2026-11-17T10:00:00Z',
   participant_name: 'Участник',
   c67: { skills: [], competencies: [], coverage: {}, limitations: [],
@@ -22,7 +22,7 @@ const pdf = (route) => route.fulfill({ status: 200, body: bytes,
   contentType: 'application/pdf', headers: { 'Content-Disposition': 'attachment; filename="4k-report-report-pdf.pdf"' } });
 
 test('REPORT-10 participant and customer download the selected PDF and retry a render error', async ({ page }) => {
-  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [] } }));
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { assessments: [] } }));
   await page.route('**/users/assessment/m8/reports/report-pdf', (route) => route.fulfill({ json: saved }));
   await page.route('**/users/admin/m8-access/reports/report-pdf', (route) => route.fulfill({ json: saved }));
   let ownerCalls = 0;
@@ -41,14 +41,14 @@ test('REPORT-10 participant and customer download the selected PDF and retry a r
     state.pendingUser = { id: 18 };
     window.__report10Open = openReport;
   });
-  await page.evaluate(() => window.__report10Open({ m8CycleId: 'cycle-pdf', m8ReportId: 'report-pdf' }));
+  await page.evaluate(() => window.__report10Open({ m8AssessmentId: 'cycle-pdf', m8ReportId: 'report-pdf' }));
   await expect(page.locator('#report-download-button')).toHaveAttribute('data-m8-report-id', 'report-pdf');
   await page.locator('#report-download-button').click();
   await expect(page.locator('#report-download-status')).toContainText('Попробуйте ещё раз');
   const ownerDownload = page.waitForEvent('download');
   await page.locator('#report-download-button').click();
   expect((await ownerDownload).suggestedFilename()).toBe('4k-report-report-pdf.pdf');
-  await page.evaluate(() => window.__report10Open({ m8CycleId: 'cycle-pdf', m8ReportId: 'report-pdf', customerAccess: true }));
+  await page.evaluate(() => window.__report10Open({ m8AssessmentId: 'cycle-pdf', m8ReportId: 'report-pdf', customerAccess: true }));
   await expect(page.locator('#report-download-button')).toHaveAttribute('data-m8-report-access', 'customer');
   const customerDownload = page.waitForEvent('download');
   await page.locator('#report-download-button').click();
@@ -61,8 +61,10 @@ const fixReport = { ...saved, c67: { ...saved.c67, template_version: 'm8-basic-r
   skills: [{ skill_id: 'PDF-A', skill_name: 'Контрольный навык PDF', competency_id: 'K1',
     competency_name: 'Коммуникация', outcome: 'full_score', score: { value: 0 } }],
   limitations: ['Skill Level is not derived from numeric Score'] } };
-const pair = { mode: 'comparable', current: { report_id: 'report-pdf', program_name: saved.program_name, closed_at: '2026-11-17' },
-  previous: { report_id: 'previous', program_name: 'Предыдущая контрольная программа', closed_at: '2026-10-01' },
+const pair = { mode: 'comparable', current: { assessment_id: 'cycle-pdf', report_id: 'report-pdf', report_revision_no: 2,
+  results_revision_id: 'results-pdf', program_name: saved.program_name, closed_at: '2026-11-17' },
+  previous: { assessment_id: 'previous-cycle', report_id: 'previous', report_revision_no: 1,
+    results_revision_id: 'results-previous', program_name: 'Предыдущая контрольная программа', closed_at: '2026-10-01' },
   skills: [{ skill_id: 'PDF-A', skill_name: 'Контрольный навык PDF', previous: 1, current: 0, difference: -1,
     comparability: { status: 'allowed' } }] };
 let selectedBytes, comparisonBytes, projectedReport;
@@ -83,14 +85,14 @@ test.beforeAll(({}, info) => {
 
 async function fixtureApp(page, place) {
   await page.route('**/web/dist/main.js*', (route) => route.fulfill({ body: '', contentType: 'application/javascript' }));
-  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { cycles: [
-    { report_id: 'report-pdf', cycle_id: 'cycle-pdf', status: 'report_ready', program_name: saved.program_name, collection_closed_at: saved.collection_closed_at },
-    { report_id: 'previous', cycle_id: 'previous-cycle', status: 'report_ready', program_name: pair.previous.program_name, collection_closed_at: '2026-10-01' },
-    { report_id: 'older', cycle_id: 'older-cycle', status: 'report_ready', program_name: 'Ещё одна программа', collection_closed_at: '2026-09-01' },
+  await page.route(/\/users\/assessment\/m8\/history(?:\?assessment_only=true)?$/, (route) => route.fulfill({ json: { assessments: [
+    { report_id: 'report-pdf', assessment_id: 'cycle-pdf', status: 'report_ready', organization_id: 1, program_name: saved.program_name, collection_closed_at: saved.collection_closed_at },
+    { report_id: 'previous', assessment_id: 'previous-cycle', status: 'report_ready', organization_id: 1, program_name: pair.previous.program_name, collection_closed_at: '2026-10-01' },
+    { report_id: 'older', assessment_id: 'older-cycle', status: 'report_ready', organization_id: 1, program_name: 'Ещё одна программа', collection_closed_at: '2026-09-01' },
   ] } }));
   await page.route('**/users/assessment/m8/reports/report-pdf', (route) => route.fulfill({ json: projectedReport }));
   await page.route('**/users/admin/m8-access/reports?*', (route) => route.fulfill({ json: {
-    items: [{ report_id: 'report-pdf', cycle_id: 'cycle-pdf', status: 'ready', full_name: 'Синтетический участник',
+    items: [{ report_id: 'report-pdf', assessment_id: 'cycle-pdf', status: 'ready', full_name: 'Синтетический участник',
       program_name: saved.program_name, collection_closed_at: saved.collection_closed_at }],
     organizations: [{ id: 1, name: 'Контрольная организация' }], programs: [saved.program_name], organization_id: 1, total: 13, page: 2,
   } }));
@@ -108,7 +110,7 @@ async function fixtureApp(page, place) {
     document.getElementById('report-back-button').addEventListener('click', reportModule.handleReportBack);
     if (place === 'history') await history.openReports();
     else if (place === 'admin') await admin.openAdminReports();
-    else reportModule.openReport({ m8CycleId: 'cycle-pdf', m8ReportId: 'report-pdf' });
+    else reportModule.openReport({ m8AssessmentId: 'cycle-pdf', m8ReportId: 'report-pdf' });
   }, place);
   if (place === 'comparison') {
     await expect(page.locator('#m8-comparison-select')).toBeEnabled();
@@ -140,10 +142,10 @@ for (const place of ['history', 'admin', 'comparison']) {
         return route.fulfill({ body: expectedBytes, contentType: 'application/pdf' });
       });
       await fixtureApp(page, place);
-      const button = place === 'history' ? page.locator('[data-cycle-id="cycle-pdf"] .cycle-report-pdf')
+      const button = place === 'history' ? page.locator('[data-assessment-id="cycle-pdf"] .cycle-report-pdf')
         : place === 'admin' ? page.locator('.admin-report-download-action').getByRole('button', { name: /PDF/ })
           : page.locator('.report-pdf-action button');
-      const status = place === 'history' ? page.locator('[data-cycle-id="cycle-pdf"] [role="status"]')
+      const status = place === 'history' ? page.locator('[data-assessment-id="cycle-pdf"] [role="status"]')
         : place === 'admin' ? page.locator('.admin-report-download-action [role="status"]')
           : page.locator('.report-pdf-action [role="status"]');
       const address = page.url();
@@ -192,13 +194,13 @@ test('FIX-01 stale PDF is suppressed after report switch and pair switch; duplic
   await expect.poll(() => Boolean(held)).toBe(true);
   await page.locator('#report-download-button').dispatchEvent('click');
   expect(calls).toBe(1);
-  await page.evaluate(() => window.__fixOpen({ m8CycleId: 'other', m8ReportId: 'other' }));
+  await page.evaluate(() => window.__fixOpen({ m8AssessmentId: 'other', m8ReportId: 'other' }));
   await held.fulfill({ body: selectedBytes, contentType: 'application/pdf' }).catch(() => {});
   await expect(page.locator('#report-download-button')).toBeDisabled();
   await expect(page.locator('#report-download-status')).toBeEmpty();
   expect(downloads).toHaveLength(0);
 
-  await page.evaluate(() => window.__fixOpen({ m8CycleId: 'cycle-pdf', m8ReportId: 'report-pdf' }));
+  await page.evaluate(() => window.__fixOpen({ m8AssessmentId: 'cycle-pdf', m8ReportId: 'report-pdf' }));
   await expect(page.locator('#m8-comparison-select')).toBeEnabled();
   await page.locator('#m8-comparison-select').selectOption('previous');
   await page.locator('#m8-comparison-open').click();

@@ -39,7 +39,7 @@ export async function startReportsPreview({ root = process.cwd(), port = 18972,
   const title = { P01: 'Полный отчёт', P02: 'Четыре исхода и пропуски', P03: 'Две сопоставимые оценки',
     P04: 'Сопоставимые частичные показатели', P05: 'Ограничения и разные роли', P06: 'Ошибка чтения и отказ PDF' };
   const address = (name, previous = '') => '/?' + new URLSearchParams({ screen: 'report',
-    cycle_id: reports[name].cycle_id, report_id: reports[name].id,
+    assessment_id: reports[name].assessment_id, report_id: reports[name].id,
     ...(previous ? { previous_report_id: reports[previous].id, report_view: 'comparison' } : {}) });
   const html = (body) => `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Локальный просмотр отчётов</title><style>@font-face{font-family:Onest;src:url('/web/assets/fonts/onest/Onest-Variable.woff')}*{box-sizing:border-box}body{margin:0;font:15px/1.5 Onest,system-ui;background:#f7f7f7;color:#222c30}header,main{padding:16px;max-width:1160px;margin:auto}a,button{color:#007d89}nav{display:flex;flex-wrap:wrap;gap:12px}li{margin:12px 0}button{font:inherit;padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:white;cursor:pointer}iframe{display:block;width:100%;height:calc(100vh - 180px);min-height:540px;border:0;background:white}label{display:inline-flex;gap:6px;margin:6px}p{margin:6px 0}code{overflow-wrap:anywhere}</style>${body}</html>`;
   const adapter = async ({ request, response, url, identity }) => {
@@ -80,7 +80,7 @@ export async function startReportsPreview({ root = process.cwd(), port = 18972,
     if (!session) return json({ authenticated: false }, 401);
     const config = payload.fixture.examples[session.example];
     const names = [...new Set([config.current, config.previous, config.alternative, config.failed].filter(Boolean))];
-    const history = names.map((name) => ({ ...reports[name], report_id: reports[name].id, status: 'report_ready' }));
+    const history = names.map((name) => ({ ...reports[name], organization_id: 1, report_id: reports[name].id, status: 'report_ready' }));
     const user = { id: 18, email: 'participant@example.test', full_name: 'Вымышленный участник' };
     const admin = session.admin === true;
     if (url.pathname === '/users/version') return json({ version: release });
@@ -91,13 +91,13 @@ export async function startReportsPreview({ root = process.cwd(), port = 18972,
         active_area: admin ? 'management' : 'assessment' });
     }
     if (url.pathname === '/users/18/journey-state') return json({ next_action: 'show_dashboard' });
-    if (url.pathname === '/users/assessment/m8/history') return json({ cycles: history });
+    if (url.pathname === '/users/assessment/m8/history') return json({ assessments: history });
     if (url.pathname === '/users/admin/m8-access/reports') return json({ items: names.map((name) => ({ ...reports[name], report_id: reports[name].id,
       full_name: user.full_name, organization_name: 'Вымышленная организация' })), total: names.length, page: 1,
       organizations: [{ id: 1, name: 'Вымышленная организация' }], programs: [...new Set(history.map((item) => item.program_name))] });
-    const latest = url.pathname.match(/\/cycles\/([^/]+)\/reports\/latest$/);
+    const latest = url.pathname.match(/\/assessments\/([^/]+)\/reports\/latest$/);
     if (latest) {
-      const report = Object.values(reports).find((item) => item.cycle_id === latest[1]);
+      const report = Object.values(reports).find((item) => item.assessment_id === latest[1]);
       return report ? json(report) : json({}, 404);
     }
     const match = url.pathname.match(/\/(?:m8|m8-access)\/reports\/([^/]+)(?:\/(comparison(?:\.pdf)?|pdf))?$/);
@@ -109,7 +109,7 @@ export async function startReportsPreview({ root = process.cwd(), port = 18972,
       if (match[2].includes('pdf') && session.pdfFailure) return json({ detail: 'PDF временно недоступен. Повторите скачивание.' }, 503);
       const previous = byId.get(url.searchParams.get('previous_report_id'));
       if (match[2].startsWith('comparison') && (!previous || !names.includes(previous)
-        || reports[previous].collection_closed_at >= reports[name].collection_closed_at)) return json({ detail: 'Пара примеров недоступна.' }, 403);
+        || reports[previous].assessment_id === reports[name].assessment_id)) return json({ detail: 'Пара примеров недоступна.' }, 403);
       try {
         const bytes = await render({ operation: match[2] === 'comparison.pdf' ? 'comparison_pdf' : match[2] === 'pdf' ? 'pdf' : 'compare', current: name, previous });
         if (match[2] === 'comparison') { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(bytes); }

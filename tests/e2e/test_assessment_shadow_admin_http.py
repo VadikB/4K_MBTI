@@ -11,24 +11,6 @@ from fastapi.testclient import TestClient
 import Api.routes as routes
 
 
-class ShadowAggregateRepository:
-    def aggregate_comparisons(self, *, connection):
-        assert connection is not None
-        return {
-            "totals": {
-                "run_count": 2,
-                "completed_count": 1,
-                "failed_count": 1,
-                "compared_skill_count": 2,
-                "exact_level_match_count": 1,
-                "exact_level_match_percent": 50.0,
-            },
-            "groups": [],
-        }
-
-
-
-
 @contextmanager
 def _connection():
     yield object()
@@ -36,7 +18,6 @@ def _connection():
 
 @pytest.fixture
 def shadow_admin_client(monkeypatch):
-    monkeypatch.setattr(routes, "assessment_shadow_repository", ShadowAggregateRepository())
     monkeypatch.setattr(routes, "get_connection", _connection)
     monkeypatch.setattr(
         routes.web_session_service,
@@ -82,17 +63,15 @@ def test_shadow_comparison_rejects_non_superadmin(shadow_admin_client) -> None:
 
 
 @pytest.mark.e2e
-def test_shadow_comparison_returns_sanitized_aggregate(shadow_admin_client) -> None:
+def test_shadow_comparison_retires_legacy_aggregation(shadow_admin_client) -> None:
     client, monkeypatch = shadow_admin_client
     monkeypatch.setattr(routes, "_require_superadmin", lambda *_args: None)
     client.cookies.set(routes.SESSION_COOKIE_NAME, "superadmin")
 
     response = client.get("/users/admin/assessment-shadow-comparisons")
 
-    assert response.status_code == 200
-    assert response.json()["totals"]["exact_level_match_percent"] == 50.0
-    assert "session_id" not in response.text
-    assert "official_summary_json" not in response.text
+    assert response.status_code == 410
+    assert response.json() == {"detail": "Сводка старых сравнений Session закрыта."}
 
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
@@ -25,6 +25,8 @@ REASON_LABELS = {
     "skill_composition_not_confirmed": "Состав показателя по навыку не подтверждён.",
     "skill_composition_changed": "Обязательный или включённый состав показателя изменился.",
     "score_completeness_changed": "Полный и частичный результаты не являются одним показателем.",
+    "score_completeness_conflict": "Сохранённые сведения о полноте результата противоречат друг другу.",
+    "score_completeness_not_confirmed": "Полнота результата не подтверждена.",
 }
 
 
@@ -32,7 +34,11 @@ def _score(skill: dict[str, Any]) -> Decimal | None:
     score = skill.get("score")
     if not isinstance(score, dict) or score.get("value") is None:
         return None
-    return Decimal(str(score["value"]))
+    try:
+        value = Decimal(str(score["value"]))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
 
 
 def _same(left: Any, right: Any) -> bool:
@@ -54,18 +60,38 @@ def _substantive_ref(value: Any) -> Any:
     return result if result.get("checksum") else None
 
 
-def _indicator_set(skill: dict[str, Any], key: str) -> frozenset[str] | None:
-    value = (skill.get("presentation") or {}).get(key)
+def _indicator_set(presentation: dict[str, Any], key: str) -> frozenset[str] | None:
+    value = presentation.get(key)
     if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
         return None
     return frozenset(value)
 
 
+def _axis_composition(skill: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]] | None:
+    presentation = skill.get("presentation") or {}
+    required = _indicator_set(presentation, "required_indicator_ids")
+    included = _indicator_set(presentation, "included_indicator_ids")
+    if not required or not included or not included <= required:
+        return None
+    if skill.get("outcome") == "full_score" and included != required:
+        return None
+    return required, included
+
+
+def _has_consistency_conflict(skill: dict[str, Any]) -> bool:
+    presentation = skill.get("presentation") or {}
+    return (presentation.get("consistency") or {}).get("status") == "conflict"
+
+
 def _complete_comparison_evidence(value: dict[str, Any]) -> bool:
+    if not isinstance(value, dict):
+        return False
     semantic = value.get("semantic_composition") or {}
     conditions = value.get("assessment_conditions") or {}
     return (
         value.get("contract_version") == "m8-comparison-evidence/1.0.0"
+        and isinstance(semantic, dict)
+        and isinstance(conditions, dict)
         and bool(semantic.get("full_target_set_checksum"))
         and type(conditions.get("time_budget_seconds")) is int
         and conditions["time_budget_seconds"] > 0
@@ -106,15 +132,24 @@ def _global_evidence(current: dict[str, Any], previous: dict[str, Any]) -> tuple
 
 
 def compare_reports(current_report: dict[str, Any], previous_report: dict[str, Any]) -> dict[str, Any]:
-    """Build a conservative per-skill comparison without recalculation or inference."""
-    if str(current_report.get("cycle_id")) == str(previous_report.get("cycle_id")):
-        raise ValueError("COMPARISON_REQUIRES_DISTINCT_CYCLES")
+    """Compare saved reports already selected by the Assessment access policy."""
+    current_id = current_report.get("assessment_id")
+    previous_id = previous_report.get("assessment_id")
+    if not current_id or not previous_id:
+        raise ValueError("COMPARISON_REQUIRES_ASSESSMENTS")
+    if str(current_id) == str(previous_id):
+        raise ValueError("COMPARISON_REQUIRES_DISTINCT_ASSESSMENTS")
+    owner = current_report.get("owner_user_id")
+    if owner is None or owner != previous_report.get("owner_user_id"):
+        raise ValueError("COMPARISON_REQUIRES_SAME_OWNER")
     current = current_report["c67"]
     previous = previous_report["c67"]
     from Api.m8_report_access import public_projection
 
     public_current = public_projection(current_report)["c67"]
     public_previous = public_projection(previous_report)["c67"]
+    public_current_by_id = {str(item.get("skill_id")): item for item in public_current["skills"]}
+    public_previous_by_id = {str(item.get("skill_id")): item for item in public_previous["skills"]}
     global_status, global_reason = _global_evidence(current, previous)
     previous_by_id = {str(item.get("skill_id")): item for item in previous.get("skills", [])}
     rows = []
@@ -136,17 +171,19 @@ def compare_reports(current_report: dict[str, Any], previous_report: dict[str, A
             status, reason = "not_allowed", "score_completeness_changed"
         elif status is None and (current_score is None or previous_score is None):
             status, reason = "not_allowed", "numeric_score_missing"
+        elif status is None and any(_has_consistency_conflict(skill) for skill in (
+            public_current_by_id[skill_id], public_previous_by_id[skill_id],
+        )):
+            status, reason = "not_confirmed", "score_completeness_conflict"
+        elif status is None and any(skill.get("completeness") is None for skill in (current_skill, previous_skill)):
+            status, reason = "not_confirmed", "score_completeness_not_confirmed"
         elif status is None:
-            required = _indicator_set(current_skill, "required_indicator_ids")
-            old_required = _indicator_set(previous_skill, "required_indicator_ids")
-            included = _indicator_set(current_skill, "included_indicator_ids")
-            old_included = _indicator_set(previous_skill, "included_indicator_ids")
-            if not required or not old_required or included is None or old_included is None:
+            composition = _axis_composition(current_skill)
+            old_composition = _axis_composition(previous_skill)
+            if composition is None or old_composition is None:
                 status, reason = "not_confirmed", "skill_composition_not_confirmed"
-            elif required != old_required or included != old_included:
+            elif composition != old_composition:
                 status, reason = "not_confirmed", "skill_composition_changed"
-            elif current_skill.get("outcome") == "full_score" and (included != required or old_included != old_required):
-                status, reason = "not_confirmed", "skill_composition_not_confirmed"
         if status is None:
             status, reason = "allowed", None
         delta = current_score - previous_score if status == "allowed" else None
@@ -175,8 +212,9 @@ def compare_reports(current_report: dict[str, Any], previous_report: dict[str, A
             "comparability": {"status": "not_allowed", "reason": "skill_absent_in_current_cycle"},
         })
     for row in rows:
-        row["current_result"] = _public_skill_result(current_report, public_current, row["skill_id"])
-        row["previous_result"] = _public_skill_result(previous_report, public_previous, row["skill_id"])
+        skill_id = row["skill_id"]
+        row["current_result"] = _public_skill_result(current_report, public_current, skill_id, public_current_by_id.get(skill_id))
+        row["previous_result"] = _public_skill_result(previous_report, public_previous, skill_id, public_previous_by_id.get(skill_id))
         source = row["current_result"] if row["current_result"]["present"] else row["previous_result"]
         row["competency_name"] = source.get("competency_name")
     statuses = {row["comparability"]["status"] for row in rows}
@@ -184,15 +222,14 @@ def compare_reports(current_report: dict[str, Any], previous_report: dict[str, A
     return {
         "contract_version": CONTRACT_VERSION,
         "mode": mode,
-        "current": _report_ref(current_report),
-        "previous": _report_ref(previous_report),
+        "current": _report_ref(current_report, public_current),
+        "previous": _report_ref(previous_report, public_previous),
         "skills": rows,
     }
 
 
-def _public_skill_result(report: dict, public: dict, skill_id: str) -> dict:
+def _public_skill_result(report: dict, public: dict, skill_id: str, skill: dict | None) -> dict:
     """Allowlisted material from this side only; unknown completeness stays null."""
-    skill = next((item for item in public.get("skills", []) if str(item.get("skill_id")) == skill_id), None)
     presentation = (skill or {}).get("presentation") or {}
     return {
         "present": skill is not None,
@@ -209,22 +246,21 @@ def _public_skill_result(report: dict, public: dict, skill_id: str) -> dict:
               if item.get("message")]])),
         "claims": [item for item in (public.get("descriptive") or {}).get("claims", [])
                    if skill_id in [str(value) for value in item.get("skill_ids", [])]],
-        "skill_ref": {"report_id": str(report["id"]), "cycle_id": str(report["cycle_id"]), "skill_id": skill_id},
+        "skill_ref": {"report_id": str(report["id"]), "assessment_id": str(report["assessment_id"]), "skill_id": skill_id},
     }
 
 
-def _report_ref(report: dict[str, Any]) -> dict[str, Any]:
+def _report_ref(report: dict[str, Any], public: dict) -> dict[str, Any]:
     c67 = report["c67"]
-    from Api.m8_report_access import public_projection
-    public = public_projection(report)["c67"]
+    role = c67.get("role_ref") or {}
     return {
-        "cycle_id": str(report["cycle_id"]),
+        "assessment_id": str(report["assessment_id"]),
         "report_id": str(report["id"]),
         "report_revision_no": report["revision_no"],
         "results_revision_id": str(report["results_revision_id"]),
         "created_at": report.get("created_at"),
         "program_name": report.get("program_name") or (c67.get("display") or {}).get("program_name"),
-        "role_ref": c67.get("role_ref"),
+        "role_ref": {key: role[key] for key in ("code", "name", "title", "role_name", "version") if key in role},
         "started_at": (c67.get("time") or {}).get("started_at"),
         "closed_at": (c67.get("collection") or {}).get("closed_at"),
         "limitations": public.get("limitations", []),
@@ -255,7 +291,7 @@ def render_comparison_pdf(comparison: dict[str, Any]) -> bytes:
         )} for row in comparison["skills"] if row["comparability"]["status"] != "allowed"],
     }
     def formatted(value, *, signed=False):
-        return "—" if value is None else format(value, "+.2f" if signed else ".2f").replace(".", ",")
+        return "—" if value is None else format(value, "+.2f" if signed and value > 0 else ".2f").replace(".", ",")
 
     # Also accepts an older comparison projection without inventing full outcomes.
     payload["rows"] = [{**row, "previous_text": formatted(row["previous"]),

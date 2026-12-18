@@ -20,7 +20,7 @@ test('E02 exposes the accepted completion, waiting, ready and failure copy', () 
 });
 
 test('E02 does not expose pipeline stages, invented percentages or participant recovery', () => {
-  const cycleBranch = processing.slice(processing.indexOf('const pollCycleStatus'), processing.indexOf('const applyServerAnalysisProgress'));
+  const cycleBranch = processing.slice(processing.indexOf('const pollCycleStatus'));
   assert.doesNotMatch(cycleBranch, /stageProgress|pipeline_stage|analysis-retry/);
   assert.match(processing, /openReport\(\{ m8CycleId: view\.cycleId,\s*m8AssessmentId: view\.snapshot\?\.assessment_id \|\| view\.assessmentId, m8ReportId: reportId \}\)/);
   assert.match(processing, /Посмотреть результат/);
@@ -48,16 +48,17 @@ test('E02 waits for a published Assessment report after calculation', () => {
 
 test('E02 restores an explicit M8 report after URL identifiers become strings', () => {
   assert.match(report, /Number\(report\.owner_user_id\) !== Number\(ownerId\)/);
-  assert.match(report, /String\(report\.assessment_id \|\| report\.cycle_id\) !== String\(cycleId\)/);
+  assert.match(report, /String\(report\.assessment_id\) !== String\(assessmentId\)/);
   assert.match(report, /String\(report\.id\) !== String\(reportId\)/);
 });
 
-test('E02 addresses the selected Cycle and never reads journey readiness while polling', () => {
-  assert.match(main, /openProcessingScreen\(\{ cycleId: outcomeCycleId \}\)/);
+test('E02 addresses the selected Assessment and never reads journey readiness while polling', () => {
+  assert.match(main, /openProcessingScreen\(\{ assessmentId: outcomeAssessmentId \}\)/);
   assert.match(processing, /visibilitychange/);
   assert.match(processing, /view\.request === request/);
   assert.match(processing, /state\.currentScreen === 'processing'/);
   assert.match(processing, /CYCLE_POLL_INTERVAL_MS = 5000/);
+  assert.match(processing, /assessment\/m8\/assessments\//);
   assert.match(processing, /encodeURIComponent\(view\.cycleId\) \+ '\/status'/);
   assert.doesNotMatch(processing, /journey-state|initialCycleSnapshot/);
 });

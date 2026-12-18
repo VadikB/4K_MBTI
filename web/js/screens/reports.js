@@ -19,21 +19,21 @@ const statusLabels = {
 
 export const renderReportsPage = () => {
   const closedStatuses = new Set(['processing', 'results_ready', 'report_ready']);
-  const cycles = (state.reportHistoryCycles || []).filter((item) =>
+  const assessments = (state.reportHistoryAssessments || []).filter((item) =>
     item.collection_closed_at || closedStatuses.has(item.status));
   profileHistoryList.replaceChildren();
-  if (!cycles.length) {
+  if (!assessments.length) {
     profileHistoryList.innerHTML = '<p class="report-empty-state">Предыдущих завершённых оценок пока нет.</p>';
     return;
   }
 
-  const totalPages = Math.ceil(cycles.length / PROFILE_HISTORY_PAGE_SIZE);
+  const totalPages = Math.ceil(assessments.length / PROFILE_HISTORY_PAGE_SIZE);
   state.profileHistoryPage = Math.min(Math.max(1, state.profileHistoryPage || 1), totalPages);
   const start = (state.profileHistoryPage - 1) * PROFILE_HISTORY_PAGE_SIZE;
-  for (const item of cycles.slice(start, start + PROFILE_HISTORY_PAGE_SIZE)) {
+  for (const item of assessments.slice(start, start + PROFILE_HISTORY_PAGE_SIZE)) {
     const card = document.createElement('article');
     card.className = 'profile-history-accordion cycle-report';
-    card.dataset.cycleId = item.cycle_id;
+    card.dataset.assessmentId = item.assessment_id;
     const label = item.status === 'failed' || item.failure_stage ? participantFailureMessage(item.failure_stage)
       : statusLabels[item.status] || statusLabels.processing;
     card.innerHTML = `<h3>${escapeHtml(item.program_name || 'Программа оценки не указана')}</h3>` +
@@ -46,7 +46,7 @@ export const renderReportsPage = () => {
       open.textContent = ['insufficient', 'without_score'].includes(item.result_summary?.kind)
         ? 'Открыть пояснение' : 'Открыть отчёт';
       open.addEventListener('click', () => openReport({
-        returnTarget: 'reports', m8AssessmentId: item.assessment_id, m8CycleId: item.cycle_id, m8ReportId: item.report_id,
+        returnTarget: 'reports', m8AssessmentId: item.assessment_id, m8ReportId: item.report_id,
       }));
       const pdf = document.createElement('button');
       pdf.type = 'button';
@@ -106,11 +106,11 @@ export const openReports = async () => {
     && state.identityEpoch === identityEpoch && state.pendingUser?.id === ownerId
     && state.currentScreen === 'reports';
   try {
-    const response = await fetch('/users/assessment/m8/history?assessment_only=true', { credentials: 'same-origin' });
+    const response = await fetch('/users/assessment/m8/history', { credentials: 'same-origin' });
     const data = await readApiResponse(response, 'Не удалось загрузить историю оценок.');
     if (!isCurrent()) return;
-    if (!Array.isArray(data.cycles)) throw new Error('Некорректный ответ истории оценок.');
-    state.reportHistoryCycles = data.cycles;
+    if (!Array.isArray(data.assessments)) throw new Error('Некорректный ответ истории оценок.');
+    state.reportHistoryAssessments = data.assessments;
     renderReportsPage();
   } catch (error) {
     if (!isCurrent()) return;

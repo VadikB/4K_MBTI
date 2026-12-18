@@ -7,14 +7,14 @@ test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18
 test.afterAll(async () => { await preview?.close(); });
 
 test('REPORT-03 completed short program shows scope and numeric zero without machine codes', async ({ page }, info) => {
-  await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: base }));
+  await page.route('**/users/assessment/m8/reports/r1', (route) => route.fulfill({ json: { ...base, assessment_id: 'c1' } }));
   await page.goto(`${preview.base}/demo/admin/confirmed/`);
   await page.evaluate(async () => {
     const [{ state }, { openReport }] = await Promise.all([
       import('/web/js/state.js'), import('/web/js/screens/report.js'),
     ]);
     state.pendingUser = { id: 18 };
-    openReport({ m8CycleId: 'c1', m8ReportId: 'r1' });
+    openReport({ m8AssessmentId: 'c1', m8ReportId: 'r1' });
   });
   await expect(page.locator('#m8-report-partial')).toContainText('Оценка завершена');
   await expect(page.locator('#m8-report-partial')).toHaveClass(/is-complete-scope/);
@@ -37,6 +37,7 @@ test('REPORT-03 completed short program shows scope and numeric zero without mac
 
 test('REPORT-03 incomplete plan preserves scored and unscored skill outcomes', async ({ page }) => {
   const report = structuredClone(base);
+  report.assessment_id = 'c1';
   report.id = 'r2';
   report.c67.partial_result = { plan_completed: false, is_incomplete: true,
     progress: { completed: 2, planned: 3 }, messages: { title: 'Оценка завершена не полностью' },
@@ -63,7 +64,7 @@ test('REPORT-03 incomplete plan preserves scored and unscored skill outcomes', a
       import('/web/js/state.js'), import('/web/js/screens/report.js'),
     ]);
     state.pendingUser = { id: 18 };
-    openReport({ m8CycleId: 'c1', m8ReportId: 'r2' });
+    openReport({ m8AssessmentId: 'c1', m8ReportId: 'r2' });
   });
   await expect(page.locator('#m8-report-partial')).toContainText('Оценка завершена не полностью');
   await expect(page.locator('#m8-report-skills')).toContainText('Полный показатель по навыку');

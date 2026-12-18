@@ -36,7 +36,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 # Physical Cycle/Session tables identified as DELETE in L01, plus historical
-# preparation ledgers. Shared case catalogs, auth sessions and C56/C67 remain.
+# preparation ledgers and both historical access layouts. Shared case catalogs,
+# auth sessions and C56/C67 remain.
 _RETIRED_RELATIONS = re.compile(r"\b(?:" + "|".join("""
 m5_cycles m5_cycle_sessions m5_cycle_time_intervals m5_assessment_situations
 m5_admission_decisions m5_dialogue_turns m5_scenario_events m5_scenario_states m5_rule_decisions
@@ -57,6 +58,9 @@ m7_plan_request_keys m7_next_as_requests m7_route_decisions m7_route_assignments
 m7_route_positions m7_route_position_as_history m7_as_replacement_operations m10_pipeline_runs
 m10_report_claims m10_pipeline_revisions m10_processing_recoveries m8_result_keys
 m8_published_reports m8_report_correction_candidates m8_report_corrections
+m8_report_access_revisions m8_report_access_recipients m8_cycle_report_access m8_cycle_report_recipients
+m8_report_access_revisions_legacy_audit m8_report_access_recipients_legacy_audit
+m8_cycle_report_access_legacy_audit m8_cycle_report_recipients_legacy_audit
 assessment_preparation_jobs assessment_preparation_batches assessment_preparation_batch_items
 product_cycle_preparation_operations internal_cycle_review_runs
 """.split()) + r")\b", re.IGNORECASE)

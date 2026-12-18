@@ -27,6 +27,10 @@
     #if result.completeness == none and value != "—" [\ Сведения о полноте отдельно не сохранены.]
     #for reason in result.reasons [\ #reason.at("message", default: "Причина ограничения требует уточнения.")]
     #for limitation in result.limitations [\ #limitation]
+    #for claim in result.at("claims", default: ()).filter(claim => claim.at("kind", default: none) == "quote") [
+      \ #quote[#claim.text]
+      #for limitation in claim.at("limitations", default: ()) [\ #limitation]
+    ]
   ]]
 }
 

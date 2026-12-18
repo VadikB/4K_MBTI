@@ -223,9 +223,7 @@ def seed_cabinet(scope, *, visual_states=False):
                     identity = seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, program)
                 else:
                     identity = assessment['assessment_id']
-                    c.execute("""UPDATE assessments SET status='collection_closed',
-                        started_at=NOW()-INTERVAL '1 minute',closed_at=NOW(),close_reason='route_completed'
-                        WHERE assessment_id=%s""", (identity,))
+                    close_cabinet_assessment(c, identity)
                 if key == 'processing_failed':
                     c.execute("""INSERT INTO assessment_work(id,assessment_id,kind,work_key,priority,state,payload,error_code)
                         VALUES(%s,%s,'report','cabinet-processing-failed',3,'failed','{}','SYNTHETIC_PROCESSING_FAILURE')""",
@@ -424,24 +422,50 @@ def seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, p
     from Api.m5_case_runtime import checksum
     from psycopg.types.json import Jsonb
 
-    profile = c.execute("SELECT checksum,frozen_at FROM assessment_personalized_profiles WHERE id=%s",
-                        (profile_id,)).fetchone()
+    profile = c.execute("""SELECT p.checksum,p.frozen_at,p.content_json,
+        jsonb_build_object('id',version.id,'version',version.version,'checksum',version.checksum,
+                           'code',role.code,'name',version.definition_json->'description'->>'name') AS role
+        FROM assessment_personalized_profiles p
+        JOIN assessment_role_profile_versions version ON version.id=p.role_profile_version_id
+        JOIN assessment_role_profiles role ON role.id=version.role_profile_id WHERE p.id=%s""",
+        (profile_id,)).fetchone()
     assert profile["frozen_at"] is not None
     identity = uuid4()
     plan = {
         "program": {"id": program["program_definition_id"], "version": program["program_version"],
                     "code": program["program_code"], "checksum": program["definition_checksum"]},
         "catalog": {"db_id": program["catalog_version_id"]},
-        "profile": {"id": profile_id, "checksum": profile["checksum"]},
+        "profile": {"id": profile_id, "checksum": profile["checksum"], "content": profile["content_json"]},
+        "role": profile["role"],
         "route": [{"case": {"id": "CASE.SYNTHETIC", "version": "1"}}],
     }
     c.execute("""INSERT INTO assessments
         (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
-         catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at,closed_at,close_reason)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'collection_closed',NOW()-INTERVAL '1 minute',NOW(),'route_completed')""",
+         catalog_version_id,profile_id,plan_json,plan_checksum,status)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'planned')""",
         (identity, assignment_id, member_id, program["program_definition_id"], program["definition_checksum"],
          program["catalog_version_id"], profile_id, Jsonb(plan), checksum(plan)))
+    close_cabinet_assessment(c, identity)
     return identity
+
+
+def close_cabinet_assessment(c, identity):
+    """Freeze the synthetic collection used by browser reader fixtures."""
+    from Api.assessment import storage
+    from Api.m5_case_runtime import checksum
+    from psycopg.types.json import Jsonb
+
+    frozen = storage.assessment(c, identity)
+    closed_at = storage.now(c)
+    presented = c.execute("""SELECT situation_id,position,case_id,case_version,presented_at,closed_at,close_reason,final_checksum
+        FROM assessment_situations WHERE assessment_id=%s AND presented_at IS NOT NULL ORDER BY position""",
+        (identity,)).fetchall()
+    collection = storage.encoded({'plan': frozen['plan_json'], 'plan_checksum': frozen['plan_checksum'],
+                                  'presented': presented, 'closed_at': closed_at, 'reason': 'route_completed'})
+    c.execute("""UPDATE assessments SET status='collection_closed',
+        started_at=COALESCE(started_at,%s-INTERVAL '1 minute'),closed_at=%s,close_reason='route_completed',
+        collection_json=%s,collection_checksum=%s WHERE assessment_id=%s""",
+        (closed_at, closed_at, Jsonb(collection), checksum(collection), identity))
 
 
 def seed_cabinet_assessment_stage(c, assessment, status, *, failed=False, completed=0):
@@ -467,6 +491,7 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *,
                         newer_unpublished=False, is_assessment=False, pdf_ready=False):
     # Saved synthetic result inputs. The real customer API still checks the
     # published ID, status, organization membership and exact Assessment.
+    from Api.assessment import storage
     from Api.m5_case_runtime import checksum
     from psycopg.types.json import Jsonb
 
@@ -487,10 +512,24 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *,
     outcomes = {'ready': 'full_score', 'limited': 'partial_score',
                 'without_score': 'result_without_score', 'no_result': 'no_result'}
     payload = {'assessed_skill_profile': [{'outcome': outcomes[status]}]} if status in outcomes else {}
+    composition_checksum = 'synthetic'
+    if is_assessment:
+        frozen = storage.assessment(c, cycle_id, owner=member_id, lock=False)
+        plan = frozen['plan_json']
+        composition_checksum = frozen['collection_checksum']
+        assert frozen['collection_json'] and checksum(frozen['collection_json']) == composition_checksum
+        profile_ref = {name: plan['profile'][name] for name in ('id', 'checksum')}
+        payload.update(results_version='assessment-results/1.0.0', assessment_id=str(cycle_id),
+                       subject_user_id=member_id, organization_id=frozen['organization_id'],
+                       plan=plan, plan_checksum=frozen['plan_checksum'], role_ref=plan['role'],
+                       profile_ref=profile_ref,
+                       personalized_profile_snapshot={'ref': profile_ref, 'content': plan['profile']['content']},
+                       collection_snapshot=frozen['collection_json'], composition_checksum=composition_checksum,
+                       result_ref={'id': str(revision), 'assessment_id': str(cycle_id)}, processing={'status': 'completed'})
     c.execute("""INSERT INTO m8_result_revisions
         (id,results_id,revision_no,calculation_id,c46_revision_id,composition_checksum,payload_json,payload_checksum,reason,created_by)
-        VALUES(%s,%s,1,%s,%s,'synthetic',%s,%s,'synthetic',%s)""",
-        (revision, result, calculation, c46, Jsonb(payload), checksum(payload), member_id))
+        VALUES(%s,%s,1,%s,%s,%s,%s,%s,'synthetic',%s)""",
+        (revision, result, calculation, c46, composition_checksum, Jsonb(payload), checksum(payload), member_id))
     content = {'contract': 'C-67', 'display': {'program_name': 'Имя программы в отчёте'}, 'skills': [],
                'descriptive': {'status': 'ready', 'summary': ['Синтетический результат для проверки кабинета.']}}
     template_version = 'synthetic'
@@ -499,6 +538,12 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *,
         template_version = 'm8-basic-report/1.5.0'
         content.update(template_version=template_version, limitations=[])
         content['descriptive']['claims'] = []
+    if is_assessment:
+        content.update(cycle_id=str(cycle_id), report_id=str(report), report_revision_no=1,
+                       results_id=str(result), results_revision_id=str(revision), results_revision_no=1,
+                       template_version=template_version, audience='assessee',
+                       profile_ref=payload['profile_ref'], role_ref=payload['role_ref'], processing=payload['processing'],
+                       provenance={'result_ref': payload['result_ref'], 'composition_checksum': composition_checksum})
     saved_status = {'unavailable': 'draft', 'without_score': 'limited'}.get(status, status)
     if is_assessment and status in outcomes:
         outcome = outcomes[status]
@@ -523,12 +568,14 @@ def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *,
                  input_json,input_hash,result_json,result_hash,c56_json,c56_hash,created_by)
                 VALUES(%s,%s,2,'cabinet-new','synthetic','synthetic','{}','synthetic','{}','synthetic','{}','synthetic',%s)""",
                 (new_calculation, cycle, member_id))
-        new_payload = {'assessed_skill_profile': [{'outcome': 'result_without_score'}]}
+        new_payload = {**payload, 'assessed_skill_profile': [{'outcome': 'result_without_score'}]}
+        if is_assessment:
+            new_payload['result_ref'] = {**payload['result_ref'], 'id': str(new_revision)}
         c.execute("""INSERT INTO m8_result_revisions
             (id,results_id,revision_no,calculation_id,c46_revision_id,composition_checksum,
              payload_json,payload_checksum,reason,created_by)
-            VALUES(%s,%s,2,%s,%s,'synthetic',%s,%s,'synthetic',%s)""",
-            (new_revision, result, new_calculation, c46, Jsonb(new_payload), checksum(new_payload), member_id))
+            VALUES(%s,%s,2,%s,%s,%s,%s,%s,'synthetic',%s)""",
+            (new_revision, result, new_calculation, c46, composition_checksum, Jsonb(new_payload), checksum(new_payload), member_id))
     return {'report_id': str(report), 'cycle_id': str(cycle_id), 'results_revision_id': str(revision)}
 
 

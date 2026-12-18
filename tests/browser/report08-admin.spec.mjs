@@ -6,14 +6,14 @@ test.beforeAll(async () => { preview = await startAdminProgramPreview({ port: 18
 test.afterAll(async () => { await preview?.close(); });
 
 const rows = Array.from({ length: 14 }, (_, index) => ({
-  cycle_id: `cycle-${index}`, report_id: index === 0 || index > 2 ? `report-${index}` : null,
+  assessment_id: `cycle-${index}`, report_id: index === 0 || index > 2 ? `report-${index}` : null,
   full_name: index === 0 ? 'Иван Иванов' : `Участник ${index}`,
   program_name: index < 3 ? 'Пилот' : 'Другая программа',
   collection_closed_at: new Date(Date.UTC(2026, 10, 16 - index)).toISOString(),
   status: index === 1 ? 'preparing' : index === 2 ? 'failed' : 'ready',
 }));
 const report = {
-  id: 'report-0', cycle_id: 'cycle-0', owner_user_id: 18, participant_name: 'Иван Иванов',
+  id: 'report-0', assessment_id: 'cycle-0', owner_user_id: 18, participant_name: 'Иван Иванов',
   program_name: 'Пилот', collection_closed_at: rows[0].collection_closed_at,
   c67: { skills: [], competencies: [], coverage: {}, limitations: [], reliability: { status: 'not_verified' },
     descriptive: { status: 'ready', summary: [], claims: [] } },
@@ -29,7 +29,7 @@ test('REPORT-08 filters, server pages, exact report, return and organization swi
     if (organization === '1' && params.get('query') === 'Участник') {
       await new Promise((resolve) => setTimeout(resolve, 700));
     }
-    let items = organization === '2' ? [{ ...rows[0], cycle_id: 'org-2', report_id: 'report-org-2', full_name: 'Другой участник' }] : rows;
+    let items = organization === '2' ? [{ ...rows[0], assessment_id: 'org-2', report_id: 'report-org-2', full_name: 'Другой участник' }] : rows;
     if (params.get('query')) items = items.filter((item) => item.full_name.toLowerCase().includes(params.get('query').toLowerCase()));
     if (params.get('program')) items = items.filter((item) => item.program_name === params.get('program'));
     if (params.get('status')) items = items.filter((item) => item.status === params.get('status'));

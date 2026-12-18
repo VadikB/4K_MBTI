@@ -66,7 +66,8 @@ def saved_reports():
         role = {"id": identifier(name + "-role"), "checksum": "synthetic-role-specialist", "name": "Специалист"}
         if name == "role-previous":
             role.update(checksum="synthetic-role-manager", name="Руководитель")
-        report = {"id": identifier(name), "cycle_id": identifier(name + "-cycle"), "revision_no": 1,
+        assessment_id = identifier(name + "-cycle")
+        report = {"id": identifier(name), "assessment_id": assessment_id, "cycle_id": assessment_id, "revision_no": 1,
             "results_revision_id": identifier(name + "-results"), "owner_user_id": 18, "status": "ready",
             "created_at": closed, "program_name": "Программа 4К · " + ("октябрь" if previous else "ноябрь"),
             "collection_closed_at": closed,

@@ -22,7 +22,6 @@ import {
   adminMethodologySummary,
   adminMethodologySkillGaps,
   adminMethodologySinglePoints,
-  adminMethodologyCaseQuality,
   adminMethodologyDrawer,
   adminMethodologyDetailEdit,
   adminMethodologyDetailCancel,
@@ -1853,53 +1852,6 @@ export const renderAdminMethodology = () => {
           ' · ' +
           item.ready_case_count +
           ' ready-кейс(ов)</small>';
-        return card;
-      },
-    });
-  }
-
-  if (adminMethodologyCaseQuality) {
-    const items = Array.isArray(data.case_quality_hotspots) ? data.case_quality_hotspots : [];
-    renderAdminMethodologyPagedRiskList(adminMethodologyCaseQuality, {
-      key: 'caseQuality',
-      items,
-      emptyText: 'Пока недостаточно данных прохождений для аналитики качества кейсов.',
-      renderItem: (item) => {
-        const coverageText =
-          item.avg_block_coverage_percent == null
-            ? 'покрытие структуры еще не накоплено'
-            : 'среднее покрытие ' + Math.round(item.avg_block_coverage_percent) + '%';
-        const card = document.createElement('article');
-        card.className = 'admin-methodology-risk-item case-quality';
-        card.innerHTML =
-          '<div class="admin-methodology-risk-head">' +
-          '<strong>' +
-          item.title +
-          '</strong>' +
-          '<span>' +
-          item.case_id_code +
-          ' · ' +
-          item.type_code +
-          '</span>' +
-          '</div>' +
-          '<p>' +
-          item.issue_label +
-          '</p>' +
-          '<small>' +
-          item.assessments_count +
-          ' оценок · ' +
-          'red flags ' +
-          item.avg_red_flag_count.toFixed(1) +
-          ' · ' +
-          'missing blocks ' +
-          item.avg_missing_blocks_count.toFixed(1) +
-          ' · ' +
-          coverageText +
-          ' · ' +
-          'низкие уровни ' +
-          item.low_level_rate_percent +
-          '%' +
-          '</small>';
         return card;
       },
     });

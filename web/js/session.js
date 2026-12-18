@@ -23,9 +23,9 @@ const clearProfileDisplay = () => {
   const download = document.getElementById('report-download-button');
   if (download) { delete download.dataset.m8ReportId; download.disabled = true; }
   const total = document.getElementById('profile-total-assessments');
-  const average = document.getElementById('profile-average-score');
-  if (total) total.textContent = '0';
-  if (average) average.textContent = '0%';
+  const completed = document.getElementById('profile-completed-assessments');
+  if (total) total.textContent = 'нет данных';
+  if (completed) completed.textContent = 'нет данных';
 };
 
 const wait = (ms) =>

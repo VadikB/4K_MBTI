@@ -199,7 +199,8 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     const frozen = fixture('readback');
     expect(frozen.assessment).toMatchObject({
       assessment_id: afterAssignment.assessment.assessment_id, program_definition_id: programA.id,
-      profile_id: expect.any(Number), plan_checksum: expect.any(String), status: 'collection_closed',
+      profile_id: expect.any(Number), plan_checksum: expect.any(String),
+      collection_checksum: expect.stringMatching(/^[a-f0-9]{64}$/), status: 'collection_closed',
     });
     expect(frozen.cycles).toHaveLength(0);
     expect(frozen.reports).toEqual([expect.objectContaining({ id: report.report_id,

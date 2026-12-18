@@ -29,7 +29,8 @@ def readback(connection, state):
         questionnaire_revision_id FROM organization_assessment_source_bindings
         WHERE assignment_id=%s ORDER BY id DESC LIMIT 1""", (assignment["id"],)).fetchone() if assignment else None
     assessment = connection.execute("""SELECT assessment_id,assignment_id,owner_user_id,program_definition_id,
-        program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at,closed_at,close_reason
+        program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at,closed_at,close_reason,
+        collection_checksum
         FROM assessments WHERE assignment_id=%s""", (assignment["id"],)).fetchone() if assignment else None
     cycles = connection.execute("""SELECT assignment_id,personalized_profile_id,
         profile_ref_json,selected_role_ref_json,target_set_json,parameter_sources_json,status
@@ -110,7 +111,7 @@ def main():
             with get_connection() as connection:
                 print(json.dumps(readback(connection, state), default=str))
         else:
-            from tests.path_admin_browser_inputs import seed_cabinet_report
+            from tests.path_admin_browser_inputs import close_cabinet_assessment, seed_cabinet_report
             from tests.path_admin_contract_checks import confirm_participant_profile
 
             user_id = state["f23_f10_f11"]["user_id"]
@@ -119,11 +120,8 @@ def main():
                 assessment = readback(connection, state)["assessment"]
                 assert assessment["profile_id"] == profile_id and assessment["status"] == "planned"
                 identity = assessment["assessment_id"]
-                # This scenario checks access across role changes. The report fixture
-                # preserves the actual assignment, confirmed profile and frozen plan.
-                connection.execute("""UPDATE assessments SET status='collection_closed',
-                    started_at=NOW()-INTERVAL '1 minute',closed_at=NOW(),close_reason='route_completed'
-                    WHERE assessment_id=%s""", (identity,))
+                # This scenario checks access to the same frozen report across role changes.
+                close_cabinet_assessment(connection, identity)
                 report = seed_cabinet_report(
                     connection, user_id, None, identity, "ready", is_assessment=True, pdf_ready=True)
                 connection.commit()

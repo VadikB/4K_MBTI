@@ -27,8 +27,8 @@ def smoke(state):
     assert signed_in['admin_dashboard'] is not None
     admin_dashboard=request('/users/admin/dashboard')
     metrics={item['label']: item['value'] for item in admin_dashboard['metrics']}
-    assert set(metrics)=={'Готовых отчётов','Прохождение оценки'}
-    assert metrics['Готовых отчётов'].isdecimal()
+    assert set(metrics)=={'Опубликованные отчёты','Прохождение оценки'}
+    assert metrics['Опубликованные отчёты'].isdecimal()
     assert (metrics['Прохождение оценки']=='Оценки ещё не начинались'
             or re.fullmatch(r'Завершено \d+ из \d+',metrics['Прохождение оценки']))
     owner = request('/users/auth/email/password-login',{'email':'participant@example.test','password':state['password']})

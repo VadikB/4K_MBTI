@@ -18,15 +18,15 @@ class DashboardConnection:
 
 
 def test_admin_dashboard_uses_assessment_counts_and_scopes_organizations():
-    connection = DashboardConnection([{"started": 3, "closed": 2, "ready": 1}])
+    connection = DashboardConnection([{"started": 3, "closed": 2, "published_reports": 1}])
     dashboard = routes._build_admin_dashboard(
         connection, AdminScope(organization_ids=(23,), actor_user_id=7), "30d",
     )
     assert connection.params == ([23],)
     metrics = {item.label: (item.value, item.delta) for item in dashboard.metrics}
     assert metrics == {
-        "Готовых отчётов": ("1", "За всё время"),
-        "Прохождение оценки": ("Завершено 2 из 3", "За всё время"),
+        "Опубликованные отчёты": ("1", "За всё время"),
+        "Прохождение оценки": ("Завершено 2 из 3", "Активные организации и назначения"),
     }
     assert dashboard.competency_average == dashboard.insights == dashboard.activity_points == []
 
