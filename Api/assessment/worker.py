@@ -9,6 +9,7 @@ from uuid import uuid4
 from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, substantive_review
 from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
+from Api.assessment import one_reply_templates
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
 from Api import database
@@ -188,7 +189,9 @@ def director(c,row,situation,job,value,at):
 def apply(c,row,situation,job,value,at,*,previous_review=None):
     kind=job['kind'];payload=job['payload'];source=situation['input_json']
     if kind=='prepare':
-        if compiled_as.enabled(source):
+        if one_reply_templates.enabled(source):
+            value = one_reply_templates.assemble(source, value, payload.get('content_patch'))
+        elif compiled_as.enabled(source):
             if compiled_as.addressable_content(source):
                 value = compiled_as.complete_content(source,value,payload.get('content_patch'))
             value = compiled_as.assemble(source,value)
@@ -198,7 +201,10 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
                    payload={'candidate':value,'generation':payload['generation']})
     elif kind=='review':
         candidate=payload['candidate']
-        validate_generated(source, candidate)
+        if one_reply_templates.enabled(source):
+            one_reply_templates.validate_generated(source, candidate)
+        else:
+            validate_generated(source, candidate)
         addressed_review = substantive_review.enabled(source)
         catalog_review = as_review.uses_catalog(source)
         if addressed_review:
@@ -230,7 +236,7 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
             return
         c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
             admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
-        situation.update(state='ready',generated_json=candidate,admission_json=result)
+        situation.update(state='ready',generated_json=candidate,generated_checksum=checksum(candidate),admission_json=result)
         problems.finish_admission(c,row,situation,at)
         if situation['position']==row['position']:
             if row['continue_requested']:runtime.open_case(c,row,situation,at)
@@ -291,6 +297,8 @@ def process(connect,job,provider,*,at=None):
         response={'content':'{}','execution':'server_delivery_status' if reply.get('delivery_status_rule')
                   else 'server_forward_acknowledgement'}
         request=[]
+    elif request == [] and job['kind'] == 'prepare':
+        response = {'content': '{}', 'execution': 'server_fixed_materials'}
     elif request is not None:
         try:response=provider(request,job)
         except Exception as exc:

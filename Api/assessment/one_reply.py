@@ -1,0 +1,97 @@
+"""Изолированное исполнение Specialist 2.4. Методический допуск не предоставлен."""
+import os
+import re
+
+from Api import m5_one_reply_catalog as bank
+from Api.m5_case_runtime import checksum
+
+
+def selected(program):
+    return (program.get("program_code", program.get("code")),
+            program.get("program_version", program.get("version"))) == (bank.PROGRAM_CODE, bank.PROGRAM_VERSION)
+
+
+def synthetic():
+    return (os.getenv("AGENT4K_ISOLATED_STAND") == "1"
+            and os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1"
+            and bool(re.fullmatch(r"stand-10\.2:[a-f0-9]{48}", os.getenv("AGENT4K_STAND_MARKER", ""))))
+
+
+def require_stand(connection):
+    if not synthetic():
+        raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
+    owned = connection.execute("""SELECT 1 FROM pg_database
+        WHERE datname=current_database() AND datname ~ '^product4k_pytest_[a-f0-9]{32}$'
+          AND datdba=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+          AND shobj_description(oid, 'pg_database')=%s
+          AND inet_server_addr()='127.0.0.1' AND inet_server_port()<>55432
+          AND current_setting('server_version_num')::integer / 10000=16""",
+        (os.environ["AGENT4K_STAND_MARKER"],)).fetchone()
+    if not owned or connection.info.host not in ("localhost", "127.0.0.1") or connection.info.port == 55432:
+        raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
+
+
+def mechanism():
+    from Api.assessment import m6_input, one_reply_templates
+    from Api.m8_report_package import one_reply_scope
+
+    as_ref = one_reply_templates.prompts()["ref"]
+    m6_ref = m6_input.prompt_package(m6_input.ONE_REPLY_VERSION)["ref"]
+    if m6_ref["checksum"] != "ea72fd59a2d4be372f0dda25cfa320e4e68bed0251801722d5f07c8f34806aa4":
+        raise ValueError("M6_PROMPT_CHECKSUM_MISMATCH")
+    return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
+
+
+def execution(source, catalog_checksum):
+    manifest = source["manifest"]
+    return {
+        "schema_version": 1, "catalog_checksum": catalog_checksum,
+        "package": {"id": manifest["id"], "version": manifest["version"],
+                    "manifest_checksum": source["ref"]["checksum"]},
+        "timing": manifest["program_timing"], "execution": manifest["execution"],
+        "admission": "synthetic_only", "source_status": manifest["source_status"], "CURRENT": manifest["CURRENT"],
+        "mechanism": mechanism(),
+        "route": [{"id": item["case_id"], "version": item["case_version"], "reply": item["reply"],
+                   "checksum": checksum(source["cases"][item["case_id"], item["case_version"]])}
+                  for item in manifest["cases"]],
+    }
+
+
+def validate(program, definition):
+    if not (selected(program) and synthetic() and program.get("assignment_ref") == "specialist-pilot"):
+        raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
+    source = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
+    if (program.get("program_name", program.get("name")) != source["manifest"]["program"]["name"]
+            or program.get("mode") != "dialogue"
+            or definition != execution(source, definition["catalog_checksum"])):
+        raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
+
+
+def confirmed_context(connection, assignment_id, user_id, professional):
+    """Использовать отдельное подтверждение М4 только для выбранного назначения на стенде."""
+    from Api.assessment_contexts import context_checksum
+
+    if not synthetic():
+        return professional
+    program = connection.execute("""SELECT p.code,p.version
+        FROM assessments a JOIN assessment_program_definitions p ON p.id=a.program_definition_id
+        WHERE a.assignment_id=%s AND a.owner_user_id=%s""", (assignment_id, user_id)).fetchone()
+    if not program or not selected(program):
+        return professional
+    require_stand(connection)
+    record = connection.execute("""SELECT v.id,v.identity_json,v.professional_context_json,v.checksum
+        FROM assessment_user_context_versions v
+        JOIN assessment_user_contexts u ON u.id=v.user_context_id
+        JOIN organization_assessment_assignments a ON a.organization_id=u.organization_id
+          AND a.recipient_user_id=u.user_id
+        WHERE a.id=%s AND u.user_id=%s AND v.status='confirmed' AND v.confirmed_by_user_id=u.user_id
+          AND v.professional_context_json->>'one_reply_assignment'=%s
+        ORDER BY v.version DESC LIMIT 1""", (assignment_id, user_id, str(assignment_id))).fetchone()
+    if record is None:
+        return professional
+    data = record["professional_context_json"]
+    if context_checksum({"identity": record["identity_json"], "professional": data}) != record["checksum"]:
+        raise ValueError("ASSESSMENT_PROFILE_CHECKSUM_MISMATCH")
+    return {**professional, "position_or_status": data["position_or_status"],
+            "decision_situations": data["decision_situations"],
+            "mandate_source": {"id": record["id"], "checksum": record["checksum"]}}

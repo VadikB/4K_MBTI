@@ -250,6 +250,11 @@ def publication_plan(
     selected = sorted(set(int(value) for value in case_version_ids))
     if package["package_id"] == "m5-specialist-passports":
         from Api.specialist_publication import publication_plan as passport_plan
+        from Api import m5_one_reply_catalog
+        if package["package_version"] == m5_one_reply_catalog.PACKAGE_VERSION and (
+                len(selected) != len(case_version_ids) or organization_id is not None
+                or runtime_rule_version_id is not None or release_case_checksums is not None):
+            raise ValueError("SPECIALIST_PUBLICATION_SOURCE_MISMATCH")
         return passport_plan(connection, package, selected, usage_scope)
     diagnostic = package["manifest_json"].get("diagnostic_only") is True
     if diagnostic and (usage_scope != "qa" or organization_id is None or not selected):
@@ -361,6 +366,11 @@ def publish_catalog(
                             runtime_rule_version_id=runtime_rule_version_id,
                             release_case_checksums=(publisher_release["case_checksums"]
                                                     if publisher_release is not None else None))
+    from Api import m5_one_reply_catalog as written
+    candidate_package = (plan["package_id"], plan["package_version"]) == (written.PACKAGE_ID, written.PACKAGE_VERSION)
+    candidate_catalog = (catalog_id, catalog_version) == (written.CATALOG_ID, written.CATALOG_VERSION)
+    if candidate_package != candidate_catalog:
+        raise ValueError("SPECIALIST_PUBLICATION_CATALOG_MISMATCH")
     if publisher_release is not None:
         if not scenario_ref or not review_package:
             raise ValueError("M5_PUBLISHER_RELEASE_SOURCES_REQUIRED")

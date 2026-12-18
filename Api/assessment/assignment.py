@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from Api.assessment import research
+from Api.assessment import one_reply, research
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -113,7 +113,7 @@ def supports_program(program: dict) -> bool:
         return (len({(item["id"], item["version"]) for item in route}) == len(route)
                 and all(type(timing[key]) is int and timing[key] > 0
                         for key in ("time_budget_seconds", "calendar_window_seconds")))
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OSError):
         return False
 
 
@@ -123,6 +123,8 @@ def record_assignment(connection, assignment: dict, program: dict | None) -> Non
         raise ValueError("ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED")
     if not program or not supports_program(program):
         raise ValueError("PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS")
+    if one_reply.selected(program):
+        one_reply.require_stand(connection)
     connection.execute("""INSERT INTO assessments
         (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
         VALUES (%s,%s,%s,%s,%s,%s)""",
@@ -160,6 +162,8 @@ def _execution(program: dict) -> dict:
         if (not isinstance(execution, dict) or type(execution.get("schema_version")) is not int
                 or execution["schema_version"] != 1):
             raise ValueError("ASSESSMENT_PLAN_VERSION_UNSUPPORTED")
+        if one_reply.selected(program) or "execution" in execution or "admission" in execution:
+            one_reply.validate(program, execution)
         return execution
     # The current Student publication already has an immutable ordered route
     # and effective timing. Project that data without changing the publication.
@@ -219,7 +223,11 @@ def _route(connection, *, catalog: dict, execution: dict, role: dict,
             except (KeyError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
                 raise ValueError("ASSESSMENT_STUDENT_SCENARIO_INVALID") from exc
             entry['material_addressing'] = compile_policy(scenario)
-        if compiled:
+        if "execution" in execution:
+            entry["reply"] = entry["case"].pop("reply")
+            if [x["target_json"] for x in targets] != source["passport"]["Цели"]["Наблюдаемость"]:
+                raise ValueError("ASSESSMENT_TARGET_MISMATCH")
+        elif compiled:
             from Api.assessment.compiled_as import freeze
             entry["as_structure"] = freeze(source, scenario)
         route.append(entry)
@@ -276,9 +284,13 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     ):
         raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
     program = _verified_program(connection, row, binding)
-    common_mechanism = program["code"] in _ORDINARY_PROGRAMS and supports_program(program)
-    mechanism = _standard_mechanism() if common_mechanism else {}
     execution = _execution(program)
+    common_mechanism = program["code"] in _ORDINARY_PROGRAMS and supports_program(program)
+    if one_reply.selected(program):
+        one_reply.require_stand(connection)
+        mechanism = {**execution["mechanism"], "execution": execution["execution"]}
+    else:
+        mechanism = _standard_mechanism() if common_mechanism else {}
     catalog = catalog_readback(connection, row["catalog_version_id"])
     if catalog["manifest_checksum"] != execution["catalog_checksum"]:
         raise ValueError("ASSESSMENT_CATALOG_CHECKSUM_MISMATCH")
@@ -308,6 +320,19 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                         compiled=common_mechanism, student=common_mechanism and program["code"] == "student_pilot"),
         "timing": timing,
     }
+    if one_reply.selected(program):
+        from Api.assessment.one_reply_templates import preflight
+        from Api.m5_catalog_integrity import publication_plan
+        ref = plan["catalog"]["package"]
+        if (ref["id"], ref["version"]) != (execution["package"]["id"], execution["package"]["version"]):
+            raise ValueError("ASSESSMENT_PACKAGE_MISMATCH")
+        package = connection.execute("SELECT package_db_id FROM m5_catalogs WHERE id=%s",
+                                     (catalog["id"],)).fetchone()
+        audit = publication_plan(connection, package_db_id=package["package_db_id"],
+                                 case_version_ids=catalog["manifest"]["case_version_ids"], usage_scope="assessment")
+        if audit["package_checksum"] != ref["checksum"] or audit["m2_checksum"] != plan["catalog"]["m2_checksum"]:
+            raise ValueError("ASSESSMENT_PACKAGE_MISMATCH")
+        preflight(content, plan["route"])
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
         WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
                                     row["assessment_id"]))
@@ -317,7 +342,7 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> di
     if not schema_available(connection):
         return None
     row = connection.execute("""SELECT a.assessment_id,a.assignment_id,a.status,a.position,a.elapsed_seconds,
-            a.plan_json,a.plan_checksum,p.code,p.version,a.program_checksum
+            a.plan_json,a.plan_checksum,p.code,p.version,a.program_checksum,p.source_refs_json
         FROM assessments a
         JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
         JOIN assessment_program_definitions p ON p.id=a.program_definition_id
@@ -334,6 +359,11 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> di
     public = {"assessment_id": str(row["assessment_id"]), "assignment_id": row["assignment_id"],
               "status": row["status"], "position": row["position"], "elapsed_seconds": row["elapsed_seconds"],
               "program": {"code": row["code"], "version": row["version"], "checksum": row["program_checksum"]}}
+    if one_reply.selected(row):
+        definition = row["source_refs_json"]["assessment_execution"]
+        detail = plan if plan is not None else definition
+        public.update(timing=detail["timing"], planned_total=len(detail["route"]),
+                      execution_contract=detail["execution"]["contract"])
     if plan is not None:
         if checksum(plan) != row["plan_checksum"]:
             raise ValueError("ASSESSMENT_PLAN_CHECKSUM_MISMATCH")

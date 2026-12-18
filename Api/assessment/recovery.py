@@ -93,6 +93,9 @@ def _snapshot_valid(row, situation):
         entry = plan['route'][position]
         package = source['prompts']
         ref = package['ref']
+        if addressing.one_reply(plan):
+            original = passport.prepare_input(plan, position, situation['situation_id'])
+            return all(source.get(key) == value for key, value in original.items())
         frozen = plan.get('as_prompt_package')
         return (source['operation_id'] == str(situation['situation_id'])
                 and source['position'] == position

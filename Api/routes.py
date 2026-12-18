@@ -3131,7 +3131,9 @@ def resolve_participant_acquaintance_profile(user_id: int, request: Request) -> 
             except PlanningFailure as exc:
                 scope = incidents.profile_scope(connection, exc.assignment_id, user_id)
                 incidents.transition(connection, scope, 'profile', 'prepare', 'failed', code=str(exc))
-                return JSONResponse(status_code=409, content={'detail': {'code': 'ASSESSMENT_PROFILE_PREPARE_FAILED'}})
+                code = ('ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' if str(exc) == 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED'
+                        else 'ASSESSMENT_PROFILE_PREPARE_FAILED')
+                return JSONResponse(status_code=409, content={'detail': {'code': code}})
             connection.commit()
             return acquaintance.read_state(connection, user_id=user_id)
     except ValueError as exc:
@@ -6069,7 +6071,9 @@ def prepare_assignment_assessment(assignment_id: int, request: Request):
                     result=prepare_assignment(connection,assignment_id=assignment_id,owner_user_id=int(user.id))
             except PlanningFailure as exc:
                 incidents.transition(connection,scope,'profile','prepare','failed',code=str(exc))
-                return JSONResponse(status_code=409, content={'detail': {'code': 'ASSESSMENT_PROFILE_PREPARE_FAILED'}})
+                code = ('ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' if str(exc) == 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED'
+                        else 'ASSESSMENT_PROFILE_PREPARE_FAILED')
+                return JSONResponse(status_code=409, content={'detail': {'code': code}})
             except PermissionError:
                 intake=incidents.assignment_intake_scope(connection,assignment_id,int(user.id))
                 if not scope and intake:
