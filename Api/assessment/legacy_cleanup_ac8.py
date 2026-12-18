@@ -1,11 +1,15 @@
 """Addressed removal of historical assignment and connection rows during LEGACY-04."""
 
+import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 
 from psycopg import sql
+from psycopg.types.json import Jsonb
 
-from Api import assessment_programs
+from Api import assessment_assignment_operations, assessment_programs, retired_assessment_operations
+from Api.assessment_assignment_cancellation import _fingerprint as cancellation_fingerprint
 from Api.pilot_plan_admission import CONTRACT, validate_program
 
 
@@ -13,6 +17,11 @@ _ASSIGNMENTS = "organization_assessment_assignments"
 _CONNECTIONS = "organization_assessment_program_connections"
 _BINDINGS = "organization_assessment_source_bindings"
 _CYCLES = "m5_cycles"
+_DETAIL_TABLES = frozenset({
+    'organization_assessment_assignment_audit', 'organization_assessment_cancellation_operations',
+    'participant_acquaintance_confirmations', 'participant_acquaintance_states',
+    'participant_acquaintance_scope_states',
+})
 
 # Lock all the sources used to prove membership, including the JSON references
 # without foreign keys. The coordinator also fences old workers and processes.
@@ -30,16 +39,17 @@ _EVIDENCE_TABLES = frozenset({
 _TELEGRAM = frozenset({"external_educational_contexts", "educational_channel_operations",
                        "telegram_assessment_subjects"})
 _TARGET_FOREIGN_KEYS = {
-    (_ASSIGNMENTS, _CYCLES, ("assignment_id",), ("id",)),
-    (_ASSIGNMENTS, "assessments", ("assignment_id",), ("id",)),
-    (_ASSIGNMENTS, _BINDINGS, ("assignment_id",), ("id",)),
-    (_ASSIGNMENTS, "organization_assessment_assignment_audit", ("assignment_id",), ("id",)),
-    (_ASSIGNMENTS, "organization_assessment_cancellation_operations", ("assignment_id",), ("id",)),
-    (_ASSIGNMENTS, "internal_cycle_review_runs", ("assignment_id",), ("id",)),
-    (_ASSIGNMENTS, "external_educational_contexts", ("assessment_assignment_id",), ("id",)),
+    (_ASSIGNMENTS, _CYCLES, ("assignment_id",), ("id",), "r"),
+    (_ASSIGNMENTS, "assessments", ("assignment_id",), ("id",), "r"),
+    (_ASSIGNMENTS, _BINDINGS, ("assignment_id",), ("id",), "r"),
+    (_ASSIGNMENTS, "organization_assessment_assignment_audit", ("assignment_id",), ("id",), "r"),
+    (_ASSIGNMENTS, "organization_assessment_cancellation_operations", ("assignment_id",), ("id",), "r"),
+    (_ASSIGNMENTS, "internal_cycle_review_runs", ("assignment_id",), ("id",), "c"),
+    (_ASSIGNMENTS, "external_educational_contexts", ("assessment_assignment_id",), ("id",), "a"),
 }
 _SOURCE_FIELDS = {"methodology_version_id", "scenario_version_id", "prompt_bundle_checksum"}
 _BINDING_TRIGGER = "assignment_source_binding_immutable"
+_HASH = re.compile('[0-9a-f]{64}')
 
 
 class CleanupBlocked(ValueError):
@@ -56,6 +66,14 @@ class HistoricalAssignment:
     request_fingerprint: str
     binding_ids: tuple[int, ...]
     profile_ids: tuple[int, ...]
+    status: str
+    revoked_at: datetime | None
+    audit_ids: tuple[int, ...]
+    cancellations: tuple[retired_assessment_operations.Operation, ...]
+    confirmation_ids: tuple[int, ...]
+    acquaintance_user_ids: tuple[int, ...]
+    acquaintance_scopes: tuple[tuple, ...]
+    operations: tuple[retired_assessment_operations.Operation, ...]
 
 
 @dataclass(frozen=True)
@@ -69,10 +87,69 @@ class HistoricalConnection:
 
 
 @dataclass(frozen=True)
+class RowOwnership:
+    current: tuple[int, ...] = ()
+    retained: tuple[int, ...] = ()
+    unknown: tuple[tuple[int, str], ...] = ()
+
+    def report(self, deleting):
+        return {
+            "rows": len(deleting) + len(self.current) + len(self.retained) + len(self.unknown),
+            "delete_keys": [[pk] for (pk,) in deleting],
+            "keep_keys": [[pk] for pk in self.current],
+            "retained_keys": [[pk] for pk in self.retained],
+            "unknown_keys": [[pk] for pk, _ in self.unknown],
+            "unknown_reasons": [{"key": [pk], "reason": reason} for pk, reason in self.unknown],
+        }
+
+
+@dataclass(frozen=True)
 class CleanupPlan:
-    transaction_id: str
+    transaction_id: str | None
     assignments: tuple[HistoricalAssignment, ...]
     connections: tuple[HistoricalConnection, ...]
+    assignment_ownership: RowOwnership = RowOwnership()
+    connection_ownership: RowOwnership = RowOwnership()
+
+    @property
+    def issues(self):
+        return tuple(reason for _, reason in self.assignment_ownership.unknown + self.connection_ownership.unknown)
+
+    def ownership(self):
+        deleting = self.deletions()
+        return {
+            _ASSIGNMENTS: self.assignment_ownership.report(deleting[_ASSIGNMENTS]),
+            _CONNECTIONS: self.connection_ownership.report(deleting[_CONNECTIONS]),
+        }
+
+    @property
+    def operations(self):
+        return tuple(sorted({
+            operation for item in self.assignments for operation in (*item.operations, *item.cancellations)
+        } | {
+            retired_assessment_operations.Operation('connection', item.organization_id, 0,
+                                                    item.operation_id, item.request_fingerprint)
+            for item in self.connections
+        }, key=lambda item: (item.kind, item.organization_id, item.actor_scope, item.operation_id,
+                             item.request_fingerprint, item.legacy_hash)))
+
+    def deletions(self):
+        return {
+            _ASSIGNMENTS: tuple((item.id,) for item in self.assignments),
+            _CONNECTIONS: tuple((item.id,) for item in self.connections),
+            _BINDINGS: tuple((pk,) for item in self.assignments for pk in item.binding_ids),
+            'organization_assessment_assignment_audit': tuple(
+                (pk,) for item in self.assignments for pk in item.audit_ids),
+            'organization_assessment_cancellation_operations': tuple(
+                (op.organization_id, op.actor_scope, op.operation_id)
+                for item in self.assignments for op in item.cancellations),
+            'participant_acquaintance_confirmations': tuple(
+                (pk,) for item in self.assignments for pk in item.confirmation_ids),
+            'participant_acquaintance_states': tuple(
+                (pk,) for item in self.assignments for pk in item.acquaintance_user_ids),
+            'participant_acquaintance_scope_states': tuple(
+                pk for item in self.assignments for pk in item.acquaintance_scopes),
+        }
 
 
 def _reference_exists(connection, query, params):
@@ -86,26 +163,27 @@ def _check_foreign_keys(connection, *, expect_cycles):
                      JOIN pg_attribute a ON a.attrelid=fk.conrelid AND a.attnum=k.num ORDER BY k.pos) AS columns,
                ARRAY(SELECT a.attname FROM unnest(fk.confkey) WITH ORDINALITY AS k(num, pos)
                      JOIN pg_attribute a ON a.attrelid=fk.confrelid AND a.attnum=k.num ORDER BY k.pos) AS targets,
-               fk.convalidated
+               fk.convalidated, fk.confdeltype
         FROM pg_constraint fk
         JOIN pg_class parent ON parent.oid=fk.confrelid
         JOIN pg_class child ON child.oid=fk.conrelid
         JOIN pg_namespace ns ON ns.oid=child.relnamespace
         WHERE fk.contype='f' AND fk.confrelid=ANY(%s::regclass[])
-        """, ([f"public.{name}" for name in (_ASSIGNMENTS, _CONNECTIONS, _BINDINGS)],)).fetchall()
-    known = _TARGET_FOREIGN_KEYS - (set() if expect_cycles else {(_ASSIGNMENTS, _CYCLES, ("assignment_id",), ("id",))})
+        """, ([f"public.{name}" for name in sorted({_ASSIGNMENTS, _CONNECTIONS, _BINDINGS} | _DETAIL_TABLES)],)).fetchall()
+    known = _TARGET_FOREIGN_KEYS - (set() if expect_cycles else {(_ASSIGNMENTS, _CYCLES, ("assignment_id",), ("id",), "r")})
     for row in references:
-        signature = (row["parent"], row["child"], tuple(row["columns"]), tuple(row["targets"]))
+        signature = (row["parent"], row["child"], tuple(row["columns"]), tuple(row["targets"]), row["confdeltype"])
         if row["child_schema"] != "public" or not row["convalidated"] or signature not in known:
             raise CleanupBlocked("LEGACY04_AC8_UNEXPECTED_FOREIGN_KEY")
     if expect_cycles and not any(row["child"] == _CYCLES for row in references):
         raise CleanupBlocked("LEGACY04_AC8_MISSING_CYCLE_PROVENANCE_FK")
 
 
-def _lock_evidence(connection):
-    connection.execute("SET LOCAL lock_timeout = '2s'")
-    connection.execute("SET LOCAL statement_timeout = '20s'")
-    connection.execute("SELECT pg_advisory_xact_lock(8044001)")
+def _lock_evidence(connection, lock):
+    if lock:
+        connection.execute("SET LOCAL lock_timeout = '2s'")
+        connection.execute("SET LOCAL statement_timeout = '20s'")
+        connection.execute("SELECT pg_advisory_xact_lock(8044001)")
     available = {row["name"] for row in connection.execute("""
         SELECT name FROM unnest(%s::text[]) names(name)
         WHERE to_regclass('public.' || name) IS NOT NULL
@@ -113,15 +191,17 @@ def _lock_evidence(connection):
     telegram = _TELEGRAM & available
     if not _EVIDENCE_TABLES <= available or telegram not in (frozenset(), _TELEGRAM):
         raise CleanupBlocked("LEGACY04_AC8_INCOMPLETE_SOURCE_SCHEMA")
-    connection.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.SQL(", ").join(
-        sql.Identifier("public", name) for name in sorted(available)
-    )))
+    if lock:
+        connection.execute(sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(sql.SQL(", ").join(
+            sql.Identifier("public", name) for name in sorted(available)
+        )))
     return bool(telegram)
 
 
 def _assert_legacy_cycles(connection, assignment):
     cycles = connection.execute("""
         SELECT c.owner_user_id, c.organization_id, c.usage_scope, c.profile_ref_json,
+               c.created_at AT TIME ZONE 'UTC' AS created_at,
                p.id AS profile_id, p.user_id AS profile_owner, p.organization_id AS profile_organization,
                p.checksum AS profile_checksum, p.assessment_configuration_id, p.role_profile_version_id
         FROM public.m5_cycles c
@@ -156,21 +236,10 @@ def _protected_assignment(connection, assignment, telegram, retired_review_runs,
     return _reference_exists(connection, """
         SELECT 1 FROM public.internal_cycle_review_runs WHERE assignment_id=%(id)s
             AND run_no<>ALL(%(retired_review_runs)s::text[])
-        UNION ALL SELECT 1 FROM public.organization_assessment_assignment_audit WHERE assignment_id=%(id)s
-        UNION ALL SELECT 1 FROM public.organization_assessment_cancellation_operations WHERE assignment_id=%(id)s
         UNION ALL SELECT 1 FROM public.participant_data_issue_reports WHERE assignment_id=%(id)s
-        UNION ALL SELECT 1 FROM public.participant_acquaintance_confirmations WHERE answers_json->>'assignment_id'=%(id)s::text
         UNION ALL SELECT 1 FROM public.assessment_problem_outbox WHERE payload->>'assignment_id'=%(id)s::text
         UNION ALL SELECT 1 FROM public.preparation_observations WHERE scope_json->>'assignment_id'=%(id)s::text
             AND id<>ALL(%(retired_observation_ids)s::bigint[])
-        UNION ALL SELECT 1 FROM public.organization_assessment_assignment_operation_results
-            WHERE result_json->'items' @> jsonb_build_array(jsonb_build_object('assignment_id', %(id)s::bigint))
-        UNION ALL SELECT 1 FROM public.organization_assessment_assignment_operations
-            WHERE (organization_id, actor_user_id, operation_id)=(%(organization_id)s,%(created_by_user_id)s,%(operation_id)s)
-        UNION ALL SELECT 1 FROM public.participant_acquaintance_states
-            WHERE (user_id, organization_id, assignment_ref)=(%(recipient_user_id)s,%(organization_id)s,%(assignment_ref)s)
-        UNION ALL SELECT 1 FROM public.participant_acquaintance_scope_states
-            WHERE (user_id, organization_id, assignment_ref)=(%(recipient_user_id)s,%(organization_id)s,%(assignment_ref)s)
         UNION ALL SELECT 1 FROM public.organization_invitations i JOIN public.users u ON u.id=%(recipient_user_id)s
             WHERE i.organization_id=%(organization_id)s AND i.assignment_ref=%(assignment_ref)s
               AND lower(i.recipient_email)=lower(u.email) AND i.revoked_at IS NULL AND i.used_at IS NULL
@@ -179,44 +248,232 @@ def _protected_assignment(connection, assignment, telegram, retired_review_runs,
               "retired_observation_ids": retired_observation_ids})
 
 
-def _assignment_plan(connection, telegram, retired_review_runs, retired_observation_ids):
+def _assignment_operations(connection, assignment):
+    org, actor, operation_id = (assignment["organization_id"], assignment["created_by_user_id"],
+                                assignment["operation_id"])
+    original_hash = assignment["request_fingerprint"]
+    if not actor or not operation_id or not _HASH.fullmatch(original_hash):
+        raise CleanupBlocked("LEGACY04_AC8_UNPROVEN_ISSUING_OPERATION")
+    receipt_rows = connection.execute("""
+        SELECT h.organization_id, h.actor_user_id, h.operation_id, h.request_fingerprint AS header_hash,
+               r.request_json, r.request_fingerprint, r.result_json
+        FROM public.organization_assessment_assignment_operations h
+        LEFT JOIN public.organization_assessment_assignment_operation_results r
+            USING (organization_id,actor_user_id,operation_id)
+        WHERE (h.organization_id,h.actor_user_id,h.operation_id)=(%s,%s,%s) OR
+              r.result_json->'items' @> jsonb_build_array(jsonb_build_object('assignment_id', %s::bigint))
+        ORDER BY h.organization_id,h.actor_user_id,h.operation_id
+        """, (org, actor, operation_id, assignment["id"])).fetchall()
+    operations = []
+    original_known = False
+    for row in receipt_rows:
+        original = (row["organization_id"], row["actor_user_id"], row["operation_id"]) == (org, actor, operation_id)
+        if original:
+            original_known = True
+        request = row["request_json"]
+        if request is None:
+            if not original or row["header_hash"] != original_hash:
+                raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_MISMATCH")
+            operations.append(retired_assessment_operations.Operation('assignment', org, actor, operation_id,
+                                                                     original_hash, True))
+            continue
+        result = row["result_json"]
+        items = result.get("items") if isinstance(result, dict) else None
+        if not isinstance(request, dict) or not isinstance(items, list):
+            raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_MISMATCH")
+        try:
+            expected_request = assessment_assignment_operations.command_request(**request)
+        except (KeyError, TypeError, ValueError) as error:
+            raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_MISMATCH") from error
+        legacy = 'assessment_configuration_id' not in request
+        if legacy:
+            expected_request.pop('assessment_configuration_id')
+        expected_hash = assessment_assignment_operations.fingerprint(request)
+        legacy_fingerprint = assessment_assignment_operations.fingerprint(request, legacy=True)
+        references = [item for item in items if isinstance(item, dict) and item.get("assignment_id") == assignment["id"]]
+        if (row["organization_id"] != org or request != expected_request
+                or request["assignment_ref"] != assignment["assignment_ref"]
+                or assignment["recipient_user_id"] not in request["user_ids"]
+                or row["request_fingerprint"] != expected_hash
+                or row["header_hash"] not in {expected_hash, legacy_fingerprint}
+                or (original and original_hash not in {expected_hash, legacy_fingerprint})
+                or len(references) != 1
+                or references[0].get("user_id") != assignment["recipient_user_id"]
+                or (original and references[0].get("status") != 'assigned')
+                or (not original and references[0].get("status") not in {'already_assigned', 'not_assigned', 'blocked'})):
+            raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_MISMATCH")
+        operations.append(retired_assessment_operations.Operation('assignment', org, row["actor_user_id"],
+                                                                 row["operation_id"], expected_hash, legacy))
+    if not original_known:
+        operations.append(retired_assessment_operations.Operation('assignment', org, actor, operation_id,
+                                                                 original_hash, True))
+    return tuple(operations)
+
+
+def _historical_revocation(connection, assignment):
+    audit = connection.execute("""
+        SELECT id,organization_id,recipient_user_id,actor_user_id,operation_id,previous_status,new_status,created_at
+        FROM public.organization_assessment_assignment_audit WHERE assignment_id=%s ORDER BY id
+        """, (assignment["id"],)).fetchall()
+    receipts = connection.execute("""
+        SELECT organization_id,actor_user_id,operation_id,request_fingerprint,result_status,cancelled_at
+        FROM public.organization_assessment_cancellation_operations WHERE assignment_id=%s
+        ORDER BY actor_user_id,operation_id
+        """, (assignment["id"],)).fetchall()
+    if assignment['status'] == 'active' and not audit and not receipts:
+        return (), ()
+    org = assignment['organization_id']
+    if (assignment['status'] != 'revoked' or assignment['revoked_at'] is None or len(audit) != 1
+            or any((row['organization_id'], row['recipient_user_id'], row['previous_status'], row['new_status'],
+                    row['created_at']) != (org, assignment['recipient_user_id'], 'active', 'revoked',
+                                            assignment['revoked_at']) for row in audit)):
+        raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_AUDIT_UNKNOWN")
+    expected_hash = cancellation_fingerprint(org, assignment['id'])
+    if (not any((row['actor_user_id'], row['operation_id']) == (audit[0]['actor_user_id'], audit[0]['operation_id'])
+                for row in receipts)
+            or any((row['organization_id'], row['request_fingerprint'], row['result_status'], row['cancelled_at'])
+                   != (org, expected_hash, 'revoked', assignment['revoked_at']) for row in receipts)):
+        raise CleanupBlocked("LEGACY04_AC8_CANCELLATION_RECEIPT_UNKNOWN")
+    return (audit[0]['id'],), tuple(
+        retired_assessment_operations.Operation('cancellation', org, row['actor_user_id'],
+                                                row['operation_id'], expected_hash) for row in receipts)
+
+
+def _utc_datetime(value):
+    if hasattr(value, 'tzinfo'):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    if isinstance(value, str):
+        try:
+            return _utc_datetime(datetime.fromisoformat(value))
+        except ValueError:
+            pass
+    raise CleanupBlocked("LEGACY04_AC8_ACQUAINTANCE_TIME_UNKNOWN")
+
+
+def _historical_acquaintance(connection, assignment, cycles, bindings):
+    from Api.acquaintance import _checksum
+
+    user, org, ref, qid = (assignment['recipient_user_id'], assignment['organization_id'],
+                          assignment['assignment_ref'], assignment['questionnaire_revision_id'])
+    scope = (user, org, ref, qid)
+    confirmations = connection.execute("""
+        SELECT id,user_id,organization_id,assignment_ref,questionnaire_revision_id,answers_json,answers_checksum,
+               personalized_profile_id, confirmed_at
+        FROM public.participant_acquaintance_confirmations
+        WHERE answers_json->>'assignment_id'=%s::text OR
+              (user_id,organization_id,assignment_ref)=(%s,%s,%s) AND questionnaire_revision_id IS NOT DISTINCT FROM %s
+        ORDER BY id
+        """, (assignment['id'], *scope)).fetchall()
+    active = connection.execute("""
+        SELECT to_jsonb(s) AS state FROM public.participant_acquaintance_states s
+        WHERE (user_id,organization_id,assignment_ref)=(%s,%s,%s) AND questionnaire_revision_id IS NOT DISTINCT FROM %s
+        """, scope).fetchall()
+    saved = connection.execute("""
+        SELECT questionnaire_revision_key, state_json AS state FROM public.participant_acquaintance_scope_states
+        WHERE (user_id,organization_id,assignment_ref,questionnaire_revision_key)=(%s,%s,%s,%s)
+        """, (user, org, ref, qid or 0)).fetchall()
+    if not (confirmations or active or saved):
+        return (), (), ()
+    first_cycle = min(_utc_datetime(row['created_at']) for row in cycles)
+    profiles = {row['profile_id'] for row in cycles}
+    start = _utc_datetime(assignment['created_at'])
+    if bindings:
+        start = max(start, min(_utc_datetime(row['created_at']) for row in bindings))
+    other_generations = connection.execute("""
+        SELECT id,created_at FROM public.organization_assessment_assignments
+        WHERE (recipient_user_id,organization_id,assignment_ref)=(%s,%s,%s)
+            AND questionnaire_revision_id IS NOT DISTINCT FROM %s AND id<>%s
+        """, (*scope, assignment['id'])).fetchall()
+    if _reference_exists(connection, """
+        SELECT 1 FROM public.assessments WHERE profile_id=ANY(%s::bigint[])
+            OR plan_json#>>'{profile,id}'=ANY(%s::text[]) LIMIT 1
+        """, (sorted(profiles), [name for pk in sorted(profiles)
+                                 for name in (str(pk), f'assessment_personalized_profiles:{pk}')] )):
+        raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_HAS_PROTECTED_DEPENDENCY")
+    for row in confirmations:
+        answers = row['answers_json']
+        confirmed = _utc_datetime(row['confirmed_at'])
+        if ((row['user_id'], row['organization_id'], row['assignment_ref'], row['questionnaire_revision_id']) != scope
+                or not isinstance(answers, dict) or answers.get('assignment_id') not in (None, assignment['id'])
+                or row['answers_checksum'] != _checksum(answers) or row['personalized_profile_id'] not in profiles
+                or not start <= confirmed <= first_cycle
+                or (answers.get('assignment_id') is None and any(start <= _utc_datetime(other['created_at']) <= confirmed
+                                                               for other in other_generations))):
+            raise CleanupBlocked("LEGACY04_AC8_ACQUAINTANCE_OWNERSHIP_UNKNOWN")
+    for row in active + saved:
+        state = row['state']
+        if (not isinstance(state, dict) or other_generations or not confirmations
+                or tuple(state.get(key) for key in ('user_id','organization_id','assignment_ref','questionnaire_revision_id')) != scope
+                or state.get('status') not in ('answers_confirmed','completed')
+                or not start <= _utc_datetime(state.get('answers_confirmed_at')) <= first_cycle
+                or _utc_datetime(state.get('updated_at')) > first_cycle):
+            raise CleanupBlocked("LEGACY04_AC8_ACQUAINTANCE_OWNERSHIP_UNKNOWN")
+    return (tuple(row['id'] for row in confirmations), (user,) if active else (),
+            tuple((user, org, ref, row['questionnaire_revision_key']) for row in saved))
+
+
+def _assignment_plan(connection, telegram, retired_review_runs, retired_observation_ids, diagnostic):
     rows = connection.execute("""
         SELECT a.id, a.organization_id, a.recipient_user_id, a.assignment_ref, a.operation_id,
                a.request_fingerprint, a.created_by_user_id, a.questionnaire_revision_id,
-               q.organization_id AS questionnaire_org, q.assignment_ref AS questionnaire_ref
+               a.status, a.created_at, a.revoked_at,
+               q.organization_id AS questionnaire_org, q.assignment_ref AS questionnaire_ref,
+               EXISTS (SELECT 1 FROM public.assessments x WHERE x.assignment_id=a.id) AS has_assessment,
+               EXISTS (SELECT 1 FROM public.m5_cycles c WHERE c.assignment_id=a.id) AS has_cycle
         FROM public.organization_assessment_assignments a
         LEFT JOIN public.questionnaire_response_revisions q ON q.id=a.questionnaire_revision_id
-        WHERE a.status='active' AND a.revoked_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM public.assessments x WHERE x.assignment_id=a.id)
         ORDER BY a.id
         """).fetchall()
+    legacy, current, retained, unknown = [], [], [], []
     for row in rows:
-        if _protected_assignment(connection, row, telegram, retired_review_runs, retired_observation_ids):
-            raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_HAS_PROTECTED_DEPENDENCY")
-        source_scope = (row["organization_id"], row["assignment_ref"])
-        if (row["questionnaire_revision_id"] is not None
-                and (row["questionnaire_org"], row["questionnaire_ref"]) != source_scope):
-            raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_SOURCE_SCOPE_MISMATCH")
-        cycles = _assert_legacy_cycles(connection, row)
-        old_profile_sources = {(cycle["assessment_configuration_id"], cycle["role_profile_version_id"])
-                               for cycle in cycles}
-        bindings = connection.execute("""
-            SELECT b.id, b.assessment_configuration_id, b.role_profile_version_id,
-                   q.organization_id, q.assignment_ref, b.specialist_preparation_binding_json
-            FROM public.organization_assessment_source_bindings b
-            JOIN public.questionnaire_response_revisions q ON q.id=b.questionnaire_revision_id
-            WHERE b.assignment_id=%s ORDER BY b.id
-            """, (row["id"],)).fetchall()
-        for binding in bindings:
-            if ((binding["organization_id"], binding["assignment_ref"]) != source_scope
-                    or (binding["assessment_configuration_id"], binding["role_profile_version_id"])
-                    not in old_profile_sources or binding["specialist_preparation_binding_json"] is not None):
-                raise CleanupBlocked("LEGACY04_AC8_UNPROVEN_BINDING_LINEAGE")
-        yield HistoricalAssignment(
-            row["id"], row["organization_id"], row["recipient_user_id"], row["assignment_ref"],
-            row["operation_id"], row["request_fingerprint"], tuple(binding["id"] for binding in bindings),
-            tuple(sorted({cycle["profile_id"] for cycle in cycles})),
-        )
+        if row["has_assessment"]:
+            current.append(row["id"])
+        elif row["status"] != "active" and not row["has_cycle"]:
+            retained.append(row["id"])
+        else:
+            try:
+                legacy.append(_prove_assignment(connection, row, telegram, retired_review_runs,
+                                                retired_observation_ids))
+            except CleanupBlocked as error:
+                if not diagnostic:
+                    raise
+                unknown.append((row["id"], str(error)))
+    return tuple(legacy), RowOwnership(tuple(current), tuple(retained), tuple(unknown))
+
+
+def _prove_assignment(connection, row, telegram, retired_review_runs, retired_observation_ids):
+    if (row['status'], row['revoked_at'] is not None) not in {('active', False), ('revoked', True)}:
+        raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_STATUS_UNKNOWN")
+    if _protected_assignment(connection, row, telegram, retired_review_runs, retired_observation_ids):
+        raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_HAS_PROTECTED_DEPENDENCY")
+    source_scope = (row["organization_id"], row["assignment_ref"])
+    if (row["questionnaire_revision_id"] is not None
+            and (row["questionnaire_org"], row["questionnaire_ref"]) != source_scope):
+        raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_SOURCE_SCOPE_MISMATCH")
+    cycles = _assert_legacy_cycles(connection, row)
+    old_profile_sources = {(cycle["assessment_configuration_id"], cycle["role_profile_version_id"])
+                           for cycle in cycles}
+    bindings = connection.execute("""
+        SELECT b.id, b.assessment_configuration_id, b.role_profile_version_id, b.created_at,
+               q.organization_id, q.assignment_ref, b.specialist_preparation_binding_json
+        FROM public.organization_assessment_source_bindings b
+        JOIN public.questionnaire_response_revisions q ON q.id=b.questionnaire_revision_id
+        WHERE b.assignment_id=%s ORDER BY b.id
+        """, (row["id"],)).fetchall()
+    for binding in bindings:
+        if ((binding["organization_id"], binding["assignment_ref"]) != source_scope
+                or (binding["assessment_configuration_id"], binding["role_profile_version_id"])
+                not in old_profile_sources or binding["specialist_preparation_binding_json"] is not None):
+            raise CleanupBlocked("LEGACY04_AC8_UNPROVEN_BINDING_LINEAGE")
+    audit_ids, cancellations = _historical_revocation(connection, row)
+    confirmations, acquaintance, acquaintance_scopes = _historical_acquaintance(connection, row, cycles, bindings)
+    return HistoricalAssignment(
+        row["id"], row["organization_id"], row["recipient_user_id"], row["assignment_ref"],
+        row["operation_id"], row["request_fingerprint"], tuple(binding["id"] for binding in bindings),
+        tuple(sorted({cycle["profile_id"] for cycle in cycles})),
+        row['status'], row['revoked_at'], audit_ids, cancellations, confirmations, acquaintance,
+        acquaintance_scopes, _assignment_operations(connection, row),
+    )
 
 
 def _assert_legacy_program(connection, row):
@@ -273,8 +530,17 @@ def _protected_connection(connection, program, telegram, cleanup_keys):
         UNION ALL SELECT 1 FROM public.organization_assessment_assignments
             WHERE id<>ALL(%(removing_assignments)s::bigint[]) AND organization_id=%(organization_id)s
               AND assignment_ref=%(assignment_ref)s AND status='active' AND revoked_at IS NULL
-        UNION ALL SELECT 1 FROM public.organization_assessment_assignment_operation_results
+        UNION ALL SELECT 1 FROM public.organization_assessment_assignment_operation_results r
             WHERE organization_id=%(organization_id)s AND request_json->>'program_definition_id'=%(program_definition_id)s::text
+              AND NOT (
+                  EXISTS (SELECT 1 FROM jsonb_to_recordset(%(retired_issuance)s::jsonb) as retired(actor bigint, operation text)
+                          WHERE retired.actor=r.actor_user_id AND retired.operation=r.operation_id)
+                  AND jsonb_typeof(r.result_json->'items')='array'
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(r.result_json->'items')='array'
+                         THEN r.result_json->'items' ELSE '[]'::jsonb END) result
+                                  WHERE result->>'assignment_id' IS NOT NULL
+                                    AND result->>'assignment_id'<>ALL(%(removing_assignment_refs)s::text[])))
         UNION ALL SELECT 1 FROM profiles p WHERE p.id<>ALL(%(legacy_profiles)s::bigint[])
         UNION ALL SELECT 1 FROM profiles p JOIN public.participant_acquaintance_confirmations confirmation
             ON confirmation.personalized_profile_id=p.id
@@ -302,54 +568,78 @@ def _protected_connection(connection, program, telegram, cleanup_keys):
         """, scope)
 
 
-def _connection_plan(connection, telegram, assignments, retired_observation_ids):
+def _connection_plan(connection, telegram, assignments, retired_observation_ids, diagnostic):
     rows = connection.execute("""
         SELECT p.*, c.id AS connection_id, c.organization_id, c.operation_id, c.request_fingerprint,
-               c.program_definition_id, c.connected_at, c.superseded_at,
+               c.program_definition_id, c.connected_at, c.superseded_at, c.is_current,
+               config.id AS configuration_id,
                config.methodology_version_id AS configuration_methodology_version_id,
                config.scenario_version_id AS configuration_scenario_version_id,
                config.prompt_bundle_checksum AS configuration_prompt_bundle_checksum,
                config.catalog_version_id AS configuration_catalog_version_id
         FROM public.organization_assessment_program_connections c
-        JOIN public.assessment_program_definitions p ON p.id=c.program_definition_id
-        JOIN public.assessment_configurations config ON config.id=p.assessment_configuration_id
-        WHERE c.is_current ORDER BY c.id
+        LEFT JOIN public.assessment_program_definitions p ON p.id=c.program_definition_id
+        LEFT JOIN public.assessment_configurations config ON config.id=p.assessment_configuration_id
+        ORDER BY c.id
         """).fetchall()
+    legacy, current, retained, unknown = [], [], [], []
     for row in rows:
-        if assessment_programs.allows_new_assignment(row):
-            continue
-        _assert_legacy_program(connection, row)
-        # A profile used only by the proven historical Cycle may remain in
-        # storage without pinning a connection. Current/unknown uses still stop.
-        cleanup_keys = {
-            "removing_bindings": [pk for item in assignments for pk in item.binding_ids],
-            "removing_assignments": [item.id for item in assignments],
-            "legacy_profiles": sorted({pk for item in assignments if item.organization_id == row["organization_id"]
-                                       for pk in item.profile_ids}),
-            "retired_observations": list(retired_observation_ids),
-        }
-        if _protected_connection(connection, row, telegram, cleanup_keys):
-            raise CleanupBlocked("LEGACY04_AC8_CONNECTION_HAS_PROTECTED_DEPENDENCY")
-        yield HistoricalConnection(
-            row["connection_id"], row["organization_id"], row["program_definition_id"],
-            row["definition_checksum"], row["operation_id"], row["request_fingerprint"],
-        )
+        try:
+            if row["configuration_id"] is None:
+                raise CleanupBlocked("LEGACY04_AC8_UNPROVEN_PROGRAM_LINEAGE")
+            if not row["is_current"]:
+                retained.append(row["connection_id"])
+            elif assessment_programs.allows_new_assignment(row):
+                current.append(row["connection_id"])
+            else:
+                legacy.append(_prove_connection(connection, row, telegram, assignments, retired_observation_ids))
+        except CleanupBlocked as error:
+            if not diagnostic:
+                raise
+            unknown.append((row["connection_id"], str(error)))
+    return tuple(legacy), RowOwnership(tuple(current), tuple(retained), tuple(unknown))
+
+
+def _prove_connection(connection, row, telegram, assignments, retired_observation_ids):
+    _assert_legacy_program(connection, row)
+    # A profile used only by a proven historical Cycle can remain without pinning a
+    # connection. Unproven assignments contribute no exemptions to this check.
+    cleanup_keys = {
+        "removing_bindings": [pk for item in assignments for pk in item.binding_ids],
+        "removing_assignments": [item.id for item in assignments],
+        "removing_assignment_refs": [str(item.id) for item in assignments],
+        "legacy_profiles": sorted({pk for item in assignments if item.organization_id == row["organization_id"]
+                                   for pk in item.profile_ids}),
+        "retired_observations": list(retired_observation_ids),
+        "retired_issuance": Jsonb([{"actor": op.actor_scope, "operation": op.operation_id}
+                                  for item in assignments for op in item.operations
+                                  if op.organization_id == row["organization_id"]]),
+    }
+    if _protected_connection(connection, row, telegram, cleanup_keys):
+        raise CleanupBlocked("LEGACY04_AC8_CONNECTION_HAS_PROTECTED_DEPENDENCY")
+    return HistoricalConnection(
+        row["connection_id"], row["organization_id"], row["program_definition_id"],
+        row["definition_checksum"], row["operation_id"], row["request_fingerprint"],
+    )
 
 
 def _transaction_id(connection):
     return connection.execute("SELECT pg_current_xact_id()::text AS id").fetchone()["id"]
 
 
-def plan(connection, *, retired_review_runs=(), retired_observation_ids=()):
-    """Prove and lock exact AC8 ownership before the coordinator removes its legacy parents."""
-    telegram = _lock_evidence(connection)
+def plan(connection, *, retired_review_runs=(), retired_observation_ids=(), lock=True, diagnostic=False):
+    """Prove AC8 ownership, collecting row-level blockers when requested."""
+    telegram = _lock_evidence(connection, lock)
     _check_foreign_keys(connection, expect_cycles=True)
     # The coordinator proved these historical dependencies under its locks.
     # apply() requires them gone before the assignment itself is deleted.
     retired_observations = list(retired_observation_ids)
-    assignments = tuple(_assignment_plan(connection, telegram, list(retired_review_runs), retired_observations))
-    return CleanupPlan(_transaction_id(connection), assignments,
-                       tuple(_connection_plan(connection, telegram, assignments, retired_observations)))
+    assignments, assignment_ownership = _assignment_plan(
+        connection, telegram, list(retired_review_runs), retired_observations, diagnostic)
+    connections, connection_ownership = _connection_plan(
+        connection, telegram, assignments, retired_observations, diagnostic)
+    return CleanupPlan(_transaction_id(connection) if lock else None, assignments, connections,
+                       assignment_ownership, connection_ownership)
 
 
 def _delete_source_bindings(connection, cleanup):
@@ -376,8 +666,30 @@ def _delete_source_bindings(connection, cleanup):
     return removed
 
 
+def _delete_details(connection, cleanup):
+    keys = {
+        'organization_assessment_assignment_audit': ('id',),
+        'organization_assessment_cancellation_operations': ('organization_id', 'actor_user_id', 'operation_id'),
+        'participant_acquaintance_confirmations': ('id',),
+        'participant_acquaintance_states': ('user_id',),
+        'participant_acquaintance_scope_states': ('user_id', 'organization_id', 'assignment_ref', 'questionnaire_revision_key'),
+    }
+    for relation, columns in keys.items():
+        rows = cleanup.deletions()[relation]
+        if not rows:
+            continue
+        predicate = sql.SQL(' AND ').join(sql.SQL('{}=%s').format(sql.Identifier(col)) for col in columns)
+        statement = sql.SQL('DELETE FROM {} WHERE {}').format(sql.Identifier('public', relation), predicate)
+        with connection.cursor() as cursor:
+            cursor.executemany(statement, rows)
+            if cursor.rowcount != len(rows):
+                raise CleanupBlocked('LEGACY04_AC8_STALE_DEPENDENCY_PLAN')
+
+
 def apply(connection, cleanup):
     """Remove only rows proven by plan() in this transaction, after their legacy links are gone."""
+    if cleanup.issues:
+        raise CleanupBlocked(cleanup.issues[0])
     if _transaction_id(connection) != cleanup.transaction_id:
         raise CleanupBlocked("LEGACY04_AC8_TRANSACTION_CHANGED")
     _check_foreign_keys(connection, expect_cycles=False)
@@ -394,15 +706,19 @@ def apply(connection, cleanup):
         LIMIT 1
         """, (assignments, [str(pk) for pk in assignments])):
         raise CleanupBlocked("LEGACY04_AC8_LEGACY_REVIEW_OR_OBSERVATION_STILL_PRESENT")
+    retired_assessment_operations.ensure_schema(connection)
+    for operation in cleanup.operations:
+        retired_assessment_operations.record(connection, operation)
+    _delete_details(connection, cleanup)
     bindings = _delete_source_bindings(connection, cleanup)
     for item in cleanup.assignments:
         deleted = connection.execute("""
             DELETE FROM public.organization_assessment_assignments
             WHERE (id, organization_id, recipient_user_id, assignment_ref, operation_id, request_fingerprint)
-                = (%s,%s,%s,%s,%s,%s) AND status='active' AND revoked_at IS NULL
+                = (%s,%s,%s,%s,%s,%s) AND status=%s AND revoked_at IS NOT DISTINCT FROM %s
               AND NOT EXISTS (SELECT 1 FROM public.assessments WHERE assignment_id=%s)
             """, (item.id, item.organization_id, item.recipient_user_id, item.assignment_ref,
-                  item.operation_id, item.request_fingerprint, item.id)).rowcount
+                  item.operation_id, item.request_fingerprint, item.status, item.revoked_at, item.id)).rowcount
         if deleted != 1:
             raise CleanupBlocked("LEGACY04_AC8_STALE_ASSIGNMENT_PLAN")
     for item in cleanup.connections:

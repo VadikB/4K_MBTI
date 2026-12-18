@@ -1,12 +1,18 @@
 """Explicit tracked-v1 to Assessment schema transition. Never called by startup."""
 
+import hashlib
+import json
 from graphlib import CycleError, TopologicalSorter
+
+import psycopg
 
 from psycopg import sql
 from psycopg.pq import TransactionStatus
+from psycopg.types.json import Jsonb
 
 from Api import schema_bootstrap
-from Api.assessment import legacy_cleanup_ac8, legacy_cleanup_m8
+from Api.assessment import legacy_cleanup_ac8, legacy_cleanup_catalog, legacy_cleanup_m8
+from Api.assessment.legacy_cleanup_target import require_synthetic_connection
 
 
 RETIRED_TABLES = frozenset('''
@@ -46,19 +52,29 @@ RETIRED_FUNCTIONS = (
     'prevent_m6_request_input_change', 'prevent_m10_processing_history_change',
     'prevent_finished_m10_recovery_change',
 )
-PROTECTED_TABLES = frozenset('''
-    users organizations organization_memberships organization_admin_grants organization_invitations
-    organization_assessment_assignment_audit organization_assessment_assignment_operations
-    organization_assessment_cancellation_operations organization_assessment_assignment_operation_results
-    assessment_program_definitions assessment_program_allowed_roles assessment_personalized_profiles
-    assessments assessment_situations assessment_actions assessment_history assessment_work
-    assessment_clock_intervals assessment_llm_attempts assessment_material_deliveries
-    assessment_m6_pairs assessment_m6_results assessment_problem_outbox assessment_recovery_receipts
-    assessment_result_failures m5_catalogs m5_catalog_case_versions m5_case_versions m5_packages
-    m5_case_characters m5_case_materials m5_case_targets m5_case_scenario_steps
-    auth_action_tokens auth_password_credentials auth_magic_links user_identities web_user_sessions
-    educational_channel_operations external_educational_contexts telegram_assessment_subjects
-'''.split())
+MIXED_TABLES = frozenset({
+    'internal_cycle_review_pending', 'internal_cycle_review_files', 'internal_cycle_review_events',
+    'internal_cycle_review_content', 'internal_cycle_review_runs', 'preparation_observations',
+    'assessment_stage_runs', 'm5_qa_evidence', 'system_logs', 'questionnaire_response_revisions',
+    'organization_assessment_assignments', 'organization_assessment_program_connections',
+    'organization_assessment_source_bindings', 'organization_assessment_assignment_audit',
+    'organization_assessment_cancellation_operations', 'participant_acquaintance_confirmations',
+    'participant_acquaintance_states', 'participant_acquaintance_scope_states',
+})
+M8_MIXED_TABLES = frozenset({'m8_results', 'm8_result_revisions', 'm8_reports', 'm8_report_access_events'})
+REQUIRED_SOURCE_TABLES = frozenset({
+    'assessments', 'm5_cycles', 'm5_cycle_sessions', 'm5_cycle_time_intervals', 'm5_assessment_situations',
+    'user_sessions', 'm5_qa_evidence', 'assessment_stage_runs', 'preparation_observations',
+    'internal_cycle_review_runs',
+})
+REMOVED_COLUMNS = {
+    'assessment_stage_runs': ['session_id'],
+    'm5_qa_evidence': ['assessment_situation_id'],
+    'questionnaire_response_revisions': ['recipient_mapping_json'],
+    'system_logs': ['session_id'],
+}
+REVIEW_TABLES = ('internal_cycle_review_pending', 'internal_cycle_review_files', 'internal_cycle_review_events',
+                 'internal_cycle_review_content', 'internal_cycle_review_runs')
 
 
 def _tables(connection):
@@ -69,41 +85,63 @@ def _tables(connection):
 
 
 def _reject(connection, query, reason):
-    if connection.execute(query).fetchone() is not None:
-        raise ValueError(f'LEGACY04_{reason}')
+    row = connection.execute(query).fetchone()
+    if row is not None:
+        detail = f': {row["record_id"]}' if 'record_id' in row else ''
+        raise ValueError(f'LEGACY04_{reason}{detail}')
 
 
-def _fingerprints(connection, tables, cleanup, mixed):
-    shapes = [(name, (), sql.SQL(''), ()) for name in sorted(PROTECTED_TABLES & tables)]
-    for name, ids in (
-        ('organization_assessment_assignments', [item.id for item in cleanup.assignments]),
-        ('organization_assessment_program_connections', [item.id for item in cleanup.connections]),
-        ('organization_assessment_source_bindings',
-         [pk for item in cleanup.assignments for pk in item.binding_ids]),
-    ):
-        shapes.append((name, (), sql.SQL('WHERE NOT (r.id=ANY(%s::bigint[]))'), (ids,)))
-    for name, old_column in (('assessment_stage_runs', 'session_id'),
-                             ('m5_qa_evidence', 'assessment_situation_id')):
-        shapes.append((name, (old_column,), sql.SQL('WHERE to_jsonb(r)->>{} IS NULL').format(
-            sql.Literal(old_column)), ()))
-    shapes.append(('questionnaire_response_revisions', ('recipient_mapping_json',), sql.SQL(''), ()))
-    if 'system_logs' in tables:
-        shapes.append(('system_logs', ('session_id',), sql.SQL(''), ()))
-    reviews, observations = mixed
-    for name in ('internal_cycle_review_pending', 'internal_cycle_review_files', 'internal_cycle_review_events',
-                 'internal_cycle_review_content', 'internal_cycle_review_runs'):
-        shapes.append((name, (), sql.SQL('WHERE NOT (r.run_no=ANY(%s::text[]))'), (reviews,)))
-    shapes.append(('preparation_observations', (), sql.SQL('WHERE NOT (r.id=ANY(%s::bigint[]))'), (observations,)))
-    return {name: connection.execute(sql.SQL("""
-        SELECT count(*) AS rows, md5(coalesce(string_agg(h, '' ORDER BY h), '')) AS digest
-        FROM (SELECT md5((to_jsonb(r)-%s::text[])::text) AS h FROM {} r {}) checked
-    """).format(sql.Identifier('public', name), predicate), (list(ignored), *parameters)).fetchone()
-        for name, ignored, predicate, parameters in shapes}
+def _primary_keys(connection):
+    return {row['relation']: row['columns'] for row in connection.execute("""
+        SELECT c.relname AS relation, ARRAY(
+            SELECT a.attname FROM unnest(k.conkey) WITH ORDINALITY AS col(num, pos)
+            JOIN pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=col.num ORDER BY col.pos
+        ) AS columns
+        FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
+        WHERE c.relnamespace='public'::regnamespace AND k.contype='p'
+    """)}
+
+
+def _key_expr(columns):
+    return sql.SQL('jsonb_build_array({})').format(sql.SQL(', ').join(sql.Identifier('r', col) for col in columns))
+
+
+def _keys(connection, name, columns, predicate=sql.SQL('true'), parameters=()):
+    if not columns:
+        count = connection.execute(sql.SQL('SELECT count(*) AS rows FROM {}').format(sql.Identifier('public', name))).fetchone()['rows']
+        if count:
+            raise ValueError(f'LEGACY04_MISSING_PRIMARY_KEY: {name}')
+        return []
+    return [row['key'] for row in connection.execute(sql.SQL('''SELECT {} AS key FROM {} r
+        WHERE {} ORDER BY key''').format(_key_expr(columns), sql.Identifier('public', name), predicate), parameters)]
+
+
+def _matching_keys(columns):
+    return sql.SQL('EXISTS (SELECT 1 FROM jsonb_array_elements(%s::jsonb) d(key) WHERE d.key={})').format(
+        _key_expr(columns))
+
+
+def _stable_json(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), default=str)
+
+
+def _fingerprints(connection, tables, exclusions, primary_keys, *, normalize=False):
+    result = {}
+    for name in sorted(tables):
+        ignored = REMOVED_COLUMNS.get(name, []) if normalize else []
+        selected = exclusions.get(name, [])
+        predicate = sql.SQL('WHERE NOT ({})').format(_matching_keys(primary_keys[name])) if selected else sql.SQL('')
+        result[name] = connection.execute(sql.SQL("""
+            SELECT count(*) AS rows, encode(sha256(convert_to(coalesce(string_agg(h, '' ORDER BY h), ''), 'UTF8')), 'hex') AS digest
+            FROM (SELECT encode(sha256(convert_to((to_jsonb(r)-%s::text[])::text, 'UTF8')), 'hex') AS h FROM {} r {}) checked
+        """).format(sql.Identifier('public', name), predicate),
+            (ignored, Jsonb(selected)) if selected else (ignored,)).fetchone()
+    return result
 
 
 def _review_runs(connection):
     _reject(connection, """
-        SELECT 1 FROM internal_cycle_review_runs r
+        SELECT r.run_no AS record_id FROM internal_cycle_review_runs r
         JOIN organization_assessment_assignments a ON a.id=r.assignment_id
         LEFT JOIN assessments current ON current.assignment_id=r.assignment_id
         LEFT JOIN m5_cycles old ON old.cycle_id=r.cycle_id
@@ -228,13 +266,13 @@ def _observation_ids(connection, tables):
                        for key in ('scope_user', 'scope_owner', 'scope_recipient', 'scope_participant'))
                 or (first['scope_org'] is not None and first['scope_org'] not in organizations)
                 or (first['scope_assignment'] is not None and first['scope_assignment'] not in assignments)):
-            raise ValueError('LEGACY04_OBSERVATION_SOURCE_UNKNOWN')
+            raise ValueError(f'LEGACY04_OBSERVATION_SOURCE_UNKNOWN: {first["id"]}')
     return list(observations)
 
 
 def _mixed_plan(connection, tables):
     _reject(connection, """
-        SELECT 1 FROM m5_assessment_situations s
+        SELECT s.id AS record_id FROM m5_assessment_situations s
         LEFT JOIN m5_cycle_sessions session ON session.id=s.session_db_id
         LEFT JOIN m5_cycles cycle ON cycle.id=s.cycle_db_id
         WHERE cycle.id IS NULL OR session.id IS NULL OR session.cycle_db_id<>cycle.id
@@ -242,11 +280,11 @@ def _mixed_plan(connection, tables):
         LIMIT 1
     """, 'LEGACY_AS_SOURCE_UNKNOWN')
     _reject(connection, """
-        SELECT 1 FROM m5_cycle_time_intervals i JOIN m5_cycle_sessions s ON s.id=i.session_db_id
+        SELECT i.id AS record_id FROM m5_cycle_time_intervals i JOIN m5_cycle_sessions s ON s.id=i.session_db_id
         WHERE s.cycle_db_id<>i.cycle_db_id LIMIT 1
     """, 'LEGACY_INTERVAL_SCOPE_MISMATCH')
     _reject(connection, """
-        SELECT 1 FROM assessment_stage_runs r
+        SELECT r.id AS record_id FROM assessment_stage_runs r
         LEFT JOIN user_sessions s ON s.id=r.session_id
         LEFT JOIN assessment_preparation_jobs j ON j.id=r.preparation_job_id
         WHERE (s.id IS NULL)=(j.id IS NULL)
@@ -254,7 +292,7 @@ def _mixed_plan(connection, tables):
            OR (r.preparation_job_id IS NOT NULL AND j.id IS NULL) LIMIT 1
     """, 'STAGE_SOURCE_UNKNOWN')
     _reject(connection, """
-        SELECT 1 FROM m5_qa_evidence e
+        SELECT e.id AS record_id FROM m5_qa_evidence e
         LEFT JOIN m5_assessment_situations s ON s.id=e.assessment_situation_id
         WHERE (e.assessment_situation_id IS NULL AND e.case_version_id IS NULL)
            OR (e.assessment_situation_id IS NOT NULL AND (s.id IS NULL
@@ -271,49 +309,41 @@ def _mixed_plan(connection, tables):
         LIMIT 1
     """, 'QA_EVIDENCE_SOURCE_UNKNOWN')
     if 'system_logs' in tables:
-        _reject(connection, """SELECT 1 FROM system_logs l LEFT JOIN user_sessions s ON s.id=l.session_id
+        _reject(connection, """SELECT l.id AS record_id FROM system_logs l LEFT JOIN user_sessions s ON s.id=l.session_id
             WHERE l.session_id IS NOT NULL AND (s.id IS NULL OR s.user_id IS DISTINCT FROM l.user_id)
             LIMIT 1""", 'SESSION_LOG_ATTRIBUTION_REQUIRED')
     return _review_runs(connection), _observation_ids(connection, tables)
 
 
-def _rewrite_mixed_tables(connection, mixed, tables):
+def _mixed_deletions(connection, mixed, primary_keys):
+    reviews, observations = mixed
+    selected = {name: _keys(connection, name, primary_keys[name], sql.SQL('run_no=ANY(%s::text[])'), (reviews,))
+                for name in REVIEW_TABLES}
+    selected['preparation_observations'] = [[value] for value in observations]
+    for name, column in (('assessment_stage_runs', 'session_id'), ('m5_qa_evidence', 'assessment_situation_id')):
+        selected[name] = _keys(connection, name, primary_keys[name], sql.SQL('{} IS NOT NULL').format(sql.Identifier(column)))
+    return selected
+
+
+def _rewrite_mixed_tables(connection, deletions, primary_keys, tables):
     from Api.database import ensure_case_version_protection, ensure_execution_snapshot_guards
 
-    reviews, observations = mixed
-    for name in ('internal_cycle_review_pending', 'internal_cycle_review_files', 'internal_cycle_review_events',
-                 'internal_cycle_review_content', 'internal_cycle_review_runs'):
-        connection.execute(sql.SQL('DELETE FROM {} WHERE run_no=ANY(%s::text[])').format(sql.Identifier(name)),
-                           (reviews,))
-    connection.execute('DELETE FROM preparation_observations WHERE id=ANY(%s::bigint[])', (observations,))
-    connection.execute('DELETE FROM assessment_stage_runs WHERE session_id IS NOT NULL')
+    for name in (*REVIEW_TABLES, 'preparation_observations', 'assessment_stage_runs', 'm5_qa_evidence'):
+        keys = deletions[name]
+        if not keys:
+            continue
+        deleted = connection.execute(sql.SQL('DELETE FROM {} r WHERE {}').format(
+            sql.Identifier('public', name), _matching_keys(primary_keys[name])), (Jsonb(keys),)).rowcount
+        if deleted != len(keys):
+            raise ValueError(f'LEGACY04_DELETE_PLAN_MISMATCH: {name}')
     connection.execute('ALTER TABLE assessment_stage_runs DROP CONSTRAINT assessment_stage_runs_subject_check, '
                        'DROP COLUMN session_id RESTRICT, ALTER COLUMN preparation_job_id SET NOT NULL')
-    connection.execute('DELETE FROM m5_qa_evidence WHERE assessment_situation_id IS NOT NULL')
     connection.execute('ALTER TABLE m5_qa_evidence DROP COLUMN assessment_situation_id RESTRICT, '
                        'ALTER COLUMN case_version_id SET NOT NULL')
     if 'system_logs' in tables:
         connection.execute('ALTER TABLE system_logs DROP COLUMN session_id RESTRICT')
     ensure_execution_snapshot_guards(connection)
     ensure_case_version_protection(connection)
-
-
-def _check_mixed_foreign_keys(connection):
-    children = {'internal_cycle_review_runs': {'internal_cycle_review_pending', 'internal_cycle_review_content'},
-                'internal_cycle_review_content': {'internal_cycle_review_pending', 'internal_cycle_review_files',
-                                                  'internal_cycle_review_events'},
-                'internal_cycle_review_pending': set(), 'internal_cycle_review_files': set(),
-                'internal_cycle_review_events': set(), 'm5_qa_evidence': set(), 'assessment_stage_runs': set(),
-                'preparation_observations': set()}
-    for row in connection.execute("""
-        SELECT child.relname AS child, parent.relname AS parent, child_schema.nspname AS child_schema
-        FROM pg_constraint k JOIN pg_class child ON child.oid=k.conrelid
-        JOIN pg_namespace child_schema ON child_schema.oid=child.relnamespace
-        JOIN pg_class parent ON parent.oid=k.confrelid
-        WHERE k.contype='f' AND parent.relnamespace='public'::regnamespace AND parent.relname=ANY(%s)
-    """, (sorted(children),)):
-        if row['child_schema'] != 'public' or row['child'] not in children[row['parent']]:
-            raise ValueError('LEGACY04_UNEXPECTED_MIXED_FOREIGN_KEY')
 
 
 def _drop_retired_tables(connection, retired):
@@ -387,91 +417,162 @@ def _check_preserved_telegram(connection, tables):
     """, 'ORPHAN_TELEGRAM_OPERATION')
 
 
-def _require_synthetic_connection(connection):
-    # This release has no entry point for destructive changes to a shared database.
-    # Guard creates its own Unix-socket cluster, role and test databases.
-    if (connection.info.user != 'p4k_guard'
-            or not connection.info.dbname.startswith(('p4k_guard_pytest_', 'legacy04_upgrade_test_'))
-            or not connection.info.host.startswith('/')
-            or '/tmp/mac-09/guard/pg-' not in connection.info.host
-            or connection.info.port != 54904 or connection.info.server_version // 10000 != 16):
-        raise ValueError('LEGACY04_SYNTHETIC_GUARD_DATABASE_REQUIRED')
+def _plan_step(connection, issues, function):
+    try:
+        with connection.transaction():
+            return function()
+    except ValueError as error:
+        issues.append(str(error))
+    except psycopg.Error as error:
+        issues.append(f'LEGACY04_PREFLIGHT_QUERY: {error.sqlstate or type(error).__name__}')
+    return None
+
+
+def _plan(connection, *, locked=False):
+    tables = _tables(connection)
+    marker = schema_bootstrap.schema_marker(connection)
+    version = marker['version'] if marker else schema_bootstrap.VERSION
+    fingerprint = schema_bootstrap.fingerprint(connection, version=version)
+    report = {'contract': 'legacy04-plan/1', 'marker': marker, 'fingerprint': fingerprint,
+              'tables': sorted(tables), 'issues': [], 'deletions': {}, 'ownership': {}}
+    issues = report['issues']
+    if marker is not None and version == schema_bootstrap.VERSION:
+        _plan_step(connection, issues, lambda: schema_bootstrap.check_schema(connection))
+        _plan_step(connection, issues, lambda: legacy_cleanup_catalog.verify_target(connection))
+        report['status'] = 'blocked' if issues else 'already_current'
+        return report, None, None
+    if (marker is None or version != 1 or marker['schema_hash'] != fingerprint
+            or marker['source_hash'] != schema_bootstrap.source_hash(schema_bootstrap.LEGACY_BASE)):
+        issues.append('LEGACY04_UNTRACKED_SOURCE_SCHEMA')
+    missing = REQUIRED_SOURCE_TABLES - tables
+    if missing:
+        issues.append('LEGACY04_INCOMPLETE_SOURCE_SCHEMA: ' + ', '.join(sorted(missing)))
+    unknown = tables & UNCLASSIFIED_TABLES
+    if unknown:
+        issues.append('LEGACY04_UNCLASSIFIED_HISTORICAL_TABLE: ' + ', '.join(sorted(unknown)))
+    touched = RETIRED_TABLES | M8_RETIRED_TABLES | MIXED_TABLES | M8_MIXED_TABLES
+    report02 = {name for name in M8_RETIRED_TABLES if 'access' in name or 'recipients' in name}
+    evidence = legacy_cleanup_catalog.source_evidence(connection, tables, touched, report02)
+    evidence['ddl_dependents'] = legacy_cleanup_catalog.ddl_dependents(connection, RETIRED_TABLES, REMOVED_COLUMNS)
+    evidence['disabled_foreign_key_triggers'] = legacy_cleanup_catalog.disabled_foreign_key_triggers(connection)
+    report['catalog'] = evidence
+    if any(evidence['differences']['foreign_keys'].values()):
+        issues.append('LEGACY04_UNEXPECTED_FOREIGN_KEY')
+    if any(evidence['differences']['triggers'].values()):
+        issues.append('LEGACY04_SOURCE_TRIGGER_CONTRACT')
+    if evidence['disabled_foreign_key_triggers'] or connection.execute(
+            "SELECT current_setting('session_replication_role') AS role").fetchone()['role'] != 'origin':
+        issues.append('LEGACY04_SOURCE_FOREIGN_KEY_TRIGGER_CONTRACT')
+    if evidence['ddl_dependents']:
+        issues.append('LEGACY04_UNEXPECTED_SCHEMA_DEPENDENCY')
+    _plan_step(connection, issues, lambda: _reject(connection, """
+        SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relrowsecurity
+        UNION ALL SELECT 1 FROM pg_rewrite r JOIN pg_class c ON c.oid=r.ev_class
+            WHERE c.relnamespace='public'::regnamespace AND r.ev_type IN ('2','3','4')
+        UNION ALL SELECT 1 FROM pg_event_trigger WHERE evtenabled <> 'D' LIMIT 1
+    """, 'SOURCE_UNEXPECTED_ROW_POLICY_OR_WRITE_RULE'))
+    primary_keys = _primary_keys(connection)
+    report['primary_keys'] = {name: primary_keys[name] for name in sorted(touched & primary_keys.keys())}
+    report['retired_tables'] = sorted(RETIRED_TABLES & tables)
+    report['retired_columns'] = {name: columns for name, columns in sorted(REMOVED_COLUMNS.items()) if name in tables}
+    report['retired_functions'] = list(RETIRED_FUNCTIONS)
+    for name in sorted(RETIRED_TABLES & tables):
+        keys = _plan_step(connection, issues, lambda: _keys(connection, name, primary_keys.get(name)))
+        if keys is not None:
+            report['deletions'][name] = keys
+    mixed = None if missing else _plan_step(connection, issues, lambda: _mixed_plan(connection, tables))
+    cleanup = None if mixed is None else _plan_step(connection, issues, lambda: legacy_cleanup_ac8.plan(
+        connection, retired_review_runs=mixed[0], retired_observation_ids=mixed[1], lock=locked, diagnostic=True))
+    if mixed is not None:
+        exact = _plan_step(connection, issues, lambda: _mixed_deletions(connection, mixed, primary_keys))
+        if exact is not None:
+            report['deletions'].update(exact)
+    if cleanup is not None:
+        issues.extend(cleanup.issues)
+        report['ac8'] = cleanup.ownership()
+        report['deletions'].update(json.loads(_stable_json(cleanup.deletions())))
+        report['operations_retired'] = len(cleanup.operations)
+    m8 = _plan_step(connection, issues, lambda: legacy_cleanup_m8.plan(connection))
+    if m8 is not None:
+        report['m8'] = m8
+        issues.extend(m8.get('issues', []))
+    # Bind the row contents as well as schema and PK sets for replay under locks.
+    fingerprints = _plan_step(connection, issues, lambda: _fingerprints(connection, tables - {'app_bootstrap'}, {}, {}))
+    if fingerprints is not None:
+        report['data_digest'] = hashlib.sha256(_stable_json(fingerprints).encode()).hexdigest()
+        for name, keys in sorted(report['deletions'].items()):
+            count = fingerprints[name]['rows']
+            report['ownership'][name] = {'rows': count, 'legacy': len(keys),
+                                        'preserved': count - len(keys) if not issues else None}
+    if m8 is not None:
+        for name, ownership in m8['tables'].items():
+            report['ownership'][name] = {'rows': ownership['rows'], 'legacy': len(ownership['delete_keys']),
+                                         'preserved': len(ownership['keep_keys']),
+                                         'unknown': len(ownership['unknown_keys'])}
+    report['status'] = 'blocked' if issues else 'ready'
+    return report, cleanup, primary_keys
+
+
+def _configure_transaction(connection):
+    connection.execute("SET LOCAL lock_timeout='2s'")
+    connection.execute("SET LOCAL statement_timeout='30s'")
+    connection.execute('SET LOCAL search_path=public')
 
 
 def inspect(connection):
-    """Capture source-version and catalog evidence in a separate read-only transaction."""
-    _require_synthetic_connection(connection)
-    with connection.transaction():
-        connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        connection.execute("SET LOCAL lock_timeout='2s'")
-        connection.execute("SET LOCAL statement_timeout='30s'")
-        connection.execute('SET LOCAL search_path=public')
-        marker = schema_bootstrap.schema_marker(connection)
-        tables = _tables(connection)
-        version = marker['version'] if marker else schema_bootstrap.VERSION
-        return {'marker': marker, 'fingerprint': schema_bootstrap.fingerprint(connection, version=version),
-                'tables': sorted(tables), 'retired_tables': sorted(tables & (RETIRED_TABLES | M8_RETIRED_TABLES))}
-
-
-def migrate(connection):
-    """Run on a prepared, isolated source database with the application stopped."""
+    """Return the migration plan without acquiring write locks or changing the database."""
     if connection.info.transaction_status != TransactionStatus.IDLE:
         raise ValueError('LEGACY04_REQUIRES_OWN_TRANSACTION')
-    baseline = inspect(connection)
     with connection.transaction():
-        connection.execute("SET LOCAL lock_timeout='2s'")
-        connection.execute("SET LOCAL statement_timeout='30s'")
-        connection.execute('SET LOCAL search_path=public')
+        connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        _configure_transaction(connection)
+        require_synthetic_connection(connection)
+        return _plan(connection)[0]
+
+
+def migrate(connection, *, approved_plan=None):
+    """Apply exactly the independently inspected plan on a stopped synthetic source."""
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError('LEGACY04_REQUIRES_OWN_TRANSACTION')
+    with connection.transaction():
+        _configure_transaction(connection)
+        require_synthetic_connection(connection)
         connection.execute('SELECT pg_advisory_xact_lock(8044001)')
         _reject(connection, """SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
             AND pid<>pg_backend_pid() AND backend_type='client backend' LIMIT 1""", 'DATABASE_CLIENTS_PRESENT')
         tables = _tables(connection)
-        marker = schema_bootstrap.schema_marker(connection)
-        if marker is not None and marker['version'] == schema_bootstrap.VERSION:
-            schema_bootstrap.check_schema(connection)
-            if tables & (RETIRED_TABLES | M8_RETIRED_TABLES | UNCLASSIFIED_TABLES):
-                raise ValueError('LEGACY04_LEGACY_TABLE_IN_TARGET')
-            return {'state': 'already_current'}
-        if (marker is None or marker['version'] != 1
-                or marker['source_hash'] != schema_bootstrap.source_hash(schema_bootstrap.LEGACY_BASE)
-                or not marker['schema_hash']):
-            raise ValueError('LEGACY04_UNTRACKED_SOURCE_SCHEMA')
-        connection.execute(sql.SQL('LOCK TABLE {} IN ACCESS EXCLUSIVE MODE').format(sql.SQL(', ').join(
-            sql.Identifier('public', name) for name in sorted(tables))))
-        if (tables != _tables(connection) or sorted(tables) != baseline['tables'] or marker != baseline['marker']
-                or marker['schema_hash'] != baseline['fingerprint']
-                or marker['schema_hash'] != schema_bootstrap.fingerprint(connection, version=1)):
+        if tables:
+            connection.execute(sql.SQL('LOCK TABLE {} IN ACCESS EXCLUSIVE MODE').format(sql.SQL(', ').join(
+                sql.Identifier('public', name) for name in sorted(tables))))
+        if tables != _tables(connection):
             raise ValueError('LEGACY04_SOURCE_SCHEMA_CHANGED')
-        _reject(connection, """SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
-            WHERE c.relnamespace='public'::regnamespace AND NOT t.tgisinternal AND t.tgenabled<>'O'
-            LIMIT 1""", 'SOURCE_TRIGGER_NOT_ENABLED')
-        if tables & UNCLASSIFIED_TABLES:
-            raise ValueError('LEGACY04_UNCLASSIFIED_HISTORICAL_TABLE')
-        required = {'assessments', 'm5_cycles', 'm5_cycle_sessions', 'm5_cycle_time_intervals',
-                    'm5_assessment_situations', 'user_sessions', 'm5_qa_evidence', 'assessment_stage_runs',
-                    'preparation_observations', 'internal_cycle_review_runs'}
-        if not required <= tables:
-            raise ValueError('LEGACY04_INCOMPLETE_SOURCE_SCHEMA')
+        actual, cleanup, primary_keys = _plan(connection, locked=True)
+        if actual['issues']:
+            raise ValueError(actual['issues'][0])
+        if actual['status'] == 'already_current':
+            return {'state': 'already_current'}
+        if approved_plan is None:
+            raise ValueError('LEGACY04_APPROVED_PLAN_REQUIRED')
+        if actual != approved_plan:
+            raise ValueError('LEGACY04_PLAN_CHANGED')
         _upgrade_telegram_generation_index(connection, tables)
         _check_preserved_telegram(connection, tables)
-        mixed = _mixed_plan(connection, tables)
-        cleanup = legacy_cleanup_ac8.plan(connection, retired_review_runs=mixed[0],
-                                          retired_observation_ids=mixed[1])
-        _check_mixed_foreign_keys(connection)
-        before = _fingerprints(connection, tables, cleanup, mixed)
-        retired_counts = {name: connection.execute(sql.SQL('SELECT count(*) AS rows FROM {}').format(
-            sql.Identifier('public', name))).fetchone()['rows'] for name in sorted(RETIRED_TABLES & tables)}
-        m8 = legacy_cleanup_m8.migrate(connection)
-        _rewrite_mixed_tables(connection, mixed, tables)
+        protected = tables - RETIRED_TABLES - M8_RETIRED_TABLES - M8_MIXED_TABLES - {'app_bootstrap'}
+        exclusions = actual['deletions']
+        before = _fingerprints(connection, protected, exclusions, primary_keys, normalize=True)
+        m8 = legacy_cleanup_m8.migrate(connection, approved_plan=actual['m8'])
+        _rewrite_mixed_tables(connection, exclusions, primary_keys, tables)
         removed = _drop_retired_tables(connection, tables & RETIRED_TABLES)
         ac8 = legacy_cleanup_ac8.apply(connection, cleanup)
         remaining = _tables(connection)
         _check_preserved_telegram(connection, remaining)
         if (remaining & (RETIRED_TABLES | M8_RETIRED_TABLES | UNCLASSIFIED_TABLES)
-                or _fingerprints(connection, tables, cleanup, mixed) != before):
+                or _fingerprints(connection, protected, {}, primary_keys, normalize=True) != before):
             raise ValueError('LEGACY04_PROTECTED_DATA_OR_SCHEMA_CHANGED')
+        legacy_cleanup_catalog.verify_target(connection)
         digest = schema_bootstrap.fingerprint(connection)
         connection.execute('UPDATE app_bootstrap SET version=%s, source_hash=%s, schema_hash=%s',
                            (schema_bootstrap.VERSION, schema_bootstrap.source_hash(), digest))
-        return {'state': 'migrated', 'removed_tables': removed, 'removed_table_rows': retired_counts,
+        return {'state': 'migrated', 'removed_tables': removed,
+                'removed_table_rows': {name: len(exclusions[name]) for name in removed},
                 'schema_hash': digest, 'ac8': ac8, 'm8': m8}

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TEST_ROOT = "/home/vadim_bogachev/projects/Agent4K-Test"
 DEPLOY = (ROOT / "scripts/deploy_test_remote.sh").read_text(encoding="utf-8")
 WORKFLOW = (ROOT / ".github/workflows/backend-tests.yml").read_text(encoding="utf-8")
+SCHEMA_CONTRACT = "database/bootstrap/v2/legacy04-contract.json"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -34,7 +35,8 @@ def bootstrap_source() -> str:
 
 
 @pytest.fixture
-def stand(tmp_path: Path) -> dict:
+def stand(tmp_path: Path, request: pytest.FixtureRequest) -> dict:
+    previous_contract, target_contract = getattr(request, "param", (None, None))
     repo = tmp_path / "test-checkout"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -66,6 +68,10 @@ def stand(tmp_path: Path) -> dict:
     git(repo, "rm", "-q", "web/dist/real-12345678.js", "web/dist/older-12345678.js")
     (repo / "web/dist/main.js").write_text('import "/web/dist/old-ABCDEFGH.js";', encoding="utf-8")
     (repo / "web/dist/old-ABCDEFGH.js").write_text("old-hashed-chunk", encoding="utf-8")
+    contract = repo / SCHEMA_CONTRACT
+    if previous_contract is not None:
+        contract.parent.mkdir(parents=True)
+        contract.write_bytes(previous_contract)
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Old test deployment")
     old = git(repo, "rev-parse", "HEAD")
@@ -81,6 +87,11 @@ def stand(tmp_path: Path) -> dict:
     (repo / "web/index.html").write_text(stylesheet + '<script src="/web/dist/main.js?v=2.0.34"></script>')
     (repo / "pyproject.toml").write_text('[project]\nversion = "2.0.34"\n', encoding="utf-8")
     (repo / "web/dist/main.js").write_text("checked-entrypoint", encoding="utf-8")
+    if target_contract is not None:
+        contract.parent.mkdir(parents=True, exist_ok=True)
+        contract.write_bytes(target_contract)
+    elif previous_contract is not None:
+        contract.unlink()
     git(repo, "rm", "-q", "web/dist/old-ABCDEFGH.js")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "CI-checked candidate")
@@ -208,6 +219,49 @@ def test_bootstrap_uses_checked_git_script_not_stale_checkout(stand: dict) -> No
     assert ledger.is_file()
     assert ledger.stat().st_mode & 0o777 == 0o600
     assert f"DELETION_LEDGER_PATH={ledger}" in (stand["repo"] / ".env").read_text()
+
+
+@pytest.mark.parametrize(
+    "stand",
+    [(None, b'{}'), (b'{}', None), (b'{}', b'{}\n')],
+    indirect=True,
+    ids=("introduced", "removed", "blob-changed"),
+)
+def test_schema_contract_change_stops_automatic_deploy_before_any_live_operation(stand: dict) -> None:
+    repo = stand["repo"]
+    preserved = {
+        repo / ".env": b"APP_BASE_URL=http://127.0.0.1:8002\n",
+        repo / ".public-origin.json": b'{"origin":"https://previous.example.com"}',
+        repo / "web/dist/main.js": (repo / "web/dist/main.js").read_bytes(),
+        repo / "web/dist/old-ABCDEFGH.js": (repo / "web/dist/old-ABCDEFGH.js").read_bytes(),
+    }
+    for path in (repo / ".env", repo / ".public-origin.json"):
+        path.write_bytes(preserved[path])
+    fakebin = Path(stand["env"]["PATH"].split(os.pathsep)[0])
+    for tool in ("psql", "pg_dump", "pg_restore", "systemctl"):
+        executable(fakebin / tool, '#!/bin/sh\nprintf "%s\\n" "$0" >> "$SYNTHETIC_DEPLOY_LOG"\nexit 99\n')
+    executable(
+        repo / ".venv/bin/python",
+        '#!/bin/sh\nprintf "python\\n" >> "$SYNTHETIC_DEPLOY_LOG"\nexit 99\n',
+    )
+
+    result = run_deploy(stand, stand["target"], bootstrap=True)
+
+    assert result.returncode == 1
+    assert "Refusing automatic deployment across a LEGACY-04 schema contract change" in result.stderr
+    assert git(repo, "rev-parse", "HEAD") == stand["old"]
+    assert not git(repo, "status", "--porcelain", "--untracked-files=no")
+    assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert not stand["log"].exists()
+    assert all(path.read_bytes() == content for path, content in preserved.items())
+
+
+@pytest.mark.parametrize("stand", [(b'{}', b'{}')], indirect=True)
+def test_unchanged_schema_contract_allows_automatic_deploy(stand: dict) -> None:
+    result = run_deploy(stand, stand["target"], bootstrap=True)
+
+    assert result.returncode == 0, result.stderr
+    assert git(stand["repo"], "rev-parse", "HEAD") == stand["target"]
 
 
 def test_deploy_accepts_system_temp_directory_alias(stand: dict) -> None:

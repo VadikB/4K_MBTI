@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
+from Api import assessment_assignment_operations as commands
 from Api.assessment import legacy_cleanup, legacy_cleanup_ac8
 from tests.assessment_assignment_fixtures import payload, release_db  # noqa: F401
 from tests.integration.test_assessment_program_assignment_http_db import (
@@ -39,6 +40,9 @@ def scenario(release_db, assignment_context, request):
         if not same_org:
             [issued] = payload(admin.post(context.assign_path, json=current_request))["items"]
             assert issued["status"] == "assigned"
+    original_request = commands.command_request(
+        assignment_ref=context.program["assignment_ref"], user_ids=[participant, current_participant],
+    )
     with release_db() as connection:
         # The target bootstrap can already be free of Cycle. Recreate only the
         # old relation needed to exercise the exact source/FK in this fixture.
@@ -50,23 +54,24 @@ def scenario(release_db, assignment_context, request):
                 target_set_json JSONB NOT NULL, target_set_checksum TEXT NOT NULL, time_budget_seconds INTEGER NOT NULL,
                 calendar_window_seconds INTEGER NOT NULL, parameter_sources_json JSONB NOT NULL,
                 usage_scope TEXT NOT NULL, status TEXT NOT NULL, created_by BIGINT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT (NOW()-INTERVAL '1 day'),
                 CONSTRAINT m5_cycles_assignment_id_fk FOREIGN KEY(assignment_id)
                     REFERENCES organization_assessment_assignments(id) ON DELETE RESTRICT)
             """)
         assignment = connection.execute("""
             INSERT INTO organization_assessment_assignments
                 (organization_id, recipient_user_id, assignment_ref, created_by_user_id, questionnaire_revision_id,
-                 status, operation_id, request_fingerprint)
-            VALUES (%s,%s,%s,%s,%s,'active','ac8-legacy-web','synthetic') RETURNING id
-            """, (context.organization, participant, context.program["assignment_ref"], context.publisher,
-                  questionnaire)).fetchone()["id"]
+                 status, operation_id, request_fingerprint, created_at)
+            VALUES (%s,%s,%s,%s,%s,'active','ac8-legacy-web',%s,NOW()-INTERVAL '2 days') RETURNING id
+            """, (context.organization, participant, context.program["assignment_ref"], context.administrator,
+                  questionnaire, commands.fingerprint(original_request, legacy=True))).fetchone()["id"]
         binding = connection.execute("""
             INSERT INTO organization_assessment_source_bindings
                 (assignment_id, questionnaire_revision_id, assessment_configuration_id, role_profile_version_id,
-                 assigned_by_user_id, operation_id)
-            VALUES (%s,%s,%s,%s,%s,'ac8-legacy-web') RETURNING id
+                 assigned_by_user_id, operation_id, created_at)
+            VALUES (%s,%s,%s,%s,%s,'ac8-legacy-web',NOW()-INTERVAL '2 days') RETURNING id
             """, (assignment, questionnaire, context.legacy_configuration_id, context.legacy_role_id,
-                  context.publisher)).fetchone()["id"]
+                  context.administrator)).fetchone()["id"]
         profile = connection.execute("""
             SELECT id, checksum FROM assessment_personalized_profiles
             WHERE user_id=%s AND organization_id=%s AND assessment_configuration_id=%s
@@ -76,8 +81,9 @@ def scenario(release_db, assignment_context, request):
         connection.execute("""
             INSERT INTO m5_cycles(cycle_id,owner_user_id,organization_id,assignment_id,personalized_profile_id,
                 profile_ref_json,selected_role_ref_json,target_set_json,target_set_checksum,time_budget_seconds,
-                calendar_window_seconds,parameter_sources_json,usage_scope,status,created_by)
-            VALUES(%s,%s,%s,%s,%s,%s,'{}','[]','synthetic',7200,259200,'{}','assessment','calculated',%s)
+                calendar_window_seconds,parameter_sources_json,usage_scope,status,created_by,created_at)
+            VALUES(%s,%s,%s,%s,%s,%s,'{}','[]','synthetic',7200,259200,'{}','assessment','calculated',%s,
+                   NOW()-INTERVAL '1 day')
             """, (uuid4(), participant, context.organization, assignment, profile["id"], Jsonb(profile_ref),
                   context.publisher))
         old_program = connection.execute("""
@@ -104,7 +110,8 @@ def scenario(release_db, assignment_context, request):
         "assignment": assignment, "binding": binding, "historical_connection": historical_connection,
         "other": other, "old_program": old_program, "active_connection": active_connection["connection_id"],
         "current_assignment": issued["assignment_id"] if issued else None, "current_request": current_request,
-        "organization": context.organization, "profile": profile["id"],
+        "organization": context.organization, "profile": profile["id"], "questionnaire": questionnaire,
+        "original_request": original_request,
     }
 
 
@@ -155,6 +162,18 @@ def test_removes_only_proven_ac8_rows_and_releases_both_keys(release_db, assignm
     with TestClient(context.app) as admin, TestClient(context.app) as root:
         sign_in(admin, context.administrator)
         sign_in(root, context.publisher)
+        old_request = {**scenario["original_request"], "operation_id": "ac8-legacy-web"}
+        retired = admin.post(context.assign_path, json=old_request)
+        assert retired.status_code == 409 and retired.json()["detail"] == "ASSIGNMENT_OPERATION_RETIRED"
+        changed = admin.post(context.assign_path, json={**old_request, "user_ids": [old_user]})
+        assert changed.status_code == 409 and changed.json()["detail"] == "ASSIGNMENT_OPERATION_SCOPE_MISMATCH"
+        path = f'/users/admin/organizations/{scenario["other"]}/assessment-program'
+        retired = root.put(path, json={"program_definition_id": scenario["old_program"],
+                                      "operation_id": "ac8-obsolete-link"})
+        assert retired.status_code == 409 and retired.json()["detail"] == "PROGRAM_CONNECTION_OPERATION_RETIRED"
+        changed = root.put(path, json={"program_definition_id": context.program["id"],
+                                      "operation_id": "ac8-obsolete-link"})
+        assert changed.status_code == 409 and changed.json()["detail"] == "PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT"
         [restored] = payload(admin.post(context.assign_path, json=scenario["current_request"]))["items"]
         assert restored["assignment_id"] == scenario["current_assignment"]
         [issued] = payload(admin.post(context.assign_path, json={
@@ -165,6 +184,89 @@ def test_removes_only_proven_ac8_rows_and_releases_both_keys(release_db, assignm
             "program_definition_id": context.program["id"], "operation_id": "ac8-new-connection",
         }))["connection"]
         assert response["connection_id"] != scenario["historical_connection"]
+
+
+def test_retired_batch_receipt_is_preserved_and_real_legacy_dependencies_are_removed(release_db, assignment_context, scenario):
+    from Api.acquaintance import _checksum
+
+    context = assignment_context
+    old_user, current_user = context.participants
+    command = scenario["original_request"]
+    operation_id = "ac8-legacy-web"
+    scope = {'organization_id': context.organization, 'actor_user_id': context.administrator,
+             'operation_id': operation_id}
+    issued = {
+        "items": [
+            {"user_id": old_user, "status": "assigned", "assignment_id": scenario["assignment"]},
+            {"user_id": current_user, "status": "already_assigned", "assignment_id": scenario["current_assignment"]},
+        ],
+    }
+    with release_db() as connection:
+        assert commands.claim(connection, **scope, request=command)
+        commands.save(connection, **scope, request=command, result=issued)
+        answers = {"assignment_id": scenario["assignment"], "assignment_ref": command["assignment_ref"],
+                   "questionnaire_revision_id": scenario["questionnaire"], "items": []}
+        confirmation = connection.execute("""
+            INSERT INTO participant_acquaintance_confirmations
+                (user_id,organization_id,assignment_ref,questionnaire_revision_id,question_schema_json,
+                 answers_json,answers_checksum,personalized_profile_id,confirmed_at)
+            VALUES (%s,%s,%s,%s,'{}',%s,%s,%s,NOW()-INTERVAL '36 hours') RETURNING id
+            """, (old_user, context.organization, command["assignment_ref"], scenario["questionnaire"],
+                  Jsonb(answers), _checksum(answers), scenario["profile"])).fetchone()["id"]
+        connection.execute("""
+            INSERT INTO participant_acquaintance_states
+                (user_id,organization_id,assignment_ref,questionnaire_revision_id,
+                 status,current_step,answers_confirmed_at,created_at,updated_at)
+            VALUES (%s,%s,%s,%s,'answers_confirmed',4,NOW()-INTERVAL '36 hours',NOW()-INTERVAL '40 hours',
+                    NOW()-INTERVAL '35 hours')
+            """, (old_user, context.organization, command["assignment_ref"], scenario["questionnaire"]))
+        connection.execute("""
+            INSERT INTO participant_acquaintance_scope_states
+                (user_id,organization_id,assignment_ref,questionnaire_revision_key,state_json)
+            SELECT s.user_id,s.organization_id,s.assignment_ref,s.questionnaire_revision_id,to_jsonb(s)
+            FROM participant_acquaintance_states s WHERE s.user_id=%s
+            """, (old_user,))
+    with TestClient(context.app) as admin:
+        sign_in(admin, context.administrator)
+        cancel_path = context.assign_path + f'/{scenario["assignment"]}/cancel'
+        payload(admin.post(cancel_path, json={"operation_id": "ac8-old-revoke"}))
+        with release_db() as connection:
+            audited = connection.execute("SELECT id FROM organization_assessment_assignment_audit WHERE assignment_id=%s",
+                                         (scenario["assignment"],)).fetchone()
+            assert audited
+            assert _migrate(connection, scenario) == {"assignments": 1, "connections": 1, "bindings": 1}
+            assert connection.execute("SELECT 1 FROM participant_acquaintance_confirmations WHERE id=%s",
+                                      (confirmation,)).fetchone() is None
+            assert connection.execute("SELECT 1 FROM participant_acquaintance_states WHERE user_id=%s",
+                                      (old_user,)).fetchone() is None
+            assert connection.execute("SELECT 1 FROM participant_acquaintance_scope_states WHERE user_id=%s",
+                                      (old_user,)).fetchone() is None
+            assert connection.execute("SELECT 1 FROM organization_assessment_assignment_audit WHERE id=%s",
+                                      (audited["id"],)).fetchone() is None
+            assert connection.execute("""
+                SELECT result_json FROM organization_assessment_assignment_operation_results
+                WHERE organization_id=%s AND actor_user_id=%s AND operation_id=%s
+                """, (context.organization, context.administrator, operation_id)).fetchone()["result_json"] == issued
+        retired = admin.post(cancel_path, json={"operation_id": "ac8-old-revoke"})
+        assert retired.status_code == 409 and retired.json()["detail"] == "ASSIGNMENT_CANCEL_OPERATION_RETIRED"
+        changed = admin.post(context.assign_path + f'/{scenario["current_assignment"]}/cancel',
+                             json={"operation_id": "ac8-old-revoke"})
+        assert changed.status_code == 409 and changed.json()["detail"] == "ASSIGNMENT_CANCEL_IDEMPOTENCY_CONFLICT"
+        retired = admin.post(context.assign_path, json={**command, "operation_id": operation_id})
+        assert retired.status_code == 409 and retired.json()["detail"] == "ASSIGNMENT_OPERATION_RETIRED"
+        changed = admin.post(context.assign_path, json={**command, "operation_id": operation_id,
+                                                        "user_ids": [old_user]})
+        assert changed.status_code == 409 and changed.json()["detail"] == "ASSIGNMENT_OPERATION_SCOPE_MISMATCH"
+        exact = admin.get(context.assign_path + f'/operations/{operation_id}', params={
+            "assignment_ref": command["assignment_ref"], "user_ids": f"{old_user},{current_user}",
+        })
+        assert exact.status_code == 409 and exact.json()["detail"] == "ASSIGNMENT_OPERATION_RETIRED"
+        new = payload(admin.post(context.assign_path, json={**command, "operation_id": "ac8-new-batch"}))["items"]
+        assert new == payload(admin.post(context.assign_path, json={**command, "operation_id": "ac8-new-batch"}))["items"]
+        by_user = {row["user_id"]: row for row in new}
+        assert by_user[old_user]["status"] == "assigned" and by_user[old_user]["assignment_id"] != scenario["assignment"]
+        assert by_user[current_user]["status"] == "already_assigned"
+        assert by_user[current_user]["assignment_id"] == scenario["current_assignment"]
 
 
 @pytest.mark.parametrize("scenario", [True], indirect=True, ids=["same-organization"])
@@ -230,6 +332,78 @@ def test_ac8_stops_on_unknown_ownership_and_rolls_back_both_removals(release_db,
             SELECT tgenabled FROM pg_trigger WHERE tgrelid='organization_assessment_source_bindings'::regclass
               AND tgname='assignment_source_binding_immutable'
             """).fetchone()["tgenabled"] == "O"
+
+
+def test_ac8_read_only_preflight_reports_all_unknown_keys_with_proven_rows(release_db, scenario):
+    unknown_assignments, unknown_connections = [], []
+    with release_db() as connection:
+        for index in range(2):
+            organization = connection.execute("""
+                INSERT INTO organizations(code,name) VALUES(%s,'Диагностика AC8') RETURNING id
+                """, (f"ac8-unknown-{index}",)).fetchone()["id"]
+            unknown_assignments.append(connection.execute("""
+                INSERT INTO organization_assessment_assignments
+                    (organization_id,recipient_user_id,assignment_ref,created_by_user_id,operation_id,request_fingerprint)
+                SELECT %s,a.recipient_user_id,p.assignment_ref,a.created_by_user_id,a.operation_id,a.request_fingerprint
+                FROM organization_assessment_assignments a JOIN assessment_program_definitions p ON p.id=%s
+                WHERE a.id=%s RETURNING id
+                """, (organization, scenario["old_program"], scenario["assignment"])).fetchone()["id"])
+            receipt = f'{organization}:{scenario["old_program"]}'.encode()
+            fingerprint = sha256(receipt).hexdigest() if index else "0" * 64
+            unknown_connections.append(connection.execute("""
+                INSERT INTO organization_assessment_program_connections
+                    (organization_id,program_definition_id,connected_by_user_id,operation_id,request_fingerprint)
+                SELECT %s,program_definition_id,connected_by_user_id,operation_id,%s
+                FROM organization_assessment_program_connections WHERE id=%s RETURNING id
+                """, (organization, fingerprint, scenario["historical_connection"])).fetchone()["id"])
+        retained = connection.execute("""
+            INSERT INTO organization_assessment_assignments
+                (organization_id,recipient_user_id,assignment_ref,status,revoked_at,operation_id,request_fingerprint)
+            SELECT organization_id,recipient_user_id,'ac8-outside-cleanup','revoked',NOW(),
+                   'ac8-outside-cleanup',request_fingerprint
+            FROM organization_assessment_assignments WHERE id=%s RETURNING id
+            """, (unknown_assignments[0],)).fetchone()["id"]
+
+    with release_db() as connection, connection.transaction():
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        diagnostic = legacy_cleanup_ac8.plan(connection, lock=False, diagnostic=True)
+        assert diagnostic.transaction_id is None
+
+    ownership = diagnostic.ownership()
+    assignment_ownership = ownership["organization_assessment_assignments"]
+    connection_ownership = ownership["organization_assessment_program_connections"]
+    assert assignment_ownership == {
+        "rows": 5,
+        "delete_keys": [[scenario["assignment"]]],
+        "keep_keys": [[scenario["current_assignment"]]],
+        "retained_keys": [[retained]],
+        "unknown_keys": [[pk] for pk in unknown_assignments],
+        "unknown_reasons": [
+            {"key": [pk], "reason": "LEGACY04_AC8_UNPROVEN_ASSIGNMENT"} for pk in unknown_assignments
+        ],
+    }
+    assert connection_ownership == {
+        "rows": 4,
+        "delete_keys": [[scenario["historical_connection"]]],
+        "keep_keys": [[scenario["active_connection"]]],
+        "retained_keys": [],
+        "unknown_keys": [[pk] for pk in unknown_connections],
+        "unknown_reasons": [
+            {"key": [unknown_connections[0]], "reason": "LEGACY04_AC8_PROGRAM_OR_CONNECTION_CHECKSUM_MISMATCH"},
+            {"key": [unknown_connections[1]], "reason": "LEGACY04_AC8_CONNECTION_HAS_PROTECTED_DEPENDENCY"},
+        ],
+    }
+    assert diagnostic.deletions()["organization_assessment_source_bindings"] == ((scenario["binding"],),)
+
+    with release_db() as connection:
+        locked = legacy_cleanup_ac8.plan(connection, diagnostic=True)
+        assert locked.ownership() == ownership
+        with pytest.raises(legacy_cleanup_ac8.CleanupBlocked, match="AC8_UNPROVEN_ASSIGNMENT"):
+            legacy_cleanup_ac8.apply(connection, locked)
+    with release_db() as connection:
+        after = legacy_cleanup_ac8.plan(connection, lock=False, diagnostic=True)
+        assert after.ownership() == ownership
+        assert after.operations == diagnostic.operations
 
 
 def test_ac8_preserves_a_current_dependency_on_an_old_assignment_key(release_db, scenario):

@@ -341,12 +341,20 @@ def validate_questionnaire_assignment(connection, *, organization_id: int,
 
 def connect(connection, *, organization_id: int, program_definition_id: int,
             actor_user_id: int, operation_id: str) -> dict:
+    from Api import retired_assessment_operations
+
     connection.execute("SELECT id FROM organizations WHERE id=%s FOR UPDATE", (organization_id,))
+    fingerprint = hashlib.sha256(f'{organization_id}:{program_definition_id}'.encode()).hexdigest()
+    retired = retired_assessment_operations.read(connection, kind='connection',
+        organization_id=organization_id, actor_scope=0, operation_id=operation_id)
+    if retired:
+        if retired['request_fingerprint'] != fingerprint:
+            raise ValueError('PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT')
+        raise ValueError('PROGRAM_CONNECTION_OPERATION_RETIRED')
     program = connection.execute("""SELECT * FROM assessment_program_definitions
         WHERE id=%s""", (program_definition_id,)).fetchone()
     if not program or program['status'] != 'published':
         raise ValueError('PROGRAM_NOT_AVAILABLE')
-    fingerprint = hashlib.sha256(f'{organization_id}:{program_definition_id}'.encode()).hexdigest()
     prior = connection.execute("""SELECT request_fingerprint FROM organization_assessment_program_connections
         WHERE organization_id=%s AND operation_id=%s""", (organization_id, operation_id)).fetchone()
     if prior:

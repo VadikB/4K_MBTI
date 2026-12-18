@@ -517,6 +517,11 @@ def test_unsupported_program_cannot_be_chosen_connected_or_assigned_by_telegram_
 @pytest.mark.parametrize('first_report_state', ['published', 'pending', 'failed'])
 def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         release_db, guard_assessment_sql, monkeypatch, first_report_state):
+    assert_telegram_repeat_and_report_rights(release_db, guard_assessment_sql, monkeypatch, first_report_state)
+
+
+def assert_telegram_repeat_and_report_rights(
+        release_db, guard_assessment_sql, monkeypatch, first_report_state, *, migrate_published=None):
     from contextlib import ExitStack
     from datetime import datetime, timezone
     from io import BytesIO
@@ -694,7 +699,8 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         assert rejected_prepare.json()["detail"] == "EDUCATIONAL_CONTEXT_ALREADY_ACTIVE"
         assert footprint() == before_prepare
         with release_db() as c:
-            assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None
+            old_table = c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"]
+            assert (old_table is not None) == (migrate_published is not None)
         wrong_project = {**successor, "project": {**snapshot["project"], "local_ref": "project:18"}}
         cannot_repeat(snapshot["assignment_ref"], wrong_project, "EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
         cannot_repeat(snapshot["assignment_ref"], successor)
@@ -766,6 +772,11 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         if report_id:
             check_saved_output_access()
         before = footprint()
+        if migrate_published is not None:
+            migrate_published()
+            assert footprint() == before
+            if report_id:
+                check_saved_output_access()
         incompatible = {**successor, "role": {**snapshot["role"], "agent4k_role_profile_checksum": "incorrect"}}
         cannot_repeat(snapshot["assignment_ref"], incompatible, "EDUCATIONAL_CONTEXT_ROLE_CHECKSUM_MISMATCH")
         first = repeat(snapshot["assignment_ref"], successor)

@@ -33,6 +33,18 @@ git merge-base --is-ancestor HEAD "$deploy_commit" || {
   exit 1
 }
 previous_commit="$(git rev-parse HEAD)"
+
+# A change to this schema contract requires an approved database handover before
+# the candidate can start. Compare the Git entries, including an absent contract
+# in the pre-LEGACY-04 checkout, before preparing or switching any release files.
+schema_contract="database/bootstrap/v2/legacy04-contract.json"
+previous_contract="$(git ls-tree "$previous_commit" -- "$schema_contract")"
+target_contract="$(git ls-tree "$deploy_commit" -- "$schema_contract")"
+if [ "$previous_contract" != "$target_contract" ]; then
+  echo "Refusing automatic deployment across a LEGACY-04 schema contract change. An approved schema handover is required." >&2
+  exit 1
+fi
+
 previous_release="$(git show "$previous_commit:pyproject.toml" | .venv/bin/python -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')"
 
 umask 077

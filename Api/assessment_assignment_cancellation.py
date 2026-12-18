@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+from Api import retired_assessment_operations
+
 
 # Start can accept a continuation while the first situation is still being prepared.
 # Its acceptance is already committed even though the assessment clock has not started.
@@ -61,6 +63,12 @@ def _fingerprint(organization_id: int, assignment_id: int) -> str:
 def cancel(connection, *, organization_id: int, assignment_id: int,
            actor_user_id: int, operation_id: str) -> dict:
     fingerprint = _fingerprint(organization_id, assignment_id)
+    retired = retired_assessment_operations.read(connection, kind='cancellation',
+        organization_id=organization_id, actor_scope=actor_user_id, operation_id=operation_id)
+    if retired:
+        if retired['request_fingerprint'] != fingerprint:
+            raise CancellationError("ASSIGNMENT_CANCEL_IDEMPOTENCY_CONFLICT")
+        raise CancellationError("ASSIGNMENT_CANCEL_OPERATION_RETIRED")
     scope = connection.execute("""SELECT id,recipient_user_id FROM organization_assessment_assignments
         WHERE id=%s AND organization_id=%s""", (assignment_id, organization_id)).fetchone()
     if not scope:

@@ -8,20 +8,27 @@ from fastapi.testclient import TestClient
 from Api import routes
 
 ROOT = Path(__file__).resolve().parents[2]
-RETIRED = {'m5_cycle_runtime', 'm7_cycle_planner', 'm7_completion', 'm7_return_integration',
-           'm10_product_flow', 'm10_orchestration', 'product_cycle_preparation_queue', 'm7_clarification',
-           'assessment_answer_status', 'cycle_review_capture', 'preparation_alarms', 'support_reports'}
+RETIRED = {
+    'Api': {'m5_cycle_runtime', 'm7_cycle_planner', 'm7_completion', 'm7_return_integration',
+            'm10_product_flow', 'm10_orchestration', 'product_cycle_preparation_queue', 'm7_clarification',
+            'assessment_answer_status', 'cycle_review_capture', 'preparation_alarms', 'support_reports',
+            'assessment_drafts', 'assessment_processing_status', 'cycle_review_publication',
+            'cycle_review_snapshot', 'm6_cycle_aggregation_repository'},
+    'Api.assessment': {'processing_history', 'return_history_schema'},
+}
 
 
 def test_runtime_has_no_retired_executor_modules_or_imports():
-    for name in RETIRED:
-        assert not (ROOT / 'Api' / (name + '.py')).exists()
+    modules = {f'{package}.{name}' for package, names in RETIRED.items() for name in names}
+    for module in modules:
+        assert not ROOT.joinpath(*module.split('.')).with_suffix('.py').exists()
     for path in (ROOT / 'Api').rglob('*.py'):
         for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                assert not modules.intersection(alias.name for alias in node.names), path
             if isinstance(node, ast.ImportFrom):
-                assert node.module not in {'Api.' + name for name in RETIRED}, path
-                if node.module == 'Api':
-                    assert not RETIRED.intersection(alias.name for alias in node.names), path
+                assert node.module not in modules, path
+                assert not RETIRED.get(node.module, set()).intersection(alias.name for alias in node.names), path
 
 
 @pytest.mark.parametrize('path', [
@@ -53,9 +60,8 @@ def test_retired_execution_readbacks_are_absent(path):
 
 
 def test_old_session_writers_are_removed():
-    from Api import assessment_drafts, assessment_role_profiles
+    from Api import assessment_role_profiles
 
-    assert all(not hasattr(assessment_drafts, name) for name in ('read', 'save', 'clear_accepted'))
     assert not hasattr(assessment_role_profiles, 'bind_role_profile_to_session')
     assert not (ROOT / 'scripts' / 'cleanup_removed_personality_schema.py').exists()
     startup=(ROOT/'main.py').read_text()

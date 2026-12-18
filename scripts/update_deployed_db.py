@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
+from pathlib import Path
 
 from Api.agent import interviewer_agent
 from Api.database import ensure_core_schema, get_connection, recompute_case_quality_checks
@@ -101,6 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help='Inventory a stopped synthetic LEGACY-04 guard database.')
     action.add_argument('--legacy04-apply', action='store_true',
                         help='Migrate a stopped synthetic LEGACY-04 guard database.')
+    parser.add_argument('--legacy04-plan', type=Path, help='Exact JSON from the independent synthetic preflight.')
     parser.add_argument(
         "--backfill-users",
         action="store_true",
@@ -120,6 +122,8 @@ def main() -> None:
 
     if not args.apply and (args.backfill_users or args.recompute_case_quality):
         parser.error('Backfill and quality recomputation require --apply')
+    if args.legacy04_apply != (args.legacy04_plan is not None):
+        parser.error('--legacy04-apply requires --legacy04-plan from a separate preflight')
 
     if args.check:
         run_check()
@@ -127,9 +131,10 @@ def main() -> None:
     if args.legacy04_preflight or args.legacy04_apply:
         from Api.assessment import legacy_cleanup
 
+        plan = json.loads(args.legacy04_plan.read_text(encoding='utf-8')) if args.legacy04_apply else None
         with get_connection() as connection:
             result = (legacy_cleanup.inspect(connection) if args.legacy04_preflight
-                      else legacy_cleanup.migrate(connection))
+                      else legacy_cleanup.migrate(connection, approved_plan=plan))
         print(json.dumps(result, sort_keys=True))
         return
 
