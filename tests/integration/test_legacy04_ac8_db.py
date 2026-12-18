@@ -231,6 +231,67 @@ def test_c132_exact_failed_preparation_retires_receipt_and_releases_assignment_k
         assert new['status'] == 'assigned' and new['assignment_id'] != assignment
 
 
+def test_preserves_an_audited_archived_telegram_assignment_with_old_cycle(release_db, scenario):
+    from Api.telegram_channel import ensure_schema
+
+    with release_db() as connection:
+        ensure_schema(connection)
+        row = connection.execute("""SELECT * FROM organization_assessment_assignments WHERE id=%(assignment)s""",
+                                 scenario).fetchone()
+        subject = uuid4()
+        connection.execute("""INSERT INTO telegram_assessment_subjects
+            (external_subject_ref,organization_id,runtime_owner_id) VALUES(%s,%s,%s)""",
+            (subject,row["organization_id"],row["recipient_user_id"]))
+        connection.execute("""INSERT INTO external_educational_contexts
+            (source_system,assignment_ref,organization_id,recipient_user_id,external_subject_ref,runtime_assignment_ref,
+             archived_at,assessment_assignment_id,status,snapshot_json,snapshot_checksum)
+            VALUES('4k_tg_bot','ac8-archived-context',%s,%s,%s,%s,NOW(),%s,'prepared','{}','synthetic')""",
+            (row["organization_id"],row["recipient_user_id"],subject,row["assignment_ref"],row["id"]))
+        connection.execute("UPDATE organization_assessment_assignments SET status='archived' WHERE id=%s",(row["id"],))
+        incomplete = legacy_cleanup_ac8.plan(connection, diagnostic=True)
+        assert (row["id"], "LEGACY04_AC8_ASSIGNMENT_STATUS_UNKNOWN") in incomplete.assignment_ownership.unknown
+
+        connection.execute("""INSERT INTO organization_assessment_assignment_audit
+            (organization_id,assignment_id,recipient_user_id,actor_user_id,operation_id,previous_status,new_status)
+            VALUES(%s,%s,%s,%s,'tg-repeat:ac8-synthetic','active','archived')""",
+            (row["organization_id"],row["id"],row["recipient_user_id"],row["created_by_user_id"]))
+        proven = legacy_cleanup_ac8.plan(connection, diagnostic=True)
+        assert row["id"] in proven.assignment_ownership.retained
+        assert (row["id"],) not in proven.deletions()["organization_assessment_assignments"]
+
+
+def test_specialist_cycle_proof_rejects_mismatched_cycle_or_request_digest(monkeypatch):
+    from types import SimpleNamespace
+
+    cycle_id = uuid4()
+    cycle = {"cycle_db_id":1,"cycle_id":cycle_id,"profile_id":2,"profile_checksum":"synthetic-profile"}
+    row = {"id":7,"recipient_user_id":3,"organization_id":4,"questionnaire_revision_id":5,
+           "assignment_ref":"specialist-pilot","created_by_user_id":6,"operation_id":"synthetic-issuance"}
+    request = {key:row[key] for key in ("organization_id","assignment_ref","questionnaire_revision_id")}
+    request.update(personalized_profile_id=cycle["profile_id"],profile_checksum=cycle["profile_checksum"],
+                   specialist_preparation_policy_ref={"synthetic":True})
+    binding = {"questionnaire_revision_id":5,"assigned_by_user_id":6,"operation_id":row["operation_id"],
+               "assessment_configuration_id":12,"specialist_preparation_binding_json":{
+                   "specialist_preparation_policy_ref":request["specialist_preparation_policy_ref"],
+                   "program_ref":{"id":10,"connection_id":11,"code":"synthetic","version":"1","checksum":"synthetic"}}}
+    receipt = {"user_id":row["recipient_user_id"],"request_json":request,"result_json":{"cycle_id":str(cycle_id)},
+               "request_checksum":sha256(json.dumps(request,sort_keys=True,ensure_ascii=False,
+                                                     separators=(",",":")).encode()).hexdigest()}
+    connection = SimpleNamespace(execute=lambda query, parameters: SimpleNamespace(fetchall=lambda:[receipt]))
+    monkeypatch.setattr(legacy_cleanup_ac8,"_reference_exists",lambda connection,query,parameters:True)
+    receipt_checks = []
+    monkeypatch.setattr(legacy_cleanup_ac8,"_assignment_operations",
+                        lambda connection,row,*,exclusive:receipt_checks.append(exclusive))
+    assert legacy_cleanup_ac8._specialist_cycle_binding(connection,row,binding,cycle)
+    assert receipt_checks == [True]
+    receipt["result_json"]["cycle_id"] = str(uuid4())
+    assert not legacy_cleanup_ac8._specialist_cycle_binding(connection,row,binding,cycle)
+    receipt["result_json"]["cycle_id"] = str(cycle_id)
+    receipt["request_checksum"] = "changed"
+    assert not legacy_cleanup_ac8._specialist_cycle_binding(connection,row,binding,cycle)
+    assert receipt_checks == [True]
+
+
 def test_removes_only_proven_ac8_rows_and_releases_both_keys(release_db, assignment_context, scenario):
     context = assignment_context
     old_user = context.participants[0]
