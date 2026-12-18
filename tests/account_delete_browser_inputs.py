@@ -14,55 +14,82 @@ sys.path.insert(0, str(ROOT))
 from scripts.test_stand import environment, owned
 
 
-def history(c, user_id, org):
-    """Persist a synthetic graph; no assessment, email or AI call is made."""
-    profile = c.execute('SELECT id FROM assessment_personalized_profiles WHERE user_id=%s', (user_id,)).fetchone()['id']
+def _publish_program(c, source, publisher):
+    from Api.assessment_programs import publish_definition
+    from tests.assessment_assignment_fixtures import synthetic_catalog_execution
+
+    row = c.execute("""SELECT configuration.catalog_version_id, role.code
+        FROM assessment_configurations configuration
+        JOIN assessment_role_profile_versions version ON version.id=%s
+        JOIN assessment_role_profiles role ON role.id=version.role_profile_id
+        WHERE configuration.id=%s""", (source['role_profile_version_id'], source['assessment_configuration_id'])).fetchone()
+    return publish_definition(c, program={
+        'code': 'f02-synthetic', 'version': '1.0', 'name': 'Synthetic F02',
+        'assignment_ref': 'f02-synthetic', 'mode': 'dialogue',
+        'assessment_configuration_id': source['assessment_configuration_id'],
+        'catalog_version_id': row['catalog_version_id'],
+        'source_refs_json': {'assessment_execution': synthetic_catalog_execution(
+            c, row['catalog_version_id'], role_code=row['code'],
+        )},
+    }, role_ids=[source['role_profile_version_id']], publisher_user_id=publisher)
+
+
+def history(c, user_id, org, program):
+    """Сохранить синтетическую Assessment для проверки полного удаления аккаунта."""
+    from Api.m5_case_runtime import checksum
+    from psycopg.types.json import Jsonb
+    from tests.path_admin_browser_inputs import close_cabinet_assessment, seed_cabinet_report
+
+    profile = c.execute("""SELECT p.id, p.checksum, p.content_json, r.id AS role_id, r.checksum AS role_checksum
+        FROM assessment_personalized_profiles p JOIN assessment_role_profile_versions r ON r.id=p.role_profile_version_id
+        WHERE p.user_id=%s AND p.organization_id=%s AND p.assessment_configuration_id=%s""",
+        (user_id, org, program['assessment_configuration_id']),).fetchone()
     assignment = c.execute("""INSERT INTO organization_assessment_assignments
         (organization_id,recipient_user_id,assignment_ref,operation_id,request_fingerprint)
-        VALUES(%s,%s,%s,%s,'synthetic-f02') RETURNING id""", (org, user_id, 'f02-'+str(user_id), str(uuid4()))).fetchone()['id']
-    cycle = c.execute("""INSERT INTO m5_cycles
-        (cycle_id,owner_user_id,organization_id,assignment_id,personalized_profile_id,profile_ref_json,
-         selected_role_ref_json,target_set_json,target_set_checksum,time_budget_seconds,
-         calendar_window_seconds,parameter_sources_json,usage_scope,status,created_by)
-        VALUES(%s,%s,%s,%s,%s,'{}','{}','[]','synthetic',7200,259200,'{}','assessment','active',%s)
-        RETURNING id""", (uuid4(), user_id, org, assignment, profile, user_id)).fetchone()['id']
-    session = c.execute("""INSERT INTO m5_cycle_sessions(session_id,cycle_db_id,ordinal,status,created_by)
-        VALUES(%s,%s,1,'active',%s) RETURNING id""", (uuid4(), cycle, user_id)).fetchone()['id']
-    case = c.execute('SELECT id FROM m5_case_versions ORDER BY id LIMIT 1').fetchone()['id']
-    situation = c.execute("""INSERT INTO m5_assessment_situations
-        (assessment_situation_id,case_version_id,personalized_profile_id,cycle_db_id,session_db_id,
-         status,snapshot_json,execution_payload_json,snapshot_checksum)
-        VALUES(%s,%s,%s,%s,%s,'active','{}','{}',%s) RETURNING id""",
-        (uuid4(), case, profile, cycle, session, str(uuid4()))).fetchone()['id']
-    turn = c.execute("""INSERT INTO m5_dialogue_turns
-        (assessment_situation_db_id,turn_id,sequence_no,speaker_type,speaker_id,content_text,request_id)
-        VALUES(%s,%s,1,'assessee','synthetic','Synthetic deletion fixture',%s) RETURNING id""",
-        (situation, uuid4(), str(uuid4()))).fetchone()['id']
-    c46, calculation, result, revision, report = [uuid4() for _ in range(5)]
-    c.execute("""INSERT INTO m7_c46_revisions
-        (id,cycle_db_id,revision_no,status,composition_checksum,payload_json,payload_checksum)
-        VALUES(%s,%s,1,'collection_snapshot','synthetic','{}','synthetic')""", (c46, cycle))
-    c.execute("""INSERT INTO m6_cycle_calculations
-        (id,cycle_db_id,revision_no,request_key,request_hash,composition_checksum,input_json,input_hash,
-         result_json,result_hash,c56_json,c56_hash,created_by)
-        VALUES(%s,%s,1,'synthetic','synthetic','synthetic','{}','synthetic','{}','synthetic','{}','synthetic',%s)""",
-        (calculation, cycle, user_id))
-    c.execute('INSERT INTO m8_results(id,cycle_db_id) VALUES(%s,%s)', (result, cycle))
-    c.execute("""INSERT INTO m8_result_revisions
-        (id,results_id,revision_no,calculation_id,c46_revision_id,composition_checksum,payload_json,payload_checksum,reason,created_by)
-        VALUES(%s,%s,1,%s,%s,'synthetic','{}','synthetic','synthetic',%s)""", (revision, result, calculation, c46, user_id))
-    c.execute("""INSERT INTO m8_reports
-        (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,request_key,request_hash,created_by)
-        VALUES(%s,%s,1,'assessee','synthetic','{}','synthetic','ready','synthetic','synthetic',%s)""", (report, revision, user_id))
+        VALUES(%s,%s,%s,%s,'synthetic-f02') RETURNING id""",
+        (org, user_id, program['assignment_ref'], str(uuid4())),).fetchone()['id']
+    identity, situation, turn, work = (uuid4() for _ in range(4))
+    case = program['source_refs_json']['assessment_execution']['route'][0]
+    plan = {
+        'program': {'id': program['id'], 'code': program['code'], 'version': program['version'],
+                    'checksum': program['definition_checksum']},
+        'catalog': {'db_id': program['catalog_version_id']},
+        'profile': {'id': profile['id'], 'checksum': profile['checksum'], 'content': profile['content_json']},
+        'role': {'id': profile['role_id'], 'checksum': profile['role_checksum']},
+        'route': [{'case': case}],
+    }
+    c.execute("""INSERT INTO assessments
+        (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,
+         catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'active',NOW())""",
+        (identity, assignment, user_id, program['id'], program['definition_checksum'], program['catalog_version_id'],
+         profile['id'], Jsonb(plan), checksum(plan)))
+    case_input = {'case': case, 'fixture': 'F02'}
+    c.execute("""INSERT INTO assessment_situations
+        (situation_id,assessment_id,position,case_id,case_version,state,input_json,input_checksum,presented_at)
+        VALUES(%s,%s,0,%s,%s,'active',%s,%s,NOW())""",
+        (situation, identity, case['id'], case['version'], Jsonb(case_input), checksum(case_input)))
+    c.execute("""INSERT INTO assessment_history(id,situation_id,sequence_no,kind,author,text,occurred_at)
+        VALUES(%s,%s,1,'turn','assessee','Synthetic deletion fixture',NOW())""", (turn, situation))
+    final = {'fixture': 'F02', 'history_id': str(turn)}
+    c.execute("""UPDATE assessment_situations SET state='closed',closed_at=NOW(),close_reason='submitted',
+        final_json=%s,final_checksum=%s WHERE situation_id=%s""", (Jsonb(final), checksum(final), situation))
+    c.execute("""INSERT INTO assessment_work(id,assessment_id,situation_id,kind,work_key,priority,state,payload,finished_at)
+        VALUES(%s,%s,%s,'m6',%s,3,'completed','{}',NOW())""", (work, identity, situation, 'f02:' + str(work)))
+    close_cabinet_assessment(c, identity)
+    report = seed_cabinet_report(c, user_id, identity, 'ready')
+    result = c.execute('SELECT id FROM m8_results WHERE assessment_id=%s', (identity,)).fetchone()['id']
+    access = c.execute("""INSERT INTO m8_report_access_events(report_id,user_id,channel,contract_version)
+        VALUES(%s,%s,'api','m8-report-access/1.1.0') RETURNING id""", (report['report_id'], user_id)).fetchone()['id']
     job = c.execute("""INSERT INTO assessment_preparation_jobs(operation_id,user_id,user_payload_json,personalized_profile_id)
-        VALUES(%s,%s,'{}',%s) RETURNING id""", (str(uuid4()), user_id, profile)).fetchone()['id']
+        VALUES(%s,%s,'{}',%s) RETURNING id""", (str(uuid4()), user_id, profile['id'])).fetchone()['id']
     # Capture exact keys independently of the purge plan. Later readback uses these keys.
-    return {table: value for table, value in [
-        ('organization_assessment_assignments', assignment), ('assessment_personalized_profiles', profile),
-        ('m5_cycles', cycle), ('m5_cycle_sessions', session), ('m5_assessment_situations', situation),
-        ('m5_dialogue_turns', turn), ('m7_c46_revisions', c46), ('m6_cycle_calculations', calculation),
-        ('m8_results', result), ('m8_result_revisions', revision), ('m8_reports', report),
-        ('assessment_preparation_jobs', job)]}
+    return {
+        'organization_assessment_assignments': assignment, 'assessment_personalized_profiles': profile['id'],
+        'assessments': identity, 'assessment_situations': situation, 'assessment_history': turn,
+        'assessment_work': work, 'm8_results': result, 'm8_result_revisions': report['results_revision_id'],
+        'm8_reports': report['report_id'], 'm8_report_access_events': access, 'assessment_preparation_jobs': job,
+    }
 
 
 def main():
@@ -124,8 +151,9 @@ def main():
                 c.execute("UPDATE organization_memberships SET role='admin' WHERE user_id=%s", (users['dual']['id'],))
                 c.execute("""INSERT INTO organization_invitations(organization_id,created_by_user_id,token_hash,expires_at)
                     VALUES(%s,%s,%s,NOW()+INTERVAL '1 day')""", (other_org, users['scope']['id'], str(uuid4())))
+                program = _publish_program(c, source, users['super']['id'])
                 for label in ['member', 'dual']:
-                    users[label]['rows'] = history(c, users[label]['id'], org)
+                    users[label]['rows'] = history(c, users[label]['id'], org, program)
                 state['f02'] = {'organization_id': org, 'other_organization_id': other_org, 'users': users}
                 c.commit()
                 args.state.write_text(json.dumps(state, default=str))
@@ -137,7 +165,9 @@ def main():
                 result = {}
                 for label, user in state['f02']['users'].items():
                     uid = user['id']
-                    checks = {table: c.execute(sql.SQL('SELECT count(*) AS n FROM {} WHERE id=%s').format(sql.Identifier(table)),
+                    keys = {'assessments': 'assessment_id', 'assessment_situations': 'situation_id'}
+                    checks = {table: c.execute(sql.SQL('SELECT count(*) AS n FROM {} WHERE {}=%s').format(
+                        sql.Identifier(table), sql.Identifier(keys.get(table, 'id'))),
                         (key,)).fetchone()['n'] for table, key in user.get('rows', {}).items()}
                     for table, column in [('users', 'id'), ('organization_memberships', 'user_id'),
                             ('auth_password_credentials', 'user_id'), ('user_identities', 'user_id'),

@@ -1,7 +1,7 @@
 import pytest
 
 from Api.assessment_configuration import definition_checksum
-from Api.assessment_indicator_material_repository import (
+from tests.legacy_execution.assessment_indicator_material_repository import (
     AssessmentIndicatorMaterialRepository,
     CompetencyIndicatorEvaluationInputBuilder,
 )

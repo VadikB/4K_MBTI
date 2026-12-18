@@ -14,7 +14,7 @@ def test_interviewer_construction_has_no_database_side_effect(monkeypatch) -> No
     def fail_if_called():
         raise AssertionError("InterviewerAgent construction must not initialize database schema")
 
-    monkeypatch.setattr(InterviewerAgent, "_ensure_session_schema", fail_if_called)
+    monkeypatch.setattr("Api.agent.get_connection", fail_if_called)
     InterviewerAgent()
 
 

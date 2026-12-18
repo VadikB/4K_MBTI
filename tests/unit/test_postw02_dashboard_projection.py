@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from Api.assessment import history as projection
+from tests.legacy_execution import history as projection
 
 
 @pytest.mark.parametrize('change', ['cycle', 'profile', 'route', 'checksum'])

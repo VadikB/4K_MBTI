@@ -46,6 +46,7 @@ def test_two_failure_cards_show_specific_causes_and_keep_diagnosis_in_superadmin
     monkeypatch.setattr(worker.dispatcher, 'notify', lambda: None)
     open_first(assigned)
     with connect() as connection:
+        assert connection.execute("SELECT to_regclass('product_cycle_preparation_operations') AS name").fetchone()['name'] is None
         accepted = command(connection, identity, owner, 'synthetic-turn', {
             'kind': 'turn', 'text': 'Сохранённая синтетическая реплика', 'expected_revision': 0,
             'recipients': ['participant'],
@@ -56,9 +57,6 @@ def test_two_failure_cards_show_specific_causes_and_keep_diagnosis_in_superadmin
         admin = connection.execute("INSERT INTO users (email) VALUES ('s01-admin@example.test') RETURNING id").fetchone()['id']
         connection.execute("""INSERT INTO organization_memberships (organization_id, user_id, role, admission_source)
             VALUES (%s, %s, 'admin', 'admin_add')""", (organization, admin))
-        connection.execute("""INSERT INTO product_cycle_preparation_operations
-            (operation_id, user_id, request_json, request_checksum, status, specialist_alarm_events_json)
-            VALUES ('legacy02-retired-alarm', %s, '{}'::jsonb, 'synthetic', 'failed', '[]'::jsonb)""", (owner,))
     assert drain(connect, provider=_failure_provider) == 7
 
     monkeypatch.setattr(routes, 'get_connection', connect)
@@ -129,10 +127,7 @@ def test_two_failure_cards_show_specific_causes_and_keep_diagnosis_in_superadmin
         assert client.get(f'/users/admin/organizations/{other_organization}/assessment-problems').status_code == 403
 
     with connect() as connection:
-        history = connection.execute("""SELECT status, specialist_alarm_events_json
-            FROM product_cycle_preparation_operations WHERE operation_id='legacy02-retired-alarm'""").fetchone()
-        assert history == {'status': 'failed', 'specialist_alarm_events_json': []}
-
+        assert connection.execute("SELECT to_regclass('product_cycle_preparation_operations') AS name").fetchone()['name'] is None
 
 
 def _legacy_incident(connection, identity, *, ambiguous):

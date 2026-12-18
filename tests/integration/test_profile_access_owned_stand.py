@@ -46,9 +46,10 @@ def internal(destination):
     def snapshot():
         # Only the owned synthetic DB; credentials/values never appear in artifacts.
         with get_connection() as c:
-            return {table:c.execute('SELECT to_jsonb(t) AS row FROM '+table+' t ORDER BY id').fetchall()
+            assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
+            return {table:c.execute('SELECT to_jsonb(t) AS row FROM '+table+' t ORDER BY 1').fetchall()
                 for table in ['users','user_role_profiles','user_identities','auth_password_credentials',
-                    'organization_memberships','assessment_user_context_versions','assessment_personalized_profiles','m5_cycles','m8_reports']}
+                    'organization_memberships','assessment_user_context_versions','assessment_personalized_profiles','assessments','m8_reports']}
     with get_connection() as c:
         people=c.execute("""SELECT id,email FROM users
             WHERE email IN ('participant@example.test','other@example.test')

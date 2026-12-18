@@ -2602,63 +2602,6 @@ DEFAULT_CASE_QUALITY_CHECK_DEFINITIONS = (
 )
 
 
-def _normalize_registry_status(value: str | None) -> str:
-    lowered = (value or "").strip().lower()
-    if lowered in {"ready", "готов", "active"}:
-        return "ready"
-    if lowered in {"retired", "archived", "inactive"}:
-        return "retired"
-    return "draft"
-
-
-def _normalize_registry_difficulty(value: str | None) -> str:
-    lowered = (value or "").strip().lower()
-    if lowered == "hard":
-        return "hard"
-    return "base"
-
-
-def _normalize_registry_version(value: str | None) -> int:
-    text = (value or "").strip().lower()
-    if text.startswith("v"):
-        text = text[1:]
-    try:
-        return max(1, int(text))
-    except (TypeError, ValueError):
-        return 1
-
-
-def _derive_case_text_code(case_code: str, text_code: str | None, duplicate_text_codes: set[str]) -> str:
-    cleaned = (text_code or "").strip()
-    if cleaned and cleaned not in duplicate_text_codes:
-        return cleaned
-    return f"TXT-{case_code}"
-
-
-def _table_exists(connection: psycopg.Connection, table_name: str) -> bool:
-    row = connection.execute("SELECT to_regclass(%s)", (f"public.{table_name}",)).fetchone()
-    if not row:
-        return False
-    if isinstance(row, dict):
-        return bool(next(iter(row.values()), None))
-    return bool(row[0])
-
-
-def _column_exists(connection: psycopg.Connection, table_name: str, column_name: str) -> bool:
-    row = connection.execute(
-        """
-        SELECT 1
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = %s
-          AND column_name = %s
-        LIMIT 1
-        """,
-        (table_name, column_name),
-    ).fetchone()
-    return bool(row)
-
-
 def recompute_case_quality_checks(connection: psycopg.Connection, case_registry_id: int | None = None) -> None:
     registry_quality_rows = connection.execute(
         """
@@ -2816,31 +2759,6 @@ def get_case_methodology_versions(connection: psycopg.Connection, case_registry_
     return {key: int(row[key] or 1) for key in row.keys()}
 
 
-def _extract_role_codes_from_role_level(value: str | None) -> list[str]:
-    raw = (value or "").strip().lower()
-    if not raw:
-        return []
-    parts = [part.strip() for part in raw.replace(",", "/").split("/") if part.strip()]
-    mapping = {
-        "l": "linear_employee",
-        "linear": "linear_employee",
-        "linear_employee": "linear_employee",
-        "линейный": "linear_employee",
-        "m": "manager",
-        "manager": "manager",
-        "менеджер": "manager",
-        "руководитель": "manager",
-        "leader": "leader",
-        "лидер": "leader",
-    }
-    result: list[str] = []
-    for part in parts:
-        mapped = mapping.get(part)
-        if mapped and mapped not in result:
-            result.append(mapped)
-    return result
-
-
 def get_connection():
     """Borrow a PostgreSQL connection and return it to the shared process pool."""
     return ResumablePooledConnection()
@@ -2945,12 +2863,6 @@ def ensure_role_profile_schema(connection) -> None:
         CREATE TRIGGER trg_role_profile_version_immutable
         BEFORE UPDATE OR DELETE ON assessment_role_profile_versions
         FOR EACH ROW EXECUTE FUNCTION prevent_published_role_profile_change()
-        """
-    )
-    connection.execute(
-        """
-        ALTER TABLE user_sessions
-        ADD COLUMN IF NOT EXISTS role_profile_version_id BIGINT REFERENCES assessment_role_profile_versions(id)
         """
     )
     connection.execute(
@@ -3096,10 +3008,6 @@ def ensure_assessment_context_schema(connection) -> None:
         )
     connection.execute(
         "ALTER TABLE assessment_preparation_jobs ADD COLUMN IF NOT EXISTS personalized_profile_id "
-        "BIGINT REFERENCES assessment_personalized_profiles(id) ON DELETE RESTRICT"
-    )
-    connection.execute(
-        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS personalized_profile_id "
         "BIGINT REFERENCES assessment_personalized_profiles(id) ON DELETE RESTRICT"
     )
 
@@ -3264,95 +3172,7 @@ def ensure_appeals_schema(connection) -> None:
 
 
 def ensure_m5_runtime_schema(connection) -> None:
-    """Хранилище неизменяемых M5 CaseVersion, AS, допуска и фактической трассы."""
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_cycles (
-            id BIGSERIAL PRIMARY KEY,
-            cycle_id UUID NOT NULL UNIQUE,
-            owner_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-            organization_id BIGINT,
-            assignment_id BIGINT,
-            personalized_profile_id BIGINT NOT NULL REFERENCES assessment_personalized_profiles(id) ON DELETE RESTRICT,
-            profile_ref_json JSONB NOT NULL,
-            selected_role_ref_json JSONB NOT NULL,
-            target_set_json JSONB NOT NULL,
-            target_set_checksum TEXT NOT NULL,
-            time_budget_seconds INTEGER NOT NULL CHECK (time_budget_seconds > 0),
-            calendar_window_seconds INTEGER NOT NULL CHECK (calendar_window_seconds > 0),
-            parameter_sources_json JSONB NOT NULL,
-            display_snapshot_json JSONB,
-            display_snapshot_checksum TEXT,
-            execution_manifest_json JSONB,
-            execution_manifest_checksum TEXT,
-            usage_scope TEXT NOT NULL CHECK (usage_scope IN ('assessment','qa')),
-            status TEXT NOT NULL CHECK (status IN ('prepared','active','paused','interrupted','collection_closed','calculation_pending','calculated','failed')),
-            created_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            started_at TIMESTAMPTZ,
-            collection_closed_at TIMESTAMPTZ,
-            close_reason TEXT,
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-    """)
-    connection.execute("ALTER TABLE m5_cycles ADD COLUMN IF NOT EXISTS execution_manifest_json JSONB")
-    connection.execute("ALTER TABLE m5_cycles ADD COLUMN IF NOT EXISTS execution_manifest_checksum TEXT")
-    connection.execute("ALTER TABLE m5_cycles ADD COLUMN IF NOT EXISTS assignment_id BIGINT")
-    connection.execute("ALTER TABLE m5_cycles ADD COLUMN IF NOT EXISTS display_snapshot_json JSONB")
-    connection.execute("ALTER TABLE m5_cycles ADD COLUMN IF NOT EXISTS display_snapshot_checksum TEXT")
-    connection.execute("""DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='ck_m5_cycle_display_snapshot_pair'
-                       AND conrelid='m5_cycles'::regclass) THEN
-            ALTER TABLE m5_cycles ADD CONSTRAINT ck_m5_cycle_display_snapshot_pair CHECK
-                ((display_snapshot_json IS NULL) = (display_snapshot_checksum IS NULL));
-        END IF;
-    END $$""")
-    connection.execute("""DO $$ BEGIN
-        IF to_regclass(current_schema()||'.organization_assessment_assignments') IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM pg_constraint
-                           WHERE conname='m5_cycles_assignment_id_fk' AND conrelid='m5_cycles'::regclass) THEN
-            ALTER TABLE m5_cycles ADD CONSTRAINT m5_cycles_assignment_id_fk
-              FOREIGN KEY(assignment_id) REFERENCES organization_assessment_assignments(id) ON DELETE RESTRICT;
-        END IF;
-    END $$""")
-    connection.execute("CREATE INDEX IF NOT EXISTS idx_m5_cycles_assignment ON m5_cycles(assignment_id) WHERE assignment_id IS NOT NULL")
-    connection.execute("""DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='ck_m5_cycle_execution_manifest_pair'
-                       AND conrelid='m5_cycles'::regclass) THEN
-            ALTER TABLE m5_cycles ADD CONSTRAINT ck_m5_cycle_execution_manifest_pair CHECK
-                ((execution_manifest_json IS NULL) = (execution_manifest_checksum IS NULL));
-        END IF;
-    END $$""")
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_cycle_sessions (
-            id BIGSERIAL PRIMARY KEY,
-            session_id UUID NOT NULL UNIQUE,
-            cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id) ON DELETE RESTRICT,
-            ordinal INTEGER NOT NULL CHECK (ordinal > 0),
-            status TEXT NOT NULL CHECK (status IN ('prepared','active','paused','interrupted','completed')),
-            created_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            started_at TIMESTAMPTZ,
-            ended_at TIMESTAMPTZ,
-            close_reason TEXT,
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (cycle_db_id, ordinal)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_cycle_time_intervals (
-            id BIGSERIAL PRIMARY KEY,
-            cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id) ON DELETE RESTRICT,
-            session_db_id BIGINT NOT NULL REFERENCES m5_cycle_sessions(id) ON DELETE RESTRICT,
-            interval_type TEXT NOT NULL CHECK (interval_type IN ('collecting','authorized_pause','blocking_system_wait')),
-            started_at TIMESTAMPTZ NOT NULL,
-            ended_at TIMESTAMPTZ,
-            reason TEXT,
-            CHECK (ended_at IS NULL OR ended_at >= started_at)
-        )
-    """)
-    connection.execute("ALTER TABLE m5_cycle_time_intervals ADD COLUMN IF NOT EXISTS operation_ref TEXT")
-    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_m5_open_blocking_operation ON m5_cycle_time_intervals(cycle_db_id,operation_ref) WHERE interval_type='blocking_system_wait'")
-    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_m5_open_time_interval ON m5_cycle_time_intervals(cycle_db_id) WHERE ended_at IS NULL")
+    """Schema for versioned Case content and parameters used by Assessment."""
     connection.execute("""
         CREATE TABLE IF NOT EXISTS m5_packages (
             id BIGSERIAL PRIMARY KEY,
@@ -3452,8 +3272,7 @@ def ensure_m5_runtime_schema(connection) -> None:
     connection.execute("""
         CREATE TABLE IF NOT EXISTS m5_qa_evidence (
             id BIGSERIAL PRIMARY KEY,
-            case_version_id BIGINT REFERENCES m5_case_versions(id) ON DELETE RESTRICT,
-            assessment_situation_id BIGINT,
+            case_version_id BIGINT NOT NULL REFERENCES m5_case_versions(id) ON DELETE RESTRICT,
             scope TEXT NOT NULL,
             result TEXT NOT NULL CHECK (result IN ('PASS', 'FAIL', 'NOT_RUN')),
             evidence_json JSONB NOT NULL,
@@ -3512,335 +3331,62 @@ def ensure_m5_runtime_schema(connection) -> None:
     connection.execute("DROP TRIGGER IF EXISTS immutable_m5_catalog_membership ON m5_catalog_case_versions")
     connection.execute("CREATE TRIGGER immutable_m5_catalog_membership BEFORE UPDATE OR DELETE ON m5_catalog_case_versions "
                        "FOR EACH ROW EXECUTE FUNCTION prevent_m5_catalog_membership_change()")
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_assessment_situations (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_id UUID NOT NULL UNIQUE,
-            case_version_id BIGINT NOT NULL REFERENCES m5_case_versions(id) ON DELETE RESTRICT,
-            personalized_profile_id BIGINT NOT NULL REFERENCES assessment_personalized_profiles(id) ON DELETE RESTRICT,
-            cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id) ON DELETE RESTRICT,
-            session_db_id BIGINT NOT NULL REFERENCES m5_cycle_sessions(id) ON DELETE RESTRICT,
-            usage_scope TEXT NOT NULL DEFAULT 'assessment' CHECK (usage_scope IN ('assessment','qa')),
-            status TEXT NOT NULL CHECK (status IN ('prepared', 'admitted', 'rejected', 'active', 'paused', 'scenario_ended', 'terminated', 'closed')),
-            snapshot_json JSONB NOT NULL,
-            execution_payload_json JSONB NOT NULL,
-            snapshot_checksum TEXT NOT NULL UNIQUE,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            started_at TIMESTAMPTZ,
-            scenario_ended_at TIMESTAMPTZ,
-            closed_at TIMESTAMPTZ
-        )
-    """)
-    # Несовместимый переход первого эшелона: старые автономные AS не имеют
-    # доказуемой принадлежности Cycle/Session и по решению владельца удаляются.
-    connection.execute("ALTER TABLE m5_assessment_situations ADD COLUMN IF NOT EXISTS cycle_db_id BIGINT")
-    connection.execute("ALTER TABLE m5_assessment_situations ADD COLUMN IF NOT EXISTS session_db_id BIGINT")
-    if connection.execute(
-        "SELECT EXISTS(SELECT 1 FROM m5_assessment_situations WHERE cycle_db_id IS NULL OR session_db_id IS NULL) AS value"
-    ).fetchone()["value"]:
-        raise ValueError("HISTORICAL_AS_OWNERSHIP_MIGRATION_REQUIRED")
-    connection.execute("ALTER TABLE m5_assessment_situations ALTER COLUMN cycle_db_id SET NOT NULL")
-    connection.execute("ALTER TABLE m5_assessment_situations ALTER COLUMN session_db_id SET NOT NULL")
-    connection.execute("""
-        DO $$ BEGIN
-            ALTER TABLE m5_assessment_situations ADD CONSTRAINT fk_m5_as_cycle
-                FOREIGN KEY (cycle_db_id) REFERENCES m5_cycles(id) ON DELETE RESTRICT;
-        EXCEPTION WHEN duplicate_object THEN NULL; END $$
-    """)
-    connection.execute("""
-        DO $$ BEGIN
-            ALTER TABLE m5_assessment_situations ADD CONSTRAINT fk_m5_as_session
-                FOREIGN KEY (session_db_id) REFERENCES m5_cycle_sessions(id) ON DELETE RESTRICT;
-        EXCEPTION WHEN duplicate_object THEN NULL; END $$
-    """)
-    connection.execute("CREATE INDEX IF NOT EXISTS ix_m5_as_cycle_session ON m5_assessment_situations(cycle_db_id,session_db_id)")
-    connection.execute("ALTER TABLE m5_cycles ADD COLUMN IF NOT EXISTS catalog_ref_json JSONB")
-    connection.execute("ALTER TABLE m5_assessment_situations DROP CONSTRAINT IF EXISTS m5_assessment_situations_status_check")
-    connection.execute("ALTER TABLE m5_assessment_situations ADD CONSTRAINT m5_assessment_situations_status_check CHECK (status IN ('prepared','admitted','rejected','active','paused','scenario_ended','terminated','closed'))")
-    connection.execute("""
-        DO $$ BEGIN
-            ALTER TABLE m5_qa_evidence ADD CONSTRAINT fk_m5_qa_as
-                FOREIGN KEY (assessment_situation_id) REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT;
-        EXCEPTION WHEN duplicate_object THEN NULL; END $$
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_admission_decisions (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            policy_id TEXT NOT NULL,
-            policy_version TEXT NOT NULL,
-            policy_checksum TEXT NOT NULL,
-            admitted BOOLEAN NOT NULL,
-            code TEXT NOT NULL,
-            reasons_json JSONB NOT NULL,
-            evidence_ids_json JSONB NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_dialogue_turns (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            turn_id UUID NOT NULL,
-            sequence_no INTEGER NOT NULL CHECK (sequence_no > 0),
-            speaker_type TEXT NOT NULL CHECK (speaker_type IN ('assessee', 'character')),
-            speaker_id TEXT NOT NULL,
-            content_text TEXT NOT NULL,
-            request_id TEXT NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id, turn_id),
-            UNIQUE (assessment_situation_db_id, sequence_no),
-            UNIQUE (assessment_situation_db_id, request_id)
-        )
-    """)
-    connection.execute("ALTER TABLE m5_dialogue_turns DROP CONSTRAINT IF EXISTS m5_dialogue_turns_speaker_type_check")
-    connection.execute("ALTER TABLE m5_dialogue_turns ADD CONSTRAINT m5_dialogue_turns_speaker_type_check CHECK (speaker_type IN ('assessee','character','assessment'))")
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_scenario_events (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            event_id UUID NOT NULL,
-            event_type TEXT NOT NULL,
-            event_key TEXT NOT NULL,
-            cause_json JSONB NOT NULL,
-            material_id TEXT,
-            payload_json JSONB NOT NULL,
-            sequence_no INTEGER NOT NULL CHECK (sequence_no > 0),
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id, event_id),
-            UNIQUE (assessment_situation_db_id, event_key),
-            UNIQUE (assessment_situation_db_id, sequence_no)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_scenario_states (
-            assessment_situation_db_id BIGINT PRIMARY KEY REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-            current_stage TEXT NOT NULL,
-            state_json JSONB NOT NULL,
-            rules_checksum TEXT NOT NULL,
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_rule_decisions (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            decision_id UUID NOT NULL UNIQUE,
-            decision_key TEXT NOT NULL,
-            rule_id TEXT NOT NULL,
-            rule_version TEXT NOT NULL,
-            input_revision INTEGER NOT NULL,
-            outcome TEXT NOT NULL CHECK (outcome IN ('TRUE','FALSE','UNKNOWN','ERROR')),
-            decision_json JSONB NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id, decision_key)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_effect_applications (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            effect_key TEXT NOT NULL,
-            effect_type TEXT NOT NULL,
-            rule_decision_id BIGINT REFERENCES m5_rule_decisions(id) ON DELETE RESTRICT,
-            event_id BIGINT REFERENCES m5_scenario_events(id) ON DELETE RESTRICT,
-            state_revision INTEGER NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id, effect_key)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_semantic_operations (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            operation_id UUID NOT NULL UNIQUE,
-            operation_key TEXT NOT NULL,
-            input_revision INTEGER NOT NULL,
-            input_checksum TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('pending','completed','rejected_late','failed')),
-            request_json JSONB NOT NULL,
-            result_json JSONB,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            completed_at TIMESTAMPTZ,
-            UNIQUE (assessment_situation_db_id, operation_key)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_ai_attempts (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            action_key TEXT NOT NULL,
-            action_type TEXT NOT NULL,
-            request_id UUID NOT NULL UNIQUE,
-            attempt_id UUID NOT NULL UNIQUE,
-            boundary_sequence INTEGER NOT NULL CHECK (boundary_sequence >= 0),
-            input_checksum TEXT NOT NULL,
-            intended_json JSONB NOT NULL,
-            sent_json JSONB,
-            provider_json JSONB,
-            response_json JSONB,
-            outcome TEXT NOT NULL CHECK (outcome IN ('accepted','rejected','technical_failure')),
-            validation_json JSONB NOT NULL,
-            accepted_result_ref TEXT,
-            attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no > 0),
-            started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id, action_key, attempt_no)
-        )
-    """)
-    connection.execute("ALTER TABLE m5_ai_attempts ADD COLUMN IF NOT EXISTS response_json JSONB")
-    connection.execute("ALTER TABLE m5_ai_attempts ADD COLUMN IF NOT EXISTS attempt_no INTEGER NOT NULL DEFAULT 1")
-    connection.execute("ALTER TABLE m5_ai_attempts DROP CONSTRAINT IF EXISTS m5_ai_attempts_assessment_situation_db_id_action_key_key")
-    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS m5_ai_attempts_action_attempt_uq ON m5_ai_attempts(assessment_situation_db_id,action_key,attempt_no)")
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_turn_operations (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            request_id TEXT NOT NULL,
-            turn_id UUID NOT NULL,
-            request_checksum TEXT NOT NULL,
-            input_revision INTEGER NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('pending','applied','failed','rejected_late')),
-            attempt_token UUID NOT NULL,
-            attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no > 0),
-            result_json JSONB,
-            error_code TEXT,
-            locked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            completed_at TIMESTAMPTZ,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id,request_id)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_qa_overrides (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL UNIQUE REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            authorized_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-            reason TEXT NOT NULL,
-            admission_unchanged BOOLEAN NOT NULL DEFAULT TRUE CHECK (admission_unchanged),
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_c45_handoffs (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            handoff_id UUID NOT NULL UNIQUE,
-            mode TEXT NOT NULL CHECK (mode IN ('interim','final')),
-            boundary_sequence INTEGER NOT NULL CHECK (boundary_sequence >= 0),
-            envelope_json JSONB NOT NULL,
-            envelope_checksum TEXT NOT NULL UNIQUE,
-            receiver_status TEXT NOT NULL CHECK (receiver_status IN ('pending','accepted','failed')),
-            receiver_ref TEXT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (assessment_situation_db_id, mode, boundary_sequence)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_c54_receipts (
-            id BIGSERIAL PRIMARY KEY,
-            assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            handoff_id UUID NOT NULL REFERENCES m5_c45_handoffs(handoff_id) ON DELETE RESTRICT,
-            receipt_id UUID NOT NULL UNIQUE,
-            mode TEXT NOT NULL CHECK (mode IN ('interim','final')),
-            indicator_id TEXT NOT NULL,
-            m2_version TEXT NOT NULL,
-            boundary_sequence INTEGER NOT NULL CHECK (boundary_sequence >= 0),
-            status TEXT NOT NULL CHECK (status IN ('accepted','rejected','technical_failure')),
-            payload_json JSONB NOT NULL,
-            validation_json JSONB NOT NULL,
-            controlled_test BOOLEAN NOT NULL DEFAULT TRUE,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (handoff_id, indicator_id)
-        )
-    """)
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS m5_runtime_lab_runs (
-            run_id UUID PRIMARY KEY,
-            created_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-            assessment_situation_db_id BIGINT NOT NULL UNIQUE REFERENCES m5_assessment_situations(id) ON DELETE RESTRICT,
-            request_checksum TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('prepared','active','scenario_ended','terminated','closed')),
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-    """)
-    connection.execute("""
-        CREATE OR REPLACE FUNCTION prevent_m5_snapshot_change() RETURNS trigger AS $$
-        BEGIN
-            IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'M5 snapshot is immutable'; END IF;
-            IF NEW.case_version_id IS DISTINCT FROM OLD.case_version_id
-               OR NEW.personalized_profile_id IS DISTINCT FROM OLD.personalized_profile_id
-               OR NEW.snapshot_json IS DISTINCT FROM OLD.snapshot_json
-               OR NEW.execution_payload_json IS DISTINCT FROM OLD.execution_payload_json
-               OR NEW.snapshot_checksum IS DISTINCT FROM OLD.snapshot_checksum
-               OR NEW.assessment_situation_id IS DISTINCT FROM OLD.assessment_situation_id THEN
-                RAISE EXCEPTION 'M5 snapshot is immutable';
-            END IF;
-            RETURN NEW;
-        END; $$ LANGUAGE plpgsql
-    """)
-    connection.execute("DROP TRIGGER IF EXISTS trg_m5_as_immutable ON m5_assessment_situations")
-    connection.execute("CREATE TRIGGER trg_m5_as_immutable BEFORE UPDATE OR DELETE ON m5_assessment_situations FOR EACH ROW EXECUTE FUNCTION prevent_m5_snapshot_change()")
+    from Api.m7_parameter_resolution import ensure_schema as ensure_m7_parameter_schema
+    ensure_m7_parameter_schema(connection)
+
+
+def ensure_case_version_protection(connection) -> None:
     connection.execute("""
         CREATE OR REPLACE FUNCTION prevent_m5_referenced_case_change() RETURNS trigger AS $$
         DECLARE
-            referenced BOOLEAN;
-            affected_case_version_id BIGINT;
+            case_version_ids BIGINT[] := ARRAY[]::BIGINT[];
         BEGIN
             IF TG_TABLE_NAME = 'm5_case_versions' THEN
-                affected_case_version_id := OLD.id;
+                case_version_ids := ARRAY[OLD.id];
             ELSE
-                affected_case_version_id := OLD.case_version_id;
+                IF TG_OP <> 'INSERT' THEN
+                    case_version_ids := array_append(case_version_ids, OLD.case_version_id);
+                END IF;
+                IF TG_OP <> 'DELETE' THEN
+                    case_version_ids := array_append(case_version_ids, NEW.case_version_id);
+                END IF;
+                PERFORM id FROM m5_case_versions WHERE id=ANY(case_version_ids)
+                    ORDER BY id FOR NO KEY UPDATE;
             END IF;
-            SELECT EXISTS(
-                SELECT 1 FROM m5_assessment_situations s
-                WHERE s.case_version_id = affected_case_version_id
-            ) INTO referenced;
-            IF referenced THEN
+            IF EXISTS (
+                SELECT 1 FROM m5_catalog_case_versions WHERE case_version_id=ANY(case_version_ids)
+            ) OR EXISTS (
+                SELECT 1 FROM assessments a
+                CROSS JOIN LATERAL jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(a.plan_json->'route') = 'array' THEN a.plan_json->'route' END
+                ) AS route(entry)
+                JOIN m5_case_versions v ON route.entry #>> '{case,db_id}' = v.id::text
+                WHERE v.id=ANY(case_version_ids)
+            ) OR EXISTS (
+                SELECT 1 FROM assessment_situations s
+                JOIN m5_case_versions v ON s.input_json #>> '{case,db_id}' = v.id::text
+                WHERE v.id=ANY(case_version_ids)
+            ) THEN
                 RAISE EXCEPTION 'Referenced M5 CaseVersion content is immutable';
             END IF;
+            IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
             RETURN NEW;
         END; $$ LANGUAGE plpgsql
     """)
     for table in ("m5_case_versions", "m5_case_targets", "m5_case_characters", "m5_case_materials", "m5_case_scenario_steps"):
         trigger = f"trg_{table}_referenced_immutable"
+        operations = "UPDATE OR DELETE" if table == "m5_case_versions" else "INSERT OR UPDATE OR DELETE"
         connection.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table}")
         connection.execute(
-            f"CREATE TRIGGER {trigger} BEFORE UPDATE OR DELETE ON {table} "
+            f"CREATE TRIGGER {trigger} BEFORE {operations} ON {table} "
             "FOR EACH ROW EXECUTE FUNCTION prevent_m5_referenced_case_change()"
         )
-    from Api.m7_planning_repository import ensure_schema as ensure_m7_planning_schema
-    ensure_m7_planning_schema(connection)
-    from Api.m7_parameter_resolution import ensure_schema as ensure_m7_parameter_schema
-    ensure_m7_parameter_schema(connection)
-    from Api.assessment.return_history_schema import ensure_schema as ensure_return_integration_schema
-    ensure_return_integration_schema(connection)
-    from Api.m7_completion_repository import ensure_schema as ensure_m7_completion_schema
-    ensure_m7_completion_schema(connection)
-    from Api.assessment_drafts import ensure_schema as ensure_answer_drafts_schema
-    ensure_answer_drafts_schema(connection)
-    from Api.m6_cycle_aggregation_repository import ensure_schema as ensure_m6_cycle_aggregation_schema
-    ensure_m6_cycle_aggregation_schema(connection)
-    from Api.m8_results import ensure_schema as ensure_m8_results_schema
-    ensure_m8_results_schema(connection)
-    from Api.m8_report_corrections import ensure_schema as ensure_m8_report_correction_schema
-    ensure_m8_report_correction_schema(connection)
-    from Api.assessment.processing_history import ensure_schema as ensure_m10_orchestration_schema
-    ensure_m10_orchestration_schema(connection)
 
 
-def ensure_execution_snapshot_guards(connection, *, tables: tuple[str, ...] = ("user_sessions", "assessment_preparation_jobs")) -> None:
-    allowed = {"user_sessions", "assessment_preparation_jobs"}
-    if not tables or any(table not in allowed for table in tables):
-        raise ValueError("Unsupported execution snapshot guard table.")
-    connection.execute(
-        """
+def ensure_execution_snapshot_guards(connection) -> None:
+    connection.execute("""
         CREATE OR REPLACE FUNCTION prevent_execution_snapshot_change() RETURNS trigger AS $$
         BEGIN
-            IF TG_TABLE_NAME = 'user_sessions' AND OLD.status = 'created' THEN
-                RETURN NEW;
-            END IF;
             IF NEW.execution_snapshot_json IS DISTINCT FROM OLD.execution_snapshot_json
                 OR NEW.execution_checksum IS DISTINCT FROM OLD.execution_checksum
             THEN
@@ -3848,21 +3394,14 @@ def ensure_execution_snapshot_guards(connection, *, tables: tuple[str, ...] = ("
             END IF;
             RETURN NEW;
         END; $$ LANGUAGE plpgsql
-        """
-    )
-    for table in tables:
-        trigger = f"trg_{table}_execution_snapshot_immutable"
-        legacy_trigger = (
-            "trg_user_session_execution_snapshot_immutable"
-            if table == "user_sessions"
-            else "trg_preparation_job_execution_snapshot_immutable"
-        )
-        connection.execute(f"DROP TRIGGER IF EXISTS {legacy_trigger} ON {table}")
-        connection.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table}")
-        connection.execute(
-            f"CREATE TRIGGER {trigger} BEFORE UPDATE ON {table} "
-            "FOR EACH ROW EXECUTE FUNCTION prevent_execution_snapshot_change()"
-        )
+    """)
+    connection.execute("DROP TRIGGER IF EXISTS trg_preparation_job_execution_snapshot_immutable ON assessment_preparation_jobs")
+    connection.execute("DROP TRIGGER IF EXISTS trg_assessment_preparation_jobs_execution_snapshot_immutable ON assessment_preparation_jobs")
+    connection.execute("""
+        CREATE TRIGGER trg_assessment_preparation_jobs_execution_snapshot_immutable
+        BEFORE UPDATE ON assessment_preparation_jobs
+        FOR EACH ROW EXECUTE FUNCTION prevent_execution_snapshot_change()
+    """)
 
 
 def ensure_organization_membership_admission_source_constraint(connection) -> None:
@@ -4265,49 +3804,12 @@ def ensure_core_schema() -> None:
             WHERE is_default = TRUE
             """
         )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS assessment_configuration_id BIGINT REFERENCES assessment_configurations(id)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS methodology_version_id BIGINT REFERENCES assessment_methodology_versions(id)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS scenario_version_id BIGINT REFERENCES assessment_scenario_versions(id)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS execution_snapshot_json JSONB
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS execution_checksum TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS current_stage_id TEXT
-            """
-        )
         ensure_legacy_assessment_configuration(connection)
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS assessment_stage_runs (
                 id BIGSERIAL PRIMARY KEY,
-                session_id BIGINT REFERENCES user_sessions(id) ON DELETE CASCADE,
-                preparation_job_id BIGINT,
+                preparation_job_id BIGINT NOT NULL,
                 stage_id TEXT NOT NULL,
                 component_code TEXT NOT NULL,
                 component_version INTEGER NOT NULL,
@@ -4319,17 +3821,8 @@ def ensure_core_schema() -> None:
                 error_message TEXT,
                 started_at TIMESTAMP,
                 completed_at TIMESTAMP,
-                created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                UNIQUE (session_id, stage_id, attempt)
+                created_at TIMESTAMP NOT NULL DEFAULT NOW()
             )
-            """
-        )
-        connection.execute("ALTER TABLE assessment_stage_runs ALTER COLUMN session_id DROP NOT NULL")
-        connection.execute("ALTER TABLE assessment_stage_runs ADD COLUMN IF NOT EXISTS preparation_job_id BIGINT")
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_assessment_stage_runs_session
-            ON assessment_stage_runs(session_id, created_at)
             """
         )
         connection.execute(
@@ -4385,47 +3878,6 @@ def ensure_core_schema() -> None:
         connection.execute("ALTER TABLE assessment_preparation_jobs ADD COLUMN IF NOT EXISTS execution_snapshot_json JSONB")
         connection.execute("ALTER TABLE assessment_preparation_jobs ADD COLUMN IF NOT EXISTS execution_checksum TEXT")
         connection.execute("ALTER TABLE assessment_preparation_jobs ADD COLUMN IF NOT EXISTS error_code TEXT")
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS product_cycle_preparation_operations (
-                id BIGSERIAL PRIMARY KEY,
-                operation_id TEXT NOT NULL UNIQUE,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                request_json JSONB NOT NULL,
-                request_checksum TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'queued'
-                    CHECK (status IN ('queued', 'running', 'completed', 'failed')),
-                attempts INTEGER NOT NULL DEFAULT 0,
-                result_json JSONB,
-                error_code TEXT,
-                error_message TEXT,
-                worker_id TEXT,
-                attempt_token UUID,
-                locked_at TIMESTAMP,
-                created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                completed_at TIMESTAMP
-            )
-            """
-        )
-        connection.execute(
-            "ALTER TABLE product_cycle_preparation_operations "
-            "ADD COLUMN IF NOT EXISTS attempt_token UUID"
-        )
-        connection.execute(
-            "ALTER TABLE product_cycle_preparation_operations ADD COLUMN IF NOT EXISTS specialist_alarm_events_json JSONB"
-        )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_product_cycle_preparation_pending_alarms "
-            "ON product_cycle_preparation_operations(id) WHERE specialist_alarm_events_json IS NOT NULL"
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS uq_product_cycle_preparation_active_user
-            ON product_cycle_preparation_operations(user_id)
-            WHERE status IN ('queued', 'running')
-            """
-        )
         from Api.preparation_observation import ensure_schema as ensure_preparation_observation
         ensure_preparation_observation(connection)
         ensure_execution_snapshot_guards(connection)
@@ -4436,20 +3888,13 @@ def ensure_core_schema() -> None:
                 IF NOT EXISTS (
                     SELECT 1 FROM pg_constraint
                     WHERE conname = 'assessment_stage_runs_preparation_job_fk'
+                      AND conrelid = 'assessment_stage_runs'::regclass
                 ) THEN
                     ALTER TABLE assessment_stage_runs
                     ADD CONSTRAINT assessment_stage_runs_preparation_job_fk
                     FOREIGN KEY (preparation_job_id)
                     REFERENCES assessment_preparation_jobs(id)
                     ON DELETE CASCADE;
-                END IF;
-                IF NOT EXISTS (
-                    SELECT 1 FROM pg_constraint
-                    WHERE conname = 'assessment_stage_runs_subject_check'
-                ) THEN
-                    ALTER TABLE assessment_stage_runs
-                    ADD CONSTRAINT assessment_stage_runs_subject_check
-                    CHECK (session_id IS NOT NULL OR preparation_job_id IS NOT NULL);
                 END IF;
             END
             $$
@@ -4466,113 +3911,6 @@ def ensure_core_schema() -> None:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_assessment_preparation_jobs_active_user
             ON assessment_preparation_jobs(user_id)
             WHERE status IN ('queued', 'running')
-            """
-        )
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS assessment_analysis_jobs (
-                id BIGSERIAL PRIMARY KEY,
-                operation_id TEXT NOT NULL UNIQUE,
-                session_id INTEGER NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                status TEXT NOT NULL DEFAULT 'queued',
-                progress_percent INTEGER NOT NULL DEFAULT 0,
-                current_step TEXT NOT NULL DEFAULT 'queued',
-                attempts INTEGER NOT NULL DEFAULT 0,
-                max_attempts INTEGER NOT NULL DEFAULT 3,
-                error_code TEXT,
-                error_message TEXT,
-                retryable BOOLEAN NOT NULL DEFAULT TRUE,
-                worker_id TEXT,
-                locked_at TIMESTAMP,
-                next_attempt_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                completed_at TIMESTAMP,
-                CONSTRAINT assessment_analysis_jobs_status_check
-                    CHECK (status IN ('queued', 'running', 'completed', 'failed')),
-                CONSTRAINT assessment_analysis_jobs_progress_check
-                    CHECK (progress_percent BETWEEN 0 AND 100)
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_assessment_analysis_jobs_claim
-            ON assessment_analysis_jobs(status, next_attempt_at, created_at)
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_assessment_analysis_jobs_active_session
-            ON assessment_analysis_jobs(session_id)
-            WHERE status IN ('queued', 'running')
-            """
-        )
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS assessment_shadow_evaluation_runs (
-                id BIGSERIAL PRIMARY KEY,
-                session_id BIGINT NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
-                competency_code TEXT NOT NULL,
-                official_agent_code TEXT NOT NULL,
-                official_agent_version INTEGER NOT NULL,
-                official_agent_checksum TEXT NOT NULL,
-                shadow_agent_code TEXT NOT NULL,
-                shadow_agent_version INTEGER NOT NULL,
-                shadow_agent_checksum TEXT NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
-                official_summary_json JSONB NOT NULL,
-                shadow_summary_json JSONB,
-                comparison_json JSONB,
-                error_code TEXT,
-                created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                completed_at TIMESTAMP,
-                UNIQUE (session_id, competency_code, shadow_agent_code, shadow_agent_version)
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_assessment_shadow_runs_session
-            ON assessment_shadow_evaluation_runs(session_id, competency_code)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS analysis_started_at TIMESTAMP
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS analysis_completed_at TIMESTAMP
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS error_stage TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS error_code TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS error_message TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE user_sessions
-            ADD COLUMN IF NOT EXISTS error_retryable BOOLEAN NOT NULL DEFAULT FALSE
             """
         )
         connection.execute(
@@ -4975,6 +4313,7 @@ def ensure_core_schema() -> None:
         ensure_assessment_program_schema(connection)
         from Api.assessment.assignment import ensure_schema as ensure_assessment_schema
         ensure_assessment_schema(connection)
+        ensure_case_version_protection(connection)
         from Api.deletion_ledger import ensure_receipt_schema
         ensure_receipt_schema(connection)
         from Api.acquaintance_state_store import ensure_schema as ensure_acquaintance_scope_schema
@@ -4987,10 +4326,6 @@ def ensure_core_schema() -> None:
                     FOREIGN KEY (catalog_version_id) REFERENCES m5_catalogs(id) ON DELETE RESTRICT;
             EXCEPTION WHEN duplicate_object THEN NULL; END $$
         """)
-        from Api.assessment.legacy_m6 import ensure_schema as ensure_m6_schema
-        ensure_m6_schema(connection)
-        from Api.assessment.processing_history import ensure_schema as ensure_m10_orchestration_schema
-        ensure_m10_orchestration_schema(connection)
         connection.execute(
             """
             INSERT INTO consent_documents (
@@ -5008,34 +4343,6 @@ def ensure_core_schema() -> None:
                 TRUE
             )
             ON CONFLICT (consent_code) DO NOTHING
-            """
-        )
-        connection.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expert_comment TEXT")
-        connection.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expert_name TEXT")
-        connection.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expert_contacts TEXT")
-        connection.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expert_assessed_at TIMESTAMP")
-        connection.execute("ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expert_comment_updated_at TIMESTAMP")
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS case_set_reuse_audits (
-                id BIGSERIAL PRIMARY KEY,
-                session_id BIGINT NOT NULL UNIQUE REFERENCES user_sessions(id) ON DELETE CASCADE,
-                profile_id BIGINT REFERENCES user_role_profiles(id) ON DELETE SET NULL,
-                mode TEXT NOT NULL,
-                verdict TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                similarity_score DOUBLE PRECISION,
-                similarity_components JSONB NOT NULL DEFAULT '{}'::jsonb,
-                source_session_id BIGINT REFERENCES user_sessions(id) ON DELETE SET NULL,
-                source_profile_id BIGINT REFERENCES user_role_profiles(id) ON DELETE SET NULL,
-                created_at TIMESTAMP NOT NULL DEFAULT NOW()
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_case_set_reuse_audits_verdict_created
-            ON case_set_reuse_audits(verdict, created_at)
             """
         )
         connection.execute("ALTER TABLE user_role_profiles ADD COLUMN IF NOT EXISTS role_selected TEXT")
@@ -5235,20 +4542,6 @@ def ensure_core_schema() -> None:
                 is_required BOOLEAN NOT NULL DEFAULT TRUE,
                 display_order INTEGER NOT NULL DEFAULT 1,
                 UNIQUE (cases_registry_id, methodology_version_id, indicator_code)
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_case_indicators (
-                id BIGSERIAL PRIMARY KEY,
-                session_case_id INTEGER NOT NULL REFERENCES session_cases(id) ON DELETE CASCADE,
-                methodology_version_id BIGINT NOT NULL REFERENCES assessment_methodology_versions(id),
-                indicator_code TEXT NOT NULL,
-                signal_priority TEXT NOT NULL CHECK (signal_priority IN ('leading', 'supporting')),
-                is_required BOOLEAN NOT NULL,
-                display_order INTEGER NOT NULL,
-                UNIQUE (session_case_id, methodology_version_id, indicator_code)
             )
             """
         )
@@ -5674,91 +4967,6 @@ def ensure_core_schema() -> None:
         )
         connection.execute(
             """
-            CREATE TABLE IF NOT EXISTS session_case_skill_analysis (
-                id SERIAL PRIMARY KEY,
-                session_id INTEGER NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                session_case_id INTEGER NOT NULL REFERENCES session_cases(id) ON DELETE CASCADE,
-                case_registry_id INTEGER REFERENCES cases_registry(id) ON DELETE SET NULL,
-                skill_id INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
-                competency_name TEXT NOT NULL,
-                expected_artifact_code TEXT,
-                expected_artifact_name TEXT,
-                detected_artifact_parts TEXT,
-                missing_artifact_parts TEXT,
-                artifact_compliance_percent INTEGER,
-                structural_elements TEXT,
-                detected_required_blocks TEXT,
-                missing_required_blocks TEXT,
-                block_coverage_percent INTEGER,
-                red_flags TEXT,
-                found_evidence TEXT,
-                detected_signals TEXT,
-                evidence_excerpt TEXT,
-                source_message_count INTEGER NOT NULL DEFAULT 0,
-                analyzed_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                UNIQUE (session_case_id, skill_id)
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_indicator_assessments (
-                id BIGSERIAL PRIMARY KEY,
-                session_id INTEGER NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                methodology_version_id BIGINT NOT NULL REFERENCES assessment_methodology_versions(id),
-                competency_code TEXT NOT NULL,
-                skill_code TEXT NOT NULL,
-                component_code TEXT NOT NULL,
-                indicator_code TEXT NOT NULL,
-                evidence_state TEXT NOT NULL CHECK (
-                    evidence_state IN ('observed', 'insufficient_evidence', 'not_assessed')
-                ),
-                assessed_level_code TEXT CHECK (assessed_level_code IN ('L0', 'L1', 'L2', 'L3')),
-                red_flag_codes JSONB NOT NULL DEFAULT '[]'::jsonb,
-                rationale TEXT NOT NULL,
-                confidence DOUBLE PRECISION CHECK (confidence >= 0 AND confidence <= 1),
-                source_session_case_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-                evaluated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                UNIQUE (session_id, methodology_version_id, indicator_code),
-                CHECK (
-                    (evidence_state = 'observed' AND assessed_level_code IS NOT NULL)
-                    OR (evidence_state <> 'observed' AND assessed_level_code IS NULL)
-                )
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_case_indicator_evidence (
-                id BIGSERIAL PRIMARY KEY,
-                session_indicator_assessment_id BIGINT NOT NULL
-                    REFERENCES session_indicator_assessments(id) ON DELETE CASCADE,
-                session_case_id INTEGER NOT NULL REFERENCES session_cases(id) ON DELETE CASCADE,
-                observation TEXT NOT NULL,
-                evidence_excerpt TEXT NOT NULL,
-                created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                UNIQUE (session_indicator_assessment_id, session_case_id, observation, evidence_excerpt)
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_session_indicator_assessments_session
-            ON session_indicator_assessments(session_id)
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_session_case_indicator_evidence_case
-            ON session_case_indicator_evidence(session_case_id)
-            """
-        )
-        connection.execute(
-            """
             CREATE TABLE IF NOT EXISTS system_logs (
                 id BIGSERIAL PRIMARY KEY,
                 created_at TIMESTAMP NOT NULL DEFAULT NOW(),
@@ -5771,7 +4979,6 @@ def ensure_core_schema() -> None:
                 request_path TEXT,
                 status_code INTEGER,
                 user_id INTEGER,
-                session_id INTEGER,
                 client_ip TEXT,
                 payload_json TEXT,
                 traceback_text TEXT
@@ -5822,7 +5029,6 @@ def ensure_core_schema() -> None:
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_registry_skills_case ON case_registry_skills(cases_registry_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_registry_skills_skill ON case_registry_skills(skill_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_registry_indicators_case ON case_registry_indicators(cases_registry_id)")
-        connection.execute("CREATE INDEX IF NOT EXISTS idx_session_case_indicators_case ON session_case_indicators(session_case_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_type_indicator_evidence_passport ON case_type_indicator_evidence(case_type_passport_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_texts_registry ON case_texts(cases_registry_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_registry_roles_case ON case_registry_roles(cases_registry_id)")
@@ -5856,9 +5062,6 @@ def ensure_core_schema() -> None:
         connection.execute("ALTER TABLE IF EXISTS case_text_build_instructions DROP COLUMN IF EXISTS guidance_json")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_methodology_change_log_case ON case_methodology_change_log(case_registry_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_case_methodology_change_log_created_at ON case_methodology_change_log(created_at DESC)")
-        connection.execute("CREATE INDEX IF NOT EXISTS idx_session_case_skill_analysis_session ON session_case_skill_analysis(session_id)")
-        connection.execute("CREATE INDEX IF NOT EXISTS idx_session_case_skill_analysis_case ON session_case_skill_analysis(session_case_id)")
-        connection.execute("CREATE INDEX IF NOT EXISTS idx_session_case_skill_analysis_skill ON session_case_skill_analysis(skill_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_system_logs_created_at ON system_logs(created_at DESC)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_system_logs_level ON system_logs(level)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_system_logs_event_type ON system_logs(event_type)")
@@ -5868,36 +5071,6 @@ def ensure_core_schema() -> None:
         # Prompt tables are read-only for the application. The runtime may
         # create schemas, but prompt contents are managed directly in the DB by
         # an Administrator and must not be inserted or updated automatically.
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_case_skill_analysis
-            ADD COLUMN IF NOT EXISTS expected_artifact_code TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_case_skill_analysis
-            ADD COLUMN IF NOT EXISTS expected_artifact_name TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_case_skill_analysis
-            ADD COLUMN IF NOT EXISTS detected_artifact_parts TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_case_skill_analysis
-            ADD COLUMN IF NOT EXISTS missing_artifact_parts TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_case_skill_analysis
-            ADD COLUMN IF NOT EXISTS artifact_compliance_percent INTEGER
-            """
-        )
         connection.execute(
             """
             ALTER TABLE IF EXISTS case_required_response_blocks
@@ -5928,267 +5101,6 @@ def ensure_core_schema() -> None:
             ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1
             """
         )
-
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS case_registry_id INTEGER REFERENCES cases_registry(id)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS case_registry_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS case_text_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS case_type_passport_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS required_blocks_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS red_flags_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS skill_evidence_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS difficulty_modifiers_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS personalization_fields_version INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS paused_remaining_seconds INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_cases
-            ADD COLUMN IF NOT EXISTS actual_duration_seconds INTEGER
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS case_text_quality_score DOUBLE PRECISION
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS template_fidelity_score DOUBLE PRECISION
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS personalization_score DOUBLE PRECISION
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS concreteness_score DOUBLE PRECISION
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS readability_score DOUBLE PRECISION
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS diversity_score DOUBLE PRECISION
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS quality_issues TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS quality_strengths TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS quality_verdict TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_prompts
-            ADD COLUMN IF NOT EXISTS case_text_quality_json TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS user_case_assignments
-            ADD COLUMN IF NOT EXISTS case_registry_id INTEGER REFERENCES cases_registry(id)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS user_skill_coverage
-            ADD COLUMN IF NOT EXISTS source_case_registry_id INTEGER REFERENCES cases_registry(id)
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_skill_assessments
-            ADD COLUMN IF NOT EXISTS found_evidence TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_skill_assessments
-            ADD COLUMN IF NOT EXISTS detected_required_blocks TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_skill_assessments
-            ADD COLUMN IF NOT EXISTS missing_required_blocks TEXT
-            """
-        )
-        connection.execute(
-            """
-            ALTER TABLE IF EXISTS session_skill_assessments
-            ADD COLUMN IF NOT EXISTS block_coverage_percent INTEGER
-            """
-        )
-        if _column_exists(connection, "session_cases", "case_template_id"):
-            connection.execute(
-                """
-                ALTER TABLE IF EXISTS session_cases
-                ALTER COLUMN case_template_id DROP NOT NULL
-                """
-            )
-        if _column_exists(connection, "user_case_assignments", "case_template_id"):
-            connection.execute(
-                """
-                ALTER TABLE IF EXISTS user_case_assignments
-                ALTER COLUMN case_template_id DROP NOT NULL
-                """
-            )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_session_cases_case_registry_id
-            ON session_cases(case_registry_id)
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_session_cases_session_case_registry_id_unique
-            ON session_cases(session_id, case_registry_id)
-            WHERE case_registry_id IS NOT NULL
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_session_cases_session_case_registry_id_full_unique
-            ON session_cases(session_id, case_registry_id)
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_user_case_assignments_case_registry_id
-            ON user_case_assignments(case_registry_id)
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_case_assignments_user_case_registry_id_unique
-            ON user_case_assignments(user_id, case_registry_id)
-            WHERE case_registry_id IS NOT NULL
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_case_assignments_user_case_registry_id_full_unique
-            ON user_case_assignments(user_id, case_registry_id)
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_user_skill_coverage_source_case_registry_id
-            ON user_skill_coverage(source_case_registry_id)
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_skill_coverage_user_skill_case_registry_id_unique
-            ON user_skill_coverage(user_id, skill_id, source_case_registry_id)
-            WHERE source_case_registry_id IS NOT NULL
-            """
-        )
-        connection.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_skill_coverage_user_skill_case_registry_id_full_unique
-            ON user_skill_coverage(user_id, skill_id, source_case_registry_id)
-            """
-        )
-        has_legacy_case_templates = _table_exists(connection, "case_templates")
-        has_legacy_case_template_roles = _table_exists(connection, "case_template_roles")
-        has_legacy_case_template_skills = _table_exists(connection, "case_template_skills")
-        has_full_legacy_case_layer = (
-            has_legacy_case_templates and has_legacy_case_template_roles and has_legacy_case_template_skills
-        )
-        if has_legacy_case_templates:
-            connection.execute(
-                """
-                UPDATE user_case_assignments uca
-                SET case_registry_id = cr.id
-                FROM case_templates ct
-                JOIN cases_registry cr ON cr.case_id_code = ct.case_code
-                WHERE uca.case_template_id = ct.id
-                  AND uca.case_registry_id IS NULL
-                """
-            )
-            connection.execute(
-                """
-                UPDATE user_skill_coverage usc
-                SET source_case_registry_id = cr.id
-                FROM case_templates ct
-                JOIN cases_registry cr ON cr.case_id_code = ct.case_code
-                WHERE usc.source_case_template_id = ct.id
-                  AND usc.source_case_registry_id IS NULL
-                """
-            )
 
         for artifact_code, artifact_name, description in DEFAULT_CASE_RESPONSE_ARTIFACTS:
             connection.execute(
@@ -6691,249 +5603,6 @@ def ensure_core_schema() -> None:
                         type_code,
                         domain_family,
                         situation_code,
-                    ),
-                )
-
-        role_rows = connection.execute(
-            """
-            SELECT id, code
-            FROM roles
-            """
-        ).fetchall()
-        role_map = {str(row["code"]): int(row["id"]) for row in role_rows}
-
-        if has_full_legacy_case_layer:
-            template_rows = connection.execute(
-                """
-                SELECT
-                    ct.id,
-                    ct.case_code,
-                    ct.type_code,
-                    ct.text_code,
-                    ct.title,
-                    ct.role_level,
-                    ct.domain_context,
-                    ct.trigger_summary,
-                    ct.difficulty,
-                    ct.estimated_minutes,
-                    ct.personalization_variables,
-                    ct.intro_context,
-                    ct.facts_data,
-                    ct.participants_roles,
-                    ct.trigger_event,
-                    ct.task_for_user,
-                    ct.expected_artifact,
-                    ct.answer_structure_hint,
-                    ct.constraints_text,
-                    ct.personalization_options,
-                    ct.difficulty_toggles,
-                    ct.evaluation_notes,
-                    ct.status,
-                    ct.version,
-                    ct.updated_at,
-                    ct.methodist_comment,
-                    ct.planned_duration_minutes
-                FROM case_templates ct
-                ORDER BY ct.id
-                """
-            ).fetchall()
-
-            text_code_counts: dict[str, int] = {}
-            for row in template_rows:
-                text_code = (row["text_code"] or "").strip()
-                if text_code:
-                    text_code_counts[text_code] = text_code_counts.get(text_code, 0) + 1
-            duplicate_text_codes = {code for code, count in text_code_counts.items() if count > 1}
-
-            skill_rows = connection.execute(
-                """
-                SELECT case_template_id, skill_id, position
-                FROM case_template_skills
-                ORDER BY case_template_id, position
-                """
-            ).fetchall()
-            skills_by_template: dict[int, list[dict]] = {}
-            for row in skill_rows:
-                skills_by_template.setdefault(int(row["case_template_id"]), []).append(dict(row))
-
-            role_link_rows = connection.execute(
-                """
-                SELECT ctr.case_template_id, r.code
-                FROM case_template_roles ctr
-                JOIN roles r ON r.id = ctr.role_id
-                ORDER BY ctr.case_template_id, r.code
-                """
-            ).fetchall()
-            roles_by_template: dict[int, list[str]] = {}
-            for row in role_link_rows:
-                roles_by_template.setdefault(int(row["case_template_id"]), []).append(str(row["code"]))
-
-            for row in template_rows:
-                type_code = str(row["type_code"])
-                passport_id = passport_map.get(type_code)
-                if passport_id is None:
-                    continue
-
-                case_id_code = str(row["case_code"])
-                registry_row = connection.execute(
-                    """
-                    INSERT INTO cases_registry (
-                        case_id_code,
-                        case_type_passport_id,
-                        title,
-                        context_domain,
-                        trigger_event,
-                        estimated_time_min,
-                        difficulty_level,
-                        status,
-                        version,
-                        methodologist_comment,
-                        updated_at
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
-                    ON CONFLICT (case_id_code) DO UPDATE
-                    SET
-                        case_type_passport_id = EXCLUDED.case_type_passport_id,
-                        title = EXCLUDED.title,
-                        context_domain = EXCLUDED.context_domain,
-                        trigger_event = EXCLUDED.trigger_event,
-                        estimated_time_min = EXCLUDED.estimated_time_min,
-                        difficulty_level = EXCLUDED.difficulty_level,
-                        status = EXCLUDED.status,
-                        version = EXCLUDED.version,
-                        methodologist_comment = EXCLUDED.methodologist_comment,
-                        updated_at = NOW()
-                    RETURNING id
-                    """,
-                    (
-                        case_id_code,
-                        passport_id,
-                        row["title"],
-                        row["domain_context"],
-                        row["trigger_event"] or row["trigger_summary"],
-                        row["planned_duration_minutes"] or row["estimated_minutes"],
-                        _normalize_registry_difficulty(row["difficulty"]),
-                        _normalize_registry_status(row["status"]),
-                        _normalize_registry_version(row["version"]),
-                        row["methodist_comment"],
-                        row["updated_at"],
-                    ),
-                ).fetchone()
-                registry_id = int(registry_row["id"])
-
-                connection.execute(
-                    """
-                    DELETE FROM case_registry_roles
-                    WHERE cases_registry_id = %s
-                    """,
-                    (registry_id,),
-                )
-                role_codes = roles_by_template.get(int(row["id"])) or _extract_role_codes_from_role_level(row["role_level"])
-                for role_code in role_codes:
-                    role_id = role_map.get(role_code)
-                    if role_id is None:
-                        continue
-                    connection.execute(
-                        """
-                        INSERT INTO case_registry_roles (cases_registry_id, role_id)
-                        VALUES (%s, %s)
-                        ON CONFLICT (cases_registry_id, role_id) DO NOTHING
-                        """,
-                        (registry_id, role_id),
-                    )
-
-                connection.execute(
-                    """
-                    DELETE FROM case_registry_skills
-                    WHERE cases_registry_id = %s
-                    """,
-                    (registry_id,),
-                )
-                for skill in skills_by_template.get(int(row["id"]), []):
-                    position = int(skill["position"] or 1)
-                    signal_priority = "leading" if position <= 2 else "supporting"
-                    connection.execute(
-                        """
-                        INSERT INTO case_registry_skills (
-                            cases_registry_id,
-                            skill_id,
-                            signal_priority,
-                            is_required,
-                            display_order
-                        )
-                        VALUES (%s, %s, %s, TRUE, %s)
-                        ON CONFLICT (cases_registry_id, skill_id) DO UPDATE
-                        SET
-                            signal_priority = EXCLUDED.signal_priority,
-                            is_required = EXCLUDED.is_required,
-                            display_order = EXCLUDED.display_order
-                        """,
-                        (registry_id, skill["skill_id"], signal_priority, position),
-                    )
-
-                case_text_code = _derive_case_text_code(case_id_code, row["text_code"], duplicate_text_codes)
-                notes_parts = [
-                    row["expected_artifact"],
-                    row["answer_structure_hint"],
-                    row["personalization_options"],
-                    row["difficulty_toggles"],
-                    row["evaluation_notes"],
-                ]
-                notes = "\n\n".join(part.strip() for part in notes_parts if part and str(part).strip())
-
-                connection.execute(
-                    """
-                    INSERT INTO case_texts (
-                        case_text_code,
-                        cases_registry_id,
-                        intro_context,
-                        facts_data,
-                        trigger_details,
-                        task_for_user,
-                        constraints_text,
-                        stakes_text,
-                        personalization_variables,
-                        base_variant_text,
-                        hard_variant_text,
-                        notes,
-                        status,
-                        version,
-                        updated_at
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
-                    ON CONFLICT (case_text_code) DO UPDATE
-                    SET
-                        cases_registry_id = EXCLUDED.cases_registry_id,
-                        intro_context = EXCLUDED.intro_context,
-                        facts_data = EXCLUDED.facts_data,
-                        trigger_details = EXCLUDED.trigger_details,
-                        task_for_user = EXCLUDED.task_for_user,
-                        constraints_text = EXCLUDED.constraints_text,
-                        stakes_text = EXCLUDED.stakes_text,
-                        personalization_variables = EXCLUDED.personalization_variables,
-                        base_variant_text = EXCLUDED.base_variant_text,
-                        hard_variant_text = EXCLUDED.hard_variant_text,
-                        notes = EXCLUDED.notes,
-                        status = EXCLUDED.status,
-                        version = EXCLUDED.version,
-                        updated_at = NOW()
-                    """,
-                    (
-                        case_text_code,
-                        registry_id,
-                        row["intro_context"],
-                        row["facts_data"],
-                        row["trigger_event"] or row["trigger_summary"],
-                        row["task_for_user"],
-                        row["constraints_text"],
-                        row["trigger_summary"],
-                        row["personalization_variables"],
-                        row["intro_context"],
-                        row["intro_context"] if _normalize_registry_difficulty(row["difficulty"]) == "hard" else None,
-                        notes or None,
-                        _normalize_registry_status(row["status"]),
-                        _normalize_registry_version(row["version"]),
-                        row["updated_at"],
                     ),
                 )
 

@@ -1,7 +1,7 @@
 """Обезличенная read-only сверка перед переключением общего TEST.
 
 No users, answers, context JSON, raw dialogue or credential values are selected.
-Cycle UUIDs and hashed assignment IDs are technical references for an owner decision.
+Hashed Assessment and assignment IDs identify technical records for an owner decision.
 Run from the established TEST checkout, before deployment; no schema initialization.
 """
 from __future__ import annotations
@@ -19,50 +19,42 @@ def reference(kind,value):
 
 
 def inventory(c):
-    names=('organization_assessment_assignments','m5_cycles','m5_cycle_sessions','m5_assessment_situations',
-        'user_sessions','assessment_answers','assessment_answer_drafts','m6_assessments','m8_results','m8_reports',
-        'assessments','assessment_situations','assessment_m6_results','assessment_totals',
-        'assessment_program_definitions','organization_assessment_source_bindings')
-    columns={name:{r['column_name'] for r in c.execute('''SELECT column_name FROM information_schema.columns
-        WHERE table_schema=current_schema() AND table_name=%s''',(name,)).fetchall()} for name in names}
-    counts={name:c.execute(f'SELECT count(*) AS n FROM {name}').fetchone()['n'] for name in names if columns[name]}
-    cycles=[]
-    if columns['m5_cycles']:
-        for row in c.execute('''SELECT cycle_id,status,assignment_id,usage_scope,
-            target_set_checksum,execution_manifest_checksum FROM m5_cycles ORDER BY cycle_id''').fetchall():
-            cycles.append({'cycle_ref':str(row['cycle_id']),'status':row['status'],'usage_scope':row['usage_scope'],
-                'assignment_ref':reference('assignment',row['assignment_id']) if row['assignment_id'] else None,
-                'target_set_checksum':row['target_set_checksum'],'execution_manifest_checksum':row['execution_manifest_checksum']})
-    assignments=[]
-    if columns['organization_assessment_assignments']:
-        for row in c.execute('SELECT id,status FROM organization_assessment_assignments ORDER BY id').fetchall():
-            assignments.append({'ref':reference('assignment',row['id']),'status':row['status']})
-    sessions=[]
-    if 'status' in columns['user_sessions']:
-        for row in c.execute('SELECT status,count(*) AS n FROM user_sessions GROUP BY status ORDER BY status').fetchall():sessions.append(dict(row))
-    programs=[];bindings=[];new_refs=set()
-    if columns['assessment_program_definitions']:
-        programs=[dict(r) for r in c.execute('''SELECT id,code,version,status,definition_checksum
-            FROM assessment_program_definitions ORDER BY id''').fetchall()]
-    if columns['organization_assessment_source_bindings']:
-        bindings=[{'assignment_ref':reference('assignment',r['assignment_id']),
-            'configuration_id':r['assessment_configuration_id'],'role_version_id':r['role_profile_version_id']}
-            for r in c.execute('''SELECT assignment_id,assessment_configuration_id,role_profile_version_id
-                FROM organization_assessment_source_bindings ORDER BY id''').fetchall()]
-    if columns['assessments']:
-        new_refs={reference('assignment',r['assignment_id']) for r in c.execute('SELECT assignment_id FROM assessments').fetchall()}
-    # A closed collection without a completed calculation still needs an explicit
-    # disposition; this command neither classifies it as migrated nor restarts it.
-    terminal={'calculated'}
-    pending=[x for x in cycles if x['usage_scope']=='assessment' and x['status'] not in terminal]
-    finished_refs={x['assignment_ref'] for x in cycles if x['usage_scope']=='assessment' and x['status'] in terminal}
-    unmapped=[x['ref'] for x in assignments if x['status']=='active' and x['ref'] not in new_refs|finished_refs]
-    return {'contract':'assessment-test-inventory/1','mode':'READ_ONLY_ANONYMIZED','table_counts':counts,
-        'legacy_cycles':cycles,'assignments':assignments,'legacy_session_statuses':sessions,
-        'programs':programs,'source_bindings':bindings,'unmapped_active_assignment_refs':unmapped,
-        'unfinished_legacy_assessments':pending,
-        'switch_gate':'OWNER_DECISION_REQUIRED' if pending or unmapped else 'NO_UNFINISHED_LEGACY_ASSIGNMENTS',
-        'migration_applied':False}
+    names = ('organization_assessment_assignments', 'organization_assessment_program_connections',
+             'assessments', 'assessment_situations', 'assessment_m6_results', 'assessment_work',
+             'm8_results', 'm8_result_revisions', 'm8_reports', 'm8_report_access_events',
+             'assessment_program_definitions', 'organization_assessment_source_bindings')
+    available = {r['name'] for r in c.execute("""
+        SELECT name FROM unnest(%s::text[]) names(name)
+        WHERE to_regclass(current_schema()||'.'||name) IS NOT NULL
+    """, (list(names),))}
+    if available != set(names):
+        raise ValueError('ASSESSMENT_INVENTORY_SCHEMA_INCOMPLETE')
+    counts = {name: c.execute(f'SELECT count(*) AS n FROM {name}').fetchone()['n'] for name in names}
+    assessments = [{
+        'ref': reference('assessment', row['assessment_id']),
+        'assignment_ref': reference('assignment', row['assignment_id']),
+        'status': row['status'], 'plan_checksum': row['plan_checksum'],
+        'program_checksum': row['program_checksum'],
+    } for row in c.execute("""SELECT assessment_id,assignment_id,status,plan_checksum,program_checksum
+        FROM assessments ORDER BY assessment_id""")]
+    assignments = [{
+        'ref': reference('assignment', row['id']), 'status': row['status'], 'active': row['active'],
+    } for row in c.execute("""SELECT id,status,status='active' AND revoked_at IS NULL AS active
+        FROM organization_assessment_assignments ORDER BY id""")]
+    programs = [dict(row) for row in c.execute("""SELECT id,code,version,status,definition_checksum
+        FROM assessment_program_definitions ORDER BY id""")]
+    binding_rows = c.execute("""SELECT assignment_id,assessment_configuration_id,role_profile_version_id
+        FROM organization_assessment_source_bindings ORDER BY id""")
+    bindings = [{'assignment_ref': reference('assignment', row['assignment_id']),
+                 'configuration_id': row['assessment_configuration_id'],
+                 'role_version_id': row['role_profile_version_id']} for row in binding_rows]
+    bound = {row['assignment_ref'] for row in assessments}
+    unmapped = [row['ref'] for row in assignments if row['active'] and row['ref'] not in bound]
+    return {'contract': 'assessment-test-inventory/2', 'mode': 'READ_ONLY_ANONYMIZED', 'table_counts': counts,
+            'assessments': assessments, 'assignments': assignments, 'programs': programs, 'source_bindings': bindings,
+            'unmapped_active_assignment_refs': unmapped,
+            'switch_gate': 'OWNER_DECISION_REQUIRED' if unmapped else 'ALL_ACTIVE_ASSIGNMENTS_BOUND',
+            'migration_applied': False}
 
 
 def main():

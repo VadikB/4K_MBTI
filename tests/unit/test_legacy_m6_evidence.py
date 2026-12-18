@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
-from Api.assessment.legacy_m6_evidence import validate_analysis
+from tests.legacy_execution.legacy_m6_evidence import validate_analysis
 from Api.assessment_configuration import definition_checksum
 
 pytestmark=pytest.mark.unit

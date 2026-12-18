@@ -1,12 +1,6 @@
-"""Private, additive storage for explicitly registered assessment runs."""
+"""Хранение и контрольная сумма материалов внутренних прогонов."""
 
-from __future__ import annotations
-
-import gzip
 import hashlib
-import json
-
-from Api.platform_access import require_platform_permission
 
 
 PERMISSION = "assessment.internal_run"
@@ -65,87 +59,5 @@ def ensure_schema(connection):
         (PERMISSION,))
 
 
-def available(connection):
-    return bool(connection.execute(
-        "SELECT to_regclass(current_schema()||'.internal_cycle_review_runs') AS relation"
-    ).fetchone()["relation"])
-
-
 def digest(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
-
-
-def encoded(value) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode(
-        "utf-8", errors="backslashreplace",
-    )
-
-
-def pack(body: bytes) -> bytes:
-    return gzip.compress(body, compresslevel=5, mtime=0)
-
-
-def unpack(body: bytes) -> bytes:
-    return gzip.decompress(bytes(body))
-
-
-def messages_for(connection, run_no: str, events: list) -> dict:
-    keys = sorted({item["content_sha256"] for event in events
-                   for item in event["scope"].get("messages", ()) if "content_sha256" in item})
-    if not keys:
-        return {}
-    rows = connection.execute("""SELECT sha256,body FROM internal_cycle_review_content
-        WHERE run_no=%s AND sha256=ANY(%s)""", (run_no, keys)).fetchall()
-    return {row["sha256"]: json.loads(unpack(row["body"])) for row in rows}
-
-
-def read_events(connection, run_no: str, *, through=None) -> list:
-    rows = connection.execute("""SELECT e.id,e.kind,e.scope,e.recorded_at,e.body_sha256,c.body
-        FROM internal_cycle_review_events e JOIN internal_cycle_review_content c
-          ON c.run_no=e.run_no AND c.sha256=e.body_sha256
-        WHERE e.run_no=%s AND (%s::bigint IS NULL OR e.id<=%s)
-        ORDER BY e.id""", (run_no, through, through)).fetchall()
-    for row in rows:
-        row["body"] = json.loads(unpack(row["body"]))
-    return rows
-
-
-def for_assignment(connection, assignment_id, *, user_id=None, cycle_id=None):
-    if assignment_id is None or not available(connection):
-        return None
-    row = connection.execute("""SELECT r.run_no,r.cycle_id
-        FROM internal_cycle_review_runs r
-        JOIN organization_assessment_assignments a ON a.id=r.assignment_id
-        WHERE r.assignment_id=%s AND (%s::bigint IS NULL OR a.recipient_user_id=%s)
-          AND (%s::uuid IS NULL OR r.cycle_id=%s)""",
-        (assignment_id, user_id, user_id, cycle_id, cycle_id)).fetchone()
-    return row
-
-
-def for_cycle(connection, cycle_db_id):
-    if cycle_db_id is None or not available(connection):
-        return None
-    return connection.execute("""SELECT r.run_no,c.cycle_id FROM m5_cycles c
-        JOIN internal_cycle_review_runs r ON r.cycle_id=c.cycle_id AND r.assignment_id=c.assignment_id
-        WHERE c.id=%s""", (cycle_db_id,)).fetchone()
-
-
-def for_situation(connection, as_db_id):
-    if not available(connection):
-        return None
-    return connection.execute("""SELECT r.run_no,c.cycle_id,s.assessment_situation_id,
-        cver.case_id,cver.case_version,s.snapshot_checksum
-        FROM m5_assessment_situations s
-        JOIN m5_cycles c ON c.id=s.cycle_db_id
-        JOIN internal_cycle_review_runs r ON r.cycle_id=c.cycle_id AND r.assignment_id=c.assignment_id
-        JOIN m5_case_versions cver ON cver.id=s.case_version_id
-        WHERE s.id=%s""", (as_db_id,)).fetchone()
-
-
-def authorized_run(connection, actor, run_no: str):
-    require_platform_permission(connection, actor, PERMISSION, global_only=True)
-    run = connection.execute("""SELECT * FROM internal_cycle_review_runs
-        WHERE run_no=%s AND owner_user_id=%s""", (run_no, actor.id)).fetchone()
-    if not run:
-        raise PermissionError("INTERNAL_RUN_UNAVAILABLE")
-    return run

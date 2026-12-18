@@ -9,7 +9,6 @@ from Api.database import ensure_m5_runtime_schema
 from Api.m7_parameter_resolution import resolve, save_revision
 from Api.acquaintance import resolve_display_timing
 from Api.m7_planning_package import load_rules
-from Api import m7_planning_repository as repo
 
 pytestmark = pytest.mark.integration
 

@@ -13,7 +13,7 @@ concurrency:
 jobs:
   integration:
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     services:
@@ -39,6 +39,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -71,8 +73,16 @@ jobs:
       - name: Build frontend
         run: npm run build:web
 
+      - name: Attest the disposable PostgreSQL service
+        run: |
+          python -m tests.attest_legacy04_ci
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+
       - name: Integration tests
         shell: bash
+        env:
+          P4K_LEGACY04_PG16_BIN: /usr/lib/postgresql/16/bin
         run: |
           set +e
           python -u -m pytest --run-integration -m integration 2>&1 | tee /tmp/integration-tests.log

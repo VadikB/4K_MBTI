@@ -396,7 +396,7 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(db, mo
     assert c.execute("SELECT COUNT(*) AS n FROM organization_assessment_assignments").fetchone()["n"] == 2
 
 
-def test_repeat_completed_historical_cycle_is_isolated(db, monkeypatch):
+def test_repeat_rejects_an_assignment_without_assessment_or_legacy_storage(db, monkeypatch):
     from Api.assessment_assignment_cancellation import ensure_schema
 
     c, _, _ = db
@@ -414,33 +414,19 @@ def test_repeat_completed_historical_cycle_is_isolated(db, monkeypatch):
          Jsonb(snapshot), channel.checksum(snapshot), old_id))
     _ready_context_sources(monkeypatch)
     ensure_schema(c)
-    c.execute("""CREATE TABLE m5_cycles(assignment_id BIGINT,owner_user_id BIGINT,organization_id BIGINT,
-        status TEXT,started_at TIMESTAMPTZ)""")
-    cycle = c.execute("INSERT INTO m5_cycles VALUES(%s,%s,17,'active',NOW()) RETURNING *", (old_id, owner)).fetchone()
+    original_context = channel.context(c, snapshot["assignment_ref"])
     next_snapshot = {**snapshot, "assignment_ref": "external-next-ref"}
-
-    def repeat():
-        return channel.repeat_completed_assignment(c, organization_id=17, previous_ref=snapshot["assignment_ref"],
+    with pytest.raises(ValueError, match="^EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED$"), c.transaction():
+        channel.repeat_completed_assignment(c, organization_id=17, previous_ref=snapshot["assignment_ref"],
             snapshot=next_snapshot, snapshot_checksum=channel.checksum(next_snapshot))
-
-    with pytest.raises(ValueError, match="^EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED$"), c.transaction():
-        repeat()
-    assert channel.context(c, snapshot["assignment_ref"])["archived_at"] is None
-    assert c.execute("SELECT * FROM m5_cycles").fetchall() == [cycle]
-    c.execute("UPDATE m5_cycles SET status='calculated',organization_id=18")
-    with pytest.raises(ValueError, match="^EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED$"), c.transaction():
-        repeat()
-    completed = c.execute("UPDATE m5_cycles SET organization_id=17 RETURNING *").fetchone()
-    first = repeat()
-    assert first["assignment_id"] != old_id and repeat() == first
-    assert c.execute("SELECT * FROM m5_cycles").fetchall() == [completed]
-    assert c.execute("SELECT assignment_id FROM assessments").fetchall() == [{"assignment_id": first["assignment_id"]}]
-    assert c.execute("""SELECT previous_status,new_status FROM organization_assessment_assignment_audit
-        WHERE assignment_id=%s""", (old_id,)).fetchall() == [{"previous_status": "active", "new_status": "archived"}]
-    old_context = channel.context(c, snapshot["assignment_ref"])
-    assert old_context["archived_at"] is not None and old_context["assessment_assignment_id"] == old_id
-    assert old_context["snapshot_json"] == snapshot and old_context["snapshot_checksum"] == channel.checksum(snapshot)
-    assert channel.read_channel_state(c, assignment_ref=snapshot["assignment_ref"])["state"] == "historical"
+    assert channel.context(c, snapshot["assignment_ref"]) == original_context
+    assert c.execute("SELECT id,status FROM organization_assessment_assignments").fetchall() == [
+        {"id": old_id, "status": "active"},
+    ]
+    assert c.execute("SELECT assignment_id FROM assessments").fetchall() == []
+    assert c.execute("SELECT assignment_id FROM organization_assessment_assignment_audit").fetchall() == []
+    assert c.execute("SELECT id FROM educational_channel_operations").fetchall() == []
+    assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None
 
 def test_prepare_does_not_adopt_historical_assignment_with_same_ref(db, monkeypatch):
     c, _, _ = db
@@ -531,6 +517,11 @@ def test_unsupported_program_cannot_be_chosen_connected_or_assigned_by_telegram_
 @pytest.mark.parametrize('first_report_state', ['published', 'pending', 'failed'])
 def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         release_db, guard_assessment_sql, monkeypatch, first_report_state):
+    assert_telegram_repeat_and_report_rights(release_db, guard_assessment_sql, monkeypatch, first_report_state)
+
+
+def assert_telegram_repeat_and_report_rights(
+        release_db, guard_assessment_sql, monkeypatch, first_report_state, *, migrate_published=None):
     from contextlib import ExitStack
     from datetime import datetime, timezone
     from io import BytesIO
@@ -707,14 +698,9 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         assert rejected_prepare.status_code == 409
         assert rejected_prepare.json()["detail"] == "EDUCATIONAL_CONTEXT_ALREADY_ACTIVE"
         assert footprint() == before_prepare
-        # A calculated Cycle with this assignment cannot authorize live Assessment repeat.
         with release_db() as c:
-            profile = c.execute("SELECT profile_id FROM assessments WHERE assignment_id=%s", (old_id,)).fetchone()["profile_id"]
-            decoy = c.execute("""INSERT INTO m5_cycles(cycle_id,owner_user_id,organization_id,assignment_id,personalized_profile_id,
-                profile_ref_json,selected_role_ref_json,target_set_json,target_set_checksum,time_budget_seconds,calendar_window_seconds,
-                parameter_sources_json,usage_scope,status,created_by,started_at,collection_closed_at)
-                VALUES(%s,%s,%s,%s,%s,'{}','{}','[]','synthetic',7200,259200,'{}','assessment','calculated',%s,NOW(),NOW())
-                RETURNING *""", (runtime.split('/')[3], participant, organization, old_id, profile, publisher)).fetchone()
+            old_table = c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"]
+            assert (old_table is not None) == (migrate_published is not None)
         wrong_project = {**successor, "project": {**snapshot["project"], "local_ref": "project:18"}}
         cannot_repeat(snapshot["assignment_ref"], wrong_project, "EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
         cannot_repeat(snapshot["assignment_ref"], successor)
@@ -786,6 +772,11 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         if report_id:
             check_saved_output_access()
         before = footprint()
+        if migrate_published is not None:
+            migrate_published()
+            assert footprint() == before
+            if report_id:
+                check_saved_output_access()
         incompatible = {**successor, "role": {**snapshot["role"], "agent4k_role_profile_checksum": "incorrect"}}
         cannot_repeat(snapshot["assignment_ref"], incompatible, "EDUCATIONAL_CONTEXT_ROLE_CHECKSUM_MISMATCH")
         first = repeat(snapshot["assignment_ref"], successor)
@@ -891,4 +882,4 @@ def test_telegram_repeat_creates_new_assessment_and_preserves_report_rights(
         assert [row["status"] for row in footprint()["assignments"]] == ["archived", "archived", "active"]
         check_saved_output_access()
         with release_db() as c:
-            assert c.execute("SELECT * FROM m5_cycles").fetchall() == [decoy]
+            assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None

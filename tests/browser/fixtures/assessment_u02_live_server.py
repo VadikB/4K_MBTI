@@ -125,6 +125,10 @@ def build(scenario, *, versions=None):
                                    and (item['payload'] or {}).get('submission') is True]
                     position['submission_checksum'] = checksum(submissions)
                     position['submission_count'] = len(submissions)
+                assert connection.execute("SELECT to_regclass('m5_cycles') AS cycles, "
+                                          "to_regclass('m5_cycle_sessions') AS sessions").fetchone() == {
+                                              'cycles': None, 'sessions': None,
+                                          }
                 return storage.encoded({
                     'assessment_id': row['assessment_id'], 'assignment_id': row['assignment_id'], 'state': row['status'],
                     'close_reason': row['close_reason'],
@@ -135,8 +139,7 @@ def build(scenario, *, versions=None):
                         WHERE assessment_id=%s GROUP BY kind,state ORDER BY kind,state''', (scenario.identity,)).fetchall(),
                     'intervals': connection.execute('''SELECT kind,started_at,ended_at FROM assessment_clock_intervals
                         WHERE assessment_id=%s ORDER BY started_at,id''', (scenario.identity,)).fetchall(),
-                    'legacy': connection.execute('''SELECT (SELECT count(*) FROM m5_cycles) AS cycles,
-                        (SELECT count(*) FROM m5_cycle_sessions) AS sessions''').fetchone(),
+                    'legacy': {'cycles': 0, 'sessions': 0},
                 })
             return storage.encoded({'state': row['status'], 'position': row['position'], 'started_at': row['started_at'],
                                     'elapsed_seconds': row['elapsed_seconds'], 'first': first, 'turns': turns,

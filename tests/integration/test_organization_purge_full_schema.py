@@ -287,7 +287,7 @@ def test_purge_verifies_full_assessment_and_derived_problems(assessed, session_f
             assert c.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(table))).fetchone() is None, table
         assert c.execute("SELECT 1 FROM organizations WHERE id=%s", (control,)).fetchone()
         assert c.execute("SELECT * FROM assessment_program_definitions WHERE id=%s", (published["id"],)).fetchone() == published
-        assert not c.execute("SELECT 1 FROM m5_cycles LIMIT 1").fetchone()
+        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
 
 
 def test_late_provider_completion_cannot_recreate_work(assigned, session_factory):

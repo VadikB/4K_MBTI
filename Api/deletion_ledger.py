@@ -124,7 +124,6 @@ def read_receipt(connection, *, operation_id: str, target_type: str,
 
 
 def assert_reconciled(connection, path_value: str) -> None:
-    ensure_receipt_schema(connection)
     intents=read_intents(path_value)
     if not intents:
         return

@@ -11,6 +11,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+def minimal_bootstrap_counts(connection):
+    assert connection.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
+    counts = {name: connection.execute('SELECT count(*) AS n FROM ' + table).fetchone()['n']
+              for name, table in {
+                  'users': 'users', 'organizations': 'organizations',
+                  'memberships': 'organization_memberships', 'profiles': 'assessment_personalized_profiles',
+                  'assessments': 'assessments', 'assignments': 'organization_assessment_assignments',
+              }.items()}
+    counts['cycles'] = 0
+    if counts != {'users': 1, 'organizations': 0, 'memberships': 0, 'profiles': 0,
+                  'assessments': 0, 'cycles': 0, 'assignments': 0}:
+        raise RuntimeError('FULL_PATH_BOOTSTRAP_NOT_MINIMAL:' + json.dumps(counts))
+    return counts
+
+
 def seed(state_path, state):
     full_path = state.get('path29_full_path') is True
     release_reference = None
@@ -71,16 +86,7 @@ def seed(state_path, state):
         if full_path and state.get('path29_program_source') == 'published-pilot':
             from tests.path_start_release_inputs import seed_release
             other, role_id, program_id, provenance = seed_release(c, actor, receipt_reference=release_reference)
-            counts = {name: c.execute('SELECT count(*) AS n FROM ' + table).fetchone()['n']
-                for name, table in {
-                    'users': 'users', 'organizations': 'organizations',
-                    'memberships': 'organization_memberships', 'profiles': 'assessment_personalized_profiles',
-                    'cycles': 'm5_cycles', 'assignments': 'organization_assessment_assignments',
-                }.items()}
-            if counts != {'users': 1, 'organizations': 0, 'memberships': 0,
-                          'profiles': 0, 'cycles': 0, 'assignments': 0}:
-                raise RuntimeError('FULL_PATH_BOOTSTRAP_NOT_MINIMAL:' + json.dumps(counts))
-            provenance['initial_counts'] = counts
+            provenance['initial_counts'] = minimal_bootstrap_counts(c)
             (state_path.parent / 'source-provenance.json').write_text(
                 json.dumps(provenance, ensure_ascii=False, indent=2) + '\n')
             state['path29'] = {'organization_id': None, 'configuration_id': other['id'],
@@ -183,16 +189,7 @@ def seed(state_path, state):
         c.execute("""UPDATE assessment_program_definitions
             SET status='published',published_at=NOW() WHERE id=%s""", (program_id,))
         if full_path:
-            counts = {name: c.execute('SELECT count(*) AS n FROM ' + table).fetchone()['n']
-                for name, table in {
-                    'users': 'users', 'organizations': 'organizations',
-                    'memberships': 'organization_memberships',
-                    'profiles': 'assessment_personalized_profiles', 'cycles': 'm5_cycles',
-                    'assignments': 'organization_assessment_assignments',
-                }.items()}
-            if counts != {'users': 1, 'organizations': 0, 'memberships': 0,
-                          'profiles': 0, 'cycles': 0, 'assignments': 0}:
-                raise RuntimeError('FULL_PATH_BOOTSTRAP_NOT_MINIMAL:' + json.dumps(counts))
+            counts = minimal_bootstrap_counts(c)
             from tests.assessment_first_case_evidence import source_provenance
             provenance = source_provenance(c, catalog_version_id)
             provenance['initial_counts'] = counts

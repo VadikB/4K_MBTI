@@ -15,16 +15,29 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def ensure_schema(c):
-    # Вызывается после создания assessments и исторических таблиц M8.
-    if not c.execute("SELECT to_regclass(current_schema()||'.m8_results') AS t").fetchone()['t']:
-        return
-    c.execute('ALTER TABLE m8_results ALTER COLUMN cycle_db_id DROP NOT NULL')
-    c.execute('ALTER TABLE m8_results ADD COLUMN IF NOT EXISTS assessment_id UUID REFERENCES assessments(assessment_id)')
+    c.execute('''CREATE TABLE IF NOT EXISTS m8_results (
+        id UUID PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        assessment_id UUID NOT NULL REFERENCES assessments(assessment_id))''')
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS m8_results_assessment ON m8_results(assessment_id)')
-    c.execute('ALTER TABLE m8_results DROP CONSTRAINT IF EXISTS m8_results_one_source')
-    c.execute('ALTER TABLE m8_results ADD CONSTRAINT m8_results_one_source CHECK(num_nonnulls(cycle_db_id,assessment_id)=1)')
-    c.execute('ALTER TABLE m8_result_revisions ALTER COLUMN calculation_id DROP NOT NULL')
-    c.execute('ALTER TABLE m8_result_revisions ALTER COLUMN c46_revision_id DROP NOT NULL')
+    c.execute('''CREATE TABLE IF NOT EXISTS m8_result_revisions (
+        id UUID PRIMARY KEY, results_id UUID NOT NULL REFERENCES m8_results(id), revision_no INTEGER NOT NULL,
+        composition_checksum TEXT NOT NULL, payload_json JSONB NOT NULL, payload_checksum TEXT NOT NULL,
+        reason TEXT NOT NULL, created_by BIGINT NOT NULL REFERENCES users(id),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(results_id,revision_no))''')
+    c.execute('''CREATE TABLE IF NOT EXISTS m8_reports (
+        id UUID PRIMARY KEY, result_revision_id UUID NOT NULL REFERENCES m8_result_revisions(id),
+        revision_no INTEGER NOT NULL, audience TEXT NOT NULL, target_profile_json JSONB,
+        target_profile_checksum TEXT, template_version TEXT NOT NULL, c67_json JSONB NOT NULL,
+        c67_checksum TEXT NOT NULL, status TEXT NOT NULL, request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+        created_by BIGINT NOT NULL REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(result_revision_id,revision_no), UNIQUE(result_revision_id,request_key))''')
+    c.execute('''CREATE OR REPLACE FUNCTION prevent_m8_history_change() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'M8 history is immutable'; END; $$ LANGUAGE plpgsql''')
+    for relation in ('m8_results', 'm8_result_revisions', 'm8_reports'):
+        trigger = f'immutable_{relation}'
+        c.execute(f'DROP TRIGGER IF EXISTS {trigger} ON {relation}')
+        c.execute(f'''CREATE TRIGGER {trigger} BEFORE UPDATE OR DELETE ON {relation}
+            FOR EACH ROW EXECUTE FUNCTION prevent_m8_history_change()''')
     c.execute("""CREATE TABLE IF NOT EXISTS assessment_result_failures (
         assessment_id UUID PRIMARY KEY REFERENCES assessments(assessment_id), error_code TEXT NOT NULL,
         occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())""")
@@ -33,9 +46,6 @@ def ensure_schema(c):
 
 
 def logical(c, identity):
-    # Старые минимальные БД/исторические fixtures могут не иметь нового контура.
-    if not c.execute("SELECT to_regclass(current_schema()||'.assessments') AS t").fetchone()['t']:
-        return None
     return c.execute('SELECT * FROM m8_results WHERE assessment_id=%s',(UUID(str(identity)),)).fetchone()
 
 
@@ -165,9 +175,7 @@ _RESULT_SOURCE_SQL = f"""FROM assessments a {assignment.CABINET_BINDING_JOINS_SQ
 
 # The shared M8 tables keep their original rows. Resolve the saved payload and
 # its revision within the one frozen Assessment named by the foreign keys.
-_RESULT_BINDING_SQL = """registered.cycle_db_id IS NULL
-    AND rr.calculation_id IS NULL AND rr.c46_revision_id IS NULL
-    AND rr.payload_json->>'results_version'='assessment-results/1.0.0'
+_RESULT_BINDING_SQL = """rr.payload_json->>'results_version'='assessment-results/1.0.0'
     AND rr.payload_json->>'assessment_id'=a.assessment_id::text
     AND rr.payload_json->>'subject_user_id'=a.owner_user_id::text
     AND rr.payload_json->>'organization_id'=assignment.organization_id::text

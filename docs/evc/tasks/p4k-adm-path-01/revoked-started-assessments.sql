@@ -1,6 +1,6 @@
 -- P4K-ADM-PATH-01. Использовать на согласованной БД с правами чтения.
 -- Результат включает подтверждённые стадии до отзыва и ambiguous_history для разбора.
--- Отзывы до принятия старта исключены. Cycle без assignment_id не атрибутируется.
+-- Отзывы до принятия старта исключены. LEGACY-04: источником остаётся Assessment.
 BEGIN TRANSACTION READ ONLY;
 
 WITH revoked AS (
@@ -34,17 +34,6 @@ WITH revoked AS (
            ) AS preparation_only
     FROM revoked
     JOIN assessments assessment ON assessment.assignment_id = revoked.id
-
-    UNION ALL
-
-    SELECT revoked.id, revoked.organization_id, revoked.revoked_at,
-           'legacy_cycle', cycle.cycle_id::text, cycle.status, cycle.started_at AT TIME ZONE 'UTC',
-           NULL::timestamp, cycle.collection_closed_at AT TIME ZONE 'UTC', cycle.close_reason,
-           cycle.owner_user_id = revoked.recipient_user_id AND cycle.organization_id = revoked.organization_id,
-           cycle.status = 'prepared' AND cycle.collection_closed_at IS NULL
-    FROM revoked
-    JOIN m5_cycles cycle ON cycle.assignment_id = revoked.id
-    WHERE cycle.usage_scope = 'assessment'
 ), classified AS (
     SELECT evidence.*,
            CASE

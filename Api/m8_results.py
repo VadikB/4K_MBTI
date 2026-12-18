@@ -1,66 +1,20 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
 from uuid import UUID, uuid4
 
-from Api.assessment_processing_status import PARTICIPANT_MESSAGES, failure_stage
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment.history import read_c46, read_cycle_record
 from Api.m8_report_package import load_package as load_report_package
 from Api.typst_pdf_renderer import render_typst_report
-from Api.cycle_execution_manifest import resolve_cycle_dependency
 
 REPORT_TEMPLATE_VERSION = "m8-basic-report/1.5.0"
 ALLOWED_AUDIENCES = {"assessee", "customer", "methodology_qa"}
 
 
-def _cycle_report_packages(connection, cycle_id: str, *, result=None):
-    from Api.assessment import results as assessment_results
-    if result is not None and result.get("assessment_id"):
-        return assessment_results.report_packages(connection, cycle_id, result=result)
-    if assessment_results.logical(connection, cycle_id):
-        return assessment_results.report_packages(connection, cycle_id)
-    cycle = read_cycle_record(connection, cycle_id)
-    report = resolve_cycle_dependency(cycle, "m8_report_projection")
-    descriptive = resolve_cycle_dependency(cycle, "m8_descriptive_report")
-    source_set = resolve_cycle_dependency(cycle, "source_set")
-    return cycle, report, descriptive, source_set
-
-
-def ensure_schema(connection) -> None:
-    connection.execute("""CREATE TABLE IF NOT EXISTS m8_results (
-        id UUID PRIMARY KEY, cycle_db_id BIGINT NOT NULL UNIQUE REFERENCES m5_cycles(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS m8_result_revisions (
-        id UUID PRIMARY KEY, results_id UUID NOT NULL REFERENCES m8_results(id), revision_no INTEGER NOT NULL,
-        calculation_id UUID NOT NULL REFERENCES m6_cycle_calculations(id), c46_revision_id UUID NOT NULL REFERENCES m7_c46_revisions(id),
-        composition_checksum TEXT NOT NULL, payload_json JSONB NOT NULL, payload_checksum TEXT NOT NULL,
-        reason TEXT NOT NULL, created_by BIGINT NOT NULL REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE(results_id,revision_no), UNIQUE(results_id,calculation_id))""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS m8_result_keys (
-        cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id), request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
-        result_revision_id UUID NOT NULL REFERENCES m8_result_revisions(id), PRIMARY KEY(cycle_db_id,request_key))""")
-    connection.execute("""CREATE TABLE IF NOT EXISTS m8_reports (
-        id UUID PRIMARY KEY, result_revision_id UUID NOT NULL REFERENCES m8_result_revisions(id), revision_no INTEGER NOT NULL,
-        audience TEXT NOT NULL, target_profile_json JSONB, target_profile_checksum TEXT,
-        template_version TEXT NOT NULL, c67_json JSONB NOT NULL, c67_checksum TEXT NOT NULL,
-        status TEXT NOT NULL, request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
-        created_by BIGINT NOT NULL REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE(result_revision_id,revision_no), UNIQUE(result_revision_id,request_key))""")
-    connection.execute("""CREATE OR REPLACE FUNCTION prevent_m8_history_change() RETURNS trigger AS $$
-        BEGIN RAISE EXCEPTION 'M8 history is immutable'; END; $$ LANGUAGE plpgsql""")
-    for table in ("m8_results", "m8_result_revisions", "m8_reports"):
-        trigger = f"immutable_{table}"
-        connection.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table}")
-        connection.execute(f"CREATE TRIGGER {trigger} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION prevent_m8_history_change()")
-
-
 def _integrity(value: dict, digest: str) -> None:
     if checksum(value) != digest and definition_checksum(value) != digest:
         raise ValueError("CHECKSUM_MISMATCH")
-
-
 
 
 def _comparison(skill: dict, target: dict | None) -> dict:
@@ -262,37 +216,16 @@ def _coverage_context(c46: dict, c56: dict) -> dict:
     return result
 
 
-
-
-
-
 def read_results_revision(connection, revision_id) -> dict:
-    source = connection.execute("""SELECT to_jsonb(x)->>'assessment_id' AS assessment_id
-        FROM m8_result_revisions r JOIN m8_results x ON x.id=r.results_id WHERE r.id=%s""",
-        (UUID(str(revision_id)),)).fetchone()
-    if source and source['assessment_id']:
-        from Api.assessment.results import read
-        return read(connection, revision_id)
-    row = connection.execute("""SELECT r.*,x.cycle_db_id,x.id AS logical_id,c.cycle_id
-        FROM m8_result_revisions r JOIN m8_results x ON x.id=r.results_id JOIN m5_cycles c ON c.id=x.cycle_db_id
-        WHERE r.id=%s""", (UUID(str(revision_id)),)).fetchone()
-    if not row:
-        raise ValueError("M8_RESULTS_NOT_FOUND")
-    _integrity(row["payload_json"], row["payload_checksum"])
-    return {"id": str(row["logical_id"]), "revision_id": str(row["id"]), "revision_no": row["revision_no"],
-            "cycle_id": str(row["cycle_id"]), "created_at": row["created_at"], "results": row["payload_json"]}
+    from Api.assessment.results import read
+
+    return read(connection, revision_id)
 
 
-def read_latest_results(connection, cycle_id: str) -> dict:
-    from Api.assessment import results as assessment_results
-    if assessment_results.logical(connection, cycle_id):
-        return assessment_results.latest(connection, cycle_id)
-    cycle = read_cycle_record(connection, cycle_id)
-    row = connection.execute("""SELECT rr.id FROM m8_results r JOIN m8_result_revisions rr ON rr.results_id=r.id
-        WHERE r.cycle_db_id=%s ORDER BY rr.revision_no DESC LIMIT 1""", (cycle["id"],)).fetchone()
-    if not row:
-        raise ValueError("M8_RESULTS_NOT_FOUND")
-    return read_results_revision(connection, row["id"])
+def read_latest_results(connection, assessment_id: str) -> dict:
+    from Api.assessment.results import latest
+
+    return latest(connection, assessment_id)
 
 
 def _admission_summary(decision: dict) -> dict:
@@ -310,14 +243,15 @@ def _admission_summary(decision: dict) -> dict:
 
 def _report_content(results: dict, audience: str, target_profile: dict | None, *, connection=None, gateway=None,
                     descriptive_override: dict | None = None) -> dict:
+    from Api.assessment import results as assessment_results
+
     if connection is None:
-        # Pure projection support for unit consumers; persisted report creation always
-        # supplies a connection and therefore must resolve the frozen Cycle manifest.
+        # Pure projection fixtures carry their already saved C56.
         package = load_report_package()
         descriptive_path = None
     else:
-        _, report_path, descriptive_path, source_set = _cycle_report_packages(
-            connection, results["cycle_id"], result=results)
+        _, report_path, descriptive_path, source_set = assessment_results.report_packages(
+            connection, results["assessment_id"], result=results)
         package = load_report_package(report_path, source_set / "manifest.json")
     payload = results["results"]
     if audience not in ALLOWED_AUDIENCES:
@@ -335,17 +269,15 @@ def _report_content(results: dict, audience: str, target_profile: dict | None, *
     descriptive = descriptive_override or {
         "contract_version":"m8-descriptive-report/1.2.0", "status":"failed",
         "failure_reason":"DESCRIPTION_GENERATION_FAILED", "summary":[], "claims":[]}
-    if descriptive_override is None:
+    if descriptive_override is None and connection is not None:
         try:
-            from Api.m8_recommendation_basis import resolve
             from Api.m8_descriptive_report import generate
-            kwargs = {"gateway": gateway}
-            if descriptive_path is not None:
-                kwargs["package_path"] = descriptive_path
-                if results.get("assessment_id"):
-                    from Api.assessment.results import report_wire_package
-                    kwargs["wire_package"] = report_wire_package(results, descriptive_path)
-            descriptive = generate(results, resolve(connection, results), **kwargs)
+
+            descriptive = generate(
+                results, assessment_results.resolve_basis(connection, results), gateway=gateway,
+                package_path=descriptive_path,
+                wire_package=assessment_results.report_wire_package(results, descriptive_path),
+            )
         except (ValueError, KeyError, OSError):
             pass
     report = {"schema_version": 1, "contract": "C-67", "message_version": "1.1", "owner": "PM-06", "consumer": "PM-07",
@@ -379,7 +311,9 @@ def create_report(connection, *, results_revision_id: str, audience: str, key: s
                   target_profile: dict | None, created_by: int, gateway=None,
                   descriptive_override: dict | None = None) -> dict:
     results = read_results_revision(connection, results_revision_id)
-    _, report_path, _, source_set = _cycle_report_packages(connection, results["cycle_id"], result=results)
+    from Api.assessment.results import report_packages
+
+    _, report_path, _, source_set = report_packages(connection, results["assessment_id"], result=results)
     package = load_report_package(report_path, source_set / "manifest.json")
     template_version = "m8-basic-report/" + package["manifest"]["version"]
     request = {"audience": audience, "target_profile": target_profile, "template_version": template_version}
@@ -486,16 +420,6 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         return saved
 
 
-OWNER_CYCLE_SCOPE = "c.owner_user_id=%s AND c.usage_scope='assessment'"
-
-
-def owner_can_read_cycle(connection, cycle_id: str, user_id: int) -> bool:
-    from Api.qa_orchestration import permits
-    row = connection.execute("""SELECT c.id,c.usage_scope FROM m5_cycles c WHERE c.cycle_id=%s
-        AND c.owner_user_id=%s""", (UUID(str(cycle_id)), user_id)).fetchone()
-    return bool(row and permits(row["usage_scope"]))
-
-
 def is_limited_report(status: str | None, partial: dict | None) -> bool:
     partial = partial if isinstance(partial, dict) else {}
     progress = partial.get("progress")
@@ -510,120 +434,16 @@ def is_limited_report(status: str | None, partial: dict | None) -> bool:
                     "context_limited", "source_limited", "technical_failure")))
 
 
-def list_owned_cycles(connection, user_id: int) -> list[dict]:
-    """Read-only owner history; one card per Cycle, revisions never count as Cycles."""
-    from Api.qa_orchestration import sql_scope
-    owner_scope = OWNER_CYCLE_SCOPE.replace("c.usage_scope='assessment'", sql_scope("c"))
-    rows = connection.execute("""SELECT c.cycle_id,c.status AS cycle_status,
-        c.created_at AS cycle_created_at,c.started_at,c.collection_closed_at,
-        COALESCE(p.c67_json->'display'->>'program_name',c.display_snapshot_json->>'program_name') AS program_name,
-        pipeline.status AS processing_status,pipeline.stage AS processing_stage,
-        (to_jsonb(pipeline)->>'error_code') AS processing_error,
-        rr.id AS results_revision_id,rr.revision_no AS results_revision_no,
-        p.id AS report_id,p.revision_no,p.created_at,to_jsonb(p)->>'status' AS report_status,
-        p.c67_json->'partial_result' AS report_partial_result,
-        to_jsonb(p)->'c67_json'->'processing'->>'status' AS report_processing_status
-        FROM m5_cycles c
-        LEFT JOIN m10_pipeline_runs pipeline ON pipeline.cycle_db_id=c.id
-        LEFT JOIN m8_results r ON r.cycle_db_id=c.id
-        LEFT JOIN m8_result_revisions rr ON rr.results_id=r.id
-        LEFT JOIN m8_reports p ON p.result_revision_id=rr.id AND p.audience='assessee'
-        WHERE """ + owner_scope + """
-        ORDER BY COALESCE(c.collection_closed_at,c.created_at) DESC,c.id DESC,
-                 (p.id=(SELECT current.report_id FROM m8_published_reports current
-                        WHERE current.cycle_db_id=c.id)) DESC NULLS LAST,
-                 rr.revision_no DESC NULLS LAST,
-                 p.revision_no DESC NULLS LAST""", (user_id,)).fetchall()
-    cycles = {}
-    for row in rows:
-        cid = str(row['cycle_id'])
-        item = cycles.setdefault(cid, {
-            'cycle_id':cid, 'cycle_status':row['cycle_status'],
-            'program_name':row['program_name'],
-            'cycle_created_at':row['cycle_created_at'], 'started_at':row['started_at'],
-            'collection_closed_at':row['collection_closed_at'],
-            'processing_status':row['processing_status'], 'processing_stage':row['processing_stage'],
-            'processing_error':row['processing_error'],
-            'failure_stage':failure_stage(collection_closed_at=row['collection_closed_at'],
-                cycle_status=row['cycle_status'], pipeline_status=row['processing_status'],
-                pipeline_stage=row['processing_stage']),
-            'allowed_actions':[],
-            'results_revision_id':str(row['results_revision_id']) if row['results_revision_id'] else None,
-            'results_revision_no':row['results_revision_no'],
-            'latest_results_revision_id':str(row['results_revision_id']) if row['results_revision_id'] else None,
-            'latest_results_revision_no':row['results_revision_no'],
-            'report_id':None, 'revision_no':None, 'created_at':row['cycle_created_at'], 'versions':[],
-            'report_processing_status':None})
-        if (row['results_revision_no'] is not None and
-                (item['latest_results_revision_no'] is None or
-                 row['results_revision_no'] > item['latest_results_revision_no'])):
-            item['latest_results_revision_id'] = str(row['results_revision_id'])
-            item['latest_results_revision_no'] = row['results_revision_no']
-        if row['report_id']:
-            version = {'cycle_id':cid,'report_id':str(row['report_id']), 'revision_no':row['revision_no'],
-                'created_at':row['created_at'],'results_revision_id':str(row['results_revision_id']),
-                'results_revision_no':row['results_revision_no']}
-            item['versions'].append(version)
-            if item['report_id'] is None:
-                item.update({k:version[k] for k in ('report_id','revision_no','created_at','results_revision_id','results_revision_no')})
-                item['report_processing_status'] = row['report_processing_status']
-                item['report_limited'] = is_limited_report(row['report_status'], row['report_partial_result'])
-    for item in cycles.values():
-        item['status'] = ('report_ready' if item['report_id'] and item['report_processing_status'] != 'failed' else
-            'failed' if item['processing_status']=='failed' or item['cycle_status']=='failed' else
-            'results_ready' if item['results_revision_id'] else
-            'processing' if item['cycle_status'] in {'collection_closed','calculation_pending','calculated'} else 'collecting')
-        if item['status'] == 'report_ready' and item['failure_stage'] == 'unknown':
-            item['failure_stage'] = None
-        item['processing_message'] = PARTICIPANT_MESSAGES.get(item['failure_stage'])
-    from Api.assessment.results import owned_history
-    return owned_history(connection, user_id) + list(cycles.values())
-
-
 def list_owned_reports(connection, user_id: int) -> list[dict]:
-    return [item for item in list_owned_cycles(connection, user_id) if item['report_id']]
+    from Api.assessment.results import owned_history
+
+    return [item for item in owned_history(connection, user_id) if item['report_id']]
 
 
 def read_report(connection, report_id) -> dict:
-    source = connection.execute("""SELECT to_jsonb(x)->>'assessment_id' AS assessment_id
-        FROM m8_reports p JOIN m8_result_revisions r ON r.id=p.result_revision_id
-        JOIN m8_results x ON x.id=r.results_id WHERE p.id=%s""",(UUID(str(report_id)),)).fetchone()
-    if source and source['assessment_id']:
-        from Api.assessment.results import read_report as read_assessment_report
-        return read_assessment_report(connection, report_id)
-    row = connection.execute("""SELECT p.*,x.cycle_db_id,c.cycle_id,c.owner_user_id,
-        c.collection_closed_at,
-        to_jsonb(participant)->>'full_name' AS participant_name
-        FROM m8_reports p JOIN m8_result_revisions r ON r.id=p.result_revision_id
-        JOIN m8_results x ON x.id=r.results_id JOIN m5_cycles c ON c.id=x.cycle_db_id
-        LEFT JOIN users participant ON participant.id=c.owner_user_id
-        WHERE p.id=%s""",
-        (UUID(str(report_id)),)).fetchone()
-    if not row:
-        raise ValueError("M8_REPORT_NOT_FOUND")
-    _integrity(row["c67_json"], row["c67_checksum"])
-    if row["target_profile_json"] is not None and checksum(row["target_profile_json"]) != row["target_profile_checksum"]:
-        raise ValueError("CHECKSUM_MISMATCH")
-    presented = _present_report(row["c67_json"])
-    if presented.get("recommendations"):
-        try:
-            from Api.m8_recommendation_basis import resolve
-            verified = resolve(connection, read_results_revision(connection, row["result_revision_id"]))
-            prior = presented["recommendation_generation"]["input"]["resolved"]
-            if any(verified.get(k) != prior.get(k) for k in ("cycle_id", "results_revision_id", "c56_checksum", "projections")):
-                raise ValueError("RECOMMENDATION_SAVED_INPUT_MISMATCH")
-        except (ValueError, KeyError, TypeError, OSError):
-            presented["recommendations"] = []
-            presented["recommendation_notices"] = [load_report_package()["template"]["recommendation_failure_notice"]]
-            presented["recommendation_generation"] = {"status":"failed", "failure_reason":"BASIS_VALIDATION_FAILED",
-                "recommendations":[], "notices":presented["recommendation_notices"]}
-    return {"id": str(row["id"]), "revision_no": row["revision_no"], "audience": row["audience"],
-            "status": row["status"], "cycle_id": str(row["cycle_id"]), "owner_user_id": row["owner_user_id"],
-            "results_revision_id": str(row["result_revision_id"]), "created_at": row["created_at"],
-            "program_name": (row["c67_json"].get("display") or {}).get("program_name"),
-            "collection_closed_at": row.get("collection_closed_at"),
-            "participant_name": row.get("participant_name"),
-            "c67": presented}
+    from Api.assessment.results import read_report as read_assessment_report
+
+    return read_assessment_report(connection, report_id)
 
 
 def _present_report(saved: dict) -> dict:
@@ -655,24 +475,6 @@ def _present_report(saved: dict) -> dict:
         c67["descriptive"] = {"contract_version":"m8-descriptive-report/1.1.0",
             "status":"historical", "failure_reason":None, "summary":[], "claims":[]}
     return present_public_copy(c67)
-
-
-def read_latest_report(connection, cycle_id: str, audience: str) -> dict:
-    from Api.assessment import results as assessment_results
-    if assessment_results.logical(connection, cycle_id):
-        return assessment_results.latest_report(connection, cycle_id, audience)
-    cycle = read_cycle_record(connection, cycle_id)
-    if audience == "assessee":
-        row = connection.execute("SELECT report_id AS id FROM m8_published_reports WHERE cycle_db_id=%s",
-                                 (cycle["id"],)).fetchone()
-        if row:
-            return read_report(connection, row["id"])
-    row = connection.execute("""SELECT p.id FROM m8_reports p JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
-        JOIN m8_results r ON r.id=rr.results_id WHERE r.cycle_db_id=%s AND p.audience=%s
-        ORDER BY rr.revision_no DESC,p.revision_no DESC LIMIT 1""", (cycle["id"], audience)).fetchone()
-    if not row:
-        raise ValueError("M8_REPORT_NOT_FOUND")
-    return read_report(connection, row["id"])
 
 
 def _pdf_coverage(coverage: dict, context: dict | None = None) -> list[dict]:

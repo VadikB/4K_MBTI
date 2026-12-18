@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+from Api import retired_assessment_operations
+
 
 def command_request(*, assignment_ref, user_ids, role_profile_version_id=None,
                     assessment_configuration_id=None, situation_review_mode=None,
@@ -48,6 +50,7 @@ def fingerprint(request: dict, *, legacy=False) -> str:
 
 
 def ensure_schema(connection) -> None:
+    retired_assessment_operations.ensure_schema(connection)
     connection.execute('''CREATE TABLE IF NOT EXISTS organization_assessment_assignment_operation_results (
         organization_id BIGINT NOT NULL,
         actor_user_id BIGINT NOT NULL,
@@ -70,12 +73,16 @@ def ensure_schema(connection) -> None:
 def claim(connection, *, organization_id, actor_user_id, operation_id, request) -> bool:
     """Unique INSERT waits for a concurrent transaction; its effects commit together."""
     scope = (organization_id, actor_user_id, operation_id)
+    _check_retired(connection, scope, request)
     # Keep the existing header hash readable by the previous application. The
     # immutable result stores the full request/hash, including the config selector.
     created = connection.execute('''INSERT INTO organization_assessment_assignment_operations
         (organization_id,actor_user_id,operation_id,request_fingerprint) VALUES(%s,%s,%s,%s)
         ON CONFLICT(organization_id,actor_user_id,operation_id) DO NOTHING RETURNING operation_id''',
         (*scope, fingerprint(request, legacy=True))).fetchone()
+    # The insert can wait behind a concurrent schema transition. Recheck
+    # before the caller can produce any business effects in this transaction.
+    _check_retired(connection, scope, request)
     check_scope(connection, scope=scope, request=request)
     return created is not None
 
@@ -89,8 +96,21 @@ def check_scope(connection, *, scope, request) -> dict | None:
     return dict(receipt) if receipt else None
 
 
+def _check_retired(connection, scope, request):
+    retired = retired_assessment_operations.read(connection, kind='assignment',
+        organization_id=scope[0], actor_scope=scope[1], operation_id=scope[2])
+    if retired is None:
+        return
+    legacy = retired['legacy_hash']
+    if ((legacy and request.get('assessment_configuration_id') is not None)
+            or fingerprint(request, legacy=legacy) != retired['request_fingerprint']):
+        raise ValueError('ASSIGNMENT_OPERATION_SCOPE_MISMATCH')
+    raise ValueError('ASSIGNMENT_OPERATION_RETIRED')
+
+
 def read(connection, *, organization_id, actor_user_id, operation_id, request) -> dict | None:
     scope = (organization_id, actor_user_id, operation_id)
+    _check_retired(connection, scope, request)
     receipt = check_scope(connection, scope=scope, request=request)
     if receipt is None:
         return None

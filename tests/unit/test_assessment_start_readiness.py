@@ -5,7 +5,7 @@ import pytest
 
 from Api.assessment_start_readiness import plan_gate
 from Api.m5_case_runtime import checksum
-from Api.assessment.legacy_json import checksum as candidate_checksum
+from tests.legacy_execution.legacy_json import checksum as candidate_checksum
 from Api.pilot_plan_admission import project_plan
 from tests.unit.test_pilot_plan_admission import inputs, snapshot
 

@@ -43,7 +43,7 @@ TABLES = (
     'questionnaire_response_revisions', 'assessment_organization_contexts',
     'assessment_organization_context_versions',
     'assessments', 'assessment_personalized_profiles', 'participant_acquaintance_confirmations',
-    'assessment_preparation_jobs', 'product_cycle_preparation_operations', 'm5_cycles',
+    'assessment_preparation_jobs',
     'participant_data_issue_reports', 'participant_data_issue_replies', 'participant_data_issue_operations',
 )
 
@@ -54,8 +54,10 @@ def persist_evidence():
     from Api.config import settings
     with get_connection() as c:
         activity = {table: c.execute(f'SELECT count(*) AS n FROM {table}').fetchone()['n'] for table in (
-            'm5_cycles', 'm5_assessment_situations', 'product_cycle_preparation_operations',
             'assessment_preparation_jobs', 'm5_generation_lab_runs')}
+        for table in ('m5_cycles', 'm5_assessment_situations', 'product_cycle_preparation_operations'):
+            assert c.execute('SELECT to_regclass(%s) AS relation', (table,)).fetchone()['relation'] is None
+            activity[table] = 0
         pg_version = c.execute('SELECT version() AS value').fetchone()['value']
         isolation = c.execute('SHOW default_transaction_isolation').fetchone()['default_transaction_isolation']
     credentials_absent = not settings.deepseek_api_keys and not settings.email_provider
@@ -200,12 +202,12 @@ def assignment_counts(s):
         assignments = c.execute('SELECT id FROM organization_assessment_assignments WHERE organization_id=%s AND assignment_ref=%s', (s['org'], s['ref'])).fetchall()
         bindings = c.execute('''SELECT b.id,b.assignment_id FROM organization_assessment_source_bindings b
             JOIN organization_assessment_assignments a ON a.id=b.assignment_id WHERE a.organization_id=%s AND a.assignment_ref=%s''', (s['org'], s['ref'])).fetchall()
-        cycles = c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']
+        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
         assessments = c.execute('''SELECT a.assessment_id::text AS assessment_id, a.assignment_id, a.program_definition_id
             FROM assessments a JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
             WHERE assignment.organization_id=%s AND assignment.assignment_ref=%s ORDER BY a.assignment_id''',
             (s['org'], s['ref'])).fetchall()
-        return {'assignments': assignments, 'bindings': bindings, 'assessments': assessments, 'cycles': cycles}
+        return {'assignments': assignments, 'bindings': bindings, 'assessments': assessments, 'cycles': 0}
 
 
 def test_ac06_ordinary_admin_cannot_connect_or_mutate_foreign(scope):

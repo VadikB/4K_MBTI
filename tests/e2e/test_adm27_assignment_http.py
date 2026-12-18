@@ -35,6 +35,8 @@ class Connection:
         self.bound_assignment_ids = []
 
     def execute(self, sql, params=()):
+        if "to_regclass(current_schema()||'.retired_assessment_operations')" in sql:
+            return Result(one={'relation': None})
         if 'INSERT INTO organization_assessment_assignment_operation_results' in sql:
             import json
             self.results[tuple(params[:3])] = {'request_json':json.loads(params[3]),

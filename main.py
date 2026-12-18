@@ -14,15 +14,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from Api.database import ensure_core_schema, get_connection, get_connection_pool_stats
-from Api import educational_project_organizations
+from Api.database import get_connection, get_connection_pool_stats
 from Api.educational_project_organization_routes import router as educational_project_router
 from Api.routes import router as users_router
 from Api.integration_assessment_configuration_routes import router as integration_configurations_router
 from Api.telegram_channel_routes import router as telegram_channel_router
 from Api.system_logging import configure_application_logging, configure_database_logging, write_system_log
 from Api.web_session_service import web_session_service
-from Api.m5_generation_lab import ensure_lab_schema
+from Api.schema_bootstrap import check_schema
 
 app = FastAPI(title="Agent_4K API", docs_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -39,38 +38,12 @@ WEB_DIR = BASE_DIR / "web"
 DEV_PREVIEWS_DIR = BASE_DIR / "dev_previews"
 SWAGGER_UI_DIR = WEB_DIR / "vendor" / "swagger-ui"
 
-if os.getenv("AGENT4K_ISOLATED_STAND") == "1":
-    from Api.schema_bootstrap import check_schema
-    with get_connection() as connection:
-        check_schema(connection)
-ensure_core_schema()
-if educational_project_organizations.registration_enabled(settings):
-    with get_connection() as educational_project_connection:
-        educational_project_connection.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-            ("educational-project-organization-schema",),
-        )
-        educational_project_organizations.ensure_schema(educational_project_connection)
-        educational_project_connection.commit()
-with get_connection() as telegram_schema_connection:
-    telegram_schema_connection.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("educational-channel-schema",),
-    )
-    if settings.tg_student_channel_enabled:
-        from Api.telegram_channel import ensure_schema as ensure_telegram_schema
-        ensure_telegram_schema(telegram_schema_connection)
-    else:
-        from Api.telegram_channel import ensure_channel_operation_link
-        ensure_channel_operation_link(telegram_schema_connection)
-    telegram_schema_connection.commit()
-
 with get_connection() as connection:
+    connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    check_schema(connection)
     if settings.deletion_ledger_path:
         from Api.deletion_ledger import assert_reconciled
         assert_reconciled(connection, settings.deletion_ledger_path)
-    ensure_lab_schema(connection)
-    connection.commit()
-web_session_service.ensure_schema()
 configure_application_logging()
 if settings.runtime_logs_to_db:
     configure_database_logging()

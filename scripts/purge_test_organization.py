@@ -52,7 +52,6 @@ NON_OWNING_REFERENCES = {
     ("web_user_sessions", ("selected_organization_id",)),
     ("case_set_reuse_audits", ("profile_id",)),
     ("case_set_reuse_audits", ("source_profile_id",)),
-    ("case_set_reuse_audits", ("source_session_id",)),
     ("assessment_preparation_batch_items", ("operation_id",)),
 }
 
@@ -150,7 +149,6 @@ def _foreign_keys(connection: psycopg.Connection, tables: dict[int, TableRef]) -
         ("organizations", "organization_transfer_operations", "id", "expected_source_organization_id"),
         ("organizations", "organization_transfer_operations", "id", "target_organization_id"),
         ("users", "system_logs", "id", "user_id"),
-        ("user_sessions", "system_logs", "id", "session_id"),
     ):
         if parent not in by_name or child not in by_name:
             continue
@@ -197,30 +195,22 @@ def _seed_by_organization_id(
         )
 
 
-def _seed_legacy_assessment_rows(
+def _seed_orphan_preparation_jobs(
     connection: psycopg.Connection,
     tables: dict[int, TableRef],
 ) -> None:
     by_name = {table.name: table for table in tables.values()}
-    if by_name.get("organization_memberships") is None or by_name.get("users") is None:
+    target = by_name.get("assessment_preparation_jobs")
+    if target is None or target.oid not in _column_tables(connection, "user_id"):
         return
-    for table_name in ("user_sessions", "assessment_preparation_jobs"):
-        target = by_name.get(table_name)
-        if target is None or target.oid not in _column_tables(connection, "user_id"):
-            continue
-        connection.execute(
-            sql.SQL(
-                "INSERT INTO organization_purge_rows(table_oid, row_ctid) "
-                "SELECT %s, target.ctid FROM {}.{} target "
-                "WHERE EXISTS (SELECT 1 FROM organization_purge_orphan_users candidate "
-                "WHERE candidate.user_id = target.user_id) "
-                "ON CONFLICT DO NOTHING"
-            ).format(
-                sql.Identifier(target.schema),
-                sql.Identifier(target.name),
-            ),
-            (target.oid,),
-        )
+    connection.execute(
+        sql.SQL("""INSERT INTO organization_purge_rows(table_oid, row_ctid)
+            SELECT %s, target.ctid FROM {}.{} target
+            WHERE EXISTS (SELECT 1 FROM organization_purge_orphan_users candidate
+            WHERE candidate.user_id = target.user_id) ON CONFLICT DO NOTHING""").format(
+                sql.Identifier(target.schema), sql.Identifier(target.name)),
+        (target.oid,),
+    )
 
 
 def _seed_orphan_users(
@@ -590,11 +580,8 @@ def _stage_preparation_observations(connection, tables: dict[int, TableRef]) -> 
     observations = by_name.get("preparation_observations")
     if observations is None:
         return
-    # Assignment and outbox ownership are checked against the writer's
-    # organization. Older observations are reachable only during an explicit
-    # purge and through an already selected historical owner.
+    # Assignment and outbox ownership are checked against the writer's organization.
     current_problems = "o.source='alarm' AND o.kind='assessment_case'"
-    historical_findings = "(o.source='context_case_selection' OR (o.source='alarm' AND o.kind<>'assessment_case'))"
     links = (
         ("organization_assessment_assignments", "id", "o.scope_json->>'assignment_id'",
          f"(o.source='assessment_incident' OR ({current_problems})) "
@@ -602,13 +589,6 @@ def _stage_preparation_observations(connection, tables: dict[int, TableRef]) -> 
         ("assessment_problem_outbox", "problem_id", "o.operation_id",
          f"{current_problems} AND p.payload->>'organization_id'=o.scope_json->>'organization_id' "
          "AND p.payload->>'assignment_id'=o.scope_json->>'assignment_id'"),
-        ("m5_cycles", "cycle_id", "o.scope_json->>'cycle_id'", historical_findings),
-        ("m5_assessment_situations", "assessment_situation_id", "o.scope_json->>'situation_id'",
-         f"{historical_findings} AND NOT o.scope_json ? 'cycle_id'"),
-        ("m5_cycles", "cycle_id", "o.operation_id", "o.source IN ('report','recovery')"),
-        ("product_cycle_preparation_operations", "operation_id", "o.operation_id", "o.source='cycle'"),
-        ("product_cycle_preparation_operations", "operation_id", "o.scope_json->>'operation_id'",
-         f"{historical_findings} AND NOT o.scope_json ? 'cycle_id'"),
         ("users", "id", "o.scope_json->>'user_id'", "o.source='sync'"),
     )
     for parent_name, column, reference, source in links:
@@ -689,7 +669,7 @@ def build_purge_plan(connection: psycopg.Connection, organization_id: int) -> tu
     )
     _seed_by_organization_id(connection, tables, organization_id)
     _seed_orphan_users(connection, tables, organization_id)
-    _seed_legacy_assessment_rows(connection, tables)
+    _seed_orphan_preparation_jobs(connection, tables)
     _freeze_purge_plan(connection, tables, foreign_keys, organization_id=organization_id)
 
     # Stop on ownership that crosses the requested organization rather than

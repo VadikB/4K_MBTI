@@ -3,7 +3,7 @@
 import json
 from hashlib import sha256
 
-from Api import cycle_review_provenance as provenance
+from tests.legacy_execution import cycle_review_provenance as provenance
 from Api.cycle_review_html import _call_provenance, _model_calls, _provenance
 
 

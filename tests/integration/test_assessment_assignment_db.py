@@ -816,6 +816,14 @@ def test_student_existing_publication_uses_same_assignment_and_plan(
     autonomous = registry_recovery == "dispatcher"
     recovery = registry_recovery is True
     _set_legacy_flags(monkeypatch, recovery)
+    if autonomous:
+        from scripts.test_stand import prepare
+
+        # The real app checks the complete v2 schema on each start.
+        with monkeypatch.context() as bootstrap:
+            for module in (auth_service, database, sessions):
+                bootstrap.setattr(module, "get_connection", release_db)
+            prepare()
     bundle = load_test_release()
     with release_db() as connection:
         publisher, participant, organization, _, _ = seed_baseline(connection)

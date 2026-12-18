@@ -8,7 +8,7 @@ from Api.m5_battery_contract import load_scenario
 from Api.m5_case_runtime import checksum
 from Api.m7_planning_package import methodology_targets
 from Api.pilot_plan_admission import project_eligible_route
-from Api.assessment.preparation_history import public_operation
+from tests.legacy_execution.preparation_history import public_operation
 
 
 pytestmark = pytest.mark.unit

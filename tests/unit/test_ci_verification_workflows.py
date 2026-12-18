@@ -10,9 +10,22 @@ BROWSER_RECEIPT = (ROOT / "tests/browser/fixtures/run-receipt.mjs").read_text(en
 BROWSER_LAUNCHER = "node tests/browser/fixtures/run-receipt.mjs"
 
 
-def test_pull_request_ci_contains_only_fast_jobs() -> None:
+def test_pull_request_ci_requires_both_legacy04_suites_even_in_draft() -> None:
     assert "frontend:\n    if: github.event_name == 'pull_request'" in CI
-    assert "pytest:\n    if: github.event_name == 'pull_request'" in CI
+    pytest_job = CI.split("  pytest:\n", 1)[1].split("  legacy04:\n", 1)[0]
+    assert "if: always() && github.event_name == 'pull_request'" in pytest_job
+    assert "needs: legacy04" in pytest_job
+    assert "LEGACY04_RESULT: ${{ needs.legacy04.result }}" in pytest_job
+    assert 'test "$LEGACY04_RESULT" = success' in pytest_job
+    legacy04 = CI.split("  legacy04:\n", 1)[1].split("  deploy-test:\n", 1)[0]
+    assert "if: github.event_name == 'pull_request'" in legacy04
+    assert "github.event.pull_request.draft" not in legacy04
+    assert "suite: [clean, upgrade]" in legacy04
+    for suite in ("clean", "upgrade"):
+        assert f"if: matrix.suite == '{suite}'" in legacy04
+        assert f"--run-integration -s tests/integration/test_legacy04_{suite}_db.py" in legacy04
+    for regression in ("runtime_schema", "admin_journey"):
+        assert f"tests/integration/test_legacy04_{regression}_db.py" in legacy04
     assert "Integration tests" not in CI
     assert "Browser acceptance (isolated bootstrap 10.2)" not in CI
 

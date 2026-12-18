@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import pytest
-from Api.preparation_observation import project, reference
+from Api.preparation_observation import reference
+from tests.legacy_execution.preparation_observation import project
 
 NOW = datetime(2026,11,16,12,tzinfo=timezone.utc)
 

@@ -14,7 +14,7 @@ from Api.deepseek_client import DeepSeekClient
 from Api.llm import deepseek_gateway as gateway_module
 from Api.llm.contracts import LlmCapacityError, LlmGatewayError
 from Api.llm.deepseek_gateway import DeepSeekGateway
-from Api.assessment.preparation_history import public_operation
+from tests.legacy_execution.preparation_history import public_operation
 
 
 class _Response:
