@@ -1,4 +1,4 @@
-"""Исторический M6/C-54 читается после удаления всех старых writers/workers."""
+"""Исторический контракт чтения M6/C-54 на отдельной синтетической схеме v1."""
 from contextlib import contextmanager
 import json
 from pathlib import Path
@@ -14,6 +14,35 @@ from tests.unit.test_legacy_m6_assessment import assessment_input,final_output
 
 pytestmark=pytest.mark.integration
 
+
+def _create_historical_recording_tables(c):
+    # Current startup has no legacy execution schema. This historical reader
+    # test supplies only the original recording dependencies in its own schema.
+    c.execute("""CREATE TABLE m5_cycles (
+        id BIGINT PRIMARY KEY, cycle_id UUID UNIQUE NOT NULL, owner_user_id BIGINT NOT NULL REFERENCES users(id),
+        personalized_profile_id BIGINT NOT NULL REFERENCES assessment_personalized_profiles(id),
+        profile_ref_json JSONB NOT NULL, selected_role_ref_json JSONB NOT NULL, target_set_json JSONB NOT NULL,
+        target_set_checksum TEXT NOT NULL, time_budget_seconds INTEGER NOT NULL,
+        calendar_window_seconds INTEGER NOT NULL, parameter_sources_json JSONB NOT NULL, usage_scope TEXT NOT NULL,
+        status TEXT NOT NULL, created_by BIGINT NOT NULL REFERENCES users(id),
+        execution_manifest_json JSONB, execution_manifest_checksum TEXT)""")
+    c.execute("""CREATE TABLE m5_cycle_sessions (
+        id BIGINT PRIMARY KEY, session_id UUID UNIQUE NOT NULL, cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id),
+        ordinal INTEGER NOT NULL, status TEXT NOT NULL, created_by BIGINT NOT NULL REFERENCES users(id),
+        UNIQUE (cycle_db_id,ordinal))""")
+    c.execute("""CREATE TABLE m5_assessment_situations (
+        id BIGINT PRIMARY KEY, assessment_situation_id UUID UNIQUE NOT NULL,
+        case_version_id BIGINT NOT NULL REFERENCES m5_case_versions(id),
+        personalized_profile_id BIGINT NOT NULL REFERENCES assessment_personalized_profiles(id),
+        cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id), session_db_id BIGINT NOT NULL REFERENCES m5_cycle_sessions(id),
+        usage_scope TEXT NOT NULL, status TEXT NOT NULL, snapshot_json JSONB NOT NULL,
+        execution_payload_json JSONB NOT NULL, snapshot_checksum TEXT NOT NULL)""")
+    c.execute("""CREATE TABLE m5_c45_handoffs (
+        handoff_id UUID PRIMARY KEY, assessment_situation_db_id BIGINT NOT NULL REFERENCES m5_assessment_situations(id),
+        mode TEXT NOT NULL, boundary_sequence INTEGER NOT NULL, envelope_json JSONB NOT NULL,
+        envelope_checksum TEXT NOT NULL, receiver_status TEXT NOT NULL)""")
+
+
 @pytest.fixture
 def archived(test_database_url):
     schema='legacy_m6_pytest_'+uuid4().hex
@@ -28,7 +57,10 @@ def archived(test_database_url):
         with connect() as c:
             c.execute('CREATE TABLE users(id BIGINT PRIMARY KEY)');c.execute('INSERT INTO users VALUES(99)')
             c.execute('CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY,status TEXT,content_json JSONB,provenance_json JSONB,checksum TEXT)')
-            ensure_m5_runtime_schema(c);history.ensure_schema(c)
+            ensure_m5_runtime_schema(c)
+            assert c.execute("SELECT to_regclass('m5_assessment_situations') AS name").fetchone()['name'] is None
+            _create_historical_recording_tables(c)
+            history.ensure_schema(c)
             handoff=insert_saved_recording(c)
         yield connect,handoff
     finally:

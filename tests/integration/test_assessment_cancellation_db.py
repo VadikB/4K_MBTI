@@ -16,7 +16,6 @@ from tests.integration.test_assessment_assignment_db import _controlled_as, _con
 from tests.integration.test_assessment_m6_db import fanout, pairs
 from tests.integration.test_assessment_recovery_db import scenario  # noqa: F401
 from tests.integration.test_assessment_runtime_db import drain
-from tests.path_admin_browser_inputs import seed_cabinet_cycle
 
 pytestmark = pytest.mark.integration
 START = {"request_id": "adm-path-start", "kind": "start", "expected_position": 0}
@@ -355,27 +354,18 @@ def test_diagnostic_marks_closed_history_without_start_evidence_as_ambiguous(sce
     assert row["started_at_utc"] is row["start_accepted_at_utc"] is None
 
 
-def test_diagnostic_uses_legacy_cycle_evidence_and_requires_exact_link(scenario):
+def test_diagnostic_ignores_legacy_cycle_even_with_exact_assignment(scenario):
     with scenario.connect() as connection:
-        profile_id = connection.execute("SELECT profile_id FROM assessments WHERE assessment_id=%s",
-                                        (scenario.identity,)).fetchone()["profile_id"]
-        scope = {"org": scenario.organization}
-        cycle_args = (connection, scope, scenario.participant, scenario.assignment, profile_id)
-        begun, _ = seed_cabinet_cycle(*cycle_args, "active")
-        completed, _ = seed_cabinet_cycle(*cycle_args, "calculated")
-        ambiguous, legacy_id = seed_cabinet_cycle(*cycle_args, "active")
-        connection.execute("UPDATE m5_cycles SET started_at=NULL WHERE id=%s", (legacy_id,))
-        seed_cabinet_cycle(*cycle_args, "prepared")
-        seed_cabinet_cycle(connection, scope, scenario.participant, None, profile_id, "active")
+        assert connection.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None
+        connection.execute("""CREATE TABLE m5_cycles (
+            cycle_id UUID PRIMARY KEY, owner_user_id BIGINT, organization_id BIGINT, assignment_id BIGINT,
+            status TEXT, usage_scope TEXT, started_at TIMESTAMPTZ,
+            collection_closed_at TIMESTAMPTZ, close_reason TEXT)""")
+        connection.execute("""INSERT INTO m5_cycles VALUES
+            (%s,%s,%s,%s,'calculated','assessment',NOW()-INTERVAL '2 minutes',NOW()-INTERVAL '1 minute',NULL)""",
+            (uuid4(), scenario.participant, scenario.organization, scenario.assignment))
     _simulate_historical_revocation(scenario)
-
-    rows = _diagnostic_rows(scenario)
-    assert {row["runtime_id"]: row["revocation_phase"] for row in rows} == {
-        str(begun): "started_before_revocation",
-        str(completed): "completed_before_revocation",
-        str(ambiguous): "ambiguous_history",
-    }
-    assert all(row["runtime_kind"] == "legacy_cycle" and row["assignment_id"] == scenario.assignment for row in rows)
+    assert _diagnostic_rows(scenario) == []
 
 
 def _wait_for_assignment_lock(scenario, blocker_pid, concurrent_call):

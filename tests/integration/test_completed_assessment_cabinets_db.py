@@ -10,6 +10,21 @@ from tests.integration.test_assessment_recovery_db import scenario, s02_open_fir
 pytestmark = pytest.mark.integration
 
 
+def _create_legacy_session_decoys(connection):
+    connection.execute('''
+        CREATE TABLE user_sessions (
+            id SERIAL PRIMARY KEY, session_code TEXT NOT NULL, user_id BIGINT NOT NULL REFERENCES users(id),
+            assessment_code TEXT, status TEXT NOT NULL);
+        CREATE TABLE session_cases (
+            id SERIAL PRIMARY KEY, session_id BIGINT NOT NULL REFERENCES user_sessions(id),
+            user_id BIGINT NOT NULL REFERENCES users(id), case_registry_id BIGINT REFERENCES cases_registry(id), status TEXT);
+        CREATE TABLE session_skill_assessments (
+            id SERIAL PRIMARY KEY, session_id BIGINT NOT NULL REFERENCES user_sessions(id),
+            user_id BIGINT NOT NULL REFERENCES users(id), skill_id BIGINT NOT NULL REFERENCES skills(id),
+            assessed_level_code TEXT);
+    ''')
+
+
 def test_closed_assessment_has_one_processing_card_in_both_cabinets(scenario):
     closed = payload(scenario.owner.post(scenario.url + "/runtime/commands", json={
         "request_id": "adm04-finish", "kind": "finish", "expected_position": 0,
@@ -55,6 +70,7 @@ def test_profile_and_qa_keep_assessment_facts_and_ignore_session_decoys(scenario
 
     legacy_code = 'LEGACY03.SYNTHETIC'
     with scenario.connect() as connection:
+        _create_legacy_session_decoys(connection)
         case = connection.execute("""INSERT INTO cases_registry (case_id_code,case_type_passport_id,title)
             SELECT %s,id,'Синтетический кейс QA' FROM case_type_passports ORDER BY id LIMIT 1 RETURNING id""",
             (legacy_code,)).fetchone()['id']
@@ -365,9 +381,7 @@ def test_selected_publication_survives_unpublished_revision_and_rechecks_access(
         sizes = connection.execute("""SELECT
             (SELECT count(*) FROM assessment_work) AS work,
             (SELECT count(*) FROM m8_result_revisions) AS revisions,
-            (SELECT count(*) FROM m8_reports) AS reports,
-            (SELECT count(*) FROM m5_cycles) AS cycles,
-            (SELECT count(*) FROM m5_cycle_sessions) AS sessions""").fetchone()
+            (SELECT count(*) FROM m8_reports) AS reports""").fetchone()
 
     page = payload(scenario.admin.get(registry, params=filters))
     assert page["total"] == 1
@@ -386,10 +400,11 @@ def test_selected_publication_survives_unpublished_revision_and_rechecks_access(
         assert sizes == connection.execute("""SELECT
             (SELECT count(*) FROM assessment_work) AS work,
             (SELECT count(*) FROM m8_result_revisions) AS revisions,
-            (SELECT count(*) FROM m8_reports) AS reports,
-            (SELECT count(*) FROM m5_cycles) AS cycles,
-            (SELECT count(*) FROM m5_cycle_sessions) AS sessions""").fetchone()
-        assert sizes["cycles"] == sizes["sessions"] == 0
+            (SELECT count(*) FROM m8_reports) AS reports""").fetchone()
+        assert connection.execute("SELECT to_regclass('m5_cycles') AS cycles, "
+                                  "to_regclass('m5_cycle_sessions') AS sessions").fetchone() == {
+                                      'cycles': None, 'sessions': None,
+                                  }
         assert connection.execute("""SELECT count(*) AS reads FROM m8_report_access_events
             WHERE report_id=%s""", (report_id,)).fetchone()["reads"] == 2
         connection.execute("UPDATE organization_memberships SET role='member' WHERE organization_id=%s AND role='admin'",
@@ -625,6 +640,7 @@ def test_mixed_schema_reporting_http_never_queries_legacy_relations(scenario, tw
     (first_saved, first_report), (second_saved, second_report) = two_completed_assessments
     first_identity, second_identity = first_saved["assessment_id"], second_saved["assessment_id"]
     with scenario.connect() as connection:
+        _create_legacy_session_decoys(connection)
         legacy_report = insert_legacy_crosslinks(connection, scenario, first_saved, first_report)
         legacy_cycle = connection.execute("""SELECT c.cycle_id FROM m5_cycles c
             JOIN m8_results r ON r.cycle_db_id=c.id

@@ -93,8 +93,9 @@ def test_exact_release_seed_minimal_sources_and_cleanup(owned_release_stand, tmp
         counts = {name: c.execute('SELECT count(*) AS n FROM ' + table).fetchone()['n']
                   for name, table in {'users': 'users', 'organizations': 'organizations',
                       'memberships': 'organization_memberships', 'assignments': 'organization_assessment_assignments',
-                      'profiles': 'assessment_personalized_profiles', 'cycles': 'm5_cycles'}.items()}
-        assert counts == {'users': 1, 'organizations': 0, 'memberships': 0, 'assignments': 0, 'profiles': 0, 'cycles': 0}
+                      'profiles': 'assessment_personalized_profiles', 'assessments': 'assessments'}.items()}
+        assert counts == {'users': 1, 'organizations': 0, 'memberships': 0, 'assignments': 0, 'profiles': 0, 'assessments': 0}
+        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
         program = dict(c.execute('SELECT * FROM assessment_program_definitions WHERE id=%s',
                                (source['program']['id'],)).fetchone())
         assert all(program[key] == value for key, value in ref['program'].items())

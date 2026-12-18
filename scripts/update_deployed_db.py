@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import json
 
 from Api.agent import interviewer_agent
 from Api.database import ensure_core_schema, get_connection, recompute_case_quality_checks
+from Api.schema_bootstrap import check_schema
 
 
 @dataclass(slots=True)
@@ -59,6 +61,8 @@ def run_check() -> None:
 
 
 def run_apply(*, backfill_users: bool, recompute_case_quality: bool) -> None:
+    with get_connection() as connection:
+        check_schema(connection)
     print("Applying database updates...")
     ensure_core_schema()
 
@@ -82,16 +86,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Bring an already deployed Agent_4K PostgreSQL database to the current application schema.",
     )
-    parser.add_argument(
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument(
         "--check",
         action="store_true",
         help="Only verify the connection and print a short database summary.",
     )
-    parser.add_argument(
+    action.add_argument(
         "--apply",
         action="store_true",
-        help="Apply schema updates via ensure_core_schema().",
+        help="Apply the current schema's additive updates via ensure_core_schema().",
     )
+    action.add_argument('--legacy04-preflight', action='store_true',
+                        help='Inventory a stopped synthetic LEGACY-04 guard database.')
+    action.add_argument('--legacy04-apply', action='store_true',
+                        help='Migrate a stopped synthetic LEGACY-04 guard database.')
     parser.add_argument(
         "--backfill-users",
         action="store_true",
@@ -109,14 +118,19 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
 
-    if not args.check and not args.apply:
-        parser.error("Choose one of: --check or --apply")
-
-    if args.check and args.apply:
-        parser.error("Use either --check or --apply, not both together")
+    if not args.apply and (args.backfill_users or args.recompute_case_quality):
+        parser.error('Backfill and quality recomputation require --apply')
 
     if args.check:
         run_check()
+        return
+    if args.legacy04_preflight or args.legacy04_apply:
+        from Api.assessment import legacy_cleanup
+
+        with get_connection() as connection:
+            result = (legacy_cleanup.inspect(connection) if args.legacy04_preflight
+                      else legacy_cleanup.migrate(connection))
+        print(json.dumps(result, sort_keys=True))
         return
 
     run_apply(

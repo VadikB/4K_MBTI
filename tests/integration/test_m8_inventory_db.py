@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from Api import m8_report_access
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload, release_db  # noqa: F401
-from tests.assessment_report_fixture import insert_legacy_crosslinks
+from tests.assessment_report_fixture import ensure_mixed_m8_fixture, insert_legacy_crosslinks
 from tests.integration.test_assessment_recovery_db import scenario, s02_open_first  # noqa: F401
 from tests.integration.test_completed_assessment_cabinets_db import published_report  # noqa: F401
 
@@ -62,6 +62,8 @@ def test_m8_inventory_and_report_reads_preserve_four_shared_sets(scenario, publi
 
 def test_inventory_marks_conflicting_frozen_results_and_premature_report_unknown(scenario, published_report):
     saved, report = published_report
+    with scenario.connect() as connection:
+        ensure_mixed_m8_fixture(connection)
     before = _snapshot(scenario.connect)
     conflicts = {}
     with scenario.connect() as connection:

@@ -85,6 +85,8 @@ def owned(state):
 def prepare():
     from Api.database import get_connection,ensure_core_schema
     from Api.schema_bootstrap import bootstrap_base,check_schema,fingerprint
+    from Api import educational_project_organizations, telegram_channel
+    from Api.config import settings
     from Api.m5_generation_lab import ensure_lab_schema
     from Api.web_session_service import web_session_service
     from Api.auth_service import auth_service
@@ -95,7 +97,12 @@ def prepare():
         c.commit()
     ensure_core_schema()
     with get_connection() as c:
-        ensure_lab_schema(c);c.commit()
+        if educational_project_organizations.registration_enabled(settings):
+            educational_project_organizations.ensure_schema(c)
+        if settings.tg_student_channel_enabled:
+            telegram_channel.ensure_schema(c)
+        ensure_lab_schema(c)
+        c.commit()
     web_session_service.ensure_schema();auth_service.ensure_schema()
     from Api.agent import interviewer_agent
     interviewer_agent._ensure_session_schema()

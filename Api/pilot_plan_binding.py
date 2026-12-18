@@ -103,7 +103,7 @@ def validate_case_sources(connection, snapshot: dict, catalog_db_id: int) -> Non
             _require(admission["admitted"], "CASE_NOT_ADMITTED")
         else:
             evidence = connection.execute("""SELECT evidence_checksum FROM m5_qa_evidence
-                WHERE case_version_id=%s AND assessment_situation_id IS NULL AND result='PASS'""", (row["id"],)).fetchall()
+                WHERE case_version_id=%s AND result='PASS'""", (row["id"],)).fetchall()
             _require(set(expected["qa_checksums"]) <= {item["evidence_checksum"] for item in evidence},
                      "CASE_QA_SOURCE_MISMATCH")
 

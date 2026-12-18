@@ -118,7 +118,7 @@ def case_admission(
     rows = connection.execute(
         """SELECT id,scope,result,evidence_json,evidence_checksum,created_at
            FROM m5_qa_evidence
-           WHERE case_version_id=%s AND assessment_situation_id IS NULL
+           WHERE case_version_id=%s
            ORDER BY scope,id DESC""",
         (case_version_id,),
     ).fetchall()
@@ -349,6 +349,13 @@ def publish_catalog(
         raise ValueError("M5_CATALOG_DECISION_BASIS_REQUIRED")
     if publisher_release is not None:
         require_release_publisher(connection, published_by)
+    if not dry_run and case_version_ids:
+        # Child-row edits and publication take the same locks before reading
+        # the frozen content. The membership becomes visible before edits resume.
+        connection.execute(
+            "SELECT id FROM m5_case_versions WHERE id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+            (sorted({int(value) for value in case_version_ids}),),
+        ).fetchall()
     plan = publication_plan(connection, package_db_id=package_db_id, case_version_ids=case_version_ids,
                             usage_scope=usage_scope, organization_id=organization_id,
                             runtime_rule_version_id=runtime_rule_version_id,

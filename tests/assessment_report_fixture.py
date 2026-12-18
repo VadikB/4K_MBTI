@@ -71,6 +71,54 @@ def publish_registered_result(connect, saved, *, at):
         return published
 
 
+def ensure_mixed_m8_fixture(connection):
+    """Восстановить в тесте минимальный граф источников M8 из схемы 2.2.30."""
+    connection.execute('''
+        CREATE TABLE IF NOT EXISTS m5_cycles (
+            id BIGSERIAL PRIMARY KEY, cycle_id UUID UNIQUE NOT NULL, owner_user_id BIGINT NOT NULL,
+            organization_id BIGINT, assignment_id BIGINT, personalized_profile_id BIGINT NOT NULL,
+            profile_ref_json JSONB NOT NULL, selected_role_ref_json JSONB NOT NULL,
+            target_set_json JSONB NOT NULL, target_set_checksum TEXT NOT NULL, time_budget_seconds INTEGER NOT NULL,
+            calendar_window_seconds INTEGER NOT NULL, parameter_sources_json JSONB NOT NULL,
+            usage_scope TEXT NOT NULL, status TEXT NOT NULL, created_by BIGINT NOT NULL,
+            started_at TIMESTAMPTZ, collection_closed_at TIMESTAMPTZ);
+        CREATE TABLE IF NOT EXISTS m6_cycle_calculations (
+            id UUID PRIMARY KEY, cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id),
+            revision_no INTEGER NOT NULL, request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+            composition_checksum TEXT NOT NULL, input_json JSONB NOT NULL, input_hash TEXT NOT NULL,
+            result_json JSONB NOT NULL, result_hash TEXT NOT NULL, c56_json JSONB NOT NULL, c56_hash TEXT NOT NULL,
+            created_by BIGINT NOT NULL);
+        CREATE TABLE IF NOT EXISTS m7_c46_revisions (
+            id UUID PRIMARY KEY, cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id),
+            revision_no INTEGER NOT NULL, status TEXT NOT NULL, composition_checksum TEXT NOT NULL,
+            payload_json JSONB NOT NULL, payload_checksum TEXT NOT NULL);
+        ALTER TABLE m8_results ALTER COLUMN assessment_id DROP NOT NULL;
+        ALTER TABLE m8_results ADD COLUMN IF NOT EXISTS cycle_db_id BIGINT UNIQUE REFERENCES m5_cycles(id);
+        ALTER TABLE m8_results DROP CONSTRAINT IF EXISTS m8_results_one_source;
+        ALTER TABLE m8_results ADD CONSTRAINT m8_results_one_source CHECK(num_nonnulls(cycle_db_id,assessment_id)=1);
+        ALTER TABLE m8_result_revisions ADD COLUMN IF NOT EXISTS calculation_id UUID REFERENCES m6_cycle_calculations(id);
+        ALTER TABLE m8_result_revisions ADD COLUMN IF NOT EXISTS c46_revision_id UUID REFERENCES m7_c46_revisions(id);
+        CREATE TABLE IF NOT EXISTS m8_result_keys (
+            cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id), request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+            result_revision_id UUID NOT NULL REFERENCES m8_result_revisions(id), PRIMARY KEY(cycle_db_id,request_key));
+        CREATE TABLE IF NOT EXISTS m8_published_reports (
+            cycle_db_id BIGINT PRIMARY KEY REFERENCES m5_cycles(id), report_id UUID UNIQUE NOT NULL REFERENCES m8_reports(id));
+        CREATE TABLE IF NOT EXISTS m8_report_correction_candidates (
+            id UUID PRIMARY KEY, cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id),
+            expected_report_id UUID NOT NULL REFERENCES m8_reports(id),
+            result_revision_id UUID NOT NULL REFERENCES m8_result_revisions(id),
+            kind TEXT NOT NULL, incident_ref TEXT NOT NULL, participant_reason TEXT NOT NULL,
+            c67_json JSONB NOT NULL, c67_checksum TEXT NOT NULL, created_by BIGINT NOT NULL);
+        CREATE TABLE IF NOT EXISTS m8_report_corrections (
+            id UUID PRIMARY KEY, candidate_id UUID NOT NULL UNIQUE REFERENCES m8_report_correction_candidates(id),
+            cycle_db_id BIGINT NOT NULL REFERENCES m5_cycles(id),
+            previous_report_id UUID NOT NULL REFERENCES m8_reports(id), report_id UUID UNIQUE NOT NULL REFERENCES m8_reports(id),
+            request_key TEXT UNIQUE NOT NULL, request_hash TEXT NOT NULL, created_by BIGINT NOT NULL);
+        CREATE OR REPLACE FUNCTION prevent_m8_correction_history_change() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'M8 correction history is immutable'; END; $$ LANGUAGE plpgsql
+    ''')
+
+
 def insert_legacy_crosslinks(connection, scenario, saved, report):
     """Seed one synthetic M8 Cycle and four L01 cross-references in an isolated test."""
     from uuid import uuid4
@@ -80,6 +128,7 @@ def insert_legacy_crosslinks(connection, scenario, saved, report):
     from Api import m8_report_access
     from Api.m5_case_runtime import checksum
 
+    ensure_mixed_m8_fixture(connection)
     cycle_id, result_id, revision_id, report_id = (uuid4() for _ in range(4))
     profile_id = connection.execute("SELECT profile_id FROM assessments WHERE assessment_id=%s", (
         scenario.identity,

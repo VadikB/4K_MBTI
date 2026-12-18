@@ -88,10 +88,13 @@ def table_snapshot(connection, tables):
 
 def snapshot():
     tables = ('organization_assessment_assignments', 'organization_assessment_source_bindings', 'assessments',
-        'questionnaire_response_revisions', 'assessment_personalized_profiles', 'm5_cycles',
-        'assessment_preparation_jobs', 'product_cycle_preparation_operations')
+        'questionnaire_response_revisions', 'assessment_personalized_profiles',
+        'assessment_preparation_jobs', 'assessment_situations', 'assessment_work')
     with get_connection() as connection:
         result = table_snapshot(connection, tables)
+        for table in ('m5_cycles', 'product_cycle_preparation_operations'):
+            assert connection.execute('SELECT to_regclass(%s) AS relation', (table,)).fetchone()['relation'] is None, table
+            result[table] = {'count': 0, 'sha256': hashlib.sha256(b'[]').hexdigest()}
         result['user_profile_selection'] = [dict(row) for row in connection.execute('''
             SELECT id,active_profile_id,selected_role_profile_version_id FROM users ORDER BY id''').fetchall()]
     return result

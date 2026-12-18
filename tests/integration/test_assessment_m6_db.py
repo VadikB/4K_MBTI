@@ -170,8 +170,8 @@ def test_all_nine_have_55_pairs_39_unique_and_spec06_has_five(assessed,monkeypat
         published=results.latest_report(c,identity)
         assert published['results_revision_id']==saved['revision_id']
         assert published['c67']['descriptive']['status']=='ready'
-        assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
-        assert c.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n']==0
+        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
+        assert c.execute("SELECT to_regclass('m6_cycle_calculations') AS relation").fetchone()['relation'] is None
         from Api.m8_results import render_pdf
         assert render_pdf(published).startswith(b'%PDF')
 

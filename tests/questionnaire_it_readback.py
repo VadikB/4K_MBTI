@@ -32,11 +32,15 @@ def main():
                       'organization_context_versions': 'assessment_organization_context_versions',
                       'assignments': 'organization_assessment_assignments',
                       'profiles': 'assessment_personalized_profiles',
-                      'preparation_operations': 'product_cycle_preparation_operations',
-                      'cycles': 'm5_cycles',
-                      'assessment_situations': 'm5_assessment_situations',
-                      'assessment_answers': 'm5_dialogue_turns',
                   }.items()}
+        for name, table in {
+            'preparation_operations': 'product_cycle_preparation_operations',
+            'cycles': 'm5_cycles',
+            'assessment_situations': 'm5_assessment_situations',
+            'assessment_answers': 'm5_dialogue_turns',
+        }.items():
+            assert connection.execute('SELECT to_regclass(%s) AS relation', (table,)).fetchone()['relation'] is None, table
+            counts[name] = 0
         connection.rollback()
     print(json.dumps({'run_id': state['run_id'], 'database': state['database'],
                       'owner_verified': True, 'read_only_rollback': True,

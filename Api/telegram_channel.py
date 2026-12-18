@@ -422,34 +422,17 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
 
 
 def _require_completed_repeat_source(c, previous: dict) -> None:
-    from Api.assessment import assignment, results
+    from Api.assessment import results
 
-    assignment_id = previous["assessment_assignment_id"]
-    assessment = None
-    if assignment.schema_available(c):
-        assessment = c.execute(
-            "SELECT assessment_id,owner_user_id FROM assessments WHERE assignment_id=%s FOR UPDATE",
-            (assignment_id,),
-        ).fetchone()
-    if assessment is not None:
-        if assessment["owner_user_id"] != previous["recipient_user_id"]:
-            raise ValueError("EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
-        if not results.has_saved_completion(c, assessment["assessment_id"]):
-            raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
-        return
-
-    # Compatibility for the operator's historical generation change only.
-    cycles = c.execute(
-        """SELECT owner_user_id,organization_id,status,started_at
-           FROM m5_cycles WHERE assignment_id=%s FOR UPDATE""",
-        (assignment_id,),
-    ).fetchall()
-    if not cycles or any(
-        row["status"] != "calculated" or row["started_at"] is None
-        or row["owner_user_id"] != previous["recipient_user_id"]
-        or row["organization_id"] != previous["organization_id"]
-        for row in cycles
-    ):
+    assessment = c.execute(
+        "SELECT assessment_id,owner_user_id FROM assessments WHERE assignment_id=%s FOR UPDATE",
+        (previous["assessment_assignment_id"],),
+    ).fetchone()
+    if assessment is None:
+        raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
+    if assessment["owner_user_id"] != previous["recipient_user_id"]:
+        raise ValueError("EDUCATIONAL_REPEAT_SCOPE_MISMATCH")
+    if not results.has_saved_completion(c, assessment["assessment_id"]):
         raise ValueError("EDUCATIONAL_PREVIOUS_ASSIGNMENT_NOT_CALCULATED")
 
 

@@ -13,15 +13,9 @@ from Api.database import get_connection
 
 
 PROTECTED_REFERENCE_CHECKS = {
-    "session_cases": None,
-    "user_case_assignments": None,
-    "user_skill_coverage": None,
-    "user_sessions": "role_id IS NOT NULL",
+    "users": "role_id IS NOT NULL",
     "user_role_profiles": "role_id IS NOT NULL",
-    "session_skills": None,
-    "session_skill_assessments": None,
-    "session_case_skills": None,
-    "session_case_skill_analysis": None,
+    "assessments": None,
 }
 
 DELETE_ORDER = (

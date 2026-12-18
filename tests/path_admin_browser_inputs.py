@@ -115,7 +115,6 @@ def seed_cabinet(scope, *, visual_states=False):
     from Api.database import get_connection
     from Api.invitation_outcomes import encode_reason
     from Api.m5_case_runtime import checksum
-    from psycopg.types.json import Jsonb
     from tests.path_admin_contract_checks import confirm_participant_profile, payload, session
 
     names = {
@@ -143,6 +142,7 @@ def seed_cabinet(scope, *, visual_states=False):
     members = {'assign': scope['member'], 'unknown': scope['second']}
     invitations = {}
     with get_connection() as c:
+        assert_retired_cabinet_tables_absent(c)
         c.execute("UPDATE users SET full_name='Участник для назначения' WHERE id=%s", (members['assign'],))
         c.execute("UPDATE users SET full_name='Отправка не подтверждена' WHERE id=%s", (members['unknown'],))
         for key, name in names.items():
@@ -190,28 +190,14 @@ def seed_cabinet(scope, *, visual_states=False):
             assert assessment['plan_json']['profile']['id'] == profile_id, key
             assessments[key] = str(assessment['assessment_id'])
             if key in {'running', 'stale', 'first_failed', 'unknown_failure', 'assessment_failed'}:
-                # The old preparation records are negative controls for the current cabinet.
                 seed_cabinet_assessment_stage(c, assessment, 'preparing', failed=key != 'running')
-                status = 'running' if key in {'running', 'stale'} else 'failed'
-                operation = 'cabinet-' + uuid4().hex
-                request = {'kind': 'assessment', 'organization_id': scope['org'], 'assignment_ref': scope['ref'],
-                           'assignment_id': assignment_id, 'personalized_profile_id': profile_id,
-                           'questionnaire_revision_id': c.execute(
-                               'SELECT questionnaire_revision_id FROM organization_assessment_source_bindings WHERE assignment_id=%s',
-                               (assignment_id,)).fetchone()['questionnaire_revision_id']}
-                c.execute("""INSERT INTO product_cycle_preparation_operations
-                    (operation_id,user_id,request_json,request_checksum,status)
-                    VALUES(%s,%s,%s,%s,%s)""",
-                    (operation, member_id, Jsonb(request), checksum(request), status))
                 if key != 'unknown_failure':
+                    # A stale alarm in the shared history must not replace the exact Assessment state.
                     c.execute("""INSERT INTO preparation_observations
                         (source,operation_id,attempt_token,kind,stage,status,heartbeat_at)
                         VALUES('cycle',%s,'cabinet-fixture','assessment','checking',%s,
-                               NOW()-CASE WHEN %s THEN INTERVAL '3 minutes' ELSE INTERVAL '0 seconds' END)""",
-                        (operation, status, key == 'stale'))
-                if key == 'first_failed':
-                    _, cycle = seed_cabinet_cycle(c, scope, member_id, assignment_id, profile_id, 'prepared')
-                    seed_preparation_plan(c, member_id, cycle, planned=8)
+                            NOW()-CASE WHEN %s THEN INTERVAL '3 minutes' ELSE INTERVAL '0 seconds' END)""",
+                        ('cabinet-' + uuid4().hex, 'running' if key in {'running', 'stale'} else 'failed', key == 'stale'))
             elif key in {'ready', 'limited', 'no_result', 'without_score', 'unavailable', 'old_edition', 'processing_failed'}:
                 program = previous if key == 'old_edition' else current
                 if key == 'old_edition':
@@ -230,22 +216,18 @@ def seed_cabinet(scope, *, visual_states=False):
                         (uuid4(), identity))
                 else:
                     reports[key] = seed_cabinet_report(
-                        c, member_id, None, identity, 'ready' if key == 'old_edition' else key,
-                        newer_unpublished=key == 'ready', is_assessment=True)
-            else:
-                cycle_status = {'failed': 'paused', 'active': 'active', 'profile_ready': 'prepared'}.get(key, 'calculated')
-                cycle_id, cycle = seed_cabinet_cycle(c, scope, member_id, assignment_id, profile_id, cycle_status)
-                if key == 'legacy_report':
-                    reports[key] = seed_cabinet_report(c, member_id, cycle, cycle_id, 'ready')
-                    seed_cabinet_plan(c, member_id, cycle, None)
-                elif key == 'failed':
-                    seed_next_failure(c, member_id, cycle, cycle_id, profile_id,
-                        planned=8 if visual_states else 2, completed=2 if visual_states else 0)
-                    seed_cabinet_assessment_stage(c, assessment, 'waiting', failed=True, completed=1)
-                elif key == 'active':
-                    seed_cabinet_assessment_stage(c, assessment, 'active')
-                elif key == 'profile_ready':
-                    profiles[key] = {'assignment_id': assignment_id, 'profile_id': profile_id}
+                        c, member_id, identity, 'ready' if key == 'old_edition' else key,
+                        newer_unpublished=key == 'ready')
+            elif key == 'legacy_report':
+                # Identifiers from removed data must not resolve or enter the registry.
+                reports[key] = {'report_id': str(uuid4()), 'cycle_id': str(uuid4()),
+                                'results_revision_id': str(uuid4())}
+            elif key == 'failed':
+                seed_cabinet_assessment_stage(c, assessment, 'waiting', failed=True, completed=1)
+            elif key == 'active':
+                seed_cabinet_assessment_stage(c, assessment, 'active')
+            elif key == 'profile_ready':
+                profiles[key] = {'assignment_id': assignment_id, 'profile_id': profile_id}
             c.commit()
     with get_connection() as c:
         batch = 'cabinet-batch-' + uuid4().hex
@@ -285,19 +267,12 @@ def seed_cabinet(scope, *, visual_states=False):
             'peer_program_id': previous['program_definition_id']}
 
 
-def seed_cabinet_cycle(c, scope, member_id, assignment_id, profile_id, status):
-    cycle_id = uuid4()
-    cycle = c.execute("""INSERT INTO m5_cycles
-        (cycle_id,owner_user_id,organization_id,assignment_id,personalized_profile_id,
-         profile_ref_json,selected_role_ref_json,target_set_json,target_set_checksum,
-         time_budget_seconds,calendar_window_seconds,parameter_sources_json,
-         usage_scope,status,created_by,started_at,collection_closed_at)
-        VALUES(%s,%s,%s,%s,%s,'{}','{}','[]','synthetic',600,3600,'{}',
-        'assessment',%s,%s,CASE WHEN %s THEN NULL ELSE NOW() END,
-        CASE WHEN %s THEN NOW() END) RETURNING id""",
-        (cycle_id, member_id, scope['org'], assignment_id, profile_id, status, member_id,
-         status == 'prepared', status in {'calculation_pending', 'calculated'})).fetchone()['id']
-    return cycle_id, cycle
+def assert_retired_cabinet_tables_absent(c):
+    retired = ('m5_cycles', 'm5_cycle_sessions', 'm5_assessment_situations',
+               'm7_cycle_plans', 'm6_cycle_calculations', 'product_cycle_preparation_operations')
+    retained = c.execute("""SELECT name FROM unnest(%s::text[]) AS names(name)
+        WHERE to_regclass(name) IS NOT NULL""", (list(retired),)).fetchall()
+    assert retained == []
 
 
 def seed_cabinet_programs(c, scope):
@@ -348,73 +323,6 @@ def seed_cabinet_programs(c, scope):
         (organization_id,program_definition_id,connected_by_user_id,operation_id,request_fingerprint)
         VALUES(%s,%s,%s,'cabinet-peer','synthetic')""", (peer_org, previous['program_definition_id'], scope['super']))
     return current, previous, peer_org
-
-
-def seed_cabinet_plan(c, member_id, cycle, program):
-    from tests.historical_assessment_fixture import insert_original_plan
-
-    content = {'status': 'READY', 'route': []}
-    if program:
-        content['pilot_plan_binding'] = {
-            'contract': 'm7_pilot_plan_binding/1',
-            'program_ref': {'id': program['program_definition_id'], 'code': program['program_code'],
-                            'version': program['program_version'], 'checksum': program['definition_checksum'],
-                            'connection_id': program['connection_id']}}
-    insert_original_plan(c, cycle={'id': cycle}, profile_ref={}, full_targets=[], planned_targets=[], requirements=[],
-              rules={'snapshot_checksum': 'synthetic'}, content=content, created_by=member_id,
-              key=f'cabinet-report-{cycle}', request_hash='synthetic')
-
-
-def seed_preparation_plan(c, member_id, cycle, *, planned):
-    from Api.m5_case_runtime import checksum
-    from psycopg.types.json import Jsonb
-
-    plan, revision = uuid4(), uuid4()
-    rules = {'algorithm_version': 'synthetic'}
-    content = {'route': [{'position_no': number} for number in range(1, planned + 1)]}
-    c.execute("""INSERT INTO m7_cycle_plans
-        (id,cycle_db_id,profile_ref_json,full_target_set_json,planned_target_set_json,
-         observation_requirements_json,rules_json,rules_checksum,status,created_by)
-        VALUES(%s,%s,'{}','[]','[]','[]',%s,%s,'READY',%s)""",
-        (plan, cycle, Jsonb(rules), checksum(rules), member_id))
-    c.execute("""INSERT INTO m7_plan_revisions
-        (id,plan_id,cycle_db_id,revision_no,content_json,content_checksum,reason)
-        VALUES(%s,%s,%s,1,%s,%s,'synthetic')""", (revision, plan, cycle, Jsonb(content), checksum(content)))
-    return revision
-
-
-def seed_next_failure(c, member_id, cycle, cycle_id, profile_id, *, planned, completed):
-    from Api.m5_case_runtime import checksum
-    from psycopg.types.json import Jsonb
-
-    revision = seed_preparation_plan(c, member_id, cycle, planned=planned)
-    if completed:
-        seed_completed_positions(c, member_id, cycle, profile_id, revision, completed)
-    operation = 'cabinet-next-' + uuid4().hex
-    request = {'kind': 'next', 'cycle_id': str(cycle_id), 'historical_record': True}
-    c.execute("""INSERT INTO product_cycle_preparation_operations
-        (operation_id,user_id,request_json,request_checksum,status) VALUES(%s,%s,%s,%s,'failed')""",
-        (operation, member_id, Jsonb(request), checksum(request)))
-    c.execute("""INSERT INTO preparation_observations
-        (source,operation_id,attempt_token,kind,stage,status)
-        VALUES('cycle',%s,'cabinet-fixture','next','checking','failed')""", (operation,))
-
-
-def seed_completed_positions(c, member_id, cycle, profile_id, revision, completed):
-    session_id = c.execute("""INSERT INTO m5_cycle_sessions(session_id,cycle_db_id,ordinal,status,created_by)
-        VALUES(%s,%s,1,'paused',%s) RETURNING id""", (uuid4(), cycle, member_id)).fetchone()['id']
-    case_version = c.execute('SELECT id FROM m5_case_versions ORDER BY id LIMIT 1').fetchone()['id']
-    for position in range(1, completed + 1):
-        situation = uuid4()
-        situation_id = c.execute("""INSERT INTO m5_assessment_situations
-            (assessment_situation_id,case_version_id,personalized_profile_id,cycle_db_id,session_db_id,
-             status,snapshot_json,execution_payload_json,snapshot_checksum,closed_at)
-            VALUES(%s,%s,%s,%s,%s,'closed','{}','{}',%s,NOW()) RETURNING id""",
-            (situation, case_version, profile_id, cycle, session_id, str(situation))).fetchone()['id']
-        c.execute("""INSERT INTO m7_route_positions
-            (id,cycle_db_id,plan_revision_id,position_no,case_id,case_version,expected_targets_json,state,current_as_db_id)
-            VALUES(%s,%s,%s,%s,'synthetic','1','[]','completed',%s)""",
-            (uuid4(), cycle, revision, position, situation_id))
 
 
 def seed_completed_cabinet_assessment(c, member_id, assignment_id, profile_id, program):
@@ -487,96 +395,63 @@ def seed_cabinet_assessment_stage(c, assessment, status, *, failed=False, comple
              closed, closed, 'explicit_submission' if closed else None))
 
 
-def seed_cabinet_report(c, member_id, cycle, cycle_id, status, *,
-                        newer_unpublished=False, is_assessment=False, pdf_ready=False):
-    # Saved synthetic result inputs. The real customer API still checks the
-    # published ID, status, organization membership and exact Assessment.
+def seed_cabinet_report(c, member_id, assessment_id, status, *, newer_unpublished=False, pdf_ready=False):
+    """Saved synthetic C56/C67 with the same bindings checked by the customer API."""
     from Api.assessment import storage
     from Api.m5_case_runtime import checksum
     from psycopg.types.json import Jsonb
 
-    c46, calculation, result, revision, report, alternate = (uuid4() for _ in range(6))
-    if is_assessment:
-        c46 = calculation = None
-        c.execute('INSERT INTO m8_results(id,assessment_id) VALUES(%s,%s)', (result, cycle_id))
-    else:
-        c.execute("""INSERT INTO m7_c46_revisions
-            (id,cycle_db_id,revision_no,status,composition_checksum,payload_json,payload_checksum)
-            VALUES(%s,%s,1,'collection_snapshot','synthetic','{}','synthetic')""", (c46, cycle))
-        c.execute("""INSERT INTO m6_cycle_calculations
-            (id,cycle_db_id,revision_no,request_key,request_hash,composition_checksum,
-             input_json,input_hash,result_json,result_hash,c56_json,c56_hash,created_by)
-            VALUES(%s,%s,1,'cabinet','synthetic','synthetic','{}','synthetic','{}','synthetic','{}','synthetic',%s)""",
-            (calculation, cycle, member_id))
-        c.execute('INSERT INTO m8_results(id,cycle_db_id) VALUES(%s,%s)', (result, cycle))
+    result, revision, report = (uuid4() for _ in range(3))
+    c.execute('INSERT INTO m8_results(id,assessment_id) VALUES(%s,%s)', (result, assessment_id))
     outcomes = {'ready': 'full_score', 'limited': 'partial_score',
                 'without_score': 'result_without_score', 'no_result': 'no_result'}
     payload = {'assessed_skill_profile': [{'outcome': outcomes[status]}]} if status in outcomes else {}
-    composition_checksum = 'synthetic'
-    if is_assessment:
-        frozen = storage.assessment(c, cycle_id, owner=member_id, lock=False)
-        plan = frozen['plan_json']
-        composition_checksum = frozen['collection_checksum']
-        assert frozen['collection_json'] and checksum(frozen['collection_json']) == composition_checksum
-        profile_ref = {name: plan['profile'][name] for name in ('id', 'checksum')}
-        payload.update(results_version='assessment-results/1.0.0', assessment_id=str(cycle_id),
-                       subject_user_id=member_id, organization_id=frozen['organization_id'],
-                       plan=plan, plan_checksum=frozen['plan_checksum'], role_ref=plan['role'],
-                       profile_ref=profile_ref,
-                       personalized_profile_snapshot={'ref': profile_ref, 'content': plan['profile']['content']},
-                       collection_snapshot=frozen['collection_json'], composition_checksum=composition_checksum,
-                       result_ref={'id': str(revision), 'assessment_id': str(cycle_id)}, processing={'status': 'completed'})
+    frozen = storage.assessment(c, assessment_id, owner=member_id, lock=False)
+    plan = frozen['plan_json']
+    composition_checksum = frozen['collection_checksum']
+    assert frozen['collection_json'] and checksum(frozen['collection_json']) == composition_checksum
+    profile_ref = {name: plan['profile'][name] for name in ('id', 'checksum')}
+    payload.update(results_version='assessment-results/1.0.0', assessment_id=str(assessment_id),
+                   subject_user_id=member_id, organization_id=frozen['organization_id'],
+                   plan=plan, plan_checksum=frozen['plan_checksum'], role_ref=plan['role'],
+                   profile_ref=profile_ref,
+                   personalized_profile_snapshot={'ref': profile_ref, 'content': plan['profile']['content']},
+                   collection_snapshot=frozen['collection_json'], composition_checksum=composition_checksum,
+                   result_ref={'id': str(revision), 'assessment_id': str(assessment_id)}, processing={'status': 'completed'})
     c.execute("""INSERT INTO m8_result_revisions
-        (id,results_id,revision_no,calculation_id,c46_revision_id,composition_checksum,payload_json,payload_checksum,reason,created_by)
-        VALUES(%s,%s,1,%s,%s,%s,%s,%s,'synthetic',%s)""",
-        (revision, result, calculation, c46, composition_checksum, Jsonb(payload), checksum(payload), member_id))
+        (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+        VALUES(%s,%s,1,%s,%s,%s,'synthetic',%s)""",
+        (revision, result, composition_checksum, Jsonb(payload), checksum(payload), member_id))
     content = {'contract': 'C-67', 'display': {'program_name': 'Имя программы в отчёте'}, 'skills': [],
                'descriptive': {'status': 'ready', 'summary': ['Синтетический результат для проверки кабинета.']}}
     template_version = 'synthetic'
     if pdf_ready:
-        assert is_assessment
         template_version = 'm8-basic-report/1.5.0'
-        content.update(template_version=template_version, limitations=[])
+        content['limitations'] = []
         content['descriptive']['claims'] = []
-    if is_assessment:
-        content.update(cycle_id=str(cycle_id), report_id=str(report), report_revision_no=1,
-                       results_id=str(result), results_revision_id=str(revision), results_revision_no=1,
-                       template_version=template_version, audience='assessee',
-                       profile_ref=payload['profile_ref'], role_ref=payload['role_ref'], processing=payload['processing'],
-                       provenance={'result_ref': payload['result_ref'], 'composition_checksum': composition_checksum})
+    content.update(cycle_id=str(assessment_id), report_id=str(report), report_revision_no=1,
+                   results_id=str(result), results_revision_id=str(revision), results_revision_no=1,
+                   template_version=template_version, audience='assessee',
+                   profile_ref=payload['profile_ref'], role_ref=payload['role_ref'], processing=payload['processing'],
+                   provenance={'result_ref': payload['result_ref'], 'composition_checksum': composition_checksum})
     saved_status = {'unavailable': 'draft', 'without_score': 'limited'}.get(status, status)
-    if is_assessment and status in outcomes:
+    if status in outcomes:
         outcome = outcomes[status]
-        content["skills"] = [{"skill_id": "SYNTHETIC", "outcome": outcome,
-                              "score": {"value": 0} if outcome in {"full_score", "partial_score"} else None}]
-    editions = [(1, report)] if is_assessment else [(1, report), (2, alternate)]
-    for rn, report_id in editions:
-        c.execute("""INSERT INTO m8_reports
-            (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,request_key,request_hash,created_by)
-            VALUES(%s,%s,%s,'assessee',%s,%s,%s,%s,%s,'synthetic',%s)""",
-            (report_id, revision, rn, template_version, Jsonb(content), checksum(content),
-             saved_status, f'cabinet-{rn}', member_id))
-    if status != 'unavailable' and not is_assessment:
-        c.execute('INSERT INTO m8_published_reports(cycle_db_id,report_id) VALUES(%s,%s)', (cycle, report))
+        content['skills'] = [{'skill_id': 'SYNTHETIC', 'outcome': outcome,
+                             'score': {'value': 0} if outcome in {'full_score', 'partial_score'} else None}]
+    c.execute("""INSERT INTO m8_reports
+        (id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,status,request_key,request_hash,created_by)
+        VALUES(%s,%s,1,'assessee',%s,%s,%s,%s,'cabinet-1','synthetic',%s)""",
+        (report, revision, template_version, Jsonb(content), checksum(content), saved_status, member_id))
     if newer_unpublished:
-        new_calculation, new_revision = uuid4(), uuid4()
-        if is_assessment:
-            new_calculation = None
-        else:
-            c.execute("""INSERT INTO m6_cycle_calculations
-                (id,cycle_db_id,revision_no,request_key,request_hash,composition_checksum,
-                 input_json,input_hash,result_json,result_hash,c56_json,c56_hash,created_by)
-                VALUES(%s,%s,2,'cabinet-new','synthetic','synthetic','{}','synthetic','{}','synthetic','{}','synthetic',%s)""",
-                (new_calculation, cycle, member_id))
-        new_payload = {**payload, 'assessed_skill_profile': [{'outcome': 'result_without_score'}]}
-        if is_assessment:
-            new_payload['result_ref'] = {**payload['result_ref'], 'id': str(new_revision)}
+        new_revision = uuid4()
+        new_payload = {**payload, 'assessed_skill_profile': [{'outcome': 'result_without_score'}],
+                       'result_ref': {**payload['result_ref'], 'id': str(new_revision)}}
         c.execute("""INSERT INTO m8_result_revisions
-            (id,results_id,revision_no,calculation_id,c46_revision_id,composition_checksum,
-             payload_json,payload_checksum,reason,created_by)
-            VALUES(%s,%s,2,%s,%s,%s,%s,%s,'synthetic',%s)""",
-            (new_revision, result, new_calculation, c46, composition_checksum, Jsonb(new_payload), checksum(new_payload), member_id))
-    return {'report_id': str(report), 'cycle_id': str(cycle_id), 'results_revision_id': str(revision)}
+            (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+            VALUES(%s,%s,2,%s,%s,%s,'synthetic',%s)""",
+            (new_revision, result, composition_checksum, Jsonb(new_payload), checksum(new_payload), member_id))
+    return {'report_id': str(report), 'cycle_id': str(assessment_id), 'results_revision_id': str(revision)}
 
 
 def main():
@@ -662,8 +537,9 @@ def main():
         elif args.action == 'cabinet-state':
             saved = snapshot()
             state_tables = {name: saved[name] for name in ('assessment_preparation_jobs',
-                'product_cycle_preparation_operations', 'm5_cycles', 'organization_assessment_assignments')}
+                'organization_assessment_assignments')}
             with get_connection() as c:
+                assert_retired_cabinet_tables_absent(c)
                 assessments = c.execute("""SELECT a.assignment_id,a.assessment_id::text AS assessment_id,
                     a.program_definition_id,a.profile_id,a.plan_checksum,a.status
                     FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id

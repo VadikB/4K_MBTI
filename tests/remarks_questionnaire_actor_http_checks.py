@@ -132,8 +132,9 @@ def main(base):
                 'historical_revision_unchanged': True, 'foreign_scope_denied': True,
                 'removed_fields_not_active': True, 'legacy_manual_author_ignored': True})
     with get_connection() as connection:
-        assert connection.execute('SELECT COUNT(*) AS n FROM m5_cycles').fetchone()['n'] == 0
-        assert connection.execute('SELECT COUNT(*) AS n FROM m5_assessment_situations').fetchone()['n'] == 0
+        for table in ('m5_cycles', 'm5_assessment_situations'):
+            assert connection.execute('SELECT to_regclass(%s) AS relation', (table,)).fetchone()['relation'] is None, table
+        assert connection.execute('SELECT COUNT(*) AS n FROM assessment_situations').fetchone()['n'] == 0
 
 
 if __name__ == '__main__':

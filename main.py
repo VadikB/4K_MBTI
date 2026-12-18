@@ -23,6 +23,7 @@ from Api.telegram_channel_routes import router as telegram_channel_router
 from Api.system_logging import configure_application_logging, configure_database_logging, write_system_log
 from Api.web_session_service import web_session_service
 from Api.m5_generation_lab import ensure_lab_schema
+from Api.schema_bootstrap import check_schema
 
 app = FastAPI(title="Agent_4K API", docs_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -39,10 +40,8 @@ WEB_DIR = BASE_DIR / "web"
 DEV_PREVIEWS_DIR = BASE_DIR / "dev_previews"
 SWAGGER_UI_DIR = WEB_DIR / "vendor" / "swagger-ui"
 
-if os.getenv("AGENT4K_ISOLATED_STAND") == "1":
-    from Api.schema_bootstrap import check_schema
-    with get_connection() as connection:
-        check_schema(connection)
+with get_connection() as connection:
+    check_schema(connection)
 ensure_core_schema()
 if educational_project_organizations.registration_enabled(settings):
     with get_connection() as educational_project_connection:

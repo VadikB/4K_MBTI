@@ -1,10 +1,8 @@
 """Приёмка чтения текущей Assessment через два кабинета и штатный HTTP."""
 
-from uuid import uuid4
-
 import pytest
 
-from Api.assessment import current, storage
+from Api.assessment import current
 from tests.assessment_assignment_fixtures import payload, publish_cabinet_program_successor, release_db  # noqa: F401
 from tests.integration.test_assessment_recovery_db import recovery_scenario, scenario, s02_open_first  # noqa: F401
 
@@ -23,7 +21,7 @@ def _cabinet(assigned):
     return payload(assigned.owner.get(f"/users/{assigned.participant}/session-bootstrap"))["dashboard"]
 
 
-def test_cabinet_projection_ignores_legacy_runtime_and_rechecks_membership(scenario):
+def test_cabinet_projection_runs_without_legacy_runtime_and_rechecks_membership(scenario):
     class AssessmentOnly:
         def __init__(self, connection):
             self.connection = connection
@@ -35,20 +33,12 @@ def test_cabinet_projection_ignores_legacy_runtime_and_rechecks_membership(scena
             return self.connection.execute(query, params)
 
     with scenario.connect() as connection:
-        assert connection.execute("SELECT count(*) AS total FROM m5_cycles").fetchone()["total"] == 0
+        assert connection.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None
         expected = current.owned(AssessmentOnly(connection), scenario.participant)
         assert len(expected) == 1
         assert expected[0]["assessment_id"] == scenario.identity
         assert expected[0]["status"] == "active"
         assert expected[0]["progress"] == {"completed": 0, "closed": 0, "presented": 1, "planned": 9}
-        row = storage.assessment(connection, scenario.identity, lock=False)
-        connection.execute("""INSERT INTO m5_cycles
-            (cycle_id,owner_user_id,organization_id,assignment_id,personalized_profile_id,
-             profile_ref_json,selected_role_ref_json,target_set_json,target_set_checksum,time_budget_seconds,
-             calendar_window_seconds,parameter_sources_json,usage_scope,status,created_by)
-            VALUES(%s,%s,%s,%s,%s,'{}','{}','{}','synthetic',1,1,'{}','assessment','prepared',%s)""",
-            (uuid4(), scenario.participant, scenario.organization, scenario.assignment, row["profile_id"], scenario.participant))
-        assert current.owned(AssessmentOnly(connection), scenario.participant) == expected
         assert current.owned(AssessmentOnly(connection), scenario.operator) == []
 
     [card] = _cabinet(scenario)["current_assessments"]

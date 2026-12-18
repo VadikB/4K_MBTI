@@ -69,9 +69,7 @@ def _internal() -> None:
         new_user_id = connection.execute(
             "SELECT id FROM users WHERE email='other@example.test'"
         ).fetchone()["id"]
-        runtime_counts_before = connection.execute(
-            "SELECT (SELECT count(*) FROM m5_cycles) AS cycles, (SELECT count(*) FROM m5_cycle_sessions) AS sessions"
-        ).fetchone()
+        runtime_before = connection.execute("SELECT count(*) AS assessments FROM assessments").fetchone()
         connection.execute("DELETE FROM auth_password_credentials WHERE user_id=%s", (new_user_id,))
         connection.execute("DELETE FROM user_identities WHERE user_id=%s", (new_user_id,))
         expires = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=72)
@@ -175,10 +173,11 @@ def _internal() -> None:
             })
             assert reused_reset.status_code in {400, 403}
         with get_connection() as connection:
-            runtime_counts_after = connection.execute(
-                "SELECT (SELECT count(*) FROM m5_cycles) AS cycles, (SELECT count(*) FROM m5_cycle_sessions) AS sessions"
-            ).fetchone()
-            assert runtime_counts_after == runtime_counts_before
+            assert connection.execute("SELECT count(*) AS assessments FROM assessments").fetchone() == runtime_before
+            assert connection.execute("SELECT to_regclass('m5_cycles') AS cycles, "
+                                      "to_regclass('m5_cycle_sessions') AS sessions").fetchone() == {
+                                          'cycles': None, 'sessions': None,
+                                      }
     finally:
         auth_module.send_auth_action_email = original_sender
         auth_module.send_magic_link_email = original_magic_sender

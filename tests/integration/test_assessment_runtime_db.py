@@ -231,13 +231,7 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(
             "INSERT INTO organizations (code, name) VALUES ('empty', 'Пустая организация') RETURNING id"
         ).fetchone()["id"]
         legacy_cycle = uuid4()
-        connection.execute("""INSERT INTO m5_cycles
-            (cycle_id, owner_user_id, organization_id, assignment_id, personalized_profile_id, profile_ref_json,
-             selected_role_ref_json, target_set_json, target_set_checksum, time_budget_seconds,
-             calendar_window_seconds, parameter_sources_json, usage_scope, status, created_by)
-            VALUES (%s, %s, %s, %s, %s, '{}', '{}', '{}', 'synthetic', 60, 120, '{}', 'assessment', 'calculated', %s)
-        """, (legacy_cycle, assessment["owner_user_id"], organization_id, assessment["assignment_id"],
-              assessment["profile_id"], publisher))
+        assert connection.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None
         legacy_source = "legacy-context-alarm"
         legacy_scope = {
             "cycle_id": str(legacy_cycle), "origin_operation_id": "legacy-operation",
@@ -355,9 +349,7 @@ def test_platform_reads_organizations_and_problems_during_pending_delivery(
             "SELECT status, scope_json FROM preparation_observations WHERE source='alarm' AND operation_id=%s",
             (legacy_source,),
         ).fetchone() == {"status": "resolved", "scope_json": legacy_scope}
-        assert connection.execute("SELECT status FROM m5_cycles WHERE cycle_id=%s", (legacy_cycle,)).fetchone() == {
-            "status": "calculated",
-        }
+        assert connection.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()["relation"] is None
 
 
 def test_platform_problem_delivery_survives_dispatcher_restart(assigned, monkeypatch):

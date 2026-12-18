@@ -32,10 +32,7 @@ def readback(connection, state):
         program_checksum,catalog_version_id,profile_id,plan_json,plan_checksum,status,started_at,closed_at,close_reason,
         collection_checksum
         FROM assessments WHERE assignment_id=%s""", (assignment["id"],)).fetchone() if assignment else None
-    cycles = connection.execute("""SELECT assignment_id,personalized_profile_id,
-        profile_ref_json,selected_role_ref_json,target_set_json,parameter_sources_json,status
-        FROM m5_cycles WHERE owner_user_id=%s AND organization_id=%s ORDER BY id""",
-        (user_id, organization_id)).fetchall()
+    assert connection.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
     reports = connection.execute("""SELECT p.id,p.c67_checksum,rr.id AS results_revision_id,rr.payload_checksum
         FROM m8_reports p JOIN m8_result_revisions rr ON rr.id=p.result_revision_id
         JOIN m8_results r ON r.id=rr.results_id WHERE r.assessment_id=%s ORDER BY p.id""",
@@ -52,7 +49,7 @@ def readback(connection, state):
         "assignment": dict(assignment) if assignment else None,
         "binding": dict(binding) if binding else None,
         "assessment": dict(assessment) if assessment else None,
-        "cycles": [dict(row) for row in cycles],
+        "cycles": [],
         "reports": reports,
         "superadmin_memberships": connection.execute("""SELECT COUNT(*) AS n
             FROM organization_memberships WHERE user_id=%s""", (data["superadmin_id"],)).fetchone()["n"],
@@ -122,8 +119,7 @@ def main():
                 identity = assessment["assessment_id"]
                 # This scenario checks access to the same frozen report across role changes.
                 close_cabinet_assessment(connection, identity)
-                report = seed_cabinet_report(
-                    connection, user_id, None, identity, "ready", is_assessment=True, pdf_ready=True)
+                report = seed_cabinet_report(connection, user_id, identity, "ready", pdf_ready=True)
                 connection.commit()
             print(json.dumps({**report, "assessment_id": str(identity)}))
 

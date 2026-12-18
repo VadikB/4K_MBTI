@@ -9,7 +9,7 @@ import pytest
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from Api.database import ensure_m5_runtime_schema
+from Api.database import ensure_case_version_protection, ensure_m5_runtime_schema
 from Api.m5_case_runtime import checksum
 from Api import m5_case_type_catalog
 from Api.m5_catalog_integrity import (
@@ -50,6 +50,9 @@ def test_catalog_publication_is_exact_idempotent_and_immutable(test_database_url
         connection.execute("INSERT INTO organizations VALUES (11)")
         connection.execute("CREATE TABLE assessment_personalized_profiles(id BIGINT PRIMARY KEY)")
         ensure_m5_runtime_schema(connection)
+        connection.execute("CREATE TABLE assessments(plan_json JSONB)")
+        connection.execute("CREATE TABLE assessment_situations(input_json JSONB)")
+        ensure_case_version_protection(connection)
         manifest = {"dependencies": {"m2": "b" * 64}}
         package = connection.execute(
             """INSERT INTO m5_packages(package_id,package_version,schema_version,status,source_checksum,
@@ -199,6 +202,14 @@ def test_catalog_publication_is_exact_idempotent_and_immutable(test_database_url
             with connection.transaction():
                 connection.execute("DELETE FROM m5_catalog_case_versions WHERE catalog_db_id=%s",
                                    (published["catalog_db_id"],))
+        with pytest.raises(psycopg.Error, match="Referenced M5 CaseVersion content is immutable"):
+            with connection.transaction():
+                connection.execute("UPDATE m5_case_versions SET base_role='changed' WHERE id=%s", (case["id"],))
+        with pytest.raises(psycopg.Error, match="Referenced M5 CaseVersion content is immutable"):
+            with connection.transaction():
+                connection.execute("""INSERT INTO m5_case_characters
+                    (case_version_id, character_id, content_json, display_order)
+                    VALUES (%s,'late-addition','{}',1)""", (case["id"],))
 
         failing, failing_digest = evidence(case, "case_dialogue", result="FAIL")
         connection.execute(
@@ -228,4 +239,35 @@ def test_catalog_publication_is_exact_idempotent_and_immutable(test_database_url
         selected = next(item for item in admission["evidence_considered"]
                         if item["scope"] == "case_dialogue")
         assert selected["id"] == latest["id"]
+        connection.rollback()
+
+
+def test_current_snapshots_protect_case_without_a_catalog(test_database_url):
+    with psycopg.connect(test_database_url, row_factory=dict_row) as connection:
+        schema = "case_protection_pytest_" + uuid4().hex
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        connection.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
+        connection.execute("CREATE TABLE users(id BIGINT PRIMARY KEY)")
+        connection.execute("CREATE TABLE assessments(plan_json JSONB)")
+        connection.execute("CREATE TABLE assessment_situations(input_json JSONB)")
+        ensure_m5_runtime_schema(connection)
+        ensure_case_version_protection(connection)
+        package = connection.execute("""INSERT INTO m5_packages
+            (package_id,package_version,schema_version,status,source_checksum,package_checksum,manifest_json,package_json)
+            VALUES ('synthetic','1',1,'draft','source','package','{}','{}') RETURNING id""").fetchone()["id"]
+        rows = connection.execute("""INSERT INTO m5_case_versions
+            (package_id,case_id,case_version,status,base_role,content_json,content_checksum)
+            SELECT %s, ref, '1', 'draft', 'team_lead', '{}', ref
+            FROM unnest(ARRAY['draft','plan','situation']) AS ref RETURNING id,case_id""", (package,)).fetchall()
+        case_ids = {row["case_id"]: row["id"] for row in rows}
+        connection.execute("""INSERT INTO assessment_situations VALUES (%s::jsonb)""",
+                           (json.dumps({"case": {"db_id": case_ids["situation"]}}),))
+        connection.execute("""INSERT INTO assessments VALUES (%s::jsonb)""",
+                           (json.dumps({"route": [{"case": {"db_id": case_ids["plan"]}}]}),))
+        assert connection.execute("UPDATE m5_case_versions SET base_role='changed' WHERE id=%s",
+                                  (case_ids["draft"],)).rowcount == 1
+        for ref in ("situation", "plan"):
+            with pytest.raises(psycopg.Error, match="Referenced M5 CaseVersion content is immutable"):
+                with connection.transaction():
+                    connection.execute("DELETE FROM m5_case_versions WHERE id=%s", (case_ids[ref],))
         connection.rollback()

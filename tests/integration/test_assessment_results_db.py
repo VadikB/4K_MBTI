@@ -46,7 +46,7 @@ def test_registered_new_source_reads_saved_m6_quotes_without_legacy_entities(ass
         assert len(basis['projections'])==len(observations)
         assert all(p['traces'][0]['fragments'][0]['quote']=='Это гипотеза. Нужна проверка.' for p in basis['projections'])
         assert all(p['criterion']['skill_id'] for p in basis['projections'])
-        assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
+        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
         assert c.execute('SELECT count(*) AS n FROM m6_cycle_calculations').fetchone()['n']==0
         assert c.execute('SELECT count(*) AS n FROM m7_c46_revisions').fetchone()['n']==0
         with pytest.raises(Exception,match='immutable'):
@@ -106,7 +106,7 @@ def test_total_waits_for_last_m6_then_reuses_registered_revision_and_existing_re
         assert saved_report['c67']['descriptive']['wire']==saved['results']['report_dependencies']['wire_contract']
         assert results.status(c,identity)['report_status']=='ready'
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==attempt_count
-        assert c.execute('SELECT count(*) AS n FROM m5_cycles').fetchone()['n']==0
+        assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
         assert m8_results.render_pdf(saved_report).startswith(b'%PDF')
     from types import SimpleNamespace
     from fastapi import FastAPI
@@ -325,48 +325,6 @@ def test_total_last_pending_pair_blocks_revision_and_dispatcher_registers_after_
         assert results.latest(c,identity)['revision_no']==1
         assert c.execute("SELECT count(*) AS n FROM assessment_work WHERE kind='report' AND priority=3").fetchone()['n']==1
         assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==len(works)+before
-
-
-def test_historical_revision_and_report_survive_additive_schema_without_old_executor(assessed):
-    from Api import m6_cycle_aggregation_repository as legacy
-    connect,identity,owner,_,_=assessed
-    with connect() as c:
-        row=db.assessment(c,identity)
-        cid=uuid4()
-        cycle=c.execute('''INSERT INTO m5_cycles(cycle_id,owner_user_id,personalized_profile_id,
-            profile_ref_json,selected_role_ref_json,target_set_json,target_set_checksum,time_budget_seconds,
-            calendar_window_seconds,parameter_sources_json,usage_scope,status,created_by,collection_closed_at)
-            VALUES(%s,%s,%s,'{}','{}','[]',%s,7200,259200,'{}','assessment','calculated',%s,NOW()) RETURNING id''',
-            (cid,owner,row['profile_id'],checksum([]),owner)).fetchone()['id']
-        calculation_id,c46,logical_id,rev,report_id=(uuid4() for _ in range(5))
-        archived={'contract':'C-56','historical_only':True};digest=checksum(archived)
-        c.execute('''INSERT INTO m6_cycle_calculations(id,cycle_db_id,revision_no,request_key,request_hash,
-            composition_checksum,input_json,input_hash,result_json,result_hash,c56_json,c56_hash,created_by)
-            VALUES(%s,%s,1,'archive',%s,%s,%s::jsonb,%s,%s::jsonb,%s,%s::jsonb,%s,%s)''',
-            (calculation_id,cycle,digest,digest,db.dump(archived),digest,db.dump(archived),digest,db.dump(archived),digest,owner))
-        c.execute("INSERT INTO m7_c46_revisions(id,cycle_db_id,revision_no,status,composition_checksum,payload_json,payload_checksum) VALUES(%s,%s,1,'reconciled',%s,%s::jsonb,%s)",
-            (c46,cycle,digest,db.dump(archived),digest))
-        c.execute('INSERT INTO m8_results(id,cycle_db_id) VALUES(%s,%s)',(logical_id,cycle))
-        c.execute('''INSERT INTO m8_result_revisions(id,results_id,revision_no,calculation_id,c46_revision_id,
-            composition_checksum,payload_json,payload_checksum,reason,created_by)
-            VALUES(%s,%s,1,%s,%s,%s,%s::jsonb,%s,'historical',%s)''',
-            (rev,logical_id,calculation_id,c46,digest,db.dump(archived),digest,owner))
-        report={'contract':'C-67','template_version':'m8-basic-report/1.5.0','display':{'program_name':'Архив'},
-            'skills':[{'skill_id':'S','skill_name':'Исторический навык','outcome':'full_score',
-                       'score':{'value':0,'numerator':0,'denominator':1}}],
-            'limitations':[],'descriptive':{'status':'historical','summary':[],'claims':[]}}
-        report_hash=checksum(report)
-        c.execute('''INSERT INTO m8_reports(id,result_revision_id,revision_no,audience,template_version,c67_json,c67_checksum,
-            status,request_key,request_hash,created_by) VALUES(%s,%s,1,'assessee','m8-basic-report/1.5.0',%s::jsonb,%s,'ready','archive',%s,%s)''',
-            (report_id,rev,db.dump(report),report_hash,report_hash,owner))
-        results.ensure_schema(c)
-        assert m8_results.read_results_revision(c,rev)['results']==archived
-        assert legacy.read(c,calculation_id)['c56']==archived
-        saved=m8_results.read_report(c,report_id)
-        assert saved['c67']['skills'][0]['score']['value']==0
-        assert m8_results.render_pdf(saved).startswith(b'%PDF')
-        assert c.execute('SELECT c67_checksum FROM m8_reports WHERE id=%s',(report_id,)).fetchone()['c67_checksum']==report_hash
-        assert not hasattr(legacy,'create')
 
 
 @pytest.mark.parametrize("assessed", ["cabinet"], indirect=True)
