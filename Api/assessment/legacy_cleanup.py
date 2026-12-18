@@ -34,7 +34,8 @@ RETIRED_TABLES = frozenset('''
     m7_clarification_decisions m7_clarification_deliveries m7_clarification_keys
     m7_clarification_responses m7_completion_commands m7_continuation_intents m7_cycle_plans
     m7_finalization_outbox m7_next_as_requests m7_plan_request_keys m7_plan_revisions
-    m7_return_absence_events m7_return_commands m7_return_presence_clients m7_route_assignments m7_route_decisions
+    m7_return_absence_events m7_return_commands m7_return_infrastructure_incidents
+    m7_return_presence_clients m7_route_assignments m7_route_decisions
     m7_route_position_as_history m7_route_positions m7_transition_events
     m10_pipeline_revisions m10_pipeline_runs m10_processing_recoveries m10_report_claims
 '''.split())
@@ -45,7 +46,7 @@ M8_RETIRED_TABLES = frozenset('''
     m8_report_access_revisions_legacy_audit m8_report_access_recipients_legacy_audit
 '''.split())
 UNCLASSIFIED_TABLES = {'session_prompts', 'session_case_messages', 'session_case_results',
-                       'session_mbti_refinements', 'assessment_answers', 'm7_return_infrastructure_incidents'}
+                       'session_mbti_refinements', 'assessment_answers'}
 RETIRED_FUNCTIONS = (
     'prevent_m5_snapshot_change', 'prevent_m6_assessment_revision_change',
     'protect_m6_assessment_request_input', 'prevent_m6_revision_change',

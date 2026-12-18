@@ -223,7 +223,7 @@ def _assert_read_only_inventory(database_url, marker):
     assert report.rstrip().endswith('ROLLBACK')
 
 
-def test_c132_reproduced_catalog_and_separate_infrastructure_gate(rehearsal_database, legacy03_tree):
+def test_c132_reproduced_catalog_and_exact_infrastructure_contract(rehearsal_database, legacy03_tree):
     bootstrap_legacy03(legacy03_tree, rehearsal_database, project_registration=True)
     capture_dir = os.getenv('P4K_LEGACY04_CATALOG_DIR')
     if capture_dir:
@@ -239,11 +239,7 @@ def test_c132_reproduced_catalog_and_separate_infrastructure_gate(rehearsal_data
         with connection.transaction():
             connection.execute(_RETIRED_OPERATIONS_DDL.read_text(encoding='utf-8'))
             connection.execute(_ORIGINAL_REPORT02_DDL.read_text(encoding='utf-8'))
-            _stamp_v1(connection)
-        approved = legacy_cleanup.inspect(connection)
-        assert approved['status'] == 'ready', approved['issues']
-        with connection.transaction():
-            # Old M7 read this feed for overlapping Cycle interruption windows.
+            # The historical M7 reader used this feed for overlapping Cycle interruption windows.
             connection.execute("""CREATE TABLE m7_return_infrastructure_incidents (
                 id UUID PRIMARY KEY,started_at TIMESTAMPTZ NOT NULL,recovered_at TIMESTAMPTZ,
                 reason TEXT NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
@@ -251,18 +247,30 @@ def test_c132_reproduced_catalog_and_separate_infrastructure_gate(rehearsal_data
                 VALUES(%s,NOW(),'synthetic legacy interruption') RETURNING *""", (uuid4(),)).fetchone()
             _stamp_v1(connection)
         capture('synthetic-source-c132.csv')
-        blocked = legacy_cleanup.inspect(connection)
-        assert blocked['issues'] == ['LEGACY04_UNCLASSIFIED_HISTORICAL_TABLE: m7_return_infrastructure_incidents']
-        with pytest.raises(ValueError, match='LEGACY04_UNCLASSIFIED_HISTORICAL_TABLE'):
+        approved = legacy_cleanup.inspect(connection)
+        assert approved['status'] == 'ready', approved['issues']
+        assert approved['primary_keys']['m7_return_infrastructure_incidents'] == ['id']
+        assert approved['deletions']['m7_return_infrastructure_incidents'] == [[str(incident['id'])]]
+
+        with connection.transaction():
+            connection.execute('ALTER TABLE m7_return_infrastructure_incidents ADD COLUMN unknown_extra TEXT')
+            _stamp_v1(connection)
+        with pytest.raises(ValueError, match='LEGACY04_SOURCE_RETIRED_RELATION_CONTRACT'):
             legacy_cleanup.migrate(connection, approved_plan=approved)
-        assert legacy_cleanup.inspect(connection) == blocked
+        with connection.transaction():
+            connection.execute('ALTER TABLE m7_return_infrastructure_incidents DROP COLUMN unknown_extra')
+            connection.execute('CREATE VIEW external_incident_consumer AS SELECT id FROM m7_return_infrastructure_incidents')
+            _stamp_v1(connection)
+        with pytest.raises(ValueError, match='LEGACY04_UNEXPECTED_SCHEMA_DEPENDENCY'):
+            legacy_cleanup.migrate(connection, approved_plan=approved)
         with connection.transaction():
             assert connection.execute('SELECT * FROM m7_return_infrastructure_incidents').fetchone() == incident
-            # Return the synthetic fixture to the separately verified two-table source.
-            connection.execute('DROP TABLE m7_return_infrastructure_incidents RESTRICT')
+            connection.execute('DROP VIEW external_incident_consumer')
             _stamp_v1(connection)
+        assert legacy_cleanup.inspect(connection) == approved
         migrated = legacy_cleanup.migrate(connection, approved_plan=approved)
         assert _RETIRED_OPERATIONS.issubset(migrated['removed_tables'])
+        assert migrated['removed_table_rows']['m7_return_infrastructure_incidents'] == 1
         with connection.transaction():
             _assert_absent(connection)
         capture('synthetic-target-v2.csv')

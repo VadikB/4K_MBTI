@@ -3,6 +3,7 @@
   "target_schema_version": 2,
   "source_retired_relations": {
     "m5_equivalent_generation_operations": {"columns":"7bebe83fadd8b4461b0622646ec1b5cb9e69c7776dd20766d257017e274fc949","constraints":"f4d574476d475b446dfa9893120344f38bd74a6faa2a2250dbe55ae0f83a4fbe","indexes":"9e23d9721f2830df63b7298ff34e39ff677fe125f86a1838350beda445ae1699"},
+    "m7_return_infrastructure_incidents": {"columns":"e0f90c4b99d5272692317f358d286586008fa5fa4f6f6f533417624bcdc4a586","constraints":"f3bacbdadc74fb9b2adadd5b9e31d34f44a52a7ab6a5e4c6c0abd1e51f4446d5","indexes":"8729b01b94986038a9a1ce91c47c3fd79678db5549606f193530a358fb612869"},
     "m7_return_presence_clients": {"columns":"96f8ff8e7e23a08775f8f79fd9951cd6d84c28293d4053e2ef9e44dfb3a501e5","constraints":"c051373cf3ac075ea94ae72db3f4b945ddb41d06849feb165768464884cbe651","indexes":"5c219188a5e5a0727de457f3954e8b807f9340d24ab6609efdf0b577750e3f6d"}
   },
   "source_foreign_keys": [
