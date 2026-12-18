@@ -106,16 +106,25 @@ const competenciesHtml = () => {
 };
 
 const processHtml = () => {
-  const effective = model?.assigned_timing?.status === 'resolved' ? model.assigned_timing : null;
+  const assigned = model?.assigned_assessment;
+  const written = assigned?.execution_contract === 'one_reply_v1';
+  const effective = written ? assigned.timing : model?.assigned_timing?.status === 'resolved' ? model.assigned_timing : null;
   const hours = Number(effective?.calendar_window_seconds || 0) / 3600;
   const actions = [
-    'Прочитайте ситуацию и опишите, как будете действовать. Поясните своё решение.',
-    'В некоторых ситуациях есть виртуальный собеседник. Если не хватает информации, можно задать ему вопрос.',
+    ...(written ? [
+      'В каждой ситуации прочитайте материалы и напишите одно сообщение.',
+      'До сдачи его можно менять. Ответов от собеседника не будет.',
+    ] : [
+      'Прочитайте ситуацию и опишите, как будете действовать. Поясните своё решение.',
+      'В некоторых ситуациях есть виртуальный собеседник. Если не хватает информации, можно задать ему вопрос.',
+    ]),
     'После завершения ситуации переходите к следующей. Между завершёнными ситуациями можно сделать перерыв.',
     'После оценки вы получите личный отчёт: результаты, объяснения и ограничения выводов.',
   ];
   return '<ol class="onboarding-process">' + actions.map((text) => '<li>' + escape(text) + '</li>').join('') + '</ol>' +
-    '<p class="onboarding-summary-note">Перед началом вы увидите число ситуаций и доступное время на выполнение. Сейчас время оценки ещё не идёт.</p>' +
+    '<p class="onboarding-summary-note">' + (written
+      ? 'Ситуаций в плане — ' + Number(assigned.planned_total) + '. На ответы отведено ' + Math.ceil(effective.time_budget_seconds / 60) + ' мин.'
+      : 'Перед началом вы увидите число ситуаций и доступное время на выполнение.') + ' Сейчас время оценки ещё не идёт.</p>' +
     paragraph('Во время перерыва между завершёнными ситуациями время выполнения не расходуется, а общий срок завершения продолжает идти. ' +
       'При возвращении в открытую ситуацию сохраняются её материалы и ответы. Время отсутствия внутри открытой ситуации расходует бюджет.') +
     (hours > 0 ? paragraph(`Завершить оценку нужно в течение ${hours} ч. после её начала.`) : '');
@@ -128,6 +137,8 @@ const readinessStep = () => {
   if (hasAssignedPlan(model)) return {title:'Оценка назначена',
     description:'Ситуаций в плане: '+assigned.route.length+'. '+Math.ceil(assigned.timing.time_budget_seconds/60)+' мин на ответы. План и профиль закреплены.',
     button:'Перейти к оценке',action:'assessment_run'};
+  if (preparationError?.kind === 'mandate') return {title:'Требуется уточнение профиля',
+    description:preparationError.message,button:'Проверить ещё раз',action:'refresh'};
   if (preparationError?.kind === 'assigned_profile') return {title:'Готовность к оценке',
     description:'Ответы для профиля сохранены. Не удалось закрепить профиль и план оценки.',
     button:'Повторить подготовку профиля',action:'refresh'};
@@ -507,7 +518,8 @@ const beginPreparation = () => {
         } catch { /* The original conflict remains distinct from a job failure. */ }
         if (!current()) return;
       }
-      preparationError = error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
+      preparationError = error.code === 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' ? { kind: 'mandate', message: error.message }
+        : error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
         : error.status === 403 ? { kind: 'access' } : error.status === 409 ? { kind: 'conflict' }
           : error.status >= 500 ? { kind: 'service' } : { kind: 'network' };
       renderOnboarding();

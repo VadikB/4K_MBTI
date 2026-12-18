@@ -22,6 +22,13 @@ for (const [code, expected, forbidden] of [
   ['PROGRAM_CONFIGURATION_NOT_AVAILABLE', 'Настройка программы не завершена', 'пустая организация'],
   ['PROGRAM_CATALOG_SCOPE_MISMATCH', 'недоступен этой организации', 'Подтвердите сведения'],
   ['PROGRAM_SOURCE_SELECTION_STALE', 'Обновите карточку', 'подключите программу'],
+  ['ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED', 'роль и полномочия для всех ситуаций', 'подключите программу'],
+  ['PROGRAM_CONNECTION_OPERATION_RETIRED', 'Прежняя операция подключения', 'подключите программу'],
+  ['PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT', 'другого подключения', 'повторите действие'],
+  ['ASSIGNMENT_OPERATION_RETIRED', 'Новых назначений нет', 'подключите программу'],
+  ['ASSIGNMENT_OPERATION_SCOPE_MISMATCH', 'другому назначению', 'подключите программу'],
+  ['ASSIGNMENT_CANCEL_OPERATION_RETIRED', 'Назначение не изменено', 'повторите действие'],
+  ['ASSIGNMENT_CANCEL_IDEMPOTENCY_CONFLICT', 'Запрос отмены устарел', 'подключите программу'],
 ]) {
   test(`assignment blocker ${code} keeps its exact next action`, async () => {
     await assert.rejects(

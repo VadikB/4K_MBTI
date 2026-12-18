@@ -95,6 +95,10 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   const fixtureConnection = () => {
     const current = connection(state.program);
     if (!current) return current;
+    if (state.rolesMode === 'one-reply') Object.assign(current, {
+      assignment_ref: 'pilot-11', program_name: 'Специалист',
+      program_version: state.program === 11 ? '2.3' : '2.4', planned_total: state.program === 11 ? 9 : 8,
+    });
     if (state.rolesMode === 'none') { current.roles = []; current.role_capabilities = []; }
     if (state.rolesMode === 'unavailable') current.role_capabilities = current.role_capabilities.map((role) => ({
       ...role, is_available: false, unavailable_reason: 'Опубликованная версия роли недоступна',
@@ -227,8 +231,13 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       const savedRevision = revision(`pilot-${state.program}`, id);
       state.saved = [savedRevision]; return json(route, savedRevision);
     }
-    if (/\/assessment-assignments$/.test(pathname) && request.method() === 'POST') return json(route, {
-      items: [{ user_id: 28, status: 'assigned' }] });
+    if (/\/assessment-assignments$/.test(pathname) && request.method() === 'POST') {
+      if (state.rolesMode === 'one-reply' && body.program_definition_id !== state.program) {
+        return json(route, { detail: 'PROGRAM_SOURCE_SELECTION_STALE' }, 409);
+      }
+      const users = state.rolesMode === 'one-reply' ? body.user_ids : [28];
+      return json(route, { items: users.map((user_id) => ({ user_id, status: 'assigned' })) });
+    }
     return json(route, { detail: `Unexpected synthetic endpoint ${pathname}` }, 404);
   });
   await page.goto(base);
@@ -244,6 +253,43 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   }
   return state;
 }
+
+for (const bulk of [false, true]) test('OR-05 подтверждение версии программы ' + (bulk ? 'для списка' : 'для участника'), async ({ page }, info) => {
+  const state = await fixture(page, { superadmin: false, rolesMode: 'one-reply', saved: [revision('pilot-11')],
+    additionalMembers: [{ user_id: 29, email: 'member29@example.test', full_name: 'Второй участник',
+      role_description: 'Специалист', role: 'member', assessment_assignments: [], assessment_stages: {} }] });
+  const choose = async (version, total) => {
+    const expected = 'версия ' + version + ' · ситуаций в плане — ' + total;
+    await expect(card(page).locator('.admin-organization-head')).toContainText(expected);
+    if (bulk) {
+      for (const id of [28, 29]) await card(page).locator('input[name="invitation_email"][data-user-id="' + id + '"]').check();
+      return card(page).locator('form[data-action="assign-member-assessment"] button');
+    }
+    const row = card(page).locator('[data-member-user-id="28"]');
+    const button = row.locator('[data-action="open-member-assignment"]');
+    if (!await button.isVisible()) await row.locator('.admin-organization-member-menu > summary').click();
+    await button.click();
+    const dialog = page.locator('.admin-member-assignment-dialog');
+    await expect(dialog.locator('[data-assignment-program]')).toContainText(expected);
+    return dialog.getByRole('button', { name: 'Назначить оценку', exact: true });
+  };
+  const old = await choose('2.3', 9);
+  state.program = 12;
+  await old.click();
+  await expect(card(page).getByRole('status').filter({ hasText: 'Программа изменилась. Проверьте версию и подтвердите назначение ещё раз.' })).toBeVisible();
+  await evidence(page, state, info, 'or-stale-' + (bulk ? 'bulk' : 'individual'));
+  const fresh = await choose('2.4', 8);
+  expect(scopedPosts(state)).toHaveLength(1);
+  await fresh.click();
+  await expect.poll(() => scopedPosts(state).length).toBe(2);
+  const [before, after] = scopedPosts(state).map(({ body }) => body);
+  expect(before.program_definition_id).toBe(11);
+  expect(after.program_definition_id).toBe(12);
+  expect(after.operation_id).not.toBe(before.operation_id);
+  expect(after.assignment_ref).toBe(before.assignment_ref);
+  expect(after.user_ids.slice().sort()).toEqual(bulk ? [28, 29] : [28]);
+  await expect(card(page).getByRole('status').filter({ hasText: 'оценка назначена' })).toBeVisible();
+});
 
 for (const student of [false, true]) {
   test('PATH05 missing details and isolated form state · ' + (student ? 'Student' : 'Specialist'), async ({ page }) => {
