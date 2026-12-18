@@ -1,6 +1,8 @@
 """Synthetic PostgreSQL coverage for the AC8 portion of the migration."""
 
+from gzip import compress
 from hashlib import sha256
+import json
 from uuid import uuid4
 
 import psycopg
@@ -135,6 +137,98 @@ def _current_state(connection, scenario):
         JOIN organization_assessment_program_connections c ON c.organization_id=q.organization_id AND c.is_current
         WHERE a.assignment_id=%s AND c.id=%s
         """, (scenario["current_assignment"], scenario["active_connection"])).fetchone()
+
+
+def test_c132_exact_failed_preparation_retires_receipt_and_releases_assignment_key(release_db, assignment_context):
+    context = assignment_context
+    participant, current_participant = context.participants
+    ref = context.program['assignment_ref']
+    with TestClient(context.app) as admin, TestClient(context.app) as root:
+        sign_in(admin, context.administrator)
+        sign_in(root, context.publisher)
+        connect_program(root, context, context.program['id'], 'c132-active-program')
+        questionnaire = confirm_questionnaire(admin, context)
+        request = {'assignment_ref': ref, 'program_definition_id': context.program['id'],
+                   'operation_id': 'c132-current', 'user_ids': [current_participant]}
+        [current] = payload(admin.post(context.assign_path, json=request))['items']
+
+        original = commands.command_request(assignment_ref=ref, user_ids=[participant])
+        operation = {'organization_id': context.organization, 'actor_user_id': context.administrator,
+                     'operation_id': 'c132-failed-legacy'}
+        with release_db() as connection:
+            connection.execute("SET LOCAL TIME ZONE 'UTC'")
+            connection.execute('''CREATE TABLE IF NOT EXISTS m5_cycles (
+                id BIGSERIAL PRIMARY KEY, assignment_id BIGINT REFERENCES organization_assessment_assignments(id)
+                ON DELETE RESTRICT)''')
+            connection.execute('''CREATE TABLE IF NOT EXISTS product_cycle_preparation_operations (
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT, status TEXT, request_json JSONB, request_checksum TEXT,
+                result_json JSONB, locked_at TIMESTAMPTZ, attempt_token TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ)''')
+            assert commands.claim(connection, **operation, request=original)
+            assignment = connection.execute('''INSERT INTO organization_assessment_assignments
+                (organization_id,recipient_user_id,assignment_ref,created_by_user_id,questionnaire_revision_id,
+                 status,operation_id,request_fingerprint)
+                VALUES(%s,%s,%s,%s,%s,'active',%s,%s) RETURNING id''',
+                (context.organization, participant, ref, context.administrator, questionnaire,
+                 operation['operation_id'], commands.fingerprint(original, legacy=True))).fetchone()['id']
+            commands.save(connection, **operation, request=original, result={'items': [
+                {'assignment_id': assignment, 'user_id': participant, 'status': 'assigned'}]})
+            policy = {'id': 'synthetic-policy'}
+            binding = connection.execute('''INSERT INTO organization_assessment_source_bindings
+                (assignment_id,questionnaire_revision_id,assessment_configuration_id,role_profile_version_id,
+                 assigned_by_user_id,operation_id,specialist_preparation_binding_json) VALUES(%s,%s,%s,%s,%s,%s,%s)
+                RETURNING id,questionnaire_revision_id,operation_id,assessment_configuration_id,role_profile_version_id''',
+                (assignment, questionnaire, context.legacy_configuration_id, context.legacy_role_id,
+                 context.administrator, operation['operation_id'], Jsonb({'specialist_preparation_policy_ref': policy}))).fetchone()
+            profile = connection.execute('''SELECT id,checksum FROM assessment_personalized_profiles
+                WHERE user_id=%s AND organization_id=%s AND assessment_configuration_id=%s''',
+                (participant, context.organization, context.legacy_configuration_id)).fetchone()
+            history = {'assignment_id': assignment, 'assignment_ref': ref, 'questionnaire_revision_id': questionnaire,
+                       'organization_id': context.organization, 'personalized_profile_id': profile['id'],
+                       'profile_checksum': profile['checksum'], 'specialist_preparation_policy_ref': policy}
+            digest = sha256(json.dumps(history, ensure_ascii=False,
+                                                        sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            connection.execute('''INSERT INTO product_cycle_preparation_operations
+                (user_id,status,request_json,request_checksum,result_json,completed_at)
+                VALUES(%s,'failed',%s,'bad',%s,NOW())''', (participant, Jsonb(history), Jsonb({'stage': 'profile_fit'})))
+            refused = legacy_cleanup_ac8.plan(connection, diagnostic=True)
+            assert (assignment, 'LEGACY04_AC8_UNPROVEN_ASSIGNMENT') in refused.assignment_ownership.unknown
+            assert not refused.deletions()['organization_assessment_assignment_operations']
+            connection.execute('UPDATE product_cycle_preparation_operations SET request_checksum=%s', (digest,))
+            registration = json.dumps({
+                'assignment': {'id': assignment, 'organization_id': context.organization,
+                               'recipient_user_id': participant, 'assignment_ref': ref},
+                'binding': binding,
+            }).encode()
+            review_digest = sha256(registration).hexdigest()
+            connection.execute('''INSERT INTO internal_cycle_review_runs(run_no,assignment_id,owner_user_id)
+                VALUES('c132-review',%s,%s)''', (assignment, context.administrator))
+            connection.execute('''INSERT INTO internal_cycle_review_content(run_no,sha256,body)
+                VALUES('c132-review',%s,%s)''', (review_digest, compress(b'invalid')))
+            connection.execute('''INSERT INTO internal_cycle_review_events(run_no,kind,scope,body_sha256)
+                VALUES('c132-review','registration','{}',%s)''', (review_digest,))
+            assert not legacy_cleanup_ac8.prove_failed_preparations(connection)
+            connection.execute("UPDATE internal_cycle_review_content SET body=%s WHERE run_no='c132-review'",
+                               (compress(registration),))
+            assert legacy_cleanup_ac8.prove_failed_preparations(connection)[assignment][-1] == 'c132-review'
+            cleanup = legacy_cleanup_ac8.plan(connection, retired_review_runs=['c132-review'])
+            assert cleanup.deletions()['organization_assessment_assignments'] == ((assignment,),)
+            assert cleanup.deletions()['organization_assessment_assignment_operation_results'] == (
+                (context.organization, context.administrator, operation['operation_id']),)
+            connection.execute("DELETE FROM internal_cycle_review_runs WHERE run_no='c132-review'")
+            connection.execute('DROP TABLE m5_cycles, product_cycle_preparation_operations RESTRICT')
+            legacy_cleanup_ac8.apply(connection, cleanup)
+            assert not connection.execute('''SELECT 1 FROM organization_assessment_assignment_operations
+                WHERE organization_id=%s AND actor_user_id=%s AND operation_id=%s''',
+                (context.organization, context.administrator, operation['operation_id'])).fetchone()
+            assert connection.execute('SELECT 1 FROM assessments WHERE assignment_id=%s',
+                                      (current['assignment_id'],)).fetchone()
+            with pytest.raises(ValueError, match='ASSIGNMENT_OPERATION_RETIRED'):
+                commands.read(connection, **operation, request=original)
+
+        [new] = payload(admin.post(context.assign_path, json={**request, 'operation_id': 'c132-new',
+                                                             'user_ids': [participant]}))['items']
+        assert new['status'] == 'assigned' and new['assignment_id'] != assignment
 
 
 def test_removes_only_proven_ac8_rows_and_releases_both_keys(release_db, assignment_context, scenario):

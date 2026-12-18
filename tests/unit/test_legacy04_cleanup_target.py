@@ -62,3 +62,27 @@ def test_loopback_ci_needs_cluster_attestation_and_exact_database_ownership(monk
     connection.info.dbname = 'agent4k_test'
     with pytest.raises(ValueError, match='GUARD_DATABASE_REQUIRED'):
         require_synthetic_connection(connection, target_token=connection.token)
+
+
+def test_protected_copy_requires_private_unshared_cluster(tmp_path, monkeypatch):
+    from Api.assessment.legacy_cleanup_target import ProtectedCopy, require_protected_copy
+
+    root = tmp_path / '.legacy04-c132.test'
+    root.mkdir(mode=0o700)
+    socket = root / 'socket'
+    socket.mkdir()
+    target = ProtectedCopy(socket.resolve(), '42', '1' * 64, '2' * 64)
+    connection = Connection(host=str(socket.resolve()), name='c132_rehearsal_test')
+    identity = {'system_identifier': '42', 'local_only': True, 'owner': True,
+                'marker': target.marker, 'single_target': True}
+    monkeypatch.setattr(connection, 'execute', lambda query: SimpleNamespace(fetchone=lambda: identity))
+    require_protected_copy(connection, target)
+    for field, rejected in [('single_target', False), ('system_identifier', '43'), ('marker', None)]:
+        previous = identity[field]
+        identity[field] = rejected
+        with pytest.raises(ValueError, match='PROTECTED_COPY_ATTESTATION_REQUIRED'):
+            require_protected_copy(connection, target)
+        identity[field] = previous
+    connection.info.dbname = 'agent4k_test'
+    with pytest.raises(ValueError, match='PROTECTED_COPY_ATTESTATION_REQUIRED'):
+        require_protected_copy(connection, target)

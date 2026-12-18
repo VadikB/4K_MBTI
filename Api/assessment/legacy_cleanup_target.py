@@ -1,5 +1,6 @@
 """Identity checks for disposable PostgreSQL 16 rehearsal databases."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 from ipaddress import ip_address
 import os
@@ -92,3 +93,48 @@ def require_synthetic_connection(connection, *, target_token=None):
         """, (marker,)).fetchone()
         if verified is None:
             raise ValueError('LEGACY04_SYNTHETIC_ATTESTATION_REQUIRED')
+
+
+@dataclass(frozen=True)
+class ProtectedCopy:
+    socket_dir: Path
+    system_identifier: str
+    archive_sha256: str
+    token: str
+
+    @property
+    def marker(self):
+        if not _TOKEN.fullmatch(self.archive_sha256):
+            raise ValueError('LEGACY04_PROTECTED_COPY_ATTESTATION_REQUIRED')
+        return _marker('protected-copy', self.token) + ':' + self.archive_sha256
+
+
+def require_protected_copy(connection, target):
+    """Admit an independently restored copy through its private, local socket."""
+    reason = 'LEGACY04_PROTECTED_COPY_ATTESTATION_REQUIRED'
+    if (connection.info.dbname not in {'c132_rehearsal_test', 'c132_restore_test'}
+            or connection.info.port == 55432 or connection.info.server_version // 10000 != 16
+            or Path(connection.info.host) != target.socket_dir
+            or not target.socket_dir.is_absolute()):
+        raise ValueError(reason)
+    try:
+        private_dir = target.socket_dir.parent
+        if (target.socket_dir.resolve(strict=True) != target.socket_dir
+                or not private_dir.name.startswith('.legacy04-c132.')
+                or private_dir.stat().st_uid != os.getuid()
+                or stat.S_IMODE(private_dir.stat().st_mode) != 0o700):
+            raise ValueError(reason)
+    except OSError as error:
+        raise ValueError(reason) from error
+    identity = connection.execute("""
+        SELECT (pg_control_system()).system_identifier::text AS system_identifier,
+               inet_server_addr() IS NULL AND current_setting('listen_addresses')='' AS local_only,
+               pg_get_userbyid(d.datdba)=current_user AS owner,
+               shobj_description(d.oid,'pg_database') AS marker,
+               NOT EXISTS (SELECT 1 FROM pg_database other WHERE other.datallowconn AND NOT other.datistemplate
+                           AND other.datname NOT IN ('postgres',current_database())) AS single_target
+        FROM pg_database d WHERE d.datname=current_database()
+        """).fetchone()
+    if identity != {'system_identifier': target.system_identifier, 'local_only': True,
+                    'owner': True, 'marker': target.marker, 'single_target': True}:
+        raise ValueError(reason)

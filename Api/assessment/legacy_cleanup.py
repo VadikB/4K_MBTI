@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 
 from Api import schema_bootstrap
 from Api.assessment import legacy_cleanup_ac8, legacy_cleanup_catalog, legacy_cleanup_m8
-from Api.assessment.legacy_cleanup_target import require_synthetic_connection
+from Api.assessment.legacy_cleanup_target import require_protected_copy, require_synthetic_connection
 
 
 RETIRED_TABLES = frozenset('''
@@ -59,6 +59,7 @@ MIXED_TABLES = frozenset({
     'assessment_stage_runs', 'm5_qa_evidence', 'system_logs', 'questionnaire_response_revisions',
     'organization_assessment_assignments', 'organization_assessment_program_connections',
     'organization_assessment_source_bindings', 'organization_assessment_assignment_audit',
+    'organization_assessment_assignment_operations', 'organization_assessment_assignment_operation_results',
     'organization_assessment_cancellation_operations', 'participant_acquaintance_confirmations',
     'participant_acquaintance_states', 'participant_acquaintance_scope_states',
 })
@@ -85,8 +86,8 @@ def _tables(connection):
     """)}
 
 
-def _reject(connection, query, reason):
-    row = connection.execute(query).fetchone()
+def _reject(connection, query, reason, parameters=None):
+    row = connection.execute(query, parameters).fetchone()
     if row is not None:
         detail = f': {row["record_id"]}' if 'record_id' in row else ''
         raise ValueError(f'LEGACY04_{reason}{detail}')
@@ -140,26 +141,26 @@ def _fingerprints(connection, tables, exclusions, primary_keys, *, normalize=Fal
     return result
 
 
-def _review_runs(connection):
+def _review_runs(connection, failed_runs=()):
     _reject(connection, """
         SELECT r.run_no AS record_id FROM internal_cycle_review_runs r
         JOIN organization_assessment_assignments a ON a.id=r.assignment_id
         LEFT JOIN assessments current ON current.assignment_id=r.assignment_id
         LEFT JOIN m5_cycles old ON old.cycle_id=r.cycle_id
-        WHERE (current.assessment_id IS NOT NULL AND old.id IS NOT NULL)
+        WHERE NOT (r.run_no=ANY(%s::text[])) AND ((current.assessment_id IS NOT NULL AND old.id IS NOT NULL)
            OR (r.owner_user_id IS NOT NULL AND r.owner_user_id<>a.recipient_user_id)
            OR (current.assessment_id IS NOT NULL AND r.cycle_id IS NOT NULL AND r.cycle_id<>current.assessment_id)
            OR (current.assessment_id IS NULL AND (old.id IS NULL
                OR old.assignment_id IS DISTINCT FROM a.id
                OR old.owner_user_id IS DISTINCT FROM a.recipient_user_id
-               OR old.organization_id IS DISTINCT FROM a.organization_id))
+               OR old.organization_id IS DISTINCT FROM a.organization_id)))
         LIMIT 1
-    """, 'REVIEW_SOURCE_UNKNOWN')
-    return [row['run_no'] for row in connection.execute("""
+    """, 'REVIEW_SOURCE_UNKNOWN', (list(failed_runs),))
+    return sorted(set(failed_runs) | {row['run_no'] for row in connection.execute("""
         SELECT r.run_no FROM internal_cycle_review_runs r
         JOIN m5_cycles old ON old.cycle_id=r.cycle_id AND old.assignment_id=r.assignment_id
         ORDER BY r.run_no
-    """)]
+    """)})
 
 
 def _observation_ids(connection, tables):
@@ -271,7 +272,7 @@ def _observation_ids(connection, tables):
     return list(observations)
 
 
-def _mixed_plan(connection, tables):
+def _mixed_plan(connection, tables, failed_runs=()):
     _reject(connection, """
         SELECT s.id AS record_id FROM m5_assessment_situations s
         LEFT JOIN m5_cycle_sessions session ON session.id=s.session_db_id
@@ -313,7 +314,7 @@ def _mixed_plan(connection, tables):
         _reject(connection, """SELECT l.id AS record_id FROM system_logs l LEFT JOIN user_sessions s ON s.id=l.session_id
             WHERE l.session_id IS NOT NULL AND (s.id IS NULL OR s.user_id IS DISTINCT FROM l.user_id)
             LIMIT 1""", 'SESSION_LOG_ATTRIBUTION_REQUIRED')
-    return _review_runs(connection), _observation_ids(connection, tables)
+    return _review_runs(connection, failed_runs), _observation_ids(connection, tables)
 
 
 def _mixed_deletions(connection, mixed, primary_keys):
@@ -486,7 +487,11 @@ def _plan(connection, *, locked=False):
         keys = _plan_step(connection, issues, lambda: _keys(connection, name, primary_keys.get(name)))
         if keys is not None:
             report['deletions'][name] = keys
-    mixed = None if missing else _plan_step(connection, issues, lambda: _mixed_plan(connection, tables))
+    failed = {} if missing else legacy_cleanup_ac8.prove_failed_preparations(connection)
+    failed_runs = [run for _, _, _, run in failed.values() if run is not None]
+    if not missing:
+        failed_runs.extend(legacy_cleanup_ac8.prove_legacy_reviewer_runs(connection))
+    mixed = None if missing else _plan_step(connection, issues, lambda: _mixed_plan(connection, tables, failed_runs))
     cleanup = None if mixed is None else _plan_step(connection, issues, lambda: legacy_cleanup_ac8.plan(
         connection, retired_review_runs=mixed[0], retired_observation_ids=mixed[1], lock=locked, diagnostic=True))
     if mixed is not None:
@@ -525,33 +530,63 @@ def _configure_transaction(connection):
     connection.execute('SET LOCAL search_path=public')
 
 
-def inspect(connection):
+def _require_target(connection, protected_copy):
+    if protected_copy is None:
+        require_synthetic_connection(connection)
+    else:
+        require_protected_copy(connection, protected_copy)
+
+
+def reconcile_protected_v1(connection, *, protected_copy, archived_marker, observed_fingerprint):
+    """Adopt a separately measured TEST fingerprint on an attested restored copy only."""
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError('LEGACY04_REQUIRES_OWN_TRANSACTION')
+    with connection.transaction():
+        _configure_transaction(connection)
+        require_protected_copy(connection, protected_copy)
+        _lock_source(connection)
+        marker = schema_bootstrap.schema_marker(connection)
+        if (marker is None or marker != archived_marker or marker['version'] != 1
+                or marker['source_hash'] != schema_bootstrap.source_hash(schema_bootstrap.LEGACY_BASE)
+                or schema_bootstrap.fingerprint(connection, version=1) != observed_fingerprint):
+            raise ValueError('LEGACY04_PROTECTED_COPY_SOURCE_CHANGED')
+        if connection.execute('UPDATE public.app_bootstrap SET schema_hash=%s WHERE version=1',
+                              (observed_fingerprint,)).rowcount != 1:
+            raise ValueError('LEGACY04_PROTECTED_COPY_SOURCE_CHANGED')
+
+
+def inspect(connection, *, protected_copy=None):
     """Return the migration plan without acquiring write locks or changing the database."""
     if connection.info.transaction_status != TransactionStatus.IDLE:
         raise ValueError('LEGACY04_REQUIRES_OWN_TRANSACTION')
     with connection.transaction():
         connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         _configure_transaction(connection)
-        require_synthetic_connection(connection)
+        _require_target(connection, protected_copy)
         return _plan(connection)[0]
 
 
-def migrate(connection, *, approved_plan=None):
-    """Apply exactly the independently inspected plan on a stopped synthetic source."""
+def _lock_source(connection):
+    connection.execute('SELECT pg_advisory_xact_lock(8044001)')
+    _reject(connection, """SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND pid<>pg_backend_pid() AND backend_type='client backend' LIMIT 1""", 'DATABASE_CLIENTS_PRESENT')
+    tables = _tables(connection)
+    if tables:
+        connection.execute(sql.SQL('LOCK TABLE {} IN ACCESS EXCLUSIVE MODE').format(sql.SQL(', ').join(
+            sql.Identifier('public', name) for name in sorted(tables))))
+    if tables != _tables(connection):
+        raise ValueError('LEGACY04_SOURCE_SCHEMA_CHANGED')
+    return tables
+
+
+def migrate(connection, *, approved_plan=None, protected_copy=None):
+    """Apply exactly the independently inspected plan on a stopped, attested source."""
     if connection.info.transaction_status != TransactionStatus.IDLE:
         raise ValueError('LEGACY04_REQUIRES_OWN_TRANSACTION')
     with connection.transaction():
         _configure_transaction(connection)
-        require_synthetic_connection(connection)
-        connection.execute('SELECT pg_advisory_xact_lock(8044001)')
-        _reject(connection, """SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-            AND pid<>pg_backend_pid() AND backend_type='client backend' LIMIT 1""", 'DATABASE_CLIENTS_PRESENT')
-        tables = _tables(connection)
-        if tables:
-            connection.execute(sql.SQL('LOCK TABLE {} IN ACCESS EXCLUSIVE MODE').format(sql.SQL(', ').join(
-                sql.Identifier('public', name) for name in sorted(tables))))
-        if tables != _tables(connection):
-            raise ValueError('LEGACY04_SOURCE_SCHEMA_CHANGED')
+        _require_target(connection, protected_copy)
+        tables = _lock_source(connection)
         actual, cleanup, primary_keys = _plan(connection, locked=True)
         if actual['issues']:
             raise ValueError(actual['issues'][0])

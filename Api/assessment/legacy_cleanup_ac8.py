@@ -1,5 +1,7 @@
 """Addressed removal of historical assignment and connection rows during LEGACY-04."""
 
+import gzip
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,7 +31,8 @@ _EVIDENCE_TABLES = frozenset({
     _ASSIGNMENTS, _CONNECTIONS, _BINDINGS, _CYCLES,
     "assessments", "assessment_configurations", "assessment_personalized_profiles",
     "assessment_program_definitions", "assessment_program_allowed_roles", "assessment_problem_outbox",
-    "internal_cycle_review_runs", "organization_assessment_assignment_audit",
+    "internal_cycle_review_runs", "internal_cycle_review_content", "internal_cycle_review_events",
+    "internal_cycle_review_files", "internal_cycle_review_pending", "organization_assessment_assignment_audit",
     "organization_assessment_assignment_operations", "organization_assessment_assignment_operation_results",
     "organization_assessment_cancellation_operations", "organization_invitations", "users",
     "participant_acquaintance_confirmations", "participant_acquaintance_scope_states",
@@ -49,6 +52,10 @@ _TARGET_FOREIGN_KEYS = {
 }
 _SOURCE_FIELDS = {"methodology_version_id", "scenario_version_id", "prompt_bundle_checksum"}
 _BINDING_TRIGGER = "assignment_source_binding_immutable"
+_ISSUING_TABLES = {
+    'organization_assessment_assignment_operation_results': 'assignment_operation_result_immutable',
+    'organization_assessment_assignment_operations': 'assignment_operation_immutable',
+}
 _HASH = re.compile('[0-9a-f]{64}')
 
 
@@ -74,6 +81,7 @@ class HistoricalAssignment:
     acquaintance_user_ids: tuple[int, ...]
     acquaintance_scopes: tuple[tuple, ...]
     operations: tuple[retired_assessment_operations.Operation, ...]
+    issuing_receipt: tuple[int, int, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +146,8 @@ class CleanupPlan:
             _ASSIGNMENTS: tuple((item.id,) for item in self.assignments),
             _CONNECTIONS: tuple((item.id,) for item in self.connections),
             _BINDINGS: tuple((pk,) for item in self.assignments for pk in item.binding_ids),
+            **{name: tuple(item.issuing_receipt for item in self.assignments if item.issuing_receipt)
+               for name in _ISSUING_TABLES},
             'organization_assessment_assignment_audit': tuple(
                 (pk,) for item in self.assignments for pk in item.audit_ids),
             'organization_assessment_cancellation_operations': tuple(
@@ -187,7 +197,7 @@ def _lock_evidence(connection, lock):
     available = {row["name"] for row in connection.execute("""
         SELECT name FROM unnest(%s::text[]) names(name)
         WHERE to_regclass('public.' || name) IS NOT NULL
-        """, (sorted(_EVIDENCE_TABLES | _TELEGRAM),)).fetchall()}
+        """, (sorted(_EVIDENCE_TABLES | _TELEGRAM | {'product_cycle_preparation_operations'}),)).fetchall()}
     telegram = _TELEGRAM & available
     if not _EVIDENCE_TABLES <= available or telegram not in (frozenset(), _TELEGRAM):
         raise CleanupBlocked("LEGACY04_AC8_INCOMPLETE_SOURCE_SCHEMA")
@@ -248,7 +258,7 @@ def _protected_assignment(connection, assignment, telegram, retired_review_runs,
               "retired_observation_ids": retired_observation_ids})
 
 
-def _assignment_operations(connection, assignment):
+def _assignment_operations(connection, assignment, *, exclusive=False):
     org, actor, operation_id = (assignment["organization_id"], assignment["created_by_user_id"],
                                 assignment["operation_id"])
     original_hash = assignment["request_fingerprint"]
@@ -264,6 +274,11 @@ def _assignment_operations(connection, assignment):
               r.result_json->'items' @> jsonb_build_array(jsonb_build_object('assignment_id', %s::bigint))
         ORDER BY h.organization_id,h.actor_user_id,h.operation_id
         """, (org, actor, operation_id, assignment["id"])).fetchall()
+    if exclusive and (len(receipt_rows) != 1 or _reference_exists(connection, """
+        SELECT 1 FROM public.organization_assessment_assignments
+        WHERE (organization_id,created_by_user_id,operation_id)=(%s,%s,%s) AND id<>%s
+        """, (org, actor, operation_id, assignment['id']))):
+        raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_SHARED_OR_MISSING")
     operations = []
     original_known = False
     for row in receipt_rows:
@@ -271,6 +286,11 @@ def _assignment_operations(connection, assignment):
         if original:
             original_known = True
         request = row["request_json"]
+        if exclusive and (not original or not isinstance(request, dict)
+                or request.get('user_ids') != [assignment['recipient_user_id']]
+                or not isinstance(result := row['result_json'], dict)
+                or not isinstance(result.get('items'), list) or len(result['items']) != 1):
+            raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_SHARED_OR_MISSING")
         if request is None:
             if not original or row["header_hash"] != original_hash:
                 raise CleanupBlocked("LEGACY04_AC8_ISSUING_RECEIPT_MISMATCH")
@@ -350,7 +370,7 @@ def _utc_datetime(value):
     raise CleanupBlocked("LEGACY04_AC8_ACQUAINTANCE_TIME_UNKNOWN")
 
 
-def _historical_acquaintance(connection, assignment, cycles, bindings):
+def _historical_acquaintance(connection, assignment, bindings, profiles, boundary):
     from Api.acquaintance import _checksum
 
     user, org, ref, qid = (assignment['recipient_user_id'], assignment['organization_id'],
@@ -374,8 +394,6 @@ def _historical_acquaintance(connection, assignment, cycles, bindings):
         """, (user, org, ref, qid or 0)).fetchall()
     if not (confirmations or active or saved):
         return (), (), ()
-    first_cycle = min(_utc_datetime(row['created_at']) for row in cycles)
-    profiles = {row['profile_id'] for row in cycles}
     start = _utc_datetime(assignment['created_at'])
     if bindings:
         start = max(start, min(_utc_datetime(row['created_at']) for row in bindings))
@@ -396,7 +414,7 @@ def _historical_acquaintance(connection, assignment, cycles, bindings):
         if ((row['user_id'], row['organization_id'], row['assignment_ref'], row['questionnaire_revision_id']) != scope
                 or not isinstance(answers, dict) or answers.get('assignment_id') not in (None, assignment['id'])
                 or row['answers_checksum'] != _checksum(answers) or row['personalized_profile_id'] not in profiles
-                or not start <= confirmed <= first_cycle
+                or not start <= confirmed <= boundary
                 or (answers.get('assignment_id') is None and any(start <= _utc_datetime(other['created_at']) <= confirmed
                                                                for other in other_generations))):
             raise CleanupBlocked("LEGACY04_AC8_ACQUAINTANCE_OWNERSHIP_UNKNOWN")
@@ -405,14 +423,167 @@ def _historical_acquaintance(connection, assignment, cycles, bindings):
         if (not isinstance(state, dict) or other_generations or not confirmations
                 or tuple(state.get(key) for key in ('user_id','organization_id','assignment_ref','questionnaire_revision_id')) != scope
                 or state.get('status') not in ('answers_confirmed','completed')
-                or not start <= _utc_datetime(state.get('answers_confirmed_at')) <= first_cycle
-                or _utc_datetime(state.get('updated_at')) > first_cycle):
+                or not start <= _utc_datetime(state.get('answers_confirmed_at')) <= boundary
+                or _utc_datetime(state.get('updated_at')) > boundary):
             raise CleanupBlocked("LEGACY04_AC8_ACQUAINTANCE_OWNERSHIP_UNKNOWN")
     return (tuple(row['id'] for row in confirmations), (user,) if active else (),
             tuple((user, org, ref, row['questionnaire_revision_key']) for row in saved))
 
 
-def _assignment_plan(connection, telegram, retired_review_runs, retired_observation_ids, diagnostic):
+def _has_execution_reference(value):
+    if isinstance(value, dict):
+        keys = {'cycle_id', 'cycle_db_id', 'session_id', 'session_db_id', 'assessment_id',
+                'assessment_situation_id', 'assessment_situation_db_id'}
+        return any((key in keys and item is not None) or _has_execution_reference(item)
+                   for key, item in value.items())
+    return isinstance(value, list) and any(map(_has_execution_reference, value))
+
+
+def _checked_review_bytes(compressed, digest):
+    value = gzip.decompress(bytes(compressed))
+    if sha256(value).hexdigest() != digest:
+        raise CleanupBlocked('LEGACY04_AC8_REVIEW_CHECKSUM_MISMATCH')
+    return value
+
+
+def _proven_review(connection, assignment, binding, *, cycle_id=None):
+    run = connection.execute("""
+        SELECT run_no,owner_user_id,cycle_id FROM public.internal_cycle_review_runs WHERE assignment_id=%s
+        """, (assignment['id'],)).fetchone()
+    if not run:
+        return None
+    if run['cycle_id'] != cycle_id or run['owner_user_id'] != assignment['created_by_user_id']:
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_REVIEW')
+    key = (run['run_no'],)
+    content = {r['sha256']: _checked_review_bytes(r['body'], r['sha256']) for r in connection.execute("""
+        SELECT sha256,body FROM public.internal_cycle_review_content WHERE run_no=%s
+        """, key).fetchall()}
+    events = connection.execute("""
+        SELECT kind,body_sha256 FROM public.internal_cycle_review_events WHERE run_no=%s ORDER BY id
+        """, key).fetchall()
+    if not events or events[0]['kind'] != 'registration' or sum(e['kind']=='registration' for e in events) != 1:
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_REVIEW')
+    registration = json.loads(content[events[0]['body_sha256']])
+    issued = registration['assignment']
+    recorded = registration['binding']
+    if (any(issued[k] != assignment[k] for k in ('id', 'organization_id', 'recipient_user_id', 'assignment_ref'))
+            or any(recorded[k] != binding[k] for k in ('id', 'questionnaire_revision_id', 'operation_id',
+                                                       'assessment_configuration_id', 'role_profile_version_id'))):
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_REVIEW')
+    for file in connection.execute("""
+        SELECT html,html_sha256,snapshot_sha256 FROM public.internal_cycle_review_files WHERE run_no=%s
+        """, key).fetchall():
+        if file['snapshot_sha256'] not in content:
+            raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_REVIEW')
+        _checked_review_bytes(file['html'], file['html_sha256'])
+    if _reference_exists(connection, "SELECT 1 FROM public.internal_cycle_review_pending WHERE run_no=%s", key):
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_REVIEW')
+    return run['run_no']
+
+
+def _failed_preparation(connection, row):
+    jobs = connection.execute("""
+        SELECT user_id,status,request_json,request_checksum,result_json,locked_at,attempt_token,created_at,completed_at
+        FROM public.product_cycle_preparation_operations WHERE request_json->>'assignment_id'=%s
+        """, (str(row['id']),)).fetchall()
+    bindings = connection.execute("""
+        SELECT b.*,q.organization_id AS questionnaire_org,q.assignment_ref AS questionnaire_ref
+        FROM public.organization_assessment_source_bindings b
+        JOIN public.questionnaire_response_revisions q ON q.id=b.questionnaire_revision_id
+        WHERE b.assignment_id=%s
+        """, (row['id'],)).fetchall()
+    if len(jobs) != 1 or len(bindings) != 1:
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_PREPARATION')
+    job, = jobs
+    binding, = bindings
+    request = job['request_json']
+    source = binding['specialist_preparation_binding_json']
+    policy_key = 'specialist_preparation_policy_ref'
+    expected_scope = (row['organization_id'], row['recipient_user_id'], row['questionnaire_revision_id'])
+    if (job['status'] != 'failed' or job['completed_at'] is None or job['locked_at'] is not None
+            or job['attempt_token'] is not None or job['user_id'] != row['recipient_user_id']
+            or not isinstance(request, dict) or request.get('kind') == 'next'
+            or str(request.get('organization_id')) != str(expected_scope[0])
+            or str(request.get('questionnaire_revision_id')) != str(expected_scope[2])
+            or ('user_id' in request and str(request['user_id']) != str(expected_scope[1]))
+            or request.get('assignment_ref') != row['assignment_ref']
+            or _has_execution_reference(request) or _has_execution_reference(job['result_json'])
+            or sha256(json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+               != job['request_checksum']
+            or (binding['questionnaire_org'], binding['questionnaire_ref'], binding['questionnaire_revision_id'],
+                binding['assigned_by_user_id'], binding['operation_id']) !=
+               (row['organization_id'], row['assignment_ref'], row['questionnaire_revision_id'],
+                row['created_by_user_id'], row['operation_id'])
+            or not isinstance(source, dict) or not source.get(policy_key) or source[policy_key] != request.get(policy_key)
+            or not _utc_datetime(row['created_at']) <= _utc_datetime(binding['created_at'])
+               <= _utc_datetime(job['created_at']) <= _utc_datetime(job['completed_at'])):
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_PREPARATION')
+    profile = connection.execute("""
+        SELECT id FROM public.assessment_personalized_profiles
+        WHERE id::text=%s AND user_id=%s AND organization_id=%s AND assessment_configuration_id=%s
+          AND role_profile_version_id=%s AND checksum=%s
+        """, (str(request.get('personalized_profile_id')), row['recipient_user_id'], row['organization_id'],
+              binding['assessment_configuration_id'], binding['role_profile_version_id'], request.get('profile_checksum'))).fetchone()
+    if profile is None:
+        raise CleanupBlocked('LEGACY04_AC8_UNPROVEN_FAILED_PREPARATION_PROFILE')
+    _assignment_operations(connection, row, exclusive=True)
+    review = _proven_review(connection, row, binding)
+    return profile['id'], binding, _utc_datetime(job['completed_at']), review
+
+
+def prove_failed_preparations(connection):
+    """Exceptional AC8 proof before the coordinator classifies review dependencies."""
+    if not connection.execute("SELECT to_regclass('public.product_cycle_preparation_operations') AS name").fetchone()['name']:
+        return {}
+    result = {}
+    for row in connection.execute("""
+        SELECT a.* FROM public.organization_assessment_assignments a
+        WHERE a.status='active' AND a.revoked_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM public.assessments x WHERE x.assignment_id=a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.m5_cycles c WHERE c.assignment_id=a.id)
+        ORDER BY a.id
+        """).fetchall():
+        try:
+            result[row['id']] = _failed_preparation(connection, row)
+        except (ValueError, KeyError, TypeError, OSError, EOFError):
+            # Keep the existing unknown-assignment and review gates for incomplete proof.
+            continue
+    return result
+
+
+def prove_legacy_reviewer_runs(connection):
+    """The historical registration actor can differ from the Cycle participant."""
+    result = []
+    rows = connection.execute("""
+        SELECT a.*, c.cycle_id FROM public.internal_cycle_review_runs r
+        JOIN public.organization_assessment_assignments a ON a.id=r.assignment_id
+        JOIN public.m5_cycles c ON c.cycle_id=r.cycle_id AND
+            (c.assignment_id,c.owner_user_id,c.organization_id)=(a.id,a.recipient_user_id,a.organization_id)
+        WHERE r.owner_user_id=a.created_by_user_id AND r.owner_user_id<>a.recipient_user_id
+          AND NOT EXISTS (SELECT 1 FROM public.assessments x WHERE x.assignment_id=a.id)
+        ORDER BY a.id
+        """).fetchall()
+    for row in rows:
+        try:
+            _assert_legacy_cycles(connection, row)
+            _assignment_operations(connection, row, exclusive=True)
+            bindings = connection.execute("""
+                SELECT b.* FROM public.organization_assessment_source_bindings b
+                JOIN public.questionnaire_response_revisions q ON q.id=b.questionnaire_revision_id
+                WHERE (b.assignment_id,b.operation_id,b.assigned_by_user_id,b.questionnaire_revision_id)=(%s,%s,%s,%s)
+                  AND (q.organization_id,q.assignment_ref)=(%s,%s)
+                """, (row['id'], row['operation_id'], row['created_by_user_id'], row['questionnaire_revision_id'],
+                      row['organization_id'], row['assignment_ref'])).fetchall()
+            if len(bindings) == 1:
+                if run := _proven_review(connection, row, bindings[0], cycle_id=row['cycle_id']):
+                    result.append(run)
+        except (ValueError, KeyError, TypeError, OSError, EOFError):
+            # Missing or contradictory registrar evidence still blocks the original review gate.
+            continue
+    return result
+
+
+def _assignment_plan(connection, telegram, retired_review_runs, retired_observation_ids, diagnostic, failed):
     rows = connection.execute("""
         SELECT a.id, a.organization_id, a.recipient_user_id, a.assignment_ref, a.operation_id,
                a.request_fingerprint, a.created_by_user_id, a.questionnaire_revision_id,
@@ -433,7 +604,7 @@ def _assignment_plan(connection, telegram, retired_review_runs, retired_observat
         else:
             try:
                 legacy.append(_prove_assignment(connection, row, telegram, retired_review_runs,
-                                                retired_observation_ids))
+                                                retired_observation_ids, failed.get(row["id"])))
             except CleanupBlocked as error:
                 if not diagnostic:
                     raise
@@ -441,7 +612,7 @@ def _assignment_plan(connection, telegram, retired_review_runs, retired_observat
     return tuple(legacy), RowOwnership(tuple(current), tuple(retained), tuple(unknown))
 
 
-def _prove_assignment(connection, row, telegram, retired_review_runs, retired_observation_ids):
+def _prove_assignment(connection, row, telegram, retired_review_runs, retired_observation_ids, failed=None):
     if (row['status'], row['revoked_at'] is not None) not in {('active', False), ('revoked', True)}:
         raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_STATUS_UNKNOWN")
     if _protected_assignment(connection, row, telegram, retired_review_runs, retired_observation_ids):
@@ -450,6 +621,20 @@ def _prove_assignment(connection, row, telegram, retired_review_runs, retired_ob
     if (row["questionnaire_revision_id"] is not None
             and (row["questionnaire_org"], row["questionnaire_ref"]) != source_scope):
         raise CleanupBlocked("LEGACY04_AC8_ASSIGNMENT_SOURCE_SCOPE_MISMATCH")
+    if failed is not None:
+        profile, binding, boundary, _ = failed
+        audit_ids, cancellations = _historical_revocation(connection, row)
+        confirmations, acquaintance, acquaintance_scopes = _historical_acquaintance(
+            connection, row, [binding], {profile}, boundary)
+        return HistoricalAssignment(
+            row['id'], row['organization_id'], row['recipient_user_id'], row['assignment_ref'],
+            row['operation_id'], row['request_fingerprint'], (binding['id'],), (profile,), row['status'],
+            row['revoked_at'], audit_ids, cancellations, confirmations, acquaintance, acquaintance_scopes,
+            _assignment_operations(connection, row, exclusive=True),
+            (row['organization_id'], row['created_by_user_id'], row['operation_id']),
+        )
+    if not row["has_cycle"]:
+        raise CleanupBlocked("LEGACY04_AC8_UNPROVEN_ASSIGNMENT")
     cycles = _assert_legacy_cycles(connection, row)
     old_profile_sources = {(cycle["assessment_configuration_id"], cycle["role_profile_version_id"])
                            for cycle in cycles}
@@ -466,7 +651,9 @@ def _prove_assignment(connection, row, telegram, retired_review_runs, retired_ob
                 not in old_profile_sources or binding["specialist_preparation_binding_json"] is not None):
             raise CleanupBlocked("LEGACY04_AC8_UNPROVEN_BINDING_LINEAGE")
     audit_ids, cancellations = _historical_revocation(connection, row)
-    confirmations, acquaintance, acquaintance_scopes = _historical_acquaintance(connection, row, cycles, bindings)
+    confirmations, acquaintance, acquaintance_scopes = _historical_acquaintance(
+        connection, row, bindings, {cycle['profile_id'] for cycle in cycles},
+        min(_utc_datetime(cycle['created_at']) for cycle in cycles))
     return HistoricalAssignment(
         row["id"], row["organization_id"], row["recipient_user_id"], row["assignment_ref"],
         row["operation_id"], row["request_fingerprint"], tuple(binding["id"] for binding in bindings),
@@ -635,7 +822,7 @@ def plan(connection, *, retired_review_runs=(), retired_observation_ids=(), lock
     # apply() requires them gone before the assignment itself is deleted.
     retired_observations = list(retired_observation_ids)
     assignments, assignment_ownership = _assignment_plan(
-        connection, telegram, list(retired_review_runs), retired_observations, diagnostic)
+        connection, telegram, list(retired_review_runs), retired_observations, diagnostic, prove_failed_preparations(connection))
     connections, connection_ownership = _connection_plan(
         connection, telegram, assignments, retired_observations, diagnostic)
     return CleanupPlan(_transaction_id(connection) if lock else None, assignments, connections,
@@ -686,6 +873,27 @@ def _delete_details(connection, cleanup):
                 raise CleanupBlocked('LEGACY04_AC8_STALE_DEPENDENCY_PLAN')
 
 
+def _delete_issuing_receipts(connection, cleanup):
+    for name, trigger in _ISSUING_TABLES.items():
+        keys = cleanup.deletions()[name]
+        if not keys:
+            continue
+        state = connection.execute("""
+            SELECT t.tgenabled, p.proname FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+            WHERE t.tgrelid=%s::regclass AND t.tgname=%s AND NOT t.tgisinternal
+            """, ('public.' + name, trigger)).fetchone()
+        if state != {"tgenabled": "O", "proname": "prevent_assignment_source_binding_change"}:
+            raise CleanupBlocked("LEGACY04_AC8_UNEXPECTED_ISSUING_RECEIPT_TRIGGER")
+        relation, guard = sql.Identifier('public', name), sql.Identifier(trigger)
+        connection.execute(sql.SQL("ALTER TABLE {} DISABLE TRIGGER {}").format(relation, guard))
+        with connection.cursor() as cursor:
+            cursor.executemany(sql.SQL("DELETE FROM {} WHERE (organization_id,actor_user_id,operation_id)="
+                                       "(%s,%s,%s)").format(relation), keys)
+            if cursor.rowcount != len(keys):
+                raise CleanupBlocked("LEGACY04_AC8_STALE_ISSUING_RECEIPT_PLAN")
+        connection.execute(sql.SQL("ALTER TABLE {} ENABLE TRIGGER {}").format(relation, guard))
+
+
 def apply(connection, cleanup):
     """Remove only rows proven by plan() in this transaction, after their legacy links are gone."""
     if cleanup.issues:
@@ -709,6 +917,7 @@ def apply(connection, cleanup):
     retired_assessment_operations.ensure_schema(connection)
     for operation in cleanup.operations:
         retired_assessment_operations.record(connection, operation)
+    _delete_issuing_receipts(connection, cleanup)
     _delete_details(connection, cleanup)
     bindings = _delete_source_bindings(connection, cleanup)
     for item in cleanup.assignments:
