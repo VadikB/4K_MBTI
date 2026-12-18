@@ -1,12 +1,6 @@
 {
   "source_tree": "2734d5f4513f4164b14f750d5dbd61a18b617384",
   "target_schema_version": 2,
-  "optional_target_tables": [
-    "agent_conversation_sessions",
-    "educational_channel_operations",
-    "external_educational_contexts",
-    "telegram_assessment_subjects"
-  ],
   "source_foreign_keys": [
     {"child":"assessment_work","child_schema":"public","columns":["action_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"assessment_work_action_id_fkey","on_delete":"a","on_update":"a","parent":"assessment_actions","parent_schema":"public","target_columns":["id"],"validated":true},
     {"child":"assessment_agent_definition_versions","child_schema":"public","columns":["agent_definition_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"assessment_agent_definition_versions_agent_definition_id_fkey","on_delete":"a","on_update":"a","parent":"assessment_agent_definitions","parent_schema":"public","target_columns":["id"],"validated":true},
@@ -249,6 +243,7 @@
     {"child":"assessment_role_profiles","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"assessment_role_profiles_organization_id_fkey","on_delete":"r","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
     {"child":"assessment_user_contexts","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"assessment_user_contexts_organization_id_fkey","on_delete":"r","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
     {"child":"configured_organization_membership_suppressions","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"configured_organization_membership_suppres_organization_id_fkey","on_delete":"c","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
+    {"child":"educational_project_organizations","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"educational_project_organizations_organization_id_fkey","on_delete":"n","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
     {"child":"external_educational_contexts","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"external_educational_contexts_organization_id_fkey","on_delete":"a","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
     {"child":"organization_admin_grants","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"organization_admin_grants_organization_id_fkey","on_delete":"c","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
     {"child":"organization_assessment_assignment_audit","child_schema":"public","columns":["organization_id"],"deferrable":false,"deferred":false,"delete_set_columns":[],"match":"s","name":"organization_assessment_assignment_audit_organization_id_fkey","on_delete":"r","on_update":"a","parent":"organizations","parent_schema":"public","target_columns":["id"],"validated":true},
@@ -537,6 +532,7 @@
     "domain_catalog_candidates": {"columns":"e1aba589815c84c39eb6663375a4126a4bf23605a0925a1c7be7afae5901b662","constraints":"7b41f84db93173a2df9a10ffe5b3f89883e5814008cc3fd3ff18fbd7bc62f80d","indexes":"073ffd84ac7a3a141d57bcaaae38d189ae700a0d1b577a6fa13e3f8f76a1c611"},
     "domain_external_mappings": {"columns":"cfbd38e97fabcb4da19637ebcb40c4153c5401c2902328f7ccaa3dc58d6a5b22","constraints":"405f630914f8fa1373ae71550bb3295cbcbee5295a085c251afc51d16f136d94","indexes":"93d2c1266df0e7d8d67b2c717840b878d38f9fc9414c7278da396389cdd6ec1f"},
     "educational_channel_operations": {"columns":"187c8d004af9c5467997c38bfaed96583fe654a0ee8222c767179a8853b713e2","constraints":"15d335d60f3211c1f89439faf8332e5d823b1002bff154cf8d2162e428b883ae","indexes":"f63906d7894114093f575d3090a58eb9471a38ad1e880f936db9338b643903aa"},
+    "educational_project_organizations": {"columns":"8416679eb13a23be6597fdd583388b91a1567b70a95cc4761ee8e862e45a0852","constraints":"bff9a2b9875c97a47629debaa98d3fa0152996a823038a341357d9d54ae50d0f","indexes":"06d5a566622504e792c6da16e0b765f400a778f08444c8683d02ef5e8c3826fe"},
     "external_educational_contexts": {"columns":"e3d7b3046017d83e3478b84befad7eec0be52f9fb4a80e89e2c671af721ff648","constraints":"ee813207a6c32e918542cc9ef95ff33c95d8d7ab837f46c5659227e8cc0d0ff3","indexes":"c47a5d334ecd59b055fd08651b2e3ff452bef49ca82715d37d05c1c8293799c9","triggers":"3e63591ed933d15b42859a01a3d8e333648377c17b029198df01687f1c0014af"},
     "internal_cycle_review_content": {"columns":"c777f24703af6be686e2ed05eda46366b4df14aeaba4e4c7197c22bf0cb74688","constraints":"3e629cc228a8a9262912022b376e00da55a890659a7b7f8f25da7198f08c6c5a","indexes":"09a6af02c06123361492a091f8a30a43d82191373c37cafc551aec5b7d401eae"},
     "internal_cycle_review_events": {"columns":"dcaed5f689f08fb3532f89ccba04ced6011c5e1f4a4df690283cb62e64cafc8c","constraints":"8710a42e8e210414b82e7b518d0d539d9f920f55a1b85e5415f615ceaf0869ef","indexes":"51d217d6fd62b3d7921f41b1dba157daf6708f607bbb49b77451e6772fc97bb9"},

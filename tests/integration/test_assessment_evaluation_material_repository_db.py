@@ -4,7 +4,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from Api.assessment_evaluation_material_repository import AssessmentEvaluationMaterialRepository
+from tests.legacy_execution.assessment_evaluation_material_repository import AssessmentEvaluationMaterialRepository
 from Api.assessment_evaluator_contracts import SkillEvaluationInput
 
 

@@ -84,30 +84,31 @@ def owned(state):
 
 def prepare():
     from Api.database import get_connection,ensure_core_schema
-    from Api.schema_bootstrap import bootstrap_base,check_schema,fingerprint
-    from Api import educational_project_organizations, telegram_channel
-    from Api.config import settings
+    from Api.assessment.legacy_cleanup_catalog import verify_target
+    from Api.schema_bootstrap import (active_feature_tables, bootstrap_base, check_schema, fingerprint,
+                                      install_active_feature_tables, missing_active_feature_tables)
     from Api.m5_generation_lab import ensure_lab_schema
     from Api.web_session_service import web_session_service
     from Api.auth_service import auth_service
     with get_connection() as c:
         bootstrap_base(c)
         saved=c.execute('SELECT schema_hash FROM app_bootstrap').fetchone()['schema_hash']
-        if saved:check_schema(c)
+        if saved:
+            check_schema(c)
+            verify_target(c)
         c.commit()
+    if saved:
+        print('bootstrap ready')
+        return
     ensure_core_schema()
     with get_connection() as c:
-        if educational_project_organizations.registration_enabled(settings):
-            educational_project_organizations.ensure_schema(c)
-        if settings.tg_student_channel_enabled:
-            telegram_channel.ensure_schema(c)
+        install_active_feature_tables(c, missing_active_feature_tables(active_feature_tables(c)))
         ensure_lab_schema(c)
         c.commit()
     web_session_service.ensure_schema();auth_service.ensure_schema()
-    from Api.agent import interviewer_agent
-    interviewer_agent._ensure_session_schema()
     with get_connection() as c:
-        c.execute('UPDATE app_bootstrap SET schema_hash=%s',(fingerprint(c),));c.commit()
+        verify_target(c)
+        c.execute('UPDATE app_bootstrap SET schema_hash=%s WHERE schema_hash IS NULL',(fingerprint(c),));c.commit()
     print('bootstrap ready')
 
 

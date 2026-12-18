@@ -98,7 +98,3 @@ class AssessmentShadowRepository:
             "missing_in_shadow_skill_ids": sorted(set(official_by_skill) - set(shadow_by_skill)),
             "extra_in_shadow_skill_ids": sorted(set(shadow_by_skill) - set(official_by_skill)),
         }
-
-
-
-assessment_shadow_repository = AssessmentShadowRepository()

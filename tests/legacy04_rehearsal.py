@@ -22,7 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Accepted tree merged in #381. The test only materializes the runtime inputs it uses.
 LEGACY_SHA = '2734d5f4513f4164b14f750d5dbd61a18b617384'
 _BOOTSTRAP = '''
-from Api import telegram_channel
+import sys
+
+from Api import educational_project_organizations, telegram_channel
 from Api.auth_service import auth_service
 from Api.database import get_connection, ensure_core_schema
 from Api.m5_generation_lab import ensure_lab_schema
@@ -35,10 +37,14 @@ with get_connection() as connection:
 ensure_core_schema()
 with get_connection() as connection:
     ensure_lab_schema(connection)
-    telegram_channel.ensure_schema(connection)
+    if 'telegram' in sys.argv:
+        telegram_channel.ensure_schema(connection)
+    if 'project_registration' in sys.argv:
+        educational_project_organizations.ensure_schema(connection)
 web_session_service.ensure_schema()
 auth_service.ensure_schema()
-interviewer_agent._ensure_session_schema()
+if 'acquaintance' in sys.argv:
+    interviewer_agent._ensure_session_schema()
 with get_connection() as connection:
     connection.execute('UPDATE app_bootstrap SET schema_hash=%s', (fingerprint(connection),))
 '''
@@ -123,10 +129,12 @@ def rehearsal_database(monkeypatch):
         yield database_url
 
 
-def bootstrap_legacy03(tree, database_url):
+def bootstrap_legacy03(tree, database_url, *, telegram=True, project_registration=False, acquaintance=True):
     with psycopg.connect(database_url, row_factory=dict_row) as connection:
         require_synthetic_connection(connection)
-    subprocess.run([sys.executable, '-B', '-c', _BOOTSTRAP], cwd=tree, env=subprocess_env(database_url),
+    features = [name for name, enabled in (('telegram', telegram), ('project_registration', project_registration),
+                                           ('acquaintance', acquaintance)) if enabled]
+    subprocess.run([sys.executable, '-B', '-c', _BOOTSTRAP, *features], cwd=tree, env=subprocess_env(database_url),
                    check=True, timeout=110)
 
 

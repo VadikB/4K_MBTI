@@ -5,6 +5,9 @@ from pathlib import Path
 VERSION = 2
 BASE = Path(__file__).resolve().parents[1] / 'database/bootstrap/v2/base.sql'
 LEGACY_BASE = BASE.parent.parent / 'v1/base.sql'
+TELEGRAM_TABLES = frozenset({'educational_channel_operations', 'external_educational_contexts',
+                             'telegram_assessment_subjects'})
+ACTIVE_FEATURE_TABLES = TELEGRAM_TABLES | {'agent_conversation_sessions', 'educational_project_organizations'}
 
 
 def source_hash(source=BASE):
@@ -60,6 +63,52 @@ def bootstrap_base(connection):
     connection.execute('INSERT INTO app_bootstrap VALUES(%s,%s,NULL)', (VERSION, source_hash()))
 
 
+def missing_active_feature_tables(tables):
+    missing = ACTIVE_FEATURE_TABLES - set(tables)
+    if missing & TELEGRAM_TABLES and not TELEGRAM_TABLES <= missing:
+        raise ValueError('LEGACY04_TELEGRAM_GENERATION_SCHEMA_UNKNOWN')
+    return missing
+
+
+def active_feature_tables(connection):
+    return {row['name'] for row in connection.execute("""
+        SELECT relname AS name FROM pg_class WHERE relnamespace='public'::regnamespace
+          AND relkind='r' AND relname=ANY(%s::text[])
+    """, (sorted(ACTIVE_FEATURE_TABLES),))}
+
+
+def install_active_feature_tables(connection, missing):
+    """Install the declared v2 tables during bootstrap or the explicit migration."""
+    if 'agent_conversation_sessions' in missing:
+        connection.execute("""
+            CREATE TABLE agent_conversation_sessions (
+                session_id TEXT PRIMARY KEY,
+                phone TEXT,
+                login_identifier TEXT,
+                mode TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                full_name TEXT,
+                position TEXT,
+                duties TEXT,
+                selected_role_id INTEGER,
+                telegram TEXT,
+                consent_version INTEGER,
+                consent_text TEXT,
+                company_industry TEXT,
+                history_json TEXT NOT NULL DEFAULT '[]',
+                created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+            )
+        """)
+    if 'educational_project_organizations' in missing:
+        from Api import educational_project_organizations
+        educational_project_organizations.ensure_schema(connection)
+    if TELEGRAM_TABLES <= missing:
+        from Api import telegram_channel
+        telegram_channel.ensure_schema(connection)
+
+
 def require_schema_version(connection):
     row = schema_marker(connection)
     if row is None or row['version'] != VERSION or row['source_hash'] != source_hash():
@@ -76,3 +125,5 @@ def check_schema(connection):
     row = require_schema_version(connection)
     if not row['schema_hash'] or row['schema_hash']!=fingerprint(connection):
         raise ValueError('BOOTSTRAP_SCHEMA_MISMATCH')
+    if active_feature_tables(connection) != ACTIVE_FEATURE_TABLES:
+        raise ValueError('BOOTSTRAP_SCHEMA_MISMATCH: missing active feature tables')

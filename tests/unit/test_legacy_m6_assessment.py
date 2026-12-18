@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from Api.assessment_configuration import definition_checksum
-from Api.assessment.legacy_m6_assessment import validate_assessment
+from tests.legacy_execution.legacy_m6_assessment import validate_assessment
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[2]

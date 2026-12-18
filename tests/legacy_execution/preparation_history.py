@@ -1,54 +1,11 @@
-"""Read saved preparation operations without scheduling or retries."""
-from __future__ import annotations
+"""Чтение сохранённых операций для исторических контрактных проверок."""
 
-import hashlib
 import json
-from fastapi.encoders import jsonable_encoder
-from Api.database import get_connection
-from Api.m5_profile_references import preparation_scope, ProfileReferenceError
-from Api import preparation_observation as observation
 
-SPECIALIST_FIT_SNAPSHOT = "specialist_profile_fit"
+from . import preparation_observation as observation
+
+
 NO_AVAILABLE_SITUATIONS = "SPECIALIST_NO_AVAILABLE_SITUATIONS"
-
-def _canonical(value: dict) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _profile_fit_origin(connection, *, user_id, preparation_key, assignment_id, profile_id,
-                        profile_checksum, policy_ref, through_id=None):
-    # Earlier technical attempts can have no review. Later requests may copy a review
-    # verbatim, so the first persisted snapshot in this chain identifies its producer.
-    row = connection.execute("""SELECT operation_id,request_json,request_checksum
-        FROM product_cycle_preparation_operations
-        WHERE user_id=%s AND request_json->>'kind' IS DISTINCT FROM 'next'
-          AND request_json->>'preparation_key'=%s AND request_json->>'assignment_id'=%s
-          AND request_json->>'personalized_profile_id'=%s AND request_json->>'profile_checksum'=%s
-          AND request_json->'specialist_preparation_policy_ref'=%s::jsonb
-          AND jsonb_typeof(request_json->'specialist_profile_fit')='object'
-          AND request_json->'specialist_profile_fit'<>'{}'::jsonb
-          AND (%s::bigint IS NULL OR id<=%s)
-        ORDER BY id LIMIT 1""", (user_id, preparation_key, str(assignment_id), str(profile_id),
-        profile_checksum, _canonical(policy_ref), through_id, through_id)).fetchone()
-    if not row or hashlib.sha256(_canonical(row["request_json"]).encode()).hexdigest() != row["request_checksum"]:
-        raise ProfileReferenceError()
-    return row
-
-
-def profile_evidence_scope_for_cycle(connection, cycle, *, policy_ref, case_id, fit):
-    plan_key = connection.execute("""SELECT k.key FROM m7_plan_request_keys k
-        JOIN m7_cycle_plans p ON p.id=k.plan_id
-        WHERE p.cycle_db_id=%s AND k.created_by=%s AND starts_with(k.key,'product-prepare:')""",
-        (cycle["id"], cycle["owner_user_id"])).fetchone()
-    if not plan_key:
-        raise ProfileReferenceError()
-    profile_ref = cycle["profile_ref_json"]
-    origin = _profile_fit_origin(connection, user_id=cycle["owner_user_id"],
-        preparation_key=plan_key["key"].removeprefix("product-prepare:"), assignment_id=cycle["assignment_id"],
-        profile_id=cycle["personalized_profile_id"], profile_checksum=profile_ref["checksum"], policy_ref=policy_ref)
-    if origin["request_json"][SPECIALIST_FIT_SNAPSHOT].get(case_id) != fit:
-        raise ProfileReferenceError()
-    return preparation_scope(cycle["assignment_id"], origin["operation_id"], profile_ref)
 
 
 def latest_scope_operation(connection, *, user_id: int, profile_id: int, assignment_ref: str,
@@ -70,24 +27,6 @@ def latest_scope_operation(connection, *, user_id: int, profile_id: int, assignm
         return None
     operation = dict(row)
     return public_operation(observation.attach(connection, operation))
-
-
-def latest_next_operation(connection, *, cycle_id: str, user_id: int) -> dict | None:
-    table = connection.execute("SELECT to_regclass(current_schema()||'.product_cycle_preparation_operations') AS relation").fetchone()
-    if not table or not table.get("relation"):
-        return None
-    row = connection.execute("""SELECT operation_id,status,error_code,error_message,result_json,request_json,
-        created_at,updated_at,completed_at,attempt_token FROM product_cycle_preparation_operations
-        WHERE user_id=%s AND request_json->>'cycle_id'=%s AND request_json->>'kind'='next'
-        ORDER BY created_at DESC,id DESC LIMIT 1""", (user_id, cycle_id)).fetchone()
-    return public_operation(observation.attach(connection, dict(row))) if row else None
-
-
-def read_operation(operation_id: str, user_id: int) -> dict | None:
-    with get_connection() as connection:
-        row = connection.execute("""SELECT * FROM product_cycle_preparation_operations
-            WHERE operation_id=%s AND user_id=%s""", (operation_id, user_id)).fetchone()
-        return observation.attach(connection, dict(row)) if row else None
 
 
 PUBLIC_FAILURE = {
@@ -121,7 +60,6 @@ PUBLIC_FAILURES_BY_PREFIX = {
         "message": "Материалы ситуации не прошли обязательную проверку. Обратитесь к организатору оценки.",
     },
 }
-RETRYABLE_TECHNICAL_ERRORS = frozenset({"TimeoutError", "ConnectionError", "LlmGatewayError", "LlmCapacityError"})
 
 
 def retry_allowed(operation: dict) -> bool:

@@ -159,19 +159,3 @@ class AssessmentEvaluationMaterialRepository:
     def _is_refusal_case(self, user_text: str) -> bool:
         normalized = re.sub(r"\s+", " ", re.sub(r"[^a-zа-я0-9\s?%-]", " ", user_text.lower().replace("ё", "е"))).strip()
         return not normalized or any(phrase in normalized for phrase in CASE_REFUSAL_PHRASES)
-
-
-class UniversalEvaluationMaterialProvider:
-    def __init__(self, *, skill_codes: list[str], repository: AssessmentEvaluationMaterialRepository | None = None) -> None:
-        self._skill_codes = list(skill_codes)
-        self._repository = repository or assessment_evaluation_material_repository
-
-    def load_evaluation_materials(self, *, connection, session_id: int, prompt_snapshot: dict[str, Any] | None):
-        return {"profile": {}, "rules": []}, self._repository.load(
-            connection,
-            session_id=session_id,
-            skill_codes=self._skill_codes,
-        )
-
-
-assessment_evaluation_material_repository = AssessmentEvaluationMaterialRepository()

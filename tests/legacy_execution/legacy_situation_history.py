@@ -1,10 +1,10 @@
-"""Только чтение прежних AS; новые исполнения находятся в assessment.runtime."""
+"""Проверка композиции снимка исторической AS на синтетических данных."""
 from uuid import UUID
 from Api.m5_case_runtime import checksum
-from Api.assessment.legacy_json import checksum as functional_checksum
-from Api.assessment import legacy_scenario_history as legacy
+from .legacy_json import checksum as functional_checksum
 from Api.snapshot_integrity import (SnapshotIntegrityError,SNAPSHOT_INTEGRITY_FAILED,
  SNAPSHOT_OWNER_MISMATCH,SNAPSHOT_DEPENDENCY_UNAVAILABLE,SNAPSHOT_COMPOSITION_MISMATCH)
+
 
 def _as_row(connection, assessment_situation_id: str):
     row = connection.execute("SELECT * FROM m5_assessment_situations WHERE assessment_situation_id=%s",
@@ -68,26 +68,3 @@ def _as_row(connection, assessment_situation_id: str):
             "M5 AS references do not match its frozen CaseVersion or PersonalizedProfile.",
         )
     return row
-
-def trace(connection, assessment_situation_id: str) -> dict:
-    row = _as_row(connection, assessment_situation_id)
-    turns = [dict(x) for x in connection.execute("SELECT * FROM m5_dialogue_turns WHERE assessment_situation_db_id=%s ORDER BY sequence_no", (row["id"],)).fetchall()]
-    character_names = {x['character_id']: x['name_and_role'] for x in row['execution_payload_json'].get('characters', [])}
-    if legacy.scenario_contract(row["execution_payload_json"]):
-        from Api.assessment.legacy_scenario_history import FACILITATOR
-
-        character_names[FACILITATOR] = "Ведущий"
-    for turn in turns:
-        if turn['speaker_type'] == 'character':
-            turn['speaker_name'] = character_names.get(turn['speaker_id'])
-    events = [dict(x) for x in connection.execute("SELECT * FROM m5_scenario_events WHERE assessment_situation_db_id=%s ORDER BY sequence_no", (row["id"],)).fetchall()]
-    state = connection.execute("SELECT * FROM m5_scenario_states WHERE assessment_situation_db_id=%s", (row["id"],)).fetchone()
-    decisions = [dict(x) for x in connection.execute(
-        "SELECT * FROM m5_rule_decisions WHERE assessment_situation_db_id=%s ORDER BY id", (row["id"],)).fetchall()]
-    ai_attempts = [dict(x) for x in connection.execute(
-        "SELECT * FROM m5_ai_attempts WHERE assessment_situation_db_id=%s ORDER BY id", (row["id"],)).fetchall()]
-    c54_receipts = [dict(x) for x in connection.execute(
-        "SELECT * FROM m5_c54_receipts WHERE assessment_situation_db_id=%s ORDER BY id", (row["id"],)).fetchall()]
-    return {"assessment_situation_id": assessment_situation_id, "status": row["status"], "turns": turns,
-            "events": events, "state": dict(state) if state else None, "decisions": decisions,
-            "ai_attempts": ai_attempts, "c54_receipts": c54_receipts}

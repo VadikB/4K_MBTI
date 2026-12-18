@@ -1,7 +1,7 @@
 import pytest
 
 from Api.assessment_evaluator_contracts import CompetencyEvaluationOutput
-from Api.assessment_shadow_repository import AssessmentShadowRepository
+from tests.legacy_execution.assessment_shadow_repository import AssessmentShadowRepository
 
 
 def output(*, level: str, skill_id: int = 11) -> CompetencyEvaluationOutput:

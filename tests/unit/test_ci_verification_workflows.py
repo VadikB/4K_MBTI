@@ -24,6 +24,8 @@ def test_pull_request_ci_requires_both_legacy04_suites_even_in_draft() -> None:
     for suite in ("clean", "upgrade"):
         assert f"if: matrix.suite == '{suite}'" in legacy04
         assert f"--run-integration -s tests/integration/test_legacy04_{suite}_db.py" in legacy04
+    for regression in ("runtime_schema", "admin_journey"):
+        assert f"tests/integration/test_legacy04_{regression}_db.py" in legacy04
     assert "Integration tests" not in CI
     assert "Browser acceptance (isolated bootstrap 10.2)" not in CI
 

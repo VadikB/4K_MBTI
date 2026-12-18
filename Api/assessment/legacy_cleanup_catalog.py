@@ -134,8 +134,7 @@ def verify_target(connection):
         for relation, values in groups.items():
             observed.setdefault(relation, {})[category] = hashlib.sha256('\n'.join(sorted(values)).encode()).hexdigest()
     expected = contract['target_tables']
-    optional = set(contract['optional_target_tables'])
-    relations = set(observed) | (set(expected) - optional)
+    relations = set(observed) | set(expected)
     differences = [name for name in sorted(relations) if observed.get(name) != expected.get(name)]
     if differences:
         raise ValueError(f'LEGACY04_TARGET_SCHEMA_CONTRACT: {", ".join(differences)}')

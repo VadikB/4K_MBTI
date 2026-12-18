@@ -1,7 +1,5 @@
-from __future__ import annotations
-import json
-from uuid import UUID,uuid4
-from Api.m5_case_runtime import checksum
+"""DDL исторического M7 для изолированной проверки M6/C-54."""
+
 
 def ensure_schema(connection):
     connection.execute("""CREATE TABLE IF NOT EXISTS m7_clarification_decisions(
@@ -23,13 +21,3 @@ def ensure_schema(connection):
     for table in ('m7_clarification_decisions','m7_clarification_deliveries','m7_clarification_responses'):
         connection.execute(f'DROP TRIGGER IF EXISTS immutable_m7_clarification ON {table}')
         connection.execute(f'CREATE TRIGGER immutable_m7_clarification BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION prevent_m7_clarification_change()')
-
-
-
-def read(connection,decision_id):
-    row=connection.execute("""SELECT d.*,q.question_turn_id,q.sequence_no AS question_sequence,r.outcome AS response_outcome,r.request_id AS response_request_id,
-        r.answer_turn_id,r.sequence_no AS answer_sequence,r.handoff_id FROM m7_clarification_decisions d
-        LEFT JOIN m7_clarification_deliveries q ON q.decision_id=d.id LEFT JOIN m7_clarification_responses r ON r.decision_id=d.id WHERE d.id=%s""",(UUID(str(decision_id)),)).fetchone()
-    if not row:raise ValueError('M7_CLARIFICATION_NOT_FOUND')
-    if checksum(row['input_json'])!=row['input_checksum']:raise ValueError('CHECKSUM_MISMATCH')
-    return dict(row)

@@ -207,6 +207,7 @@ jobs:
         run: >-
           python -m pytest --run-integration -s tests/integration/test_legacy04_upgrade_db.py
           tests/integration/test_legacy04_m8_db.py tests/integration/test_legacy04_ac8_db.py
+          tests/integration/test_legacy04_runtime_schema_db.py tests/integration/test_legacy04_admin_journey_db.py
       - name: Check migration run writes
         if: always()
         run: python scripts/check_run_artifacts.py --clean

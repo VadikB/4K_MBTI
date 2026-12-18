@@ -6,7 +6,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from Api.assessment_shadow_repository import AssessmentShadowRepository
+from tests.legacy_execution.assessment_shadow_repository import AssessmentShadowRepository
 from Api.snapshot_integrity import bind_execution_snapshot, snapshot_checksum
 
 

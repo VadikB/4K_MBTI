@@ -6,7 +6,7 @@ from uuid import uuid4
 import psycopg
 from psycopg.rows import dict_row
 import pytest
-from Api.assessment import legacy_m6 as history
+from tests.legacy_execution import legacy_m6 as history
 from Api.assessment_configuration import definition_checksum
 from Api.database import ensure_m5_runtime_schema
 from tests.historical_assessment_fixture import insert_saved_recording

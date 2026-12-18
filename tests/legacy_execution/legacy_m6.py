@@ -1,8 +1,8 @@
 """Read-only исторические M6/C-54; DDL сохраняет прежние данные, обработчиков нет."""
 from uuid import UUID
 from Api.assessment_configuration import definition_checksum
-from Api.assessment.legacy_m6_evidence import validate_analysis
-from Api.assessment.legacy_m6_assessment import validate_assessment
+from .legacy_m6_evidence import validate_analysis
+from .legacy_m6_assessment import validate_assessment
 SUPPORTED_REFS=frozenset({'m6_indicator_assessment/1.0.1','m6_indicator_assessment/1.0.2'})
 
 
@@ -122,7 +122,7 @@ def ensure_schema(connection):
     connection.execute('DROP TRIGGER IF EXISTS immutable_m6_input ON m6_processing_requests')
     connection.execute('CREATE TRIGGER immutable_m6_input BEFORE UPDATE ON m6_processing_requests FOR EACH ROW EXECUTE FUNCTION prevent_m6_request_input_change()')
     _ensure_assessment_schema(connection)
-    from Api.m7_clarification_repository import ensure_schema as ensure_clarification_schema
+    from .m7_clarification_repository import ensure_schema as ensure_clarification_schema
     ensure_clarification_schema(connection)
 
 

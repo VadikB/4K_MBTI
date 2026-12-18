@@ -397,7 +397,7 @@ def _upgrade_telegram_generation_index(connection, tables):
 
 
 def _check_preserved_telegram(connection, tables):
-    telegram = {'educational_channel_operations', 'external_educational_contexts', 'telegram_assessment_subjects'}
+    telegram = schema_bootstrap.TELEGRAM_TABLES
     if not tables & telegram:
         return
     if not telegram <= tables:
@@ -450,7 +450,10 @@ def _plan(connection, *, locked=False):
     unknown = tables & UNCLASSIFIED_TABLES
     if unknown:
         issues.append('LEGACY04_UNCLASSIFIED_HISTORICAL_TABLE: ' + ', '.join(sorted(unknown)))
-    touched = RETIRED_TABLES | M8_RETIRED_TABLES | MIXED_TABLES | M8_MIXED_TABLES
+    missing_features = _plan_step(connection, issues, lambda: schema_bootstrap.missing_active_feature_tables(tables))
+    if missing_features is not None:
+        report['create_active_feature_tables'] = sorted(missing_features)
+    touched = RETIRED_TABLES | M8_RETIRED_TABLES | MIXED_TABLES | M8_MIXED_TABLES | schema_bootstrap.ACTIVE_FEATURE_TABLES
     report02 = {name for name in M8_RETIRED_TABLES if 'access' in name or 'recipients' in name}
     evidence = legacy_cleanup_catalog.source_evidence(connection, tables, touched, report02)
     evidence['ddl_dependents'] = legacy_cleanup_catalog.ddl_dependents(connection, RETIRED_TABLES, REMOVED_COLUMNS)
@@ -564,6 +567,7 @@ def migrate(connection, *, approved_plan=None):
         _rewrite_mixed_tables(connection, exclusions, primary_keys, tables)
         removed = _drop_retired_tables(connection, tables & RETIRED_TABLES)
         ac8 = legacy_cleanup_ac8.apply(connection, cleanup)
+        schema_bootstrap.install_active_feature_tables(connection, set(actual['create_active_feature_tables']))
         remaining = _tables(connection)
         _check_preserved_telegram(connection, remaining)
         if (remaining & (RETIRED_TABLES | M8_RETIRED_TABLES | UNCLASSIFIED_TABLES)

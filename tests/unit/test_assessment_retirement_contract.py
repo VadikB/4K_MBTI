@@ -13,8 +13,13 @@ RETIRED = {
             'm10_product_flow', 'm10_orchestration', 'product_cycle_preparation_queue', 'm7_clarification',
             'assessment_answer_status', 'cycle_review_capture', 'preparation_alarms', 'support_reports',
             'assessment_drafts', 'assessment_processing_status', 'cycle_review_publication',
-            'cycle_review_snapshot', 'm6_cycle_aggregation_repository'},
-    'Api.assessment': {'processing_history', 'return_history_schema'},
+            'cycle_review_snapshot', 'm6_cycle_aggregation_repository', 'm7_planning_repository',
+            'm7_completion_repository', 'm7_route_replacement', 'm7_clarification_repository',
+            'assessment_evaluation_material_repository', 'assessment_indicator_material_repository',
+            'assessment_shadow_repository'},
+    'Api.assessment': {'processing_history', 'return_history_schema', 'history', 'legacy_m6',
+                       'legacy_m6_assessment', 'legacy_m6_evidence', 'legacy_situation_history',
+                       'legacy_scenario_history', 'legacy_json', 'legacy_analysis', 'preparation_history'},
 }
 
 
@@ -22,13 +27,15 @@ def test_runtime_has_no_retired_executor_modules_or_imports():
     modules = {f'{package}.{name}' for package, names in RETIRED.items() for name in names}
     for module in modules:
         assert not ROOT.joinpath(*module.split('.')).with_suffix('.py').exists()
-    for path in (ROOT / 'Api').rglob('*.py'):
+    for path in [ROOT / 'main.py', *(ROOT / 'Api').rglob('*.py')]:
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
                 assert not modules.intersection(alias.name for alias in node.names), path
+                assert all(not alias.name.startswith('tests.') for alias in node.names), path
             if isinstance(node, ast.ImportFrom):
                 assert node.module not in modules, path
                 assert not RETIRED.get(node.module, set()).intersection(alias.name for alias in node.names), path
+                assert not (node.module == 'tests' or (node.module or '').startswith('tests.')), path
 
 
 @pytest.mark.parametrize('path', [

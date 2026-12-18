@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from Api.assessment_evaluation_material_repository import CASE_REFUSAL_PHRASES
+from .assessment_evaluation_material_repository import CASE_REFUSAL_PHRASES
 from Api.assessment_configuration import definition_checksum
 from Api.assessment_evaluator_contracts import (
     INDICATOR_EVALUATOR_CONTRACT_VERSION,
@@ -218,6 +218,3 @@ class CompetencyIndicatorEvaluationInputBuilder:
             competency_code=competency_code, component_code=component_code, component_version=component_version,
             agent_definition=agent_definition, skills=skills,
         )
-
-
-assessment_indicator_material_repository = AssessmentIndicatorMaterialRepository()

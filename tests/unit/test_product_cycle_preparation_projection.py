@@ -1,6 +1,6 @@
 import pytest
 
-from Api.assessment.preparation_history import latest_scope_operation, public_operation, retry_allowed
+from tests.legacy_execution.preparation_history import latest_scope_operation, public_operation, retry_allowed
 
 
 def test_latest_scope_operation_keeps_safe_terminal_reason_after_reload() -> None:

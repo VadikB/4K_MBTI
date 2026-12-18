@@ -251,67 +251,8 @@ class InterviewerAgent:
             max(1, settings.assessment_preparation_max_concurrency)
         )
 
-    def _ensure_session_schema(self) -> None:
-        with get_connection() as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS agent_conversation_sessions (
-                    session_id TEXT PRIMARY KEY,
-                    phone TEXT,
-                    login_identifier TEXT,
-                    mode TEXT NOT NULL,
-                    stage TEXT NOT NULL,
-                    user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
-                    full_name TEXT NULL,
-                    position TEXT NULL,
-                    duties TEXT NULL,
-                    selected_role_id INTEGER NULL,
-                    telegram TEXT NULL,
-                    consent_version INTEGER NULL,
-                    consent_text TEXT NULL,
-                    company_industry TEXT NULL,
-                    history_json TEXT NOT NULL DEFAULT '[]',
-                    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-                )
-                """
-            )
-            connection.execute(
-                """
-                ALTER TABLE agent_conversation_sessions
-                ADD COLUMN IF NOT EXISTS telegram TEXT NULL
-                """
-            )
-            connection.execute(
-                """
-                ALTER TABLE agent_conversation_sessions
-                ADD COLUMN IF NOT EXISTS login_identifier TEXT
-                """
-            )
-            connection.execute(
-                """
-                ALTER TABLE agent_conversation_sessions
-                ALTER COLUMN phone DROP NOT NULL
-                """
-            )
-            connection.execute(
-                """
-                ALTER TABLE agent_conversation_sessions
-                ADD COLUMN IF NOT EXISTS consent_version INTEGER NULL
-                """
-            )
-            connection.execute(
-                """
-                ALTER TABLE agent_conversation_sessions
-                ADD COLUMN IF NOT EXISTS consent_text TEXT NULL
-                """
-            )
-            connection.commit()
-
     def _persist_session(self, state: ConversationState, connection=None) -> None:
         shared = connection is not None
-        if not shared:
-            self._ensure_session_schema()
         with nullcontext(connection) if shared else get_connection() as connection:
             connection.execute(
                 """
@@ -374,8 +315,6 @@ class InterviewerAgent:
 
     def _restore_session(self, session_id: str, connection=None) -> ConversationState | None:
         shared = connection is not None
-        if not shared:
-            self._ensure_session_schema()
         with nullcontext(connection) if shared else get_connection() as connection:
             row = connection.execute(
                 """

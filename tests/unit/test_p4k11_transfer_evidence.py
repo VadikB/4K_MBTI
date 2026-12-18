@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from Api.assessment.legacy_m6_evidence import validate_analysis
+from tests.legacy_execution.legacy_m6_evidence import validate_analysis
 from tests.unit.test_legacy_m6_evidence import material, output
 
 
