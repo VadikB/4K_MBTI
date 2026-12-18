@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 test('ADM-VIS-03 · Добавление, импорт, фильтр и пакетные действия в кабинете', async ({ page, context }, info) => {
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
@@ -494,9 +495,13 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {
       const exited = once(server, 'exit');
-      server.kill();
+      const waitForExit = () => Promise.race([exited.then(() => true), delay(5000, false, { ref: false })]);
       markAwait('stand-shutdown', 'start');
-      await exited;
+      server.kill('SIGTERM');
+      if (!await waitForExit()) {
+        server.kill('SIGKILL');
+        if (!await waitForExit()) throw new Error('Временный сервер ADM-VIS-03 не завершился');
+      }
       markAwait('stand-shutdown', 'end');
     }
     cli('destroy');
