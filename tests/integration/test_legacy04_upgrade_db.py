@@ -28,6 +28,7 @@ from tests.legacy04_rehearsal import (ROOT, bootstrap_legacy03, disposable_datab
 pytestmark = pytest.mark.integration
 _RETIRED_OPERATIONS = frozenset({'m5_equivalent_generation_operations', 'm7_return_presence_clients'})
 _RETIRED_OPERATIONS_DDL = ROOT / 'tests/fixtures/legacy04/retired_operations.ddl'
+_ORIGINAL_REPORT02_DDL = ROOT / 'tests/fixtures/legacy04/report02_original.ddl'
 
 
 def _connect(target):
@@ -237,6 +238,7 @@ def test_c132_reproduced_catalog_and_separate_infrastructure_gate(rehearsal_data
     with _connect(rehearsal_database) as connection:
         with connection.transaction():
             connection.execute(_RETIRED_OPERATIONS_DDL.read_text(encoding='utf-8'))
+            connection.execute(_ORIGINAL_REPORT02_DDL.read_text(encoding='utf-8'))
             _stamp_v1(connection)
         approved = legacy_cleanup.inspect(connection)
         assert approved['status'] == 'ready', approved['issues']
@@ -261,6 +263,8 @@ def test_c132_reproduced_catalog_and_separate_infrastructure_gate(rehearsal_data
             _stamp_v1(connection)
         migrated = legacy_cleanup.migrate(connection, approved_plan=approved)
         assert _RETIRED_OPERATIONS.issubset(migrated['removed_tables'])
+        with connection.transaction():
+            _assert_absent(connection)
         capture('synthetic-target-v2.csv')
 
 
