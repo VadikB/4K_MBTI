@@ -174,7 +174,7 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     await expect(userPage.locator('#onboarding-panel')).toBeVisible();
     await userPage.reload();
     await expect(userPage.locator('#onboarding-panel')).toBeVisible();
-    await userPage.getByRole('button', { name: 'Управление', exact: true }).click();
+    await chooseAccountItem(userPage, 'Управление');
     await expect(userPage.locator('#admin-organizations-panel')).toBeVisible();
     expect(fixture('readback').cycles).toHaveLength(0);
 

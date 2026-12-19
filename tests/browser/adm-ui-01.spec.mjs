@@ -48,7 +48,11 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     page.on('request', (request) => {
       if (new URL(request.url()).pathname.startsWith('/users/admin/')) requests.push(request);
     });
+    const restoredSession = page.waitForResponse(base + '/users/session/restore');
     await page.goto(base);
+    const session = await restoredSession;
+    expect(session.status()).toBe(200);
+    expect((await session.json()).organization).toBeNull();
     const panel = page.locator('#admin-organizations-panel');
     await expect(panel).toBeVisible();
     const orgSelect = panel.locator('#admin-organization-select');
@@ -66,8 +70,10 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     const summary = accountMenuButton(page);
     await summary.focus();
     await page.keyboard.press('Enter');
-    const organizationLabel = await orgSelect.locator('option:checked').textContent();
-    await expect(page.locator('[data-account-field="organization"]')).toHaveText(organizationLabel.split(' · ')[0]);
+    // Both memberships are active and the authenticated session selects neither.
+    const accountOrganization = page.locator('[data-account-field="organization"]');
+    await expect(accountOrganization).toBeHidden();
+    await expect(accountOrganization).toHaveText('');
     await expect(panel.getByRole('button', { name: 'К сводке', exact: true })).toHaveCount(0);
     await expect(accountMenuItem(page, 'Выйти')).toBeVisible();
     await page.keyboard.press('Tab');

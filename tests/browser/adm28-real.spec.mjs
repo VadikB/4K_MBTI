@@ -341,7 +341,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       }));
     });
     expect(starts).toBe(0);
-    await page.getByRole('button', { name: 'Управление', exact: true }).click();
+    await chooseAccountItem(page, 'Управление');
     await expect(page.locator('#admin-organizations-panel')).toBeVisible();
     const assignments = await (await page.request.get(`${base}/users/admin/organizations`)).json();
     expect(assignments.items[0].members.filter((member) => ['admin@example.test', 'colleague@example.test'].includes(member.email))
