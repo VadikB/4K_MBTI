@@ -391,8 +391,14 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect((await (await invited).json()).items[0]).toMatchObject({ reason_code: 'questionnaire_unconfirmed', outcome: 'failed' });
       markAwait('invitation-refusal-response', 'end');
       await expect(member).toContainText('не подтверждены сведения организации');
-      await member.locator('.admin-organization-member-menu summary').press('Enter');
-      await member.getByRole('menuitem', { name: 'Проверить сведения организации' }).press('Enter');
+      // Invitation readback rerenders the row and moves focus to the final operation status.
+      await expect(page.locator('#admin-organizations-status')).toContainText('Приняты сервисом: 0. Не отправлены: 1. Исход уточняется: 0');
+      const menu = member.locator('.admin-organization-member-menu summary');
+      await menu.press('Enter');
+      await expect(menu).toHaveAttribute('aria-expanded', 'true');
+      const reviewOrganization = member.getByRole('menuitem', { name: 'Проверить сведения организации' });
+      await expect(reviewOrganization).toBeVisible();
+      await reviewOrganization.press('Enter');
       await expect(card(id).locator('[data-admin-view="organization-data"]')).toBeVisible();
       const rejected = await page.request.post(base + '/users/admin/organizations/' + id + '/assessment-assignments', { data: {
         assignment_ref: fixture.ref, role_profile_version_id: fixture.role, user_ids: [fixture.member_id], operation_id: randomUUID(),
