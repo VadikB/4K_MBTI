@@ -3099,6 +3099,7 @@ def save_participant_acquaintance_answers(
             result = acquaintance.save_answers(
                 connection, user_id=user_id, answers=payload.answers, confirm=payload.confirm,
                 one_reply_mandate=payload.one_reply_mandate.model_dump() if payload.one_reply_mandate else None,
+                expected_answers_revision=payload.expected_answers_revision,
             )
             connection.commit()
             return result

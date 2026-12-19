@@ -1,7 +1,7 @@
 """Подтверждённые ответы прежнего назначения не подтверждают полномочия нового."""
 import pytest
 
-from Api import acquaintance
+from Api import acquaintance, m8_descriptive_report
 from Api.assessment import one_reply, one_reply_confirmation, one_reply_templates
 from Api.m8_descriptive_report import _profile_context
 from scripts.release_specialist_test import publish_test_one_reply
@@ -49,6 +49,7 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
         with monkeypatch.context() as legacy:
             legacy.setattr(acquaintance, "MANDATE_FIELD", "decision_situations")
             legacy.setattr(one_reply_confirmation, "confirmed", legacy_confirmation)
+            legacy.setattr(m8_descriptive_report, "freeze_w02_wire", lambda _content: {})
             payload(s.owner.put(answers, json=submitted))
         payload(s.owner.put(answers, json=submitted))
         assert payload(s.owner.post(path + "/resolve-profile"))["mandatory_complete"]
@@ -56,6 +57,7 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
             before = c.execute("SELECT profile_id,plan_checksum,plan_json FROM assessments WHERE assignment_id=%s",
                                (first,)).fetchone()
             assert before["profile_id"] and before["plan_checksum"]
+            assert "m8_descriptive_wire" not in before["plan_json"]
             historical = before["plan_json"]["profile"]
             assert "one_reply_mandate" not in historical["content"]["user_context"]
             assert historical["content"]["user_context"]["decision_situations"]["function"] == FUNCTION
@@ -82,7 +84,9 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
                 assert not payload(foreign.owner.get(foreign_path))["mandatory_complete"]
         payload(s.admin.post(s.path + "/members", json={**member, "role_description": "Руководитель проекта"}))
         assert payload(s.owner.put(answers, json=data), 409)["detail"] == "ONE_REPLY_MANDATE_STALE"
-        data = _submit(payload(s.owner.get(path))["one_reply_mandate"])
+        latest = payload(s.owner.get(path))
+        data = _submit(latest["one_reply_mandate"])
+        data["expected_answers_revision"] = latest["state"]["answers_revision"]
         long_answer = "  " + "я" * 3995 + "Я  "
         assert len(long_answer) == 4000
         data["answers"] = {**ANSWERS, "answer_3": long_answer}
@@ -110,6 +114,7 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
             row = c.execute("SELECT profile_id,plan_json FROM assessments WHERE assignment_id=%s",
                             (second,)).fetchone()
             assert row["profile_id"] != before["profile_id"]
+            assert row["plan_json"]["m8_descriptive_wire"]["version"] == "1.1.0"
             user = row["plan_json"]["profile"]["content"]["user_context"]
             assert user["one_reply_mandate"]["assignment_id"] == second
             assert user["one_reply_mandate"]["function"] == "Руководитель проекта"

@@ -1,11 +1,13 @@
 """Путь от выбора программы до PDF через штатное знакомство. Нет готового М4."""
 import json
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
+from pypdf import PdfReader
 
 from Api.assessment import one_reply, storage
-from Api.m8_descriptive_report import _profile_context
+from Api.m8_descriptive_report import _profile_context, WIRE_FULL_W02_PACKAGE, load_wire_package
 from scripts.release_specialist_test import publish_test_one_reply
 from tests.assessment_assignment_fixtures import payload
 from tests.integration import test_one_reply_journey_db as journey
@@ -19,7 +21,7 @@ DUTIES = "Метка обязанностей. Ведёт отдельный ж�
 ANSWER_MARKS = ["Метка задач", "Метка решений", "Метка ограничений"]
 
 
-def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatch):
+def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatch, caplog):
     # На одноразовой БД моделируем только идентичность TEST. Сохраняем проверку
     # принадлежности реального подключения и запрет внешних вызовов.
     def simulated_test(c):
@@ -44,13 +46,28 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         offer = initial["one_reply_mandate"]
         assert offer["position"] == "" and offer["assignment_id"] == s.assignment
         briefing = initial["readiness"]["briefing"]
-        payload(s.owner.post(path + "/consent", json={"version": briefing["consent_version"]}))
+        consent = payload(s.owner.post(path + "/consent", json={"version": briefing["consent_version"]}))
         answers = {f"answer_{i}": mark.rjust(size, "я")
                    for i, (mark, size) in enumerate(zip(ANSWER_MARKS, (999, 1000, 1001), strict=True), 1)}
-        oversized = "я" * 4000 + "Сверх формы"
-        draft = payload(s.owner.put(path + "/answers", json={"answers": {"answer_1": oversized}}))
-        assert draft["answers_json"]["answer_1"] == oversized
-        submit = {"answers": answers, "confirm": True}
+        before = consent["answers_revision"]
+        oversized = "я" * 3998 + "😀\r\n"
+        edge = "я" * 3997 + "😀\r\n"
+        assert payload(s.owner.put(path + "/answers", json={"answers": {"answer_1": oversized, "answer_2": "Не записано"}}),
+                       409)["detail"].startswith("W02_ANSWER_TOO_LONG_1:")
+        assert payload(s.owner.get(path))["state"]["answers_json"] == {}
+        draft = payload(s.owner.put(path + "/answers", json={"answers": {"answer_1": edge},
+                        "expected_answers_revision": before}))
+        assert draft["answers_json"] == {"answer_1": edge.replace("\r\n", "\n")}
+        stale = {"answers": {"answer_1": "Не заменяет принятый текст"}, "expected_answers_revision": before}
+        assert payload(s.owner.put(path + "/answers", json=stale), 409)["detail"].startswith("W02_ANSWERS_STALE:")
+        assert payload(s.owner.get(path))["state"]["answers_json"] == draft["answers_json"]
+        with s.connect() as c:
+            # Earlier application versions accepted this draft through the same HTTP route.
+            c.execute("UPDATE participant_acquaintance_states SET answers_json=%s::jsonb WHERE user_id=%s",
+                      (json.dumps({"answer_1": oversized}), s.participant))
+        historical = payload(s.owner.get(path))["state"]
+        assert historical["answers_json"]["answer_1"] == oversized
+        submit = {"answers": answers, "confirm": True, "expected_answers_revision": historical["answers_revision"]}
         initial_mandate = {"revision": offer["revision"], "assignment_id": s.assignment,
                            "confirmed_cases": [case["id"] for case in offer["cases"]]}
         assert payload(s.owner.put(path + "/answers", json={**submit, "one_reply_mandate": initial_mandate}),
@@ -72,7 +89,9 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         }))
         payload(s.admin.post(f'{issue_path}/{receipt["id"]}/reply', json={"message": "Должность внесена."}))
         assert any(item["id"] == receipt["id"] for item in payload(s.owner.get(path + "/issues"))["items"])
-        offer = payload(s.owner.get(path))["one_reply_mandate"]
+        ready = payload(s.owner.get(path))
+        offer = ready["one_reply_mandate"]
+        submit["expected_answers_revision"] = ready["state"]["answers_revision"]
         assert offer["position"] == FUNCTION and offer["assignment_id"] == s.assignment
         assert len(offer["cases"]) == 8 and all(set(x) == {"id", "condition"} for x in offer["cases"])
         assert [case["id"] for case in offer["cases"]] == initial_mandate["confirmed_cases"]
@@ -92,6 +111,9 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
             fresh = c.execute("SELECT plan_json,profile_id FROM assessments WHERE assignment_id=%s", (s.assignment,)).fetchone()
             assert fresh == {"plan_json": None, "profile_id": None}
         submit["one_reply_mandate"] = mandate
+        premature = {**submit, "answers": {"answer_2": answers["answer_2"], "answer_3": answers["answer_3"]}}
+        assert payload(s.owner.put(path + "/answers", json=premature), 409)["detail"].startswith("W02_ANSWER_TOO_LONG_1:")
+        assert payload(s.owner.get(path))["state"]["answers_json"]["answer_1"] == oversized
         for _ in range(2):
             payload(s.owner.put(path + "/answers", json=submit))
             assert payload(s.owner.post(path + "/resolve-profile"))["late_readiness"]["status"] == "ready_to_prepare"
@@ -105,6 +127,7 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         with s.connect() as c:
             plan = storage.assessment(c, s.identity)["plan_json"]
             assert plan["admission"] == "shared_test"
+            assert plan["m8_descriptive_wire"] == load_wire_package(WIRE_FULL_W02_PACKAGE)[1]
             profile = plan["profile"]["content"]["user_context"]
             assert profile["position_or_status"] == FUNCTION
             assert profile["admin_duties"] == DUTIES
@@ -133,12 +156,15 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
                 assert job and worker.claim(c, job["id"]) is None
                 with pytest.raises(PermissionError, match="ONE_REPLY_ENVIRONMENT_MISMATCH"):
                     storage.assessment(c, s.identity)
+        report_calls = []
+
         class VerifyReport(one_reply_m6.OneReplyReportGateway):
             def chat(self, messages, **kwargs):
+                report_calls.append(kwargs["routing_key"])
                 content = messages[1]["content"]
                 body = json.loads(content)
                 assert [item["text"] for item in body.get("evidence", body)["context"][:3]] == [
-                    answer[:1000] for answer in answers.values()]
+                    answer for answer in answers.values()]
                 assert all(value not in content for value in [DUTIES, member_email, saved_mandate["revision"]])
                 return super().chat(messages, **kwargs)
 
@@ -157,4 +183,26 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
 
         monkeypatch.setattr(one_reply_m6, "OneReplyReportGateway", VerifyReport)
         monkeypatch.setattr(journey, "evaluate", verify_m6)
-        journey.written(s, verify_preparation)
+        url, report = journey.written(s, verify_preparation)
+        with s.connect() as c:
+            saved = c.execute("SELECT c67_json FROM m8_reports WHERE id=%s", (report["id"],)).fetchone()["c67_json"]
+            assert saved["descriptive"]["wire"] == plan["m8_descriptive_wire"]
+            assert [item["text"] for item in saved["descriptive"]["input"]["context"][:3]] == list(answers.values())
+        assert "input" not in report["c67"]["descriptive"]
+        assert not any(mark in json.dumps(report, ensure_ascii=False) for mark in ANSWER_MARKS)
+        assert payload(s.owner.get(url)) == report
+        customer = "/users/admin/m8-access/reports/" + report["id"]
+        customer_view = payload(s.admin.get(customer))
+        assert "input" not in customer_view["c67"]["descriptive"]
+        assert not any(mark in json.dumps(customer_view, ensure_ascii=False) for mark in ANSWER_MARKS)
+        assert s.signed_in(None).get(url).status_code in (401, 403, 404)
+        for client, route in ((s.owner, url), (s.admin, customer)):
+            response = client.get(route + "/pdf")
+            assert response.status_code == 200
+            text = " ".join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
+            assert text and not any(mark in text for mark in [*ANSWER_MARKS, DUTIES, member_email])
+        with s.connect() as c:
+            assert {row["channel"] for row in c.execute("SELECT channel FROM m8_report_access_events WHERE report_id=%s",
+                                                     (report["id"],))} == {"api", "pdf"}
+        assert len(report_calls) == 2
+        assert not any(mark in caplog.text for mark in [*ANSWER_MARKS, DUTIES, member_email])

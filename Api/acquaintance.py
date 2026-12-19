@@ -12,6 +12,7 @@ from Api import acquaintance_state_store as state_store
 from Api.assessment import one_reply_confirmation
 from Api.m7_parameter_resolution import resolve as resolve_parameters
 from Api.one_reply_profile import MANDATE_FIELD
+from Api.w02_answers import normalize_newlines, utf16_length
 from Api.questionnaire_sources import (
     PARTICIPANT_QUESTION_SCHEMA, STUDENT_QUESTIONNAIRE_REF, assignment_readiness,
     student_context_fields, student_organization_kind, student_participant_context_ref,
@@ -358,7 +359,7 @@ def read_state(connection, *, user_id: int) -> dict:
         "assessment_name": assessment["name"] if assessment else None,
         **({"assigned_assessment": assigned} if assigned else {}),
         **({"one_reply_mandate": mandate} if mandate else {}),
-        "state": state,
+        "state": _with_answers_revision(state, readiness) if readiness["status"] == "ready" else state,
         "mandatory_complete": mandatory_complete(readiness, state),
         "late_readiness": late,
         "assigned_timing": timing,
@@ -423,8 +424,42 @@ def resolve_display_timing(connection, *, personalized_profile_id: int | None) -
     }
 
 
+_W02_LENGTH_ERRORS = {
+    "answer_1": ("W02_ANSWER_TOO_LONG_1", "Рабочие задачи"),
+    "answer_2": ("W02_ANSWER_TOO_LONG_2", "Ситуации принятия решений"),
+    "answer_3": ("W02_ANSWER_TOO_LONG_3", "Ограничения и взаимодействия"),
+}
+
+
+def _with_answers_revision(state: dict, readiness: dict) -> dict:
+    if _optional_answers(readiness):
+        return state
+    from Api.m8_descriptive_report import w02_answer_limit
+
+    updated_at = state.get("updated_at")
+    revision = _checksum({
+        "assignment_id": readiness.get("assignment_id"),
+        "assignment_ref": readiness.get("assignment_ref"),
+        "organization_id": readiness.get("organization_id"),
+        "questionnaire_revision_id": readiness.get("questionnaire_revision_id"),
+        "updated_at": updated_at.isoformat() if isinstance(updated_at, datetime) else updated_at,
+        "answers": state.get("answers_json") or {},
+    })
+    return {**state, "answers_revision": revision, "answers_max_utf16": w02_answer_limit()}
+
+
+def _validate_answer_lengths(answers: dict, maximum: int) -> None:
+    for key, (code, label) in _W02_LENGTH_ERRORS.items():
+        try:
+            length = utf16_length(normalize_newlines(answers.get(key, "")))
+        except UnicodeEncodeError:
+            raise ValueError(f"W02_ANSWER_INVALID_TEXT: Исправьте текст ответа «{label}».") from None
+        if length > maximum:
+            raise ValueError(f"{code}: Сократите ответ «{label}» до {maximum} единиц UTF-16.")
+
+
 def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = False,
-                 one_reply_mandate: dict | None = None) -> dict:
+                 one_reply_mandate: dict | None = None, expected_answers_revision: str | None = None) -> dict:
     readiness = early_readiness(connection, user_id=user_id)
     if one_reply_mandate is not None and (
             not confirm or one_reply_mandate["assignment_id"] != readiness.get("assignment_id")):
@@ -453,8 +488,8 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         user = participant_profile.read_participant_record(connection, user_id)
         mandate = one_reply_confirmation.confirmed(
             scope, participant_profile.professional_position(user), one_reply_mandate)
-    merged = dict(existing["answers_json"] or {}) if existing else {}
-    merged.update(normalized)
+    stored = dict(existing["answers_json"] or {})
+    merged = {**stored, **normalized}
     scope_sql, scope_params = _confirmation_scope(connection, readiness)
     confirmation = connection.execute('''SELECT personalized_profile_id FROM participant_acquaintance_confirmations confirmation
         WHERE user_id=%s AND organization_id=%s AND assignment_ref=%s
@@ -468,9 +503,26 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
     if scope:
         frozen = scope["profile_id"] is not None
     if frozen:
-        if merged != existing['answers_json']:
+        same = merged == stored if optional else (
+            {key: normalize_newlines(value) for key, value in merged.items()}
+            == {key: normalize_newlines(value) for key, value in stored.items()})
+        if not same:
             raise ValueError('W02_ANSWERS_FROZEN: Ответы уже подтверждены; для изменения нужно новое назначение.')
-        return dict(existing)  # Transport replay must not unconfirm an already frozen profile.
+        return _with_answers_revision(existing, readiness)
+    if not optional:
+        state = _with_answers_revision(existing, readiness)
+        changed = {key: normalize_newlines(value) for key, value in normalized.items()}
+        merged = {**stored, **changed}
+        _validate_answer_lengths(merged if confirm else changed, state["answers_max_utf16"])
+        if expected_answers_revision is not None and expected_answers_revision != state["answers_revision"]:
+            if not confirm and merged == stored:
+                return state  # A retry after a lost save response can read the already accepted text.
+            raise ValueError("W02_ANSWERS_STALE: Ответы изменились. Проверьте последнюю сохранённую версию.")
+        if confirm and expected_answers_revision is None and any(
+                key in stored and normalize_newlines(stored[key]) != value for key, value in changed.items()):
+            raise ValueError("W02_ANSWERS_STALE: Сначала сохраните исправленные ответы, затем подтвердите их.")
+        if confirm:
+            merged = {key: normalize_newlines(value) for key, value in merged.items()}
     if confirm and not optional and (set(merged) != allowed or any(not merged[key] for key in allowed)):
         raise ValueError("W02_THREE_ANSWERS_REQUIRED")
     row = state_store.write(connection, user_id=user_id, readiness=readiness, state={
@@ -483,7 +535,7 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
                                          answers=merged, bind_profile=mandate is not None, mandate=mandate)
         if mandate and not result.get("personalized_profile_id"):
             raise ValueError(one_reply_confirmation.PROFILE_REQUIRED)
-    return dict(row)
+    return _with_answers_revision(row, readiness)
 
 
 def _question_schema(readiness: dict) -> dict | None:
@@ -737,11 +789,12 @@ def accept_consent(connection, *, user_id: int, version: int) -> dict:
         raise ValueError("W02_CONSENT_VERSION_MISMATCH")
     prior = state_store.activate(connection, user_id=user_id, readiness=readiness) or {}
     accepted = prior.get('consent_accepted_at') if prior.get('consent_version') == version else None
-    return state_store.write(connection, user_id=user_id, readiness=readiness, state={
+    state = state_store.write(connection, user_id=user_id, readiness=readiness, state={
         **prior, 'status': prior.get('status') or 'in_progress',
         'current_step': max(int(prior.get('current_step') or 0), 1), 'consent_version': version,
         'consent_accepted_at': accepted or datetime.now(timezone.utc).replace(tzinfo=None),
     })
+    return _with_answers_revision(state, readiness)
 
 
 def report_issue(connection, *, user_id: int, message: str, operation_id=None,

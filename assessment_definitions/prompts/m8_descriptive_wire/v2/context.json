@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "answer_length_unit": "utf16_code_units",
+  "newlines": "lf",
+  "answer_limit": 4000,
+  "other_value_limit": 1000,
+  "answers": [
+    "user_context.regular_tasks",
+    "user_context.decision_situations",
+    "user_context.constraints_and_interactions"
+  ]
+}

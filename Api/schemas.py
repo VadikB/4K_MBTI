@@ -1465,6 +1465,7 @@ class AcquaintanceAnswersRequest(BaseModel):
     answers: dict[str, str]
     confirm: bool = False
     one_reply_mandate: OneReplyMandate | None = None
+    expected_answers_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class AcquaintanceConsentRequest(BaseModel):

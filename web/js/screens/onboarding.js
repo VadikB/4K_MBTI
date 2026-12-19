@@ -237,6 +237,22 @@ const api = async (suffix, options = {}) => {
   return result;
 };
 
+const normalizeAnswer = (value) => value.replace(/\r\n?/g, '\n');
+const answerTooLong = (values) => {
+  if (optionalAnswers()) return null;
+  const maximum = model.state?.answers_max_utf16 ?? 4000;
+  const labels = answerLabels();
+  const index = labels.findIndex((_, i) => normalizeAnswer(values[`answer_${i + 1}`] || '').length > maximum);
+  return index < 0 ? null : { key: `answer_${index + 1}`,
+    message: `Сократите ответ «${labels[index]}» до ${maximum} единиц UTF-16. Текст сохранён в поле.` };
+};
+const answersPayload = (values, confirm, revision = model.state?.answers_revision) => ({
+  answers: optionalAnswers() ? values : Object.fromEntries(Object.entries(values).map(([key, value]) => [key, normalizeAnswer(value)])),
+  confirm,
+  ...(!optionalAnswers() && revision ? { expected_answers_revision: revision } : {}),
+});
+const answersStale = (error) => error?.code === 'W02_ANSWERS_STALE' || String(error?.message).startsWith('W02_ANSWERS_STALE:');
+
 const loadAcquaintance = async () => {
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   const requestNo = ++acquaintanceRequest;
@@ -318,6 +334,8 @@ const openDialog = (kind, trigger) => {
   dialogReturnFocus = trigger;
   dialogState = { kind, pending: false };
   const isAnswers = kind === 'answers';
+  let answersRevision = model.state?.answers_revision;
+  let editorBase = { ...savedAnswers };
   const issueFields = ['ФИО', optionalAnswers() ? 'Учебное заведение' : 'Организация', ...(optionalAnswers() ? [] : ['Должность']), 'Роль'];
   const issueContext = {
     assignment_id: model?.readiness?.assignment_id ?? model?.assignment_id ?? null,
@@ -326,7 +344,8 @@ const openDialog = (kind, trigger) => {
   dialog.innerHTML = '<form><button type="button" class="onboarding-dialog-close" aria-label="Закрыть">×</button>' +
     '<h2 id="onboarding-dialog-title">' + (isAnswers ? 'Ваши ответы' : 'Сообщить о неточности') + '</h2>' +
     (isAnswers ? answerLabels().map((label, index) => '<label for="onboarding-edit-' + index + '">' + escape(label) +
-      '</label><textarea id="onboarding-edit-' + index + '" name="answer_' + (index + 1) + '" rows="3" maxlength="4000"></textarea>').join('') :
+      '</label><textarea id="onboarding-edit-' + index + '" name="answer_' + (index + 1) + '" rows="3"' +
+      (optionalAnswers() ? ' maxlength="4000"' : '') + '></textarea>').join('') :
       '<p>Укажите, какие сведения нужно проверить. Сообщение не изменяет ваши данные и назначенную роль.</p>' +
       '<label for="onboarding-issue-field">Какие сведения нужно проверить?</label><select id="onboarding-issue-field">' +
       issueFields.map((field) => '<option>' + field + '</option>').join('') + '</select>' +
@@ -366,8 +385,19 @@ const openDialog = (kind, trigger) => {
     if (!dialogState || dialogState.pending || !current()) return;
     const errorNode = dialog.querySelector('[role="alert"]');
     const empty = inputs.find((input) => !input.value.trim());
+    const edits = isAnswers ? Object.fromEntries(inputs.map((input) => [input.name, input.value])) : {};
+    const overLimit = answerTooLong(edits);
+    const changes = isAnswers && !optionalAnswers() ? Object.fromEntries(Object.entries(edits)
+      .filter(([key, value]) => normalizeAnswer(value) !== normalizeAnswer(editorBase[key] || ''))) : edits;
     errorNode.hidden = true;
+    if (overLimit) {
+      errorNode.textContent = overLimit.message;
+      errorNode.hidden = false;
+      inputs.find((input) => input.name === overLimit.key)?.focus();
+      return;
+    }
     if (empty && !(isAnswers && optionalAnswers())) { errorNode.textContent = isAnswers ? 'Заполните ответ. Можно написать «Не знаю».' : 'Опишите неточность.'; errorNode.hidden = false; empty.focus(); return; }
+    if (isAnswers && !Object.keys(changes).length) { closeDialog(); return; }
     const message = isAnswers ? '' : 'Поле: ' + field.value + '\n' + inputs[0].value;
     const showIssueReceipt = () => {
       issueDrafts.delete(scope);
@@ -387,10 +417,10 @@ const openDialog = (kind, trigger) => {
     dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = true; });
     try {
       if (isAnswers) {
-        const updated = Object.fromEntries(inputs.map((input) => [input.name, input.value]));
-        const result = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify({ answers: updated, confirm: false }) });
+        const payload = answersPayload(changes, false, answersRevision);
+        const result = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(payload) });
         if (!current()) return;
-        if (!result?.answers_json || Object.entries(updated).some(([key, value]) => result.answers_json[key] !== value)) {
+        if (!result?.answers_json || Object.entries(payload.answers).some(([key, value]) => result.answers_json[key] !== value)) {
           throw new Error('Сохранение ответов не подтверждено. Ваш текст оставлен для повтора.');
         }
         model.state = result; savedAnswers = { ...result.answers_json }; answers = { ...savedAnswers }; writeDraft();
@@ -408,6 +438,18 @@ const openDialog = (kind, trigger) => {
         showIssueReceipt();
       }
     } catch (error) {
+      if (isAnswers && current() && answersStale(error)) {
+        try {
+          await loadAcquaintance();
+          if (current()) {
+            for (const input of inputs) {
+              if (!(input.name in changes)) input.value = savedAnswers[input.name] || '';
+            }
+            editorBase = { ...savedAnswers };
+            answersRevision = model.state?.answers_revision;
+          }
+        } catch { /* Leave the draft open for another attempt. */ }
+      }
       if (!isAnswers && current()) {
         try {
           const command = issueDrafts.get(scope)?.command;
@@ -465,6 +507,8 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   const mandate = step.action === 'confirm' && currentMandate();
   featureList.innerHTML = (step.body || '') + (mandate ? mandateHtml(mandate) : '');
   const input = onboardingPanel.querySelector('.onboarding-answer');
+  if (optionalAnswers()) input.maxLength = 4000;
+  else input.removeAttribute('maxlength');
   input.value = step.answerKey ? answers[step.answerKey] || '' : '';
   input.disabled = !step.answerKey || busy || reviewMode || Boolean(model?.mandatory_complete);
   input.placeholder = input.disabled ? 'Сейчас выберите действие под сообщением' : 'Напишите ответ…';
@@ -692,7 +736,10 @@ const advance = async (override = null) => {
     if (step.answerKey) {
       if (model.mandatory_complete) { state.onboardingIndex += 1; return; }
       if (!step.optional && !String(answers[step.answerKey] || '').trim()) throw new Error('Напишите ответ. Если точного ответа нет, можно написать «Не знаю».');
-      model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify({ answers: { [step.answerKey]: answers[step.answerKey] }, confirm: false }) });
+      const currentAnswer = { [step.answerKey]: answers[step.answerKey] };
+      const overLimit = answerTooLong(currentAnswer);
+      if (overLimit) throw new Error(overLimit.message);
+      model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(answersPayload(currentAnswer, false)) });
       savedAnswers = { ...model.state.answers_json };
       writeDraft();
       state.onboardingIndex += 1; persistProgress();
@@ -703,7 +750,9 @@ const advance = async (override = null) => {
       if (!model.mandatory_complete) {
         const mandate = currentMandate();
         if (mandate && !mandateComplete(mandate)) return;
-        const payload = { answers, confirm: true };
+        const overLimit = answerTooLong(answers);
+        if (overLimit) throw new Error(overLimit.message);
+        const payload = answersPayload(answers, true);
         if (mandate) payload.one_reply_mandate = {
           assignment_id: mandate.assignment_id, revision: mandate.revision,
           confirmed_cases: mandate.cases.map(({ id }) => id),
@@ -743,14 +792,15 @@ const advance = async (override = null) => {
     if (isCurrent(owner, epoch, run)) {
       if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       errorMessage = acquaintanceErrorMessage(error);
-      if (step.action === 'confirm' && ['ONE_REPLY_MANDATE_STALE', 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED'].includes(error.code)) {
+      if (answersStale(error) || (step.action === 'confirm' && ['ONE_REPLY_MANDATE_STALE', 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED'].includes(error.code))) {
         confirmedCases.clear();
         try {
           await loadAcquaintance();
           if (!isCurrent(owner, epoch, run)) return;
           if (model.readiness.status !== 'ready') return openAcquaintanceWaiting(model.readiness);
           state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
-          errorMessage = model.mandatory_complete ? '' : error.message;
+          errorMessage = model.mandatory_complete ? ''
+            : (answersStale(error) ? acquaintanceErrorMessage(error) : error.message);
         } catch {
           if (isCurrent(owner, epoch, run)) loadFailed = true;
         }

@@ -7,6 +7,7 @@ import { isRetiredSpecialistError } from '../../web/js/assessment-program.js';
 
 const source = fs.readFileSync('web/js/screens/onboarding.js', 'utf8');
 const advance = source.slice(source.indexOf('const advance = async ('), source.indexOf('\nexport const initOnboarding'));
+const answerCommands = source.slice(source.indexOf('const normalizeAnswer = '), source.indexOf('const loadAcquaintance = '));
 for (const action of ['answer', 'consent', 'progress']) {
   for (const name of ['TypeError', 'AbortError', 'RequestDeadlineError', 'opaque409']) {
     test(`actual acquaintance handler retains answer/step after ${action} ${name}`, async () => {
@@ -19,10 +20,11 @@ for (const action of ['answer', 'consent', 'progress']) {
         state: { identityEpoch: 1, onboardingIndex: 2, currentScreen: 'onboarding' },
         steps: () => Array(3).fill(action === 'answer' ? { answerKey: 'answer_1' } : { action }),
         identity: () => '99', isCurrent: () => true, captureInput: () => {}, renderOnboarding: () => {},
+        optionalAnswers: () => false, answerLabels: () => ['Задачи'],
         api: async () => { throw error; }, saveProgress: async () => { throw error; },
         persistAssessmentContext: () => {}, acquaintanceErrorMessage, isRetiredSpecialistError,
       });
-      vm.runInContext(`${advance}\nglobalThis.run = advance;`, context);
+      vm.runInContext(`${answerCommands}\n${advance}\nglobalThis.run = advance;`, context);
       await context.run();
       assert.equal(context.answers.answer_1, 'Unsaved synthetic answer');
       assert.equal(context.state.onboardingIndex, 2);

@@ -691,35 +691,37 @@ def test_report_request_keeps_per_value_limit_after_trimming(size):
         assert "PRIVATE_MANDATE" not in messages[1]["content"]
 
 
-def test_compare_serialized_report_requests_with_full_w02_answers(monkeypatch):
+@pytest.mark.parametrize("size", [999, 1000, 1001, 3999, 4000])
+@pytest.mark.parametrize("legacy_shape", [False, True])
+def test_frozen_w02_projection_sends_same_normalized_context_in_both_requests(size, legacy_shape):
     from Api import m8_descriptive_report as description
+    from Api.m8_report_access import public_projection
     from tests.assessment_report_fixture import ControlledReportGateway
 
-    approval = "Я согласую бюджет проекта."
-    caveat = "Окончательное решение принимает руководитель."
-    decisions = "а" * (1000 - len(approval)) + approval + " " + caveat
-    full = {
-        "user_context.regular_tasks": "а" * 4000,
-        "user_context.decision_situations": decisions.ljust(4000, "а"),
-        "user_context.constraints_and_interactions": "я" * 4000,
-    }
-    legacy = {"confirmed_cases": ["PRIVATE_PASSPORT"], "facts": {}, "revision": "PRIVATE_REVISION"}
+    markers = ["Оговорка задач", "Окончательное решение принимает руководитель", "Оговорка ограничений"]
+    boundary = '\nЯ"\\\x01😀'
+    values = [" " + "я" * (size - len(marker) - len(boundary) - 3) + boundary + marker + " " for marker in markers]
+    assert all(len(value.encode('utf-16-le')) // 2 == size for value in values)
     results, resolved = inputs()
-    content = results["results"]["personalized_profile_snapshot"]["content"]
-    content.update({
+    snapshot = results["results"]["personalized_profile_snapshot"]
+    legacy = {"confirmed_cases": ["PRIVATE_PASSPORT"], "facts": {}, "revision": "PRIVATE_REVISION"}
+    snapshot["content"].update({
         "user_context": {
-            "regular_tasks": " " + full["user_context.regular_tasks"] + " ",
-            "decision_situations": legacy,
-            "constraints_and_interactions": full["user_context.constraints_and_interactions"] + "PRIVATE_OVER_FORM",
-            "acquaintance_answers": {"items": [
+            "regular_tasks": values[0],
+            "decision_situations": legacy if legacy_shape else values[1],
+            "constraints_and_interactions": values[2],
+            "one_reply_mandate": None if legacy_shape else {**legacy, "schema_version": 1},
+            "acquaintance_answers": {"schema_variant": "corporate", "items": [
                 {"key": "other", "raw_answer": "PRIVATE_OTHER"},
-                {"key": "decision_situations", "raw_answer": full["user_context.decision_situations"]},
+                {"key": "decision_situations", "raw_answer": values[1] if legacy_shape else "PRIVATE_OLD_COPY"},
             ]},
             "email": "private@example.test", "admin_duties": "PRIVATE_DUTIES",
         },
         "role_profile": {"card": {"typical_tasks": ["р" * 1300, "Короткая задача"], "link": "PRIVATE_LINK"}},
         "organization_context": {"activity_description": "о" * 1500, "id": "PRIVATE_ORG"},
     })
+    if legacy_shape:
+        snapshot["content"]["user_context"].pop("one_reply_mandate")
 
     class Capture(ControlledReportGateway):
         def __init__(self):
@@ -729,46 +731,80 @@ def test_compare_serialized_report_requests_with_full_w02_answers(monkeypatch):
             self.messages.append(messages)
             return super().chat(messages, **kwargs)
 
-    def send():
+    def send(package):
         gateway = Capture()
-        report = generate(results, resolved, gateway=gateway, wire_package=description.load_wire_package())
-        assert report["status"] == "ready"
+        report = generate(results, resolved, gateway=gateway, wire_package=package)
+        assert report["status"] == "ready", report.get("failure_code")
         assert len(gateway.messages) == 2
-        return gateway.messages
+        payloads = [json.loads(messages[1]["content"]) for messages in gateway.messages]
+        contexts = [item.get("evidence", item)["context"] for item in payloads]
+        assert contexts[0] == contexts[1] == report["input"]["context"]
+        assert not any(term in json.dumps(payloads, ensure_ascii=False) for term in ("PRIVATE_", "private@example.test"))
+        assert 'input' not in public_projection({'c67': {'descriptive': report}})['c67']['descriptive']
+        return contexts[0], payloads, report
 
-    production = send()
-    # Exercise the actual old shape above. Exercise the new shape independently
-    # before applying the test-only counterfactual to the same frozen inputs.
-    user = content["user_context"]
-    user["one_reply_mandate"] = {**legacy, "schema_version": 1}
-    user["decision_situations"] = full["user_context.decision_situations"]
-    assert send() == production
-    project = description._profile_context
+    legacy_wire = description.load_wire_package()
+    new_wire = description.load_wire_package(description.WIRE_FULL_W02_PACKAGE)
+    assert description.freeze_w02_wire(snapshot["content"]) == {"m8_descriptive_wire": new_wire[1]}
+    short, short_requests, old_description = send(legacy_wire)
+    full, full_requests, new_description = send(new_wire)
+    assert [item["text"] for item in short[:3]] == [value.strip()[:1000] for value in values]
+    assert [item["text"] for item in full[:3]] == [value.strip() for value in values]
+    assert short[3:] == full[3:]
+    assert [len(item["text"]) for item in full[3:]] == [1000, 15, 1000]
+    for old, new in zip(short_requests, full_requests, strict=True):
+        old.get("evidence", old).pop("context")
+        new.get("evidence", new).pop("context")
+        assert old == new
+    if size == 4000:
+        from Api.m8_results import _report_content
+        from test_m8_results import results as registered_result
 
-    def full_w02_only(snapshot):
-        w02 = snapshot["content"]["user_context"]
-        return [{**item, "text": w02[item["ref"].removeprefix("user_context.")].strip()[:4000]}
-                if item["ref"] in full else item for item in project(snapshot)]
+        frozen_results = registered_result("partial_score", {"value": 1.0, "numerator": 1, "denominator": 1})
+        previous = _report_content(frozen_results, "assessee", None, descriptive_override=old_description)
+        current = _report_content(frozen_results, "assessee", None, descriptive_override=new_description)
+        assert previous.pop("descriptive") != current.pop("descriptive")
+        assert previous == current
 
-    with monkeypatch.context() as experiment:
-        experiment.setattr(description, "_profile_context", full_w02_only)
-        expanded = send()
 
-    for stage, short, long in zip(("generation", "validation"), production, expanded, strict=True):
-        short_json, long_json = (messages[1]["content"] for messages in (short, long))
-        assert not any(term in short_json + long_json for term in ("PRIVATE_", "private@example.test"))
-        short_body, long_body = (json.loads(value) for value in (short_json, long_json))
-        short_input, long_input = (value.get("evidence", value) for value in (short_body, long_body))
-        short_context, long_context = (value.pop("context") for value in (short_input, long_input))
-        assert short_body == long_body and short[0] == long[0]
-        assert [item["ref"] for item in short_context] == [item["ref"] for item in long_context]
-        assert [len(item["text"]) for item in short_context] == [1000, 1000, 1000, 1000, 15, 1000]
-        assert [len(item["text"]) for item in long_context] == [4000, 4000, 4000, 1000, 15, 1000]
-        assert short_context[3:] == long_context[3:]
-        assert short_context[1]["text"].endswith(approval) and caveat not in short_json
-        assert caveat in long_context[1]["text"]
-        for label, messages, body, items in (("current", short, short_json, short_context),
-                                             ("full_w02", long, long_json, long_context)):
-            wire = json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
-            print(stage, label, len(items), [len(item["text"]) for item in items],
-                  len(body), len(body.encode()), len(wire.encode()), caveat in body)
+def test_new_context_limit_measures_real_gateway_payload_and_does_not_retry_overflow(monkeypatch):
+    from Api import m8_descriptive_report as description
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    results, resolved = inputs()
+    fields = ('regular_tasks', 'decision_situations', 'constraints_and_interactions')
+    pattern = 'Я"\\\n\x01😀'
+    values = [(pattern * 570 + str(i) * 10) for i in range(1, 4)]
+    assert all(len(text.encode('utf-16-le')) // 2 == 4000 for text in values)
+    results['results']['personalized_profile_snapshot']['content']['user_context'].update(dict(zip(fields, values)))
+    wire = description.load_wire_package(description.WIRE_FULL_W02_PACKAGE)
+    payload_sizes = []
+    expected = values
+    responses = ControlledReportGateway()
+
+    def send(request, *, timeout):
+        payload_sizes.append(len(request.data))
+        outer = json.loads(request.data)
+        body = json.loads(outer['messages'][1]['content'])
+        assert [x['text'] for x in body.get('evidence', body)['context'][:3]] == expected
+        return BytesIO(json.dumps({'choices': [{'message': {'content': responses.chat(outer['messages'])},
+                                              'finish_reason':'stop'}]}).encode())
+
+    monkeypatch.delenv('AGENT4K_SYNTHETIC_ONLY', raising=False)
+    monkeypatch.setattr(deepseek_gateway.request, 'urlopen', send)
+    monkeypatch.setattr(deepseek_gateway, 'pause_thread_connections_for_external_io', lambda:0)
+    gateway = deepseek_gateway.DeepSeekGateway(api_keys=['offline-fixture'])
+    expected = [value[:1000] for value in values]
+    assert generate(results, resolved, gateway=gateway, wire_package=description.load_wire_package())['status'] == 'ready'
+    print('W02 legacy wire bytes', payload_sizes)
+    payload_sizes.clear()
+    expected = values
+    assert generate(results, resolved, gateway=gateway, wire_package=wire)['status'] == 'ready'
+    assert len(payload_sizes) == 2 and max(payload_sizes) < 160_000
+    print('W02 4000 UTF-16 wire bytes', payload_sizes)
+    results['results']['assessed_skill_profile'][0]['skill_description'] = 'Ж' * 40_000
+    payload_sizes.clear()
+    report = generate(results, resolved, gateway=gateway, wire_package=wire)
+    assert report['failure_code'] == 'M8_DESCRIPTION_INPUT_TOO_LARGE'
+    assert report['claims'] == report['summary'] == []
+    assert payload_sizes == []

@@ -445,3 +445,69 @@ test('ADM-FIX-03 stale conflict and substituted receipt keep the draft and comma
   run.model.readiness.assignment_id = 92; run.model.assignment_id = 92;
   await page.reload(); await open(); await expect(input()).toHaveValue('');
 });
+
+test('W02 retains an old long draft and validates UTF-16 before sending a revisioned edit', async ({ page }) => {
+  const run = await mandateFixture(page, 'Синтетический специалист');
+  const { model } = run;
+  const revision = 'a'.repeat(64);
+  const draft = 'я'.repeat(3998) + '😀\n';
+  const valid = 'я'.repeat(3997) + '😀\n';
+  model.state.answers_json.answer_1 = draft;
+  model.state.answers_revision = revision;
+  model.state.answers_max_utf16 = 4000;
+  await page.reload();
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  await page.locator('#onboarding-edit-answers').click();
+  const form = dialog(page);
+  const input = form.getByLabel('Задачи и рабочие ситуации');
+  const save = form.getByRole('button', { name: 'Сохранить', exact: true });
+  await expect(input).toHaveValue(draft);
+  await save.click();
+  await expect(form.getByRole('alert')).toContainText('Сократите ответ «Задачи и рабочие ситуации»');
+  await expect(input).toHaveValue(draft);
+  expect(run.writes.filter(command => command.path.endsWith('/answers'))).toHaveLength(0);
+  await input.fill(valid);
+  run.failSave();
+  await save.click();
+  await expect(form.getByRole('alert')).toBeVisible();
+  await expect(input).toHaveValue(valid);
+  await save.click();
+  await expect(form).not.toBeVisible();
+  const edits = run.writes.filter(command => command.path.endsWith('/answers'));
+  expect(edits.map(command => command.body.expected_answers_revision)).toEqual([revision, revision]);
+  expect(edits.map(command => command.body.answers.answer_1)).toEqual([valid, valid]);
+  expect(model.state.answers_json.answer_1).toBe(valid);
+});
+
+test('W02 remaps untouched answers after a concurrent edit without discarding the local change', async ({ page }) => {
+  const run = await mandateFixture(page, 'Синтетический специалист');
+  const originalRevision = 'a'.repeat(64);
+  const concurrentRevision = 'b'.repeat(64);
+  const localAnswer = 'Уточняю условия заявки';
+  const concurrentAnswer = 'Ответ изменён в другой вкладке';
+  run.model.state.answers_revision = originalRevision;
+  await page.reload();
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  await page.route('**/users/8/acquaintance/answers', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ answers: { answer_1: localAnswer },
+      confirm: false, expected_answers_revision: originalRevision });
+    run.model.state.answers_json.answer_2 = concurrentAnswer;
+    run.model.state.answers_revision = concurrentRevision;
+    await json(route, { detail: 'W02_ANSWERS_STALE: Ответы изменились.' }, 409);
+  }, { times: 1 });
+  await page.locator('#onboarding-edit-answers').click();
+  const editor = dialog(page);
+  const first = editor.getByLabel('Задачи и рабочие ситуации');
+  const second = editor.getByLabel('Решения в вашей роли');
+  const save = editor.getByRole('button', { name: 'Сохранить', exact: true });
+  await first.fill(localAnswer);
+  await save.click();
+  await expect(editor.getByRole('alert')).toContainText('Ответы изменились');
+  await expect(first).toHaveValue(localAnswer);
+  await expect(second).toHaveValue(concurrentAnswer);
+  await save.click();
+  await expect(editor).not.toBeVisible();
+  const edits = run.writes.filter(command => command.path.endsWith('/answers'));
+  expect(edits.at(-1).body).toEqual({ answers: { answer_1: localAnswer }, confirm: false, expected_answers_revision: concurrentRevision });
+  expect(run.model.state.answers_json.answer_2).toBe(concurrentAnswer);
+});
