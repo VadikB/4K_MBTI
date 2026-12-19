@@ -299,3 +299,49 @@ def test_all_historical_outcome_labels_get_compatible_public_copy():
         assert "Score" not in view["skills"][0]["presentation"]["label"]
         assert "Skill" not in view["skills"][0]["presentation"]["label"]
         assert view["skills"][0]["outcome"] == outcome
+
+
+def test_saved_descriptive_contact_projection_keeps_exact_as_quote_and_private_sources(monkeypatch):
+    address = "w02-only@example.invalid"
+    phone = "70005550199"
+    quote = f"В AS указан {address}."
+    phone_text = f"Указан номер +{phone}."
+    other = "Контакт роли role-only@example.invalid."
+    basis = {"ref": "basis-1", "skill_id": "K1.S1", "fragments": [{"quote": quote}]}
+    claim = {"kind": "quote", "text": f" {quote} ", "skill_ids": ["K1.S1"], "basis_refs": ["basis-1"]}
+    explanation_text = f"{address}- для согласований."
+    descriptive = {
+        "status": "ready", "summary": [quote, phone_text, other, explanation_text],
+        "claims": [claim, {**claim, "kind": "explanation", "text": explanation_text, "limitations": [phone_text]},
+                   {**claim, "basis_refs": ["wrong-basis"], "text": quote},
+                   {"kind": "context", "text": other, "skill_ids": ["K1.S1"]}],
+        "input": {
+            "context": [
+                {"ref": "user_context.decision_situations", "text": address.upper()},
+                {"ref": "user_context.constraints_and_interactions", "text": "+7 (000) 555-01-99"},
+                {"ref": "role_profile.card.typical_tasks", "text": other},
+            ],
+            "bases": [basis],
+        },
+        "semantic_validation_trace": {"candidate": address},
+    }
+    base = _report_content(results("no_result"), "assessee", None)
+    base["descriptive"] = descriptive
+    base["template_version"] = "m8-basic-report/1.4.1"
+    report = {"revision_no": 1, "c67": base}
+    public = public_projection(report)["c67"]["descriptive"]
+    assert public["summary"] == ["В AS указан [контакт скрыт].", "Указан номер [контакт скрыт].", other,
+                                 "[контакт скрыт]- для согласований."]
+    exact, explanation, unverified_quote, context = public["claims"]
+    assert exact["text"] == claim["text"]
+    assert unverified_quote["text"] == public["summary"][0]
+    assert explanation["text"] == public["summary"][3]
+    assert explanation["limitations"] == [public["summary"][1]]
+    assert context["text"] == other
+    captured = []
+    monkeypatch.setattr(m8_results, "render_typst_report",
+                        lambda payload, _: captured.append(payload["descriptive"]) or b"%PDF")
+    assert m8_results.render_pdf(report) == b"%PDF"
+    assert captured == [public]
+    assert set(public) == {"status", "summary", "claims"}
+    assert report["c67"]["descriptive"]["summary"] == [quote, phone_text, other, explanation_text]

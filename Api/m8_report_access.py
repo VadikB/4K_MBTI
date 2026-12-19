@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from uuid import UUID
 
@@ -116,6 +117,61 @@ def _cut(value) -> dict:
 
 def _strings(value) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+_W02_CONTEXT_REFS = frozenset({
+    "user_context.regular_tasks",
+    "user_context.decision_situations",
+    "user_context.constraints_and_interactions",
+})
+_EMAIL_DOMAIN_LABEL = r"\w(?:[\w-]*\w)?"
+_CONTACT = re.compile(
+    rf"(?<![\w.+%-])(?P<email>[\w%+~-]+(?:\.[\w%+~-]+)*@(?:{_EMAIL_DOMAIN_LABEL}\.)+{_EMAIL_DOMAIN_LABEL})(?!\w)"
+    r"|(?<![\w+])(?P<phone>\+?\d(?:[ ().\u00a0-]*\d){9,14})(?![\w-])"
+)
+
+
+def _contact_key(match: re.Match) -> str:
+    if match.lastgroup == "email":
+        return match.group().casefold()
+    return re.sub(r"\D", "", match.group())
+
+
+def public_descriptive(source: dict) -> dict:
+    """Expose the ready text without copying contacts from frozen W02 input."""
+    evidence = source.get("input") or {}
+    contacts = {_contact_key(match)
+                for item in evidence.get("context") or []
+                if item.get("ref") in _W02_CONTEXT_REFS
+                for match in _CONTACT.finditer(item.get("text") or "")}
+    quotes = set()
+    if contacts:
+        quotes = {(basis["ref"], basis["skill_id"], fragment["quote"])
+                  for basis in evidence.get("bases") or [] for fragment in basis.get("fragments") or []}
+
+    def mask(value: str) -> str:
+        if not contacts:
+            return value
+        return _CONTACT.sub(lambda match: "[контакт скрыт]" if _contact_key(match) in contacts else match.group(),
+                            value)
+
+    result = _select(source, ("status",))
+    result["summary"] = [mask(text) for text in _strings(source.get("summary"))]
+    result["claims"] = []
+    for value in source.get("claims") or []:
+        claim = _select(value, ("kind", "text"))
+        skills = _strings(value.get("skill_ids"))
+        claim["skill_ids"] = skills
+        claim["limitations"] = [mask(text) for text in _strings(value.get("limitations"))]
+        if contacts and isinstance(claim.get("text"), str):
+            text = claim["text"]
+            basis_refs = _strings(value.get("basis_refs"))
+            exact_as_quote = claim.get("kind") == "quote" and skills and all(
+                any((ref, skill, text.strip()) in quotes for ref in basis_refs) for skill in skills)
+            if not exact_as_quote:
+                claim["text"] = mask(text)
+        result["claims"].append(claim)
+    return result
 
 
 def present_public_copy(source: dict) -> dict:
@@ -246,15 +302,7 @@ def public_projection(report: dict, *, audience: str = "assessee") -> dict:
         c67["partial_result"]["limitation_reasons"] = [_select(value, ("code", "message"))
             for value in partial.get("limitation_reasons") or []]
     c67["processing"] = _select(source.get("processing"), ("status", "message"))
-    descriptive = source.get("descriptive") or {}
-    c67["descriptive"] = _select(descriptive, ("status",))
-    c67["descriptive"]["summary"] = _strings(descriptive.get("summary"))
-    c67["descriptive"]["claims"] = []
-    for value in descriptive.get("claims") or []:
-        claim = _select(value, ("kind", "text"))
-        claim["skill_ids"] = _strings(value.get("skill_ids"))
-        claim["limitations"] = _strings(value.get("limitations"))
-        c67["descriptive"]["claims"].append(claim)
+    c67["descriptive"] = public_descriptive(source.get("descriptive") or {})
     if source.get("recommendation_presentation"):
         c67["recommendation_presentation"] = _select(source["recommendation_presentation"], ("status", "message"))
     return {**_select(report, ("id", "revision_no", "status", "cycle_id", "assessment_id", "owner_user_id", "created_at",

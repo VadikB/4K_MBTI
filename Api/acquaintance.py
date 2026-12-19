@@ -514,13 +514,13 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         changed = {key: normalize_newlines(value) for key, value in normalized.items()}
         merged = {**stored, **changed}
         _validate_answer_lengths(merged if confirm else changed, state["answers_max_utf16"])
-        if expected_answers_revision is not None and expected_answers_revision != state["answers_revision"]:
-            if not confirm and merged == stored:
-                return state  # A retry after a lost save response can read the already accepted text.
+        edits_saved_answer = any(key in stored and normalize_newlines(stored[key]) != value
+                                 for key, value in changed.items())
+        if not confirm and not edits_saved_answer and changed.keys() <= stored.keys():
+            return state  # A retry after a lost response must not advance the revision.
+        stale = expected_answers_revision is not None and expected_answers_revision != state["answers_revision"]
+        if stale or (expected_answers_revision is None and edits_saved_answer):
             raise ValueError("W02_ANSWERS_STALE: Ответы изменились. Проверьте последнюю сохранённую версию.")
-        if confirm and expected_answers_revision is None and any(
-                key in stored and normalize_newlines(stored[key]) != value for key, value in changed.items()):
-            raise ValueError("W02_ANSWERS_STALE: Сначала сохраните исправленные ответы, затем подтвердите их.")
         if confirm:
             merged = {key: normalize_newlines(value) for key, value in merged.items()}
     if confirm and not optional and (set(merged) != allowed or any(not merged[key] for key in allowed)):
