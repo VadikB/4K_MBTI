@@ -1,4 +1,5 @@
 import { accountMenuButton } from './helpers/account-menu.mjs';
+import { pageSurfaceColor } from './helpers/page-surface.mjs';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
@@ -102,6 +103,13 @@ async function fixture(page, { superadmin = true } = {}) {
 const open = (page, id) => page.locator('#platform-org-rows a[data-org-id="' + id + '"]:not([data-org-admins])').click();
 const registry = (page) => page.locator('.platform-org-breadcrumb a').click();
 const create = (page) => page.getByRole('link', { name: 'Создать организацию' }).click();
+
+async function expectPlatformCanvas(page, footer) {
+  const panel = page.locator('#admin-organizations-panel');
+  await expect(panel).toHaveCSS('background-color', pageSurfaceColor);
+  await expect(panel.locator('.admin-organizations-shell')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(footer).toHaveCSS('background-color', pageSurfaceColor);
+}
 
 test('AC6 форма отклоняет собственную почту и принимает почту сотрудника после исправления', async ({ page }, info) => {
   const state = await fixture(page);
@@ -304,9 +312,8 @@ test('UX-02 FIX фон, подвал и заголовок создания на
       bottom: Math.round(node.getBoundingClientRect().bottom + window.scrollY),
       viewport: innerHeight, height: document.documentElement.scrollHeight,
       width: document.documentElement.scrollWidth,
-      color: getComputedStyle(document.querySelector('.admin-organizations-shell')).backgroundColor,
     }));
-    expect(geometry.color).toBe('rgb(247, 247, 247)');
+    await expectPlatformCanvas(page, footer);
     expect(geometry.width).toBeLessThanOrEqual(320);
     expect(geometry.bottom).toBe(geometry.height);
     expect(geometry.bottom).toBeGreaterThanOrEqual(geometry.viewport);
@@ -421,9 +428,8 @@ for (const width of [1440, 390, 320]) {
         const layout = await footer.evaluate((node) => ({
           bottom: Math.round(node.getBoundingClientRect().bottom + scrollY),
           height: document.documentElement.scrollHeight,
-          color: getComputedStyle(document.querySelector('.admin-organizations-shell')).backgroundColor,
         }));
-        expect(layout.color).toBe('rgb(247, 247, 247)');
+        await expectPlatformCanvas(page, footer);
         expect(layout.bottom).toBe(layout.height);
         expect(layout.bottom).toBeGreaterThanOrEqual(viewport.height);
         if (name === 'create') await expect(page.locator('#admin-organizations-title')).toHaveCSS('font-size', width < 700 ? '24px' : '28px');

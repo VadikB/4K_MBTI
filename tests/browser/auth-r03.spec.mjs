@@ -1,3 +1,4 @@
+import { pageSurfaceColor } from './helpers/page-surface.mjs';
 import { accountMenuButton, accountMenuItem, chooseAccountItem } from './helpers/account-menu.mjs';
 import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
@@ -1924,7 +1925,7 @@ test('ADM-STATUS-01 keeps administrator identity and access readable on narrow v
   const row = page.locator('.admin-access-row');
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(page.locator('.app-footer')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+    await expect(page.locator('.app-footer')).toHaveCSS('background-color', pageSurfaceColor);
     await expect(row.getByText(longEmail)).toBeVisible();
     await expect(row.getByText('Также участник оценки')).toBeVisible();
     expect(await row.evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(await row.evaluate((element) => element.clientWidth));
@@ -3078,7 +3079,7 @@ test('R04 shared footer stays in document flow and stacks on mobile', async ({ p
   await page.goto(base);
   const footer = page.locator('.app-footer');
   await expect(footer).toBeVisible();
-  await expect(footer).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+  await expect(footer).toHaveCSS('background-color', pageSurfaceColor);
   await expect(footer.getByText('Политика конфиденциальности')).toBeVisible();
   await expect(footer.getByText('Согласие на обработку персональных данных')).toBeVisible();
   await expect(footer.getByText('© 2026 LIDUM')).toBeVisible();
@@ -3143,7 +3144,7 @@ test('R03 refresh obeys server journey and fails closed on journey outage', asyn
   });
   await page.goto(base);
   await expect(page.locator('#dashboard-panel')).toBeVisible();
-  await expect(page.locator('.app-footer')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+  await expect(page.locator('.app-footer')).toHaveCSS('background-color', pageSurfaceColor);
 
   journeyStatus = 503;
   await page.reload();

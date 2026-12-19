@@ -23,7 +23,7 @@ body {
     font-size: var(--fs-body);
     line-height: var(--lh-normal);
     color: var(--text-main);
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 * {
@@ -64,7 +64,7 @@ body {
     display: flex;
     flex-direction: column;
     padding: 0;
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 @media (min-width: 768px) {

@@ -1,3 +1,4 @@
+import { pageSurfaceColor } from './helpers/page-surface.mjs';
 import { accountMenuButton, accountMenuItem } from './helpers/account-menu.mjs';
 import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // Synthetic HTTP only; dedicated follow-up, no real user/storage/provider.
@@ -102,7 +103,7 @@ for (const width of [1440, 390]) {
       expect(actual.avatar.width).toBe(40); expect(actual.avatar.height).toBe(40);
       expect(actual.avatar.radius).toBe('50%'); expect(actual.avatar.background).toBe('rgb(179, 235, 239)');
       expect(actual.avatar.color).toBe('rgb(34, 44, 48)'); expect(actual.status.background).toBe('rgb(250, 250, 250)');
-      expect(actual.footer.background).toBe('rgb(246, 249, 249)');
+      expect(actual.footer.background).toBe(pageSurfaceColor);
       await expect(page.locator('.app-footer-meta')).toHaveCSS('color', 'rgb(99, 114, 121)');
       await expect(page.locator('.app-footer-meta')).toContainText(`LIDUM · Релиз ${appRelease}`);
       expect(actual.header.height).toBe(72);

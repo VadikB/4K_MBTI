@@ -64,7 +64,7 @@ test('E02 addresses the selected Assessment and never reads journey readiness wh
 });
 
 test('E02 uses accepted visual tokens and mobile actions', () => {
-  assert.match(styles, /background: var\(--palette-outcome-canvas\)/);
+  assert.match(styles, /\.processing-panel\s*\{[^}]*background: var\(--app-page-bg\)/);
   assert.match(styles, /width: min\(100%, 640px\)/);
   assert.match(styles, /color: var\(--palette-outcome-link\)/);
   assert.match(styles, /outline: 3px solid var\(--accent\)/);

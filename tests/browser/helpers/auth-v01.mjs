@@ -1,8 +1,9 @@
+import { pageSurfaceColor } from './page-surface.mjs';
+
 // AUTH-V01: local, synthetic browser acceptance. baseRoutes rejects unknown /users/**.
 export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJson, appRelease }) {
   const email = 'person@example.test';
   const longEmail = 'synthetic.participant.with.long.name.for.auth.check@example.test';
-  const white = 'rgb(255, 255, 255)';
   const tokenUrl = (action = 'email_verification') => `${base}/?auth_action=${action}&token=auth-v01-local-only`;
   const fontReady = (page) => page.evaluate(() => document.fonts.ready.then(() => undefined));
 
@@ -12,11 +13,12 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
     await expect(page.locator('.app-header-brand:visible')).toHaveCount(1);
     await expect(page.locator('.app-header-brand')).toHaveText('4К Ассистент');
     await expect(page.locator('.auth-panel .brand:visible, .auth-external-brand:visible')).toHaveCount(0);
-    for (const selector of ['body', '.shell', '.app-header']) {
-      await expect(page.locator(selector)).toHaveCSS('background-color', white);
+    for (const selector of ['body', '.shell']) {
+      await expect(page.locator(selector)).toHaveCSS('background-color', pageSurfaceColor);
     }
+    await expect(page.locator('.app-header')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(page.locator('.app-footer')).toBeVisible();
-    await expect(page.locator('.app-footer')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+    await expect(page.locator('.app-footer')).toHaveCSS('background-color', pageSurfaceColor);
     await expect(page.locator('.app-header').getByRole('button')).toHaveCount(0);
     await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
   }
@@ -440,7 +442,7 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
     }, panelId);
     await show('auth-complete-panel');
     await expect(page.locator('.app-header')).toBeVisible();
-    await expect(page.locator('.shell')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+    await expect(page.locator('.shell')).toHaveCSS('background-color', pageSurfaceColor);
     await expect(page.locator('.app-footer')).toBeVisible();
     await expect(page.locator('.app-footer-meta')).toContainText(`LIDUM · Релиз ${appRelease}`);
     await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(1);

@@ -1,3 +1,4 @@
+import { pageSurfaceColor } from './helpers/page-surface.mjs';
 import { expect, test } from '@playwright/test';
 import { accountFixture, assessmentId, serveHeaderFixture } from './fixtures/hf-01-app.mjs';
 import { chooseAccountItem } from './helpers/account-menu.mjs';
@@ -48,7 +49,7 @@ async function assertRelease(page, expected = releaseLine) {
 async function assertFlow(page, { width, height, gutter, short = false }) {
   await assertRelease(page);
   await page.evaluate(() => document.fonts.ready);
-  await expect(footer(page)).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+  await expect(footer(page)).toHaveCSS('background-color', pageSurfaceColor);
   await expect(meta(page)).toHaveCSS('font-family', /Onest/);
   await expect(meta(page)).toHaveCSS('font-size', '12px');
   await expect(meta(page)).toHaveCSS('line-height', '16px');
