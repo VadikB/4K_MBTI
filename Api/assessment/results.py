@@ -72,12 +72,21 @@ def latest(c, identity):
     return read(c,row['id'])
 
 
-def freeze_report_dependencies():
+def freeze_report_dependencies(plan=None):
     from Api.m8_report_package import PACKAGE as report, load_package
-    from Api.m8_descriptive_report import PACKAGE as description, WIRE_PACKAGE, load_wire_package
+    from Api.m8_descriptive_report import PACKAGE as description, WIRE_PACKAGE, WIRE_FULL_W02_PACKAGE, load_wire_package
     load_package(report)
-    _, wire_ref = load_wire_package()
-    paths = {'report':report,'description':description,'wire':WIRE_PACKAGE,
+    pinned = (plan or {}).get('m8_descriptive_wire')
+    paths_by_version = {'1.0.0': WIRE_PACKAGE, '1.1.0': WIRE_FULL_W02_PACKAGE}
+    if pinned is None:
+        directory = paths_by_version['1.0.0']
+    else:
+        require(isinstance(pinned, dict) and pinned.get('version') in paths_by_version,
+                'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
+        directory = paths_by_version[pinned['version']]
+    _, wire_ref = load_wire_package(directory)
+    require(pinned is None or wire_ref == pinned, 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
+    paths = {'report':report,'description':description,'wire':directory,
              'source_set':ROOT/'docs/methodology/source-sets/2026-10-01'}
     files = [p for name,directory in paths.items() for p in
              ([directory/'manifest.json'] if name=='source_set' else sorted(directory.rglob('*'))) if p.is_file()]
@@ -99,27 +108,31 @@ def report_packages(c, identity, *, result=None):
 
 
 def report_wire_package(result, description_path):
-    from Api.m8_descriptive_report import load_package, load_wire_package
+    from Api.m8_descriptive_report import WIRE_PACKAGE, load_package, load_wire_package
 
     payload = result['results']
     require(payload.get('results_version') == 'assessment-results/1.0.0', 'ASSESSMENT_REPORT_CONTRACT_UNSUPPORTED')
     dependencies = payload['report_dependencies']
     pinned_ref = dependencies.get('wire_contract')
     wire_path = dependencies['paths'].get('wire')
+    plan_pin = (payload.get('plan') or {}).get('m8_descriptive_wire')
     version = load_package(description_path)['manifest']['version']
     if pinned_ref is None and wire_path is None:
+        require(plan_pin is None, 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
         # Results registered before the separate wire pin carry the description
         # version in their frozen, verified description package.
         if version == '1.1.0':
             return None
         require(version == '1.2.0', 'ASSESSMENT_REPORT_CONTRACT_UNSUPPORTED')
-        return load_wire_package()
+        return load_wire_package(WIRE_PACKAGE)
     require(version == '1.2.0' and pinned_ref is not None and wire_path is not None,
             'ASSESSMENT_REPORT_CONTRACT_UNSUPPORTED')
     directory = (ROOT / wire_path).resolve()
     require(directory.is_relative_to(ROOT), 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
     files, wire_ref = load_wire_package(directory)
     require(wire_ref == pinned_ref, 'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
+    require((wire_ref['version'] == '1.0.0' and plan_pin is None) or wire_ref == plan_pin,
+            'ASSESSMENT_REPORT_DEPENDENCY_CHANGED')
     return files, wire_ref
 
 

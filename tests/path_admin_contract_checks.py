@@ -267,8 +267,10 @@ def confirm_participant_profile(s, suffix=''):
         current = client.get(prefix)
         assert current.status_code == 200, current.text
         consent = current.json()['readiness']['briefing']['consent_version']
-        assert client.post(prefix + '/consent', json={'version': consent}).status_code == 200
-        answers = client.put(prefix + '/answers', json={'confirm': True, 'answers': {
+        accepted = client.post(prefix + '/consent', json={'version': consent})
+        assert accepted.status_code == 200, accepted.text
+        answers = client.put(prefix + '/answers', json={'confirm': True,
+            'expected_answers_revision': accepted.json()['answers_revision'], 'answers': {
             'answer_1': 'Синтетические задачи' + suffix, 'answer_2': 'Синтетические решения',
             'answer_3': 'Синтетические ограничения'}})
         assert answers.status_code == 200, answers.text

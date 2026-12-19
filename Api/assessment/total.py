@@ -45,7 +45,7 @@ def register(c,identity):
     package=aggregation.load_package()
     calculated=aggregation.calculate(hierarchy=hierarchy,observations=observations,
         planned_indicator_ids=planned,composition_version=any_criterion['ref']['definition_checksum'],package=package)
-    dependencies=results.freeze_report_dependencies()
+    dependencies=results.freeze_report_dependencies(row['plan_json'])
     from Api.m8_report_package import load_package
     template=load_package(results.ROOT/dependencies['paths']['report'])['template']
     positions=c.execute('SELECT position,situation_id,state,presented_at,closed_at,close_reason FROM assessment_situations WHERE assessment_id=%s ORDER BY position',

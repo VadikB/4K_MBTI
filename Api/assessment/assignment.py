@@ -307,10 +307,13 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         FROM assessment_role_profile_versions version
         JOIN assessment_role_profiles profile ON profile.id=version.role_profile_id
         WHERE version.id=%s""", (binding["role_profile_version_id"],)).fetchone()
+    from Api.m8_descriptive_report import freeze_w02_wire
+
     content = profile["content_json"]
     plan = {
         "schema_version": 1,
         **mechanism,
+        **freeze_w02_wire(content),
         "program": {"id": program["id"], "code": program["code"], "version": program["version"],
                     "checksum": row["program_checksum"]},
         "catalog": {"db_id": catalog["id"], "id": catalog["catalog_id"], "version": catalog["catalog_version"],

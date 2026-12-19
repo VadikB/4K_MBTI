@@ -10,10 +10,12 @@ from pathlib import Path
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_case_runtime import checksum
 from Api.one_reply_profile import decision_answer
+from Api.w02_answers import normalize_newlines, utf16_length
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_report/v2"
 WIRE_PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_wire/v1"
+WIRE_FULL_W02_PACKAGE = WIRE_PACKAGE.with_name("v2")
 SEMANTIC_PACKAGE = ROOT / "assessment_definitions/prompts/m8_semantic_grounding/v2"
 GENERATION_EXECUTION = ROOT / "assessment_definitions/prompts/m8_description_generation_execution/v1/manifest.json"
 CONTRACT_VERSION = "m8-descriptive-report/1.2.0"
@@ -69,10 +71,48 @@ def load_package(package: Path = PACKAGE) -> dict:
 
 def load_wire_package(package: Path = WIRE_PACKAGE) -> tuple[dict, dict]:
     manifest = json.loads((package / "manifest.json").read_bytes())
-    if (manifest["id"], manifest["version"]) != ("m8-descriptive-wire", "1.0.0"):
+    version = manifest.get("version")
+    if manifest.get("id") != "m8-descriptive-wire" or version not in {"1.0.0", "1.1.0"}:
         raise ValueError("M8_DESCRIPTION_WIRE_PACKAGE_INVALID")
-    files, signature = _checked_artifacts(package, manifest, ("prompt.md", "schema.json"))
-    return files, {"id": manifest["id"], "version": manifest["version"], "checksum": signature}
+    names = ("prompt.md", "schema.json")
+    if version == "1.1.0":
+        names += ("context.json",)
+    files, signature = _checked_artifacts(package, manifest, names)
+    if "context.json" in files:
+        _context_policy(files)
+    return files, {"id": manifest["id"], "version": version, "checksum": signature}
+
+
+def _context_policy(files: dict) -> dict:
+    policy = json.loads(files["context.json"])
+    if (policy.get("schema_version") != 1 or policy.get("answer_length_unit") != "utf16_code_units"
+            or policy.get("newlines") != "lf" or type(policy.get("answer_limit")) is not int
+            or policy["answer_limit"] <= 0 or type(policy.get("other_value_limit")) is not int
+            or policy["other_value_limit"] <= 0 or policy.get("answers") != [
+                "user_context.regular_tasks", "user_context.decision_situations",
+                "user_context.constraints_and_interactions",
+            ]):
+        raise ValueError("M8_DESCRIPTION_CONTEXT_POLICY_INVALID")
+    return policy
+
+
+def w02_answer_limit() -> int:
+    files, _ = load_wire_package(WIRE_FULL_W02_PACKAGE)
+    return _context_policy(files)["answer_limit"]
+
+
+def freeze_w02_wire(content: dict) -> dict:
+    user = content.get("user_context") or {}
+    if (user.get("acquaintance_answers") or {}).get("schema_variant") != "corporate":
+        return {}
+    files, ref = load_wire_package(WIRE_FULL_W02_PACKAGE)
+    policy = _context_policy(files)
+    # A historically accepted oversized answer keeps the historical selector.
+    answers = (user.get("regular_tasks"), decision_answer(user), user.get("constraints_and_interactions"))
+    if all(isinstance(value, str) and utf16_length(normalize_newlines(value)) <= policy["answer_limit"]
+           for value in answers):
+        return {"m8_descriptive_wire": ref}
+    return {}
 
 
 def load_semantic_package(package: Path = SEMANTIC_PACKAGE) -> dict:
@@ -101,7 +141,7 @@ def _load_generation_execution(contract_version: str) -> dict:
             "max_tokens": max_tokens}
 
 
-def _profile_context(snapshot: dict | None) -> list[dict]:
+def _profile_context(snapshot: dict | None, policy: dict | None = None) -> list[dict]:
     content = (snapshot or {}).get("content") or {}
     user = content.get("user_context") or {}
     values = []
@@ -113,14 +153,23 @@ def _profile_context(snapshot: dict | None) -> list[dict]:
         "organization_context.activity_description": (content.get("organization_context") or {}).get("activity_description"),
     }
     for path, raw in paths.items():
+        if policy and path in policy["answers"]:
+            if isinstance(raw, str):
+                text = normalize_newlines(raw).strip()
+                if utf16_length(normalize_newlines(raw)) > policy["answer_limit"]:
+                    raise ValueError("M8_DESCRIPTION_CONTEXT_ANSWER_TOO_LONG")
+                if text:
+                    values.append({"ref": path, "text": text})
+            continue
         for value in raw if isinstance(raw, list) else [raw]:
             text = str(value or "").strip()
             if text:
-                values.append({"ref": path, "text": text[:1000]})
+                values.append({"ref": path, "text": text[:policy["other_value_limit"] if policy else 1000]})
     return values
 
 
-def build_input(results: dict, resolved: dict, *, contract_version: str = CONTRACT_VERSION) -> tuple[dict, dict]:
+def build_input(results: dict, resolved: dict, *, contract_version: str = CONTRACT_VERSION,
+                context_policy: dict | None = None) -> tuple[dict, dict]:
     payload = results["results"]
     if resolved.get("cycle_id") != results["cycle_id"] or resolved.get("results_revision_id") != results["revision_id"]:
         raise ValueError("M8_DESCRIPTION_SCOPE_MISMATCH")
@@ -151,7 +200,7 @@ def build_input(results: dict, resolved: dict, *, contract_version: str = CONTRA
                       "confirmed_features": (target.get("confidence") or {}).get("confirmed_features", []),
                       "limitations": limitations,
                       "fragments": fragments})
-    context = _profile_context(payload.get("personalized_profile_snapshot"))
+    context = _profile_context(payload.get("personalized_profile_snapshot"), context_policy)
     allowed["context"] = {item["ref"] for item in context}
     allowed["limitations"].update(str(item).strip() for item in payload.get("limitations", []) if str(item).strip())
     for skill in skills.values():
@@ -309,15 +358,29 @@ def _gateway_output_failure(error: LlmGatewayError) -> str | None:
 
 
 def _validated_response(gateway, *, prompt, body, schema, execution, routing_key, validate,
-                        corrections: dict[str, str]) -> dict:
+                        corrections: dict[str, str], max_input_bytes: int | None = None) -> dict:
     def receive(instruction, route):
         system = _with_output_schema(instruction, schema) if schema is not None else instruction
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": body}]
+        options = {}
+        if max_input_bytes is not None:
+            from Api.llm.deepseek_gateway import DeepSeekGateway
+
+            def inspect(payload):
+                if len(payload) > max_input_bytes:
+                    raise ValueError("M8_DESCRIPTION_INPUT_TOO_LARGE")
+                return {"status": "verified", "bytes": len(payload)}
+
+            if isinstance(gateway, DeepSeekGateway):
+                options["inspect_request"] = inspect
+            else:
+                inspect(json.dumps(messages).encode("utf-8"))
         traced = hasattr(gateway, "chat_with_trace")
         call = gateway.chat_with_trace if traced else gateway.chat
         response = call(
-            [{"role": "system", "content": system}, {"role": "user", "content": body}],
+            messages,
             temperature=0, timeout_seconds=execution["timeout_seconds"],
-            max_tokens=execution["max_tokens"], routing_key=route, response_format={"type": "json_object"},
+            max_tokens=execution["max_tokens"], routing_key=route, response_format={"type": "json_object"}, **options,
         )
         return validate(response.content if traced else response)
 
@@ -387,7 +450,12 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
              wire_package: tuple[dict, dict] | None = None) -> dict:
     package = load_package(package_path)
     contract_version = f"m8-descriptive-report/{package['manifest']['version']}"
-    model_input, allowed = build_input(results, resolved, contract_version=contract_version)
+    policy = _context_policy(wire_package[0]) if wire_package and "context.json" in wire_package[0] else None
+    if policy is not None:
+        execution_limit = package["manifest"]["execution"]["max_input_bytes"]
+    else:
+        execution_limit = None
+    model_input, allowed = build_input(results, resolved, contract_version=contract_version, context_policy=policy)
     metadata = {"contract_version": contract_version, "mechanism": {"id": package["manifest"]["id"],
                 "version": package["manifest"]["version"], "checksum": package["package_checksum"]},
                 "input": model_input, "input_checksum": checksum(model_input)}
@@ -447,7 +515,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             gateway, prompt=prompt, body=json.dumps(request_input, ensure_ascii=False),
             schema=schema, execution=generation_execution,
             routing_key=f"m8-description:{results['revision_id']}",
-            validate=validate_generation, corrections=corrections,
+            validate=validate_generation, corrections=corrections, max_input_bytes=execution_limit,
         )
         if not (output["summary"] or output["claims"]):
             logger.warning("M8 descriptive report has no publishable content code=M8_DESCRIPTION_OUTPUT_EMPTY")
@@ -473,6 +541,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             gateway, prompt=validator["prompt"], body=json.dumps(semantic_input, ensure_ascii=False, separators=(",", ":")),
             schema=semantic_schema, execution=execution,
             routing_key=f"m8-description-validation:{results['revision_id']}", validate=validate_semantic,
+            max_input_bytes=execution_limit,
             corrections={"M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID": (
                 "Повтори независимую проверку того же кандидата и верни полную квитанцию. "
                 "Используй каждый допустимый индекс ровно один раз и не добавляй другие индексы."

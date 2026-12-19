@@ -517,6 +517,7 @@ def _pdf_coverage(coverage: dict, context: dict | None = None) -> list[dict]:
 
 def render_pdf(report: dict) -> bytes:
     from copy import deepcopy
+    from Api.m8_report_access import public_descriptive
     from Api.typst_pdf_renderer import TypstRenderError
     c67 = _present_report(report["c67"])
     # Explicitly supported saved C-67 readers. Never select a legacy PDF using the
@@ -575,6 +576,6 @@ def render_pdf(report: dict) -> bytes:
         "limitations": c67["limitations"],
         "partial_result": c67.get("partial_result"),
         "processing": c67.get("processing", {"status":"completed","message":"Обработка завершена."}),
-        "descriptive": c67.get("descriptive", {"status":"historical", "summary":[], "claims":[]}),
+        "descriptive": public_descriptive(c67["descriptive"]),
     }
     return render_typst_report(payload, "m8_participant_report_v3.typ")

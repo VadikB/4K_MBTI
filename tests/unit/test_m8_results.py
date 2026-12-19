@@ -1,7 +1,9 @@
+import pytest
+
 from Api import m8_results
 from Api.m8_results import _comparison, _coverage_context, _partial_result_projection, _report_content
 from Api.m8_report_package import load_package
-from Api.m8_report_access import public_projection
+from Api.m8_report_access import customer_projection, public_projection
 
 
 def skill(outcome="full_score", score=None):
@@ -299,3 +301,78 @@ def test_all_historical_outcome_labels_get_compatible_public_copy():
         assert "Score" not in view["skills"][0]["presentation"]["label"]
         assert "Skill" not in view["skills"][0]["presentation"]["label"]
         assert view["skills"][0]["outcome"] == outcome
+
+
+def test_saved_descriptive_contact_projection_keeps_exact_as_quote_and_private_sources(monkeypatch):
+    address = "w02-only@example.invalid"
+    phone = "70005550199"
+    quote = f"В AS указан {address}."
+    phone_text = f"Указан номер +{phone}."
+    other = "Контакт роли role-only@example.invalid."
+    basis = {"ref": "basis-1", "skill_id": "K1.S1", "fragments": [{"quote": quote}]}
+    claim = {"kind": "quote", "text": f" {quote} ", "skill_ids": ["K1.S1"], "basis_refs": ["basis-1"]}
+    explanation_text = f"{address}- для согласований."
+    descriptive = {
+        "status": "ready", "summary": [quote, phone_text, other, explanation_text],
+        "claims": [claim, {**claim, "kind": "explanation", "text": explanation_text, "limitations": [phone_text]},
+                   {**claim, "basis_refs": ["wrong-basis"], "text": quote},
+                   {"kind": "context", "text": other, "skill_ids": ["K1.S1"]}],
+        "input": {
+            "context": [
+                {"ref": "user_context.decision_situations", "text": address.upper()},
+                {"ref": "user_context.constraints_and_interactions", "text": "+7 (000) 555-01-99"},
+                {"ref": "role_profile.card.typical_tasks", "text": other},
+            ],
+            "bases": [basis],
+        },
+        "semantic_validation_trace": {"candidate": address},
+    }
+    base = _report_content(results("no_result"), "assessee", None)
+    base["descriptive"] = descriptive
+    base["template_version"] = "m8-basic-report/1.4.1"
+    report = {"revision_no": 1, "c67": base}
+    public = public_projection(report)["c67"]["descriptive"]
+    assert public["summary"] == ["В AS указан [контакт скрыт].", "Указан номер [контакт скрыт].", other,
+                                 "[контакт скрыт]- для согласований."]
+    exact, explanation, unverified_quote, context = public["claims"]
+    assert exact["text"] == claim["text"]
+    assert unverified_quote["text"] == public["summary"][0]
+    assert explanation["text"] == public["summary"][3]
+    assert explanation["limitations"] == [public["summary"][1]]
+    assert context["text"] == other
+    captured = []
+    monkeypatch.setattr(m8_results, "render_typst_report",
+                        lambda payload, _: captured.append(payload["descriptive"]) or b"%PDF")
+    assert m8_results.render_pdf(report) == b"%PDF"
+    assert captured == [public]
+    assert set(public) == {"status", "summary", "claims"}
+    assert report["c67"]["descriptive"]["summary"] == [quote, phone_text, other, explanation_text]
+
+
+@pytest.mark.parametrize(("source", "generated", "expected"), [
+    ("Для связи {phone}. Две задачи.", "Для связи {phone}. 2 задачи.", "Для связи {mask}. 2 задачи."),
+    ("Для связи {phone}. 2 задачи.", "Для связи {phone}. Две задачи.", "Для связи {mask}. Две задачи."),
+    ("Созвон 10.12.2026 10:00.", "Созвон 10.12.2026 10:00.", "Созвон 10.12.2026 10:00."),
+    ("Бюджет 1 200 000 000 рублей.", "Бюджет 1 200 000 000 рублей.", "Бюджет 1 200 000 000 рублей."),
+    ("Для связи {phone}.", "Для связи 70005550199. 2 задачи.", "Для связи {mask}. 2 задачи."),
+    ("Для связи {phone}.", "Для связи 7 (000) 5550199.", "Для связи {mask}."),
+    ("Заказ 12345678901.", "Заказ 12345678901.", "Заказ 12345678901."),
+    ("Для связи {phone}. Заказ 12345678901.", "Заказ 12345678901.", "Заказ 12345678901."),
+    ("Для связи {phone}.", "Заказ 170005550199.", "Заказ 170005550199."),
+], ids=["number-in-report", "number-in-w02", "date-and-time", "budget", "compact-known",
+        "short-grouping", "order-only", "order-as-well-as-phone", "longer-number"])
+def test_w02_phone_projection_keeps_adjacent_numbers_and_plain_quantities(source, generated, expected):
+    constants = {"phone": "+7 (000) 555-01-99", "mask": "[контакт скрыт]"}
+    text = generated.format(**constants)
+    ref = "user_context.regular_tasks"
+    saved = {"status": "ready", "summary": [text], "input": {
+        "context": [{"ref": ref, "text": "Согласование. " * 80 + source.format(**constants)}],
+    }, "claims": [
+        {"kind": "context", "text": text, "context_refs": [ref]},
+        {"kind": "explanation", "text": text, "basis_refs": ["basis-1"]},
+    ]}
+    for project in (public_projection, customer_projection):
+        projected = project({"c67": {"descriptive": saved}})["c67"]["descriptive"]
+        assert projected["summary"] == [expected.format(**constants)]
+        assert [claim["text"] for claim in projected["claims"]] == projected["summary"] * 2
+    assert saved["summary"] == [text]
