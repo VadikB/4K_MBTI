@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import { accountFixture, assessmentId, serveHeaderFixture } from './fixtures/hf-01-app.mjs';
 import { chooseAccountItem } from './helpers/account-menu.mjs';
 
+test.use({ channel: 'chromium' });
+
 const release = '2.2.31';
 const yearLine = '© 2026 LIDUM';
 const releaseLine = yearLine + ' · Релиз ' + release;
@@ -221,6 +223,7 @@ test('поздний релиз обновляет строку один раз 
   };
   await signIn();
   await chooseAccountItem(page, 'Выйти');
+  await page.getByRole('dialog', { name: 'Выйти из кабинета?' }).getByRole('button', { name: 'Выйти' }).click();
   await expect(email).toBeVisible();
   await assertRelease(page);
   await signIn();
@@ -269,52 +272,48 @@ test('релиз доступен во время восстановления �
   await assertRelease(page);
 });
 
-test.describe('HF-02 документы', () => {
-  test.use({ channel: 'chromium' });
+test('документы открываются отдельно с защищённым opener и сохраняют ввод', async ({ page, context }) => {
+  await accountFixture(page, { role: 'guest' });
+  const privacyPath = '/synthetic-privacy-policy';
+  await page.route('**/app-config.js', (route) => route.fulfill({
+    contentType: 'application/javascript', body: 'window.__APP_CONFIG__ = { privacyPolicyUrl: "' + privacyPath + '" };',
+  }));
+  await context.route(stand.url + privacyPath, (route) => route.fulfill({
+    contentType: 'text/html', body: '<title>Синтетическая политика</title>',
+  }));
+  const file = await context.request.get(stand.url + consentPath);
+  expect(file.status()).toBe(200);
+  expect(file.headers()['content-type']).toBe('application/pdf');
+  expect((await file.body()).subarray(0, 5).toString()).toBe('%PDF-');
+  await page.goto(stand.url);
+  const email = emailInput(page);
+  await email.fill(contact);
+  const originUrl = page.url();
 
-  test('документы открываются отдельно с защищённым opener и сохраняют ввод', async ({ page, context }) => {
-    await accountFixture(page, { role: 'guest' });
-    const privacyPath = '/synthetic-privacy-policy';
-    await page.route('**/app-config.js', (route) => route.fulfill({
-      contentType: 'application/javascript', body: 'window.__APP_CONFIG__ = { privacyPolicyUrl: "' + privacyPath + '" };',
-    }));
-    await context.route(stand.url + privacyPath, (route) => route.fulfill({
-      contentType: 'text/html', body: '<title>Синтетическая политика</title>',
-    }));
-    const file = await context.request.get(stand.url + consentPath);
-    expect(file.status()).toBe(200);
-    expect(file.headers()['content-type']).toBe('application/pdf');
-    expect((await file.body()).subarray(0, 5).toString()).toBe('%PDF-');
-    await page.goto(stand.url);
-    const email = emailInput(page);
-    await email.fill(contact);
-    const originUrl = page.url();
-
-    for (const [name, pathname] of [[privacyName, privacyPath], [consentName, consentPath]]) {
-      const link = footer(page).getByRole('link', { name, exact: true });
-      await expect(link).toHaveAttribute('target', '_blank');
-      await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-      await expect(link).toHaveCSS('text-decoration-line', 'underline');
-      await expect(link).toHaveCSS('color', 'rgb(70, 69, 84)');
-      await link.hover();
-      await expect(link).toHaveCSS('color', 'rgb(0, 92, 101)');
-      await expect(link).toHaveCSS('text-decoration-line', 'underline');
-      const newTab = context.waitForEvent('page');
-      await link.click();
-      const document = await newTab;
-      await expect(document).toHaveURL(stand.url + pathname);
-      expect(await document.evaluate(() => window.opener)).toBeNull();
-      await document.close();
-      await expect(page).toHaveURL(originUrl);
-      await expect(email).toHaveValue(contact);
-    }
-    await footer(page).getByRole('link', { name: consentName }).focus();
-    await page.keyboard.press('Shift+Tab');
-    const privacy = footer(page).getByRole('link', { name: privacyName });
-    await expect(privacy).toBeFocused();
-    await expect(privacy).toHaveCSS('outline-color', 'rgb(0, 125, 137)');
-    await expect(privacy).toHaveCSS('outline-offset', '2px');
-  });
+  for (const [name, pathname] of [[privacyName, privacyPath], [consentName, consentPath]]) {
+    const link = footer(page).getByRole('link', { name, exact: true });
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(link).toHaveCSS('text-decoration-line', 'underline');
+    await expect(link).toHaveCSS('color', 'rgb(70, 69, 84)');
+    await link.hover();
+    await expect(link).toHaveCSS('color', 'rgb(0, 92, 101)');
+    await expect(link).toHaveCSS('text-decoration-line', 'underline');
+    const newTab = context.waitForEvent('page');
+    await link.click();
+    const document = await newTab;
+    await expect(document).toHaveURL(stand.url + pathname);
+    expect(await document.evaluate(() => window.opener)).toBeNull();
+    await document.close();
+    await expect(page).toHaveURL(originUrl);
+    await expect(email).toHaveValue(contact);
+  }
+  await footer(page).getByRole('link', { name: consentName }).focus();
+  await page.keyboard.press('Shift+Tab');
+  const privacy = footer(page).getByRole('link', { name: privacyName });
+  await expect(privacy).toBeFocused();
+  await expect(privacy).toHaveCSS('outline-color', 'rgb(0, 125, 137)');
+  await expect(privacy).toHaveCSS('outline-offset', '2px');
 });
 
 test.describe('HF-02 малая высота при касании', () => {
