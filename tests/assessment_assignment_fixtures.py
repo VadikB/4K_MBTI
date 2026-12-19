@@ -140,7 +140,7 @@ def seed_baseline(connection):
 
 
 def create_assignment(administrator, organization, participant, *, activity_description=None,
-                      situation_review_mode=None):
+                      situation_review_mode=None, program_definition_id=None):
     admin_path = f"/users/admin/organizations/{organization}"
     form_path = ROOT / "assessment_definitions/questionnaires/corporate/0.1/example.synthetic.csv"
     csv_text = form_path.read_text(encoding="utf-8")
@@ -156,6 +156,7 @@ def create_assignment(administrator, organization, participant, *, activity_desc
     payload(administrator.post(admin_path + f"/questionnaire/{form['id']}/confirm", json={"recipients": ["participant"]}))
     result = payload(administrator.post(admin_path + "/assessment-assignments", json={
         "user_ids": [participant], "assignment_ref": "specialist-pilot", "operation_id": "spec02-v010-assignment",
+        **({"program_definition_id": program_definition_id} if program_definition_id is not None else {}),
         **({"situation_review_mode": situation_review_mode} if situation_review_mode else {}),
     }))
     return result["items"][0]["assignment_id"]

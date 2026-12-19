@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from Api.assessment.validation import require
+from Api.assessment.addressing import ONE_REPLY
 
 
 _CONTRACT = json.loads(Path(__file__).with_name('m6_observation_contract.json').read_bytes())
@@ -104,6 +105,13 @@ def _at_or_before(when, bound):
 def project(final, recording, target, problems):
     """Record proof boundaries and references from the immutable, participant-visible episode."""
     source = final['source']
+    if recording.get('contract') == ONE_REPLY:
+        history = recording['history']
+        boundary = history[-2] if recording['has_text'] else history[-1]
+        receipts = [{'kind': 'material', 'history_id': entry['id'],
+                     'material_id': entry['payload']['material_id']}
+                    for entry in history if entry['kind'] == 'material']
+        return {'boundary_history_id': boundary['id'], 'receipts': receipts}
     rule = _conditional(source, target)
     events, visible, boundary = _visible_facts(final, recording)
     witnesses = [*_reply_receipts(events, visible), *_material_receipts(events, visible)]

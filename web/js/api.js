@@ -1,3 +1,5 @@
+import { retiredSpecialistMessage } from './assessment-program.js';
+
 let unauthorizedResponseHandler = null;
 let sessionGeneration = 0;
 let unauthorizedRecovery = null;
@@ -129,6 +131,13 @@ const apiErrorMessages = {
   PROGRAM_CATALOG_VERSION_MISMATCH: 'Версии программы и каталога не совпадают. Обратитесь к суперадминистратору.',
   PROGRAM_CATALOG_SCOPE_MISMATCH: 'Каталог программы недоступен этой организации. Обратитесь к суперадминистратору.',
   PROGRAM_SOURCE_SELECTION_STALE: 'Выбранная роль или версия программы устарела. Обновите карточку и повторите назначение.',
+  SPECIALIST_DIALOGUE_RETIRED: retiredSpecialistMessage,
+  ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED: 'Уточните с организатором вашу роль и полномочия для всех ситуаций. Затем повторите проверку.',
+  PROGRAM_CONNECTION_OPERATION_RETIRED: 'Прежняя операция подключения завершена. Текущее подключение сохранено.',
+  PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT: 'Этот ключ уже использован для другого подключения. Изменения отклонены.',
+  ASSIGNMENT_OPERATION_RETIRED: 'Прежняя операция назначения завершена. Новых назначений нет.',
+  ASSIGNMENT_OPERATION_SCOPE_MISMATCH: 'Этот ключ уже относится к другому назначению. Изменения отклонены.',
+  ASSIGNMENT_CANCEL_OPERATION_RETIRED: 'Прежняя операция отмены завершена. Назначение не изменено.',
   ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED: 'Подтвердите сведения выбранной оценки перед назначением.',
   ASSIGNMENT_ALREADY_STARTED: 'Оценка уже началась. Отменить назначение нельзя.',
   ASSIGNMENT_CANCELLED: 'Это назначение оценки отменено администратором. Обратитесь к администратору организации.',

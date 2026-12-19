@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { isRetiredSpecialistError } from '../../web/js/assessment-program.js';
 
 const source = fs.readFileSync('web/js/screens/admin/organizations.js', 'utf8');
 const start = source.indexOf('export const assignAdminOrganizationAssessment =');
@@ -21,7 +22,7 @@ const harness = () => {
     adminOrganizations: { items: [{ id: 3, assessment_program: { program_definition_id: 7 } }] } };
   let loads = 0;
   const context = vm.createContext({
-    state, assignmentOperationIds: new Map(), assignmentSourceRequests: new Map(),
+    state, isRetiredSpecialistError, assignmentOperationIds: new Map(), assignmentSourceRequests: new Map(),
     selectedOrganizationId: 3, assignmentViewGeneration: 0,
     currentIdentityKey: () => String(state.pendingUser?.id || ''),
     organizationById: (id) => state.adminOrganizations.items.find((item) => item.id === id),
@@ -45,6 +46,15 @@ const harness = () => {
 };
 
 const success = { items: [{ user_id: 21, status: 'assigned' }] };
+
+test('OR-05 a retired assignment refreshes the available versions without resubmitting', async () => {
+  const h = harness();
+  const pending = h.assign(3, [21], 'assessment-a');
+  h.response.resolve({ error: { status: 409, code: 'SPECIALIST_DIALOGUE_RETIRED' } });
+  assert.equal(await pending, false);
+  assert.equal(h.loads(), 1);
+  assert.match(h.messages.at(-1), /Программа изменилась/);
+});
 
 test('F06 old success cannot redraw another login or navigate it', async () => {
   const h = harness();

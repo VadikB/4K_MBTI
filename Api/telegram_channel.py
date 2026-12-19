@@ -213,7 +213,7 @@ def program_options(c, row: dict) -> list[dict]:
     return [
         {key: value for key, value in r.items() if key != "source_refs_json"}
         for r in _compatible_programs(c, row)
-        if assessment_programs.allows_new_assignment(r)
+        if assessment_programs.assignable(r)
     ]
 
 
@@ -284,12 +284,12 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         if c.execute("SELECT 1 FROM educational_channel_operations WHERE assignment_ref=%s LIMIT 1", (ref,)).fetchone():
             raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
         refs = c.execute(
-            """SELECT DISTINCT p.assignment_ref,p.source_refs_json FROM assessment_program_definitions p
+            """SELECT DISTINCT p.code,p.version,p.assignment_ref,p.source_refs_json FROM assessment_program_definitions p
             JOIN assessment_program_allowed_roles r ON r.program_definition_id=p.id
             WHERE p.status='published' AND p.assessment_configuration_id=%s AND r.role_profile_version_id=%s""",
             (selected["id"], role["id"]),
         ).fetchall()
-        refs = {item["assignment_ref"] for item in refs if assessment_programs.allows_new_assignment(item)}
+        refs = {item["assignment_ref"] for item in refs if assessment_programs.assignable(item)}
         if len(refs) != 1:
             raise ValueError("EDUCATIONAL_PROGRAM_SCOPE_SELECTION_REQUIRED")
         runtime_ref = next(iter(refs))

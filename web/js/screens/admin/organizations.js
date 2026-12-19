@@ -1,4 +1,5 @@
 import { adminFailureCopy } from '../../assessment-processing-status.js';
+import { isRetiredSpecialist, isRetiredSpecialistError } from '../../assessment-program.js';
 import { mountInvitationDetails } from './invitation-details.js';
 import { mountPreparationProblems } from './support-preparation.js';
 import { checksUrl, mountPlatformChecks } from './platform-checks.js';
@@ -259,6 +260,8 @@ const exactBatch = (items, expected, identity, statuses) => {
     returned.every((value) => expectedSet.has(value)) && items.every((item) => statuses.includes(item.status));
 };
 const programIdentity = (program) => program?.program_name || 'Программа оценки';
+const selectablePrograms = (data) => (data?.assessment_programs || []).filter((program) => !isRetiredSpecialist(program));
+const programLength = (program) => Number.isInteger(program?.planned_total) ? ' · ситуаций в плане — ' + program.planned_total : '';
 const roleIdentity = (roles = []) => roles.map((role) => role.name || role.code).filter(Boolean).join(', ') || 'не выбрана';
 const organizationProgramState = (organizationId) => {
   const organization = organizationById(organizationId);
@@ -273,7 +276,7 @@ const organizationProgramState = (organizationId) => {
   if (!program) return { status: 'absent', assessmentRef: '', message: state.adminOrganizations?.is_superadmin
     ? 'Программа оценки не подключена. Подключите опубликованную программу.'
     : 'Программа оценки не подключена. Обратитесь к суперадминистратору.' };
-  if (program.available_for_new_assignments === false) return { status: 'unavailable', assessmentRef, program,
+  if (isRetiredSpecialist(program) || program.available_for_new_assignments === false) return { status: 'unavailable', assessmentRef, program,
     message: 'Подключённая программа больше не принимает новые назначения.' };
   return { status: 'confirmed', assessmentRef, program, message: '' };
 };
@@ -1804,12 +1807,13 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
   const screen = state.currentScreen;
   const selectedOrganization = Number(selectedOrganizationId);
   const viewGeneration = assignmentViewGeneration;
-  const isCurrent = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
+  const sameView = () => state.identityEpoch === identityEpoch && currentIdentityKey() === identityKey &&
     state.currentScreen === screen && Number(selectedOrganizationId) === selectedOrganization &&
     selectedOrganization === Number(organizationId) && assignmentViewGeneration === viewGeneration &&
-    String(getSelectedAdminOrganizationAssessment(organizationId) || '').trim() === assessment &&
-    Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0) === programId &&
     assignmentSourceRequests.get(requestKey) === requestToken;
+  const isCurrent = () => sameView() &&
+    String(getSelectedAdminOrganizationAssessment(organizationId) || '').trim() === assessment &&
+    Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0) === programId;
   try {
     const response = await fetch('/users/admin/organizations/' + organizationId + '/assessment-assignments', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -1848,6 +1852,20 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     return failed.length === 0;
   } catch (error) {
     if (!isCurrent()) return false;
+    if (error.code === 'PROGRAM_SOURCE_SELECTION_STALE' || isRetiredSpecialistError(error)) {
+      try {
+        await loadAdminOrganizations({ isCurrent: sameView });
+      } catch {
+        if (sameView()) setStatus('Программа изменилась. Не удалось обновить список. Обновите карточку перед назначением.', 'error');
+        return false;
+      }
+      if (sameView()) setStatus('Программа изменилась. Проверьте версию и подтвердите назначение ещё раз.', 'error');
+      return false;
+    }
+    if (['ASSIGNMENT_OPERATION_RETIRED', 'ASSIGNMENT_OPERATION_SCOPE_MISMATCH'].includes(error.code)) {
+      setStatus(error.message, 'error');
+      return false;
+    }
     const isUnknown = error?.name === 'RequestDeadlineError' || error instanceof TypeError || error?.message === 'Failed to fetch';
     if (isUnknown) {
       try {
@@ -1892,7 +1910,6 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
         PROGRAM_NOT_CONNECTED: 'Оценка пока недоступна для назначения. Обратитесь к суперадминистратору.',
         PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS: 'Эта программа сейчас недоступна для новых назначений. Обратитесь к суперадминистратору.',
         PROGRAM_ASSIGNMENT_REF_MISMATCH: 'Не удалось сопоставить сведения с доступной оценкой. Обновите данные.',
-        PROGRAM_SOURCE_SELECTION_STALE: 'Сведения об оценке изменились. Обновите состояние и повторите выбор.',
         PROGRAM_CONFIGURATION_NOT_AVAILABLE: 'Настройка оценки не завершена. Обратитесь к суперадминистратору.',
         ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN: 'У участника есть действующее назначение другой версии программы.',
         ASSIGNMENT_OPERATION_IDEMPOTENCY_CONFLICT: 'Операция уже относится к другому набору участников. Обновите список перед новой попыткой.',
@@ -1982,6 +1999,10 @@ export const cancelAdminOrganizationAssessment = async (
     return true;
   } catch (error) {
     if (!contextIsCurrent()) return false;
+    if (['ASSIGNMENT_CANCEL_OPERATION_RETIRED', 'ASSIGNMENT_CANCEL_IDEMPOTENCY_CONFLICT'].includes(error.code)) {
+      setStatus(error.message, 'error');
+      return false;
+    }
     if (Number(error?.status) === 409) {
       let refreshed = false;
       try {
@@ -2549,6 +2570,7 @@ const refreshAdminOrganizationQuestionnaireInBackground = (organizationId, ident
 };
 
 const isExactProgramConnection = (connection, organizationId, programDefinitionId) =>
+  !isRetiredSpecialist(connection) &&
   Number(connection?.organization_id) === Number(organizationId) &&
   Number(connection?.program_definition_id) === Number(programDefinitionId) &&
   Boolean(String(connection?.assignment_ref || '').trim());
@@ -2572,6 +2594,9 @@ const saveProgramConnectionAttempt = (organizationId, attempt) => {
 };
 const describeProgramReadback = (connection, attempt) => {
   if (!connection) return { message: 'Проверено: программа не подключена.', tone: 'muted' };
+  if (isRetiredSpecialist(connection)) return {
+    message: 'Сохранённое подключение больше не позволяет назначать оценки.', tone: 'error',
+  };
   if (attempt && !isExactProgramConnection(connection, attempt.organizationId, attempt.programDefinitionId)) {
     return { message: 'Подключена другая версия: ' + connection.program_name + ' · версия ' + connection.program_version + '.', tone: 'error' };
   }
@@ -2620,6 +2645,7 @@ export const checkAdminOrganizationProgram = async (organizationId) => {
 const programConnectionStateMarkup = (organizationId, connection) =>
   '<p data-program-connection-state>' + (organizationProgramState(organizationId).status === 'unknown'
     ? 'Результат подключения пока не подтверждён.'
+    : isRetiredSpecialist(connection) ? 'Прежняя программа недоступна. Выберите действующую программу.'
     : connection ? 'Подключено: <strong>' + escapeHtml(connection.program_name) + ' · ' +
       escapeHtml(connection.program_version) + '</strong>' : 'Программа ещё не подключена.') + '</p>';
 
@@ -2627,7 +2653,7 @@ export const connectAdminOrganizationProgram = async (organizationId, programDef
   const pending = pendingProgramConnection(organizationId);
   if (!state.adminOrganizations?.is_superadmin || !organizationById(organizationId) ||
       organizationById(organizationId).is_active === false ||
-      !state.adminOrganizations.assessment_programs?.some((program) => Number(program.id) === Number(programDefinitionId))) return false;
+      !selectablePrograms(state.adminOrganizations).some((program) => Number(program.id) === Number(programDefinitionId))) return false;
   if (pending?.awaitingRead) {
     setStatus('Сначала проверьте состояние подключения ранее выбранной версии.', 'error', programConnectionForm(organizationId));
     return false;
@@ -2669,7 +2695,16 @@ export const connectAdminOrganizationProgram = async (organizationId, programDef
       const result = await readApiResponse(response, 'Не удалось подключить программу оценки.');
       const commandConnection = result?.connection;
       commandConfirmed = isExactProgramConnection(commandConnection, organizationId, programDefinitionId);
-    } catch { /* Only the exact GET establishes the current binding. */ }
+    } catch (error) {
+      if (['PROGRAM_CONNECTION_OPERATION_RETIRED', 'PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT'].includes(error.code)) {
+        if (state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey) return false;
+        saveProgramConnectionAttempt(organizationId, { ...attempt, awaitingRead: false });
+        renderAdminOrganizations();
+        setOutcome(error.message, 'error');
+        return false;
+      }
+      // При потере ответа результат подтверждает только точное чтение подключения.
+    }
     if (state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey) return false;
     const readback = await readAdminOrganizationProgram(organizationId, identityEpoch, identityKey);
     if (state.identityEpoch !== identityEpoch || currentIdentityKey() !== identityKey) return false;
@@ -3339,7 +3374,7 @@ const renderPlatformOrganizationProgram = (org, publishedPrograms) => {
     '<option value="">Выберите опубликованную версию</option>' + publishedPrograms.map((version) =>
       '<option value="' + Number(version.id) + '"' +
       (Number(current?.program_definition_id) === Number(version.id) ? ' selected' : '') + '>' +
-      'Версия ' + escapeHtml(version.version) + ' · ' + escapeHtml(version.name) + '</option>').join('') +
+      'Версия ' + escapeHtml(version.version) + ' · ' + escapeHtml(version.name) + programLength(version) + '</option>').join('') +
     '</select></label><button class="primary-button compact-primary" type="submit"' +
     (pendingProgramConnection(id)?.awaitingRead || !publishedPrograms.length ? ' disabled' : '') + '>Подключить</button>' +
     (current ? '<p class="platform-org-note">При смене версии новые назначения используют её. Прежние оценки сохраняют свои снимки.</p>'
@@ -3645,7 +3680,7 @@ export const renderAdminOrganizations = () => {
     const previousHistory = adminOrganizationsList.querySelector('[data-organization-id="' + id + '"] .organization-history');
     const page = isHistory ? '<div class="platform-org-summary organization-history"></div>'
       : platformOrganizationView === 'admins' ? renderOrganizationAdmins(selectedOrganization)
-        : renderPlatformOrganizationOverview(selectedOrganization, data.assessment_programs || []);
+        : renderPlatformOrganizationOverview(selectedOrganization, selectablePrograms(data));
     adminOrganizationsList.innerHTML = staleMarkup +
       '<article class="admin-organization-card" data-organization-id="' + id + '">' +
       platformOrganizationTabs(id, platformOrganizationView) + page +
@@ -3934,8 +3969,9 @@ export const renderAdminOrganizations = () => {
         escapeHtml(reportProgram ? [reportProgram.program_name, reportProgram.program_version].filter(Boolean).join(' · ') : '') +
         '">Отчёты организации</button>' : '';
       const programName = escapeHtml(programIdentity(currentProgram));
-      const programLine = programConnectionUnverified ? 'Подключение не подтверждено' : currentProgram
-        ? 'Программа «' + programName + '»' + ' · версия ' + escapeHtml(currentProgram.program_version)
+      const programLine = programConnectionUnverified ? 'Подключение не подтверждено'
+        : isRetiredSpecialist(currentProgram) ? 'Прежняя программа недоступна для назначения' : currentProgram
+        ? 'Программа «' + programName + '»' + ' · версия ' + escapeHtml(currentProgram.program_version) + programLength(currentProgram)
         : 'Программа не подключена';
       const peopleContext = '<section class="admin-organization-head" aria-label="Выбранная оценка">' +
         '<div><h3>Оценка сотрудников</h3><p>' + escapeHtml(org.name) + ' · ' + programLine + '</p></div>' +

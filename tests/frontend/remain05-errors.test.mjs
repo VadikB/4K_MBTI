@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { acquaintanceErrorMessage } from '../../web/js/acquaintance-errors.js';
+import { isRetiredSpecialistError } from '../../web/js/assessment-program.js';
 
 const source = fs.readFileSync('web/js/screens/onboarding.js', 'utf8');
 const advance = source.slice(source.indexOf('const advance = async ('), source.indexOf('\nexport const initOnboarding'));
@@ -19,7 +20,7 @@ for (const action of ['answer', 'consent', 'progress']) {
         steps: () => Array(3).fill(action === 'answer' ? { answerKey: 'answer_1' } : { action }),
         identity: () => '99', isCurrent: () => true, captureInput: () => {}, renderOnboarding: () => {},
         api: async () => { throw error; }, saveProgress: async () => { throw error; },
-        persistAssessmentContext: () => {}, acquaintanceErrorMessage,
+        persistAssessmentContext: () => {}, acquaintanceErrorMessage, isRetiredSpecialistError,
       });
       vm.runInContext(`${advance}\nglobalThis.run = advance;`, context);
       await context.run();

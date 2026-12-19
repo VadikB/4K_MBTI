@@ -1,6 +1,6 @@
 """Read-only cabinet projection for an ordinary, assignment-owned Assessment."""
 
-from Api.assessment import assignment, clock, research, results, storage
+from Api.assessment import assignment, clock, research, results, retirement, storage
 from Api.assessment_assignment_cancellation import ASSIGNMENT_CANCELLATION_BLOCK_SQL
 
 
@@ -16,7 +16,7 @@ SELECT a.assessment_id, a.assignment_id, a.program_definition_id, a.status, a.po
        assignment.organization_id, assignment.recipient_user_id, assignment.assignment_ref,
        assignment.status AS assignment_status, assignment.revoked_at,
        assignment.created_at AS assignment_created_at, organization.name AS organization_name,
-       program.name AS title, program.version AS program_version,
+       program.name AS title, program.code AS program_code, program.version AS program_version,
        ({_ACTIVE_AFFILIATION_SQL}) AS affiliation_valid,
        ({assignment.CABINET_BINDING_SQL}) AS scope_valid,
        progress.planned, progress.presented, progress.closed, progress.completed, progress.last_completed,
@@ -121,7 +121,7 @@ def _project(row, *, owner_history=False):
 
 
 def owned(connection, user_id):
-    rows = _facts(connection, f""" AND assignment.recipient_user_id=%s AND (
+    rows = _facts(connection, f""" AND {retirement.active_sql("a")} AND assignment.recipient_user_id=%s AND (
         (assignment.status='active' AND assignment.revoked_at IS NULL
          AND (({_ACTIVE_AFFILIATION_SQL}) OR ({results.CLOSED_ASSESSMENT_SQL})))
         OR (assignment.status='archived' AND completion.confirmed))""", (user_id,))
@@ -139,7 +139,7 @@ def owned(connection, user_id):
             item.update(clock.inspect({**row, "plan_json": {"timing": timing}}, intervals, at))
             item["timing"] = timing
         items.append({
-            **item, "title": f'{row["title"]} · {row["program_version"]}',
+            **item, "program_code": row.get("program_code"), "title": f'{row["title"]} · {row["program_version"]}',
             "organization_id": row["organization_id"], "organization_name": row["organization_name"],
             "assignment_created_at": row["assignment_created_at"],
             "position": row["position"], "last_completed": row["last_completed"],
@@ -173,7 +173,7 @@ def admin_rows(connection, organization_ids):
             "organization_id": row["organization_id"], "recipient_user_id": row["recipient_user_id"],
             "assignment_ref": row["assignment_ref"], "assignment_status": row["assignment_status"],
             "assignment_created_at": row["assignment_created_at"], "revoked_at": row["revoked_at"],
-            **projection, "can_cancel": projection["status"] != "unknown" and can_cancel.get(row["assignment_id"], False),
+            **projection, "withdrawn": retirement.unavailable(row), "can_cancel": projection["status"] != "unknown" and can_cancel.get(row["assignment_id"], False),
         })
     return items
 

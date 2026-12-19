@@ -1489,7 +1489,9 @@ const openAdminMemberAssignment = (trigger, card, organizationId, returnControl)
     '<button type="button" class="ghost-button" data-assignment-back>Назад</button>' +
     '<button type="submit" class="primary-button">Назначить оценку</button></div></form>';
   dialog.querySelector('[data-assignment-subject]').textContent = member.dataset.participantName + ' · ' + member.dataset.email;
-  dialog.querySelector('[data-assignment-program]').textContent = program.program_name || 'Программа оценки';
+  dialog.querySelector('[data-assignment-program]').textContent = (program.program_name || 'Программа оценки') +
+    (program.program_version ? ' · версия ' + program.program_version : '') +
+    (Number.isInteger(program.planned_total) ? ' · ситуаций в плане — ' + program.planned_total : '');
   const roles = signaledRoles.cloneNode(true);
   dialog.querySelector('[data-assignment-role]').append(roles);
   const close = () => dialog.close();

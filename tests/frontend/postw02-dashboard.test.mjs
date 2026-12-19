@@ -48,6 +48,25 @@ const preparation = { reference: 'P4K-SYNTHETIC-OPERATION', operation_id: 'op-1'
   stage_label: 'Подготовка завершена', read_at: '2026-11-17T12:00:00Z' };
 const card = (id, prep = preparation) => ({ cycle_id: id, title: id, status: 'prepared', preparation: prep,
   action: 'open_readiness', button_label: 'Посмотреть состояние' });
+test('OR-05 retire only Specialist 2.3 starts, keep Student, written work and existing results', () => {
+  const h = dashboardHarness();
+  const old = { program_code: 'specialist_pilot', program_version: '2.3' };
+  h.state.dashboard = {
+    current_assessments: [
+      { ...card('before'), ...old, action: 'prepare_assessment' },
+      { ...card('open'), ...old, action: 'resume_assessment' },
+      { ...card('onboarding'), ...old },
+      { ...card('processing'), ...old, action: 'open_processing' },
+      { ...card('student'), program_code: 'student_pilot', program_version: '1.0' },
+      { ...card('another'), program_code: 'unrelated', program_version: '2.3' },
+      { ...card('written'), ...old, program_version: '2.4' },
+    ],
+    completed_assessments: [{ ...card('archive'), ...old, action: 'open_report' }],
+  };
+  h.render();
+  for (const id of ['before', 'open', 'onboarding']) assert.equal(h.card(id), undefined);
+  for (const id of ['processing', 'student', 'another', 'written', 'archive']) assert.ok(h.card(id), id);
+});
 const setup = () => {
   const h = dashboardHarness(); h.state.dashboard = { current_assessments: [card('one'), card('two')] }; h.render(); return h;
 };

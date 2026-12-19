@@ -3,10 +3,16 @@ import { ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED } from '../config.js';
 import { state } from '../state.js';
 import { hideAllPanels } from '../router.js';
 import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
+import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const answerKinds = ['turn', 'submit'];
 const emptyAudience = { allowed: [], default: [] };
+const writtenMode = (runtime) => runtime?.execution_contract === 'one_reply_v1';
+const writtenMaterials = (as) => as.materials.map(({ title, text, question }) =>
+  '<article data-assessment-material class="assessment-document' + (question ? ' assessment-question' : '') + '">' +
+  '<h3>' + escape(title) + '</h3><p>' + escape(text) + '</p></article>').join('') +
+  '<p class="assessment-reply-to">Адресат — <strong>' + escape(as.reply_to) + '</strong></p>';
 let generation = 0;
 
 const sameEdition = (a, b) => a.revision === b.revision && a.version === b.version;
@@ -24,8 +30,7 @@ window.addEventListener('agent4k:assessment-context-cleared', () => {
   } catch { /* Storage may be unavailable. */ }
 });
 
-export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
-  const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
+const mountRunPanel = () => {
   hideAllPanels(); state.currentScreen = 'assessment-run';
   let panel = document.getElementById('assessment-run-panel');
   if (!panel) {
@@ -34,6 +39,27 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   }
   installAssessmentClipboardPolicy(panel,{enabled:ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED,isActive:()=>state.currentScreen==='assessment-run' && !panel.classList.contains('hidden')});
   panel.classList.remove('hidden');
+  return panel;
+};
+
+export function openRetiredAssessment() {
+  // Invalidate all in-flight reads, draft saves and receipt checks before replacing the editor.
+  const epoch = ++generation, identityEpoch = state.identityEpoch;
+  const panel = mountRunPanel();
+  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status"></p><button class="primary-button" data-home>Мои оценки</button>';
+  panel.querySelector('[role=status]').textContent = retiredSpecialistMessage;
+  panel.querySelector('[data-home]').onclick = async () => {
+    const { loadDashboard } = await import('../screen-loaders.js');
+    const { openDashboard } = await loadDashboard();
+    if (generation === epoch && identityEpoch === state.identityEpoch && state.currentScreen === 'assessment-run') {
+      openDashboard({ refresh: true });
+    }
+  };
+}
+
+export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
+  const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
+  const panel = mountRunPanel();
   window.history.replaceState({ screen: 'assessment-run' }, '', '/?screen=assessment-run&assessment_id=' + encodeURIComponent(identity));
   let model;
   let editor = null;
@@ -117,7 +143,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     for (const [kind, value] of [['local', editor], ['saved', saved]]) {
       const area = box.querySelector('[data-draft-variant="' + kind + '"]');
       area.querySelector('[data-draft-text]').textContent = value.text || 'Текст отсутствует.';
-      for (const action of answerKinds) {
+      for (const action of writtenMode(model) ? [] : answerKinds) {
         area.querySelector('[data-draft-recipients="' + action + '"]').textContent =
           value.choices[action].map((id) => audienceName(as, action, id)).join(', ') || 'Нет';
       }
@@ -144,7 +170,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       if (answer) {
         previous.querySelector('h3').textContent = request.kind === 'turn' ? 'Предыдущая отправка хода' : 'Предыдущая сдача итога';
         previous.querySelector('[data-pending-text]').textContent = request.text || 'Текст отсутствует.';
-        previous.querySelector('[data-pending-recipients]').textContent = request.recipients
+        const recipients = previous.querySelector('[data-pending-recipients]');
+        recipients.closest('dl').hidden = writtenMode(model);
+        recipients.textContent = (request.recipients ?? [])
           .map((id) => audienceName(as?.situation_id === request.situation_id ? as : null, request.kind, id)).join(', ') || 'Нет';
       }
     }
@@ -172,23 +200,33 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const conflictMarkup = () => '<section class="hidden assessment-draft-conflict" data-draft-conflict aria-label="Конфликт черновика">' +
     '<div class="assessment-draft-variants">' + [['local', 'Ваш вариант'], ['saved', 'Сохранённый вариант']].map(([kind, title]) =>
       '<div data-draft-variant="' + kind + '"><h3>' + title + '</h3><p data-draft-text></p>' +
-      '<dl><dt>Адресаты хода</dt><dd data-draft-recipients="turn"></dd>' +
-      '<dt>Получатели итога</dt><dd data-draft-recipients="submit"></dd></dl></div>').join('') + '</div>' +
+      (writtenMode(model) ? '' : '<dl><dt>Адресаты хода</dt><dd data-draft-recipients="turn"></dd>' +
+      '<dt>Получатели итога</dt><dd data-draft-recipients="submit"></dd></dl>') + '</div>').join('') + '</div>' +
     '<button class="ghost-button" data-draft-choice="local">Оставить мой вариант</button>' +
     '<button class="ghost-button" data-draft-choice="saved">Использовать сохранённый вариант</button></section>';
   const render = () => {
     if (!current()) return;
     const as = model.current_situation;
     const active = model.state === 'active' && as?.state === 'active';
+    const written = writtenMode(model);
     const opening = model.position === 0 ? 'start' : 'next';
+    const instructions = written && !model.position && !active && !model.waiting_for_result
+      ? '<p>На все ситуации отведено ' + Math.ceil(model.timing.time_budget_seconds / 60) +
+        ' мин. Прочитайте материалы и напишите одно сообщение. До сдачи его можно менять. Ответов от собеседника не будет.</p>'
+      : '';
+    const completion = written && model.close_reason === 'route_completed'
+      ? '<h2>Сдано ситуаций — ' + model.position + ' из ' + model.planned_total + '</h2>'
+      : '<h2>Ответы сохранены</h2>';
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
-      (model.waiting_for_result ? '<h2>Ответы сохранены</h2><p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
-        active ? '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
+      instructions +
+      (model.waiting_for_result ? completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
+        active ? (written ? '<h2>Ситуация ' + (as.position + 1) + ' из ' + model.planned_total + '</h2>' + writtenMaterials(as) :
+          '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
           '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
-          '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>' +
+          '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>') +
           '<label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
-          renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога') +
-          conflictMarkup() + '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>' +
+          (written ? '' : renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога')) +
+          conflictMarkup() + (written ? '' : '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>') +
           '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
           (model.state === 'planned' ? '<button data-prepare>Перейти к подготовке</button>' : '') +
@@ -238,16 +276,22 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     value.allowed_actions, value.status_message, value.retry_target,
     value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
     value.current_situation?.draft?.version, value.current_situation?.recipient_options,
-    value.current_situation?.history.map((x) => x.id), value.current_situation?.materials,
+    value.execution_contract, value.current_situation?.reply_to,
+    value.current_situation?.history?.map((x) => x.id), value.current_situation?.materials,
   ]);
   const showUnavailable = (error) => {
-    if (!current() || ![401, 403, 404].includes(error.status)) return false;
+    const retired = isRetiredSpecialistError(error);
+    if (!current() || (!retired && ![401, 403, 404].includes(error.status))) return false;
     unavailable = true;
     pending = null;
     editor = null;
     notice = '';
     draftNotice = '';
     persist();
+    if (retired) {
+      openRetiredAssessment();
+      return true;
+    }
     if (!model) {
       feedback('Оценка недоступна.');
       return true;
@@ -304,7 +348,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const draftSnapshot = (as, stored = as.draft ?? {}) => ({
     situationId: as.situation_id, revision: as.revision, version: stored.version ?? 0,
     text: stored.text ?? '', editId: stored.edit_id ?? null,
-    hasChoices: answerKinds.every((kind) => Array.isArray(stored.recipient_choices?.[kind])),
+    hasChoices: writtenMode(model) || answerKinds.every((kind) => Array.isArray(stored.recipient_choices?.[kind])),
     choices: Object.fromEntries(answerKinds.map((kind) => [kind,
       stored.recipient_choices?.[kind] ?? stored.recipients ?? audienceOptions(as, kind).default])),
   });
@@ -378,8 +422,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     syncControls();
     try {
       const saved = await api('/' + draft.situationId + '/draft', {
-        method: 'PUT', body: JSON.stringify({ text: value.text, recipients: value.choices.turn,
-          recipient_choices: value.choices, edit_id: value.editId, expected_revision: base.revision,
+        method: 'PUT', body: JSON.stringify({ text: value.text,
+          ...(writtenMode(model) ? {} : { recipients: value.choices.turn, recipient_choices: value.choices }),
+          edit_id: value.editId, expected_revision: base.revision,
           expected_version: base.version }),
       });
       if (!active() || editor !== draft) return;
@@ -463,13 +508,14 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const matchesSentAnswer = ({ request }) => editor && editor.situationId === request.situation_id &&
     editor.editId === (request.draft_edit_id ?? null) && editor.text === request.text &&
-    editor.choices[request.kind].length === request.recipients.length &&
+    editor.choices[request.kind].length === (request.recipients?.length ?? 0) &&
     editor.choices[request.kind].every((id) => request.recipients.includes(id));
   const accepted = async (sent) => {
     if (!active() || pending !== sent) return;
     pending = null;
-    notice = '';
     const { request } = sent;
+    notice = writtenMode(model) && request.kind === 'submit'
+      ? (request.text.trim() ? 'Ответ принят.' : 'Ситуация сдана без текста.') : '';
     if (request.text && editor?.situationId === request.situation_id) {
       acceptedAnswer = sent;
       if (matchesSentAnswer(sent)) {
@@ -587,7 +633,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!current() || !canSend(kind)) return;
     if (kind === 'finish') {
       const confirmation = 'Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.';
-      const unsaved = editor?.dirty ? ' Несохранённые изменения черновика будут потеряны.' : '';
+      const unsaved = writtenMode(model) && editor ? ' Черновик текущей ситуации не будет засчитан как ответ.' :
+        editor?.dirty ? ' Несохранённые изменения черновика будут потеряны.' : '';
       if (!window.confirm(confirmation + unsaved)) return;
     }
     const as = model.current_situation;
@@ -598,6 +645,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       Object.assign(request, { work_id, action_id, failure_version });
     } else if (answerKinds.includes(kind)) {
       const input = { text: readText(), recipients: readRecipients(kind) };
+      if (writtenMode(model) && !input.text.trim() &&
+          !window.confirm('Сдать ситуацию без текста? Вернуться к ответу после сдачи нельзя.')) return;
       const selected = editor.choices[kind];
       if (input.text !== editor.text || input.recipients.length !== selected.length ||
           input.recipients.some((id) => !selected.includes(id))) {
@@ -605,6 +654,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
           editId: crypto.randomUUID(), dirty: true });
       }
       Object.assign(request, input, { turn_id: crypto.randomUUID(), draft_version: editor.base.version });
+      if (writtenMode(model)) delete request.recipients;
       if (editor.editId) request.draft_edit_id = editor.editId;
     }
     const draftWasInFlight = Boolean(request.draft_edit_id && editor?.dirty);
@@ -650,8 +700,16 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
 export async function openAssignedAssessment() {
   const owner = state.pendingUser?.id; const epoch = state.identityEpoch;
   if (!owner) return;
-  const model = await readApiResponse(await fetch('/users/' + owner + '/acquaintance', { credentials: 'same-origin' }), 'Не удалось прочитать назначение оценки.');
+  let model;
+  try {
+    model = await readApiResponse(await fetch('/users/' + owner + '/acquaintance', { credentials: 'same-origin' }), 'Не удалось прочитать назначение оценки.');
+  } catch (error) {
+    if (state.pendingUser?.id !== owner || state.identityEpoch !== epoch) return;
+    if (isRetiredSpecialistError(error)) return openRetiredAssessment();
+    throw error;
+  }
   if (state.pendingUser?.id !== owner || state.identityEpoch !== epoch) return;
+  if (isRetiredSpecialist(model.assigned_assessment?.program)) return openRetiredAssessment();
   if (model.assigned_assessment && model.assigned_assessment.status !== 'awaiting_profile') {
     const assigned = model.assigned_assessment;
     await openAssessmentRun(assigned.assessment_id, {

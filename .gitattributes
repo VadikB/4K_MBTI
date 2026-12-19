@@ -3,3 +3,7 @@ assessment_definitions/cases/competencies_4k/functional-personalization/0.2/sour
 assessment_definitions/cases/competencies_4k/functional-personalization/0.3/sources/functional-v0.2/08_qa/QA_register_v0.2.csv -whitespace
 assessment_definitions/cases/competencies_4k/functional-personalization/0.4/sources/functional-v0.2/08_qa/QA_register_v0.2.csv -whitespace
 assessment_definitions/cases/competencies_4k/functional-personalization/0.5/sources/functional-v0.2/08_qa/QA_register_v0.2.csv -whitespace
+assessment_definitions/cases/competencies_4k/specialist-passports/1.1.0/** text eol=lf
+assessment_definitions/prompts/assessment_case/v12/** text eol=lf
+assessment_definitions/prompts/assessment_m6/v17/** text eol=lf
+assessment_definitions/reports/one_reply_scope/** text eol=lf

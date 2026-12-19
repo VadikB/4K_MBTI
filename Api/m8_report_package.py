@@ -6,6 +6,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/reports/m8_basic_report/v1_5"
+_ONE_REPLY = ROOT / "assessment_definitions/reports/one_reply_scope/v1/scope.json"
+_ONE_REPLY_DIGEST = "fc6ff652d3b53258ff9bdd06814b27e0d9fceed4e7ba9aaaeff23b1bd967dbeb"
+
+
+def one_reply_scope() -> dict:
+    """Закрепить пояснения об области наблюдения при выборе программы."""
+    data = _ONE_REPLY.read_bytes()
+    if hashlib.sha256(data).hexdigest() != _ONE_REPLY_DIGEST:
+        raise ValueError("M8_SCOPE_CHECKSUM_MISMATCH")
+    return {**json.loads(data), "checksum": _ONE_REPLY_DIGEST}
 
 
 def load_package(package: Path = PACKAGE, source_set: Path | None = None) -> dict:

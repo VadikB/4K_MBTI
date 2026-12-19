@@ -648,6 +648,9 @@ def _confirm_own_context(release_db, admin, administrator, assignment_id, answer
 def test_specialist_published_assignment_freezes_plan_after_m4(
     release_db, monkeypatch, tmp_path, legacy_flags, review_failure, guard_assessment_sql,
 ):
+    from tests.historical_specialist import before_retirement
+
+    before_retirement(monkeypatch)
     _set_legacy_flags(monkeypatch, legacy_flags)
     monkeypatch.setattr(settings, "superadmin_emails_raw", LOCAL_SUPERADMIN_EMAIL)
     with release_db() as connection:

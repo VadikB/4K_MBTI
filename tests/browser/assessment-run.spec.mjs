@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { shortProgramReport } from './fixtures/m8-report.mjs';
 let server, base;
 test.beforeAll(async () => {
   server = http.createServer(async (request, response) => {
@@ -350,26 +351,27 @@ function participantView({ position = 0, attempt = null, background = false, pre
   };
 }
 
-async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssessment = null } = {}) {
-  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
-  const runtimePath = `/users/assessment/${identity}/runtime`;
+async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssessment = null, userId = 8, runId = identity, retired = false } = {}) {
+  const user = { id: userId, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
+  const runtimePath = `/users/assessment/${runId}/runtime`;
   await page.route('**/users/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const { pathname } = url;
     if (pathname === '/users/session/restore') return json(route, { authenticated: true, user, is_admin: false, dashboard });
-    if (pathname === '/users/8/session-bootstrap') return json(route, { user, is_admin: false, dashboard });
-    if (pathname === '/users/8/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
-    if (pathname === '/users/8/acquaintance' && assignedAssessment) return json(route, { assigned_assessment: assignedAssessment });
+    if (pathname === '/users/' + userId + '/session-bootstrap') return json(route, { user, is_admin: false, dashboard });
+    if (pathname === '/users/' + userId + '/journey-state') return json(route, { next_action: 'show_dashboard', profile: { status: 'complete' } });
+    if (pathname === '/users/' + userId + '/acquaintance' && assignedAssessment) return json(route, { assigned_assessment: assignedAssessment });
     if (pathname === runtimePath || pathname.startsWith(`${runtimePath}/`)) {
       return handleRuntime(route, pathname.slice(runtimePath.length), url.searchParams);
     }
     return json(route, {}, 404);
   });
-  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${runId}`);
   const panel = page.locator('#assessment-run-panel');
   const refresh = panel.getByRole('button', { name: 'Проверить состояние', exact: true });
-  await expect(refresh).toBeVisible();
+  if (retired) await expect(panel.getByRole('status')).toContainText('больше недоступна для прохождения');
+  else await expect(refresh).toBeVisible();
   return { panel, refresh };
 }
 
@@ -1689,4 +1691,259 @@ test('ADM-PATH-02 AC-R1 сохраняет прежний текст редак�
   await expect(local).toBeVisible();
   await expect(saved).toBeVisible();
   await expect(ui.verify).toHaveCount(0);
+});
+
+async function writtenView(position = 0) {
+  const pkg = 'assessment_definitions/cases/competencies_4k/specialist-passports/1.1.0/';
+  const manifest = JSON.parse(await fs.readFile(pkg + 'manifest.json', 'utf8'));
+  const entry = manifest.cases[position];
+  const values = JSON.parse(await fs.readFile('tests/fixtures/one-reply/values.json', 'utf8'))[position];
+  const source = JSON.parse(await fs.readFile(pkg + entry.name, 'utf8')).Сценарий;
+  const materials = source.Старт['Последовательность предъявления'].map((id) => {
+    const card = source.Материалы.find((item) => item.ID === id);
+    return { title: card.Название, text: card.Содержание.replace(/\[([^\]]+)\]/g, (_, key) => values[key]),
+      question: id === entry.reply.material_id };
+  });
+  const replyTo = entry.reply.label.text ?? values[entry.reply.label.slot];
+  return { assessment_id: identity, assignment_id: 1, position, state: 'active', planned_total: manifest.cases.length,
+    remaining_seconds: 6371, calendar_deadline: deadline, waiting_for_result: false, allowed_actions: ['finish', 'submit'],
+    execution_contract: manifest.execution.contract, timing: manifest.program_timing,
+    current_situation: { situation_id: position === 7 ? nextSituation : situation, position, state: 'active',
+      case_id: entry.case_id, revision: 0, materials, reply_to: replyTo, draft: emptyDraft } };
+}
+
+for (const width of [1440, 360]) test('OR-05 порядок, адресат и фокус при ширине ' + width, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: 900 });
+  const written = await writtenView();
+  const backend = controlsRuntime({ ...written, current_situation: null, state: 'ready', allowed_actions: ['start', 'finish'] });
+  Object.assign(backend.view, { calendar_deadline: null, remaining_seconds: 7200 });
+  backend.submit = (route) => { backend.view = written; return json(route, written); };
+  const ui = await openControls(page, backend);
+  await expect(ui.panel).toContainText('120 мин.');
+  await expect(ui.panel).toContainText('Ответов от собеседника не будет');
+  await expect(ui.panel.locator('article')).toHaveCount(0);
+  await ui.button('start').click();
+  for (const position of [0, 1, 2, 3, 5]) {
+    backend.view = await writtenView(position);
+    if (position) await ui.refresh.click();
+    await expect(ui.panel.getByRole('heading', { name: 'Ситуация ' + (position + 1) + ' из 8' })).toBeVisible();
+    const current = backend.view.current_situation;
+    const cards = ui.panel.locator('article[data-assessment-material]');
+    expect(await cards.locator('h3').allTextContents()).toEqual(current.materials.map((item) => item.title));
+    expect(await cards.locator('p').allTextContents()).toEqual(current.materials.map((item) => item.text));
+    await expect(cards.last()).toHaveClass(/assessment-question/);
+    await expect(ui.panel.getByText(current.materials.at(-1).text, { exact: true })).toHaveCount(1);
+    await expect(ui.panel.locator('.assessment-reply-to strong')).toHaveText(current.reply_to);
+    expect(await ui.panel.innerText()).not.toMatch(/P00|C1|C3|M0\d|undefined|Адресаты хода|Отправить/);
+    await expect(ui.panel.locator('fieldset,ol,details,[data-command=turn]')).toHaveCount(0);
+    await ui.editor.focus();
+    await page.keyboard.press('Tab');
+    await expect(ui.button('submit')).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath('or-' + (position + 1) + '-' + width + '.png'), fullPage: true });
+  }
+});
+
+test('OR-05 две вкладки, задержанный PUT, конфликт, потеря сети и точный повтор', async ({ page, context }) => {
+  const backend = controlsRuntime(await writtenView(2));
+  backend.view.current_situation.materials[0].text = '<b>Запрос</b> & "разъяснение"';
+  const ui = await openControls(page, backend);
+  await expect(ui.panel.locator('article b')).toHaveCount(0);
+  await expect(ui.panel.getByText('<b>Запрос</b> & "разъяснение"')).toBeVisible();
+  const other = await openControls(await context.newPage(), backend);
+  await other.editor.fill(firstAnswer);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(firstAnswer);
+  const local = 'Можно уточнить срок?\n  Я отправлю…  ';
+  await ui.editor.fill(local);
+  await expect(ui.panel.locator('[data-draft-conflict]')).toBeVisible();
+  await expect(ui.button('submit')).toBeDisabled();
+  await expect(ui.panel.locator('[data-draft-recipients]')).toHaveCount(0);
+  await page.reload();
+  await expect(ui.editor).toHaveValue(local);
+  await ui.panel.locator('[data-draft-choice=local]').click();
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(local);
+  await page.reload();
+  await expect(ui.editor).toHaveValue(local);
+  const hold = Promise.withResolvers();
+  const original = backend.draft;
+  backend.draft = async (route, value) => { await hold.promise; return original(route, value); };
+  backend.submit = (route) => backend.requests.commands.length === 1 ? route.abort('connectionreset') : json(route, {});
+  const last = local + '\n  Ещё вопрос?  ';
+  await ui.editor.fill(last);
+  await expect.poll(() => backend.requests.drafts.at(-1).text).toBe(last);
+  try {
+    await ui.button('submit').click();
+    await expect(ui.retryDelivery).toBeEnabled();
+    await expect(ui.editor).toHaveValue(last);
+    await expect(ui.panel.locator('[data-pending-text]')).toHaveText(last);
+    const [sent] = backend.requests.commands;
+    expect(sent.command).toMatchObject({ kind: 'submit', text: last });
+    expect(sent.command).not.toHaveProperty('recipients');
+    for (const draft of backend.requests.drafts) {
+      expect(draft).not.toHaveProperty('recipient_choices');
+      expect(draft).not.toHaveProperty('recipients');
+    }
+    await ui.retryDelivery.click();
+    await expect.poll(() => backend.requests.commands).toEqual([sent, sent]);
+  } finally { hold.resolve(); }
+});
+
+test('OR-05 предупреждения, переход 7 → 8 и открытие своего отчёта', async ({ page }, info) => {
+  const seventh = await writtenView(6), eighth = await writtenView(7);
+  expect(eighth.current_situation.case_id).toBe('CASE.SPEC.09');
+  const backend = controlsRuntime(seventh);
+  const ui = await openControls(page, backend);
+  const closed = { ...eighth, position: 8, state: 'collection_closed', close_reason: 'route_completed',
+    waiting_for_result: true, allowed_actions: [], current_situation: null };
+  backend.submit = (route, command) => {
+    backend.view = command.kind === 'next' ? eighth : command.expected_position === 7 ? closed
+      : { ...eighth, current_situation: null, state: 'between', allowed_actions: ['finish', 'next'] };
+    return json(route, backend.view);
+  };
+  await expect(ui.panel).toContainText('Ситуация 7 из 8');
+  await page.screenshot({ path: info.outputPath('or-7.png'), fullPage: true });
+  page.once('dialog', async (dialog) => { expect(dialog.message()).toContain('Черновик'); await dialog.dismiss(); });
+  await ui.button('finish').click();
+  await ui.editor.fill('  ');
+  page.once('dialog', async (dialog) => { expect(dialog.message()).toContain('без текста'); await dialog.dismiss(); });
+  await ui.button('submit').click();
+  expect(backend.requests.commands).toHaveLength(0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await ui.button('submit').click();
+  await expect(ui.panel).toContainText('Ситуация сдана без текста');
+  await ui.button('next').click();
+  await expect(ui.panel).toContainText('Ситуация 8 из 8');
+  await ui.editor.fill(firstAnswer);
+  await page.screenshot({ path: info.outputPath('or-8.png'), fullPage: true });
+  await ui.button('submit').click();
+  await expect(ui.panel).toContainText('Сдано ситуаций — 8 из 8');
+  expect(backend.requests.commands.map(({ command }) => command.kind)).toEqual(['submit', 'next', 'submit']);
+  await expect(ui.button('next')).toHaveCount(0);
+  const report = structuredClone(shortProgramReport);
+  Object.assign(report, { assessment_id: identity, owner_user_id: 8, program_name: 'Специалист · 8 письменных ситуаций' });
+  report.c67.partial_result.progress = { planned: 8, completed: 8 };
+  await page.route('**/users/assessment/m8/assessments/' + identity + '/status', (route) => json(route, {
+    assessment_id: identity, collection_status: 'calculated', results_status: 'ready',
+    report_status: 'ready', report_id: report.id, processing: { status: 'completed' },
+    route_progress: { completed: 8, total: 8 },
+  }));
+  await page.route('**/users/assessment/m8/reports/' + report.id, (route) => json(route, report));
+  await page.route('**/users/assessment/m8/assessments/' + identity + '/reports/latest', (route) => json(route, report));
+  await ui.panel.locator('[data-result]').click();
+  const open = page.getByRole('button', { name: 'Посмотреть результат' });
+  await expect(open).toBeVisible();
+  await page.screenshot({ path: info.outputPath('or-processing.png'), fullPage: true });
+  await open.click();
+  await expect(page.locator('#m8-report-metadata')).toContainText(report.program_name);
+  await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
+  await page.screenshot({ path: info.outputPath('or-report.png'), fullPage: true });
+});
+
+test('OR-05 Student сохраняет диалог, Специалист открывает письменный режим', async ({ browser, page }) => {
+  const prior = await browser.newPage();
+  const priorId = '349922ba-831b-4b93-91fe-86f7160bbd4f';
+  const dialogue = controlsRuntime({ ...participantView({ caseId: 'CASE.STUD.02', position: 1 }), assessment_id: priorId, planned_total: 5 });
+  const a = await openControls(prior, dialogue, { userId: 7, runId: priorId });
+  const b = await openControls(page, controlsRuntime(await writtenView(3)));
+  await Promise.all([page.reload(), prior.reload()]);
+  await expect(a.editor).toHaveValue(draftText);
+  await expect(a.button('turn')).toBeEnabled();
+  await expect(a.panel).toContainText('Ситуаций в плане: 5');
+  await expect(b.panel).toContainText('Ситуация 4 из 8');
+  await expect(b.button('turn')).toHaveCount(0);
+  await expect(b.editor).toHaveValue('');
+  await prior.close();
+});
+
+test('OR-05 прежняя ссылка не запускает оценку, отчёт в истории открывается', async ({ page }, info) => {
+  const report = structuredClone(shortProgramReport);
+  const priorId = '349922ba-831b-4b93-91fe-86f7160bbd4f';
+  Object.assign(report, { assessment_id: priorId, owner_user_id: 8, program_name: 'Сохранённая оценка' });
+  const old = { program_code: 'specialist_pilot', program_version: '2.3', runtime_kind: 'assessment' };
+  const dashboard = {
+    current_assessments: [{ ...old, assessment_id: identity, title: 'Устаревший запуск', status: 'active',
+      action: 'resume_assessment', button_label: 'Продолжить прежнюю оценку' }],
+    completed_assessments: [{ ...old, assessment_id: priorId, report_id: report.id, title: report.program_name,
+      status: 'closed', status_label: 'Результаты готовы', action: 'open_report', button_label: 'Открыть отчёт' }],
+  };
+  const calls = [];
+  const { panel } = await openMockRun(page, (route, suffix) => {
+    calls.push([route.request().method(), suffix]);
+    return json(route, { detail: 'SPECIALIST_DIALOGUE_RETIRED' }, 409);
+  }, { dashboard, retired: true });
+  await page.reload();
+  await expect(panel.getByRole('status')).toContainText('сохранённые отчёты и новые назначения');
+  await expect(panel.locator('textarea, [data-command], [data-audience], [data-refresh]')).toHaveCount(0);
+  await expect(panel).not.toContainText(/2\.3|SPECIALIST|Ситуаций в плане/);
+  await page.screenshot({ path: info.outputPath('or12-retired.png'), fullPage: true });
+  await panel.getByRole('button', { name: 'Мои оценки' }).click();
+  const cabinet = page.locator('#dashboard-panel');
+  await expect(cabinet).toBeVisible();
+  await expect(cabinet).not.toContainText('Устаревший запуск');
+  await page.route('**/users/assessment/m8/reports/' + report.id, (route) => json(route, report));
+  await page.route('**/users/assessment/m8/assessments/' + priorId + '/reports/latest', (route) => json(route, report));
+  await cabinet.getByRole('button', { name: 'Открыть отчёт' }).click();
+  await expect(page.locator('#m8-report-metadata')).toContainText(report.program_name);
+  await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
+  expect(calls).toEqual([['GET', ''], ['GET', '']]);
+});
+
+for (const stage of ['read', 'draft', 'submit']) {
+  test('OR-05 открытая вкладка скрывает прежний диалог после отказа ' + stage, async ({ page }) => {
+    const backend = controlsRuntime(participantView());
+    const ui = await openControls(page, backend);
+    await expect(ui.editor).toHaveValue(draftText);
+    backend[stage] = (route) => json(route, { detail: { code: 'SPECIALIST_DIALOGUE_RETIRED' } }, 409);
+    if (stage === 'read') await ui.refresh.click();
+    else if (stage === 'draft') await ui.editor.fill('Устаревший черновик');
+    else await ui.button('turn').click();
+    await expect(ui.panel.getByRole('status')).toContainText('больше недоступна для прохождения');
+    await expect(ui.panel).not.toContainText(draftText);
+    await expect(ui.panel.locator('textarea, [data-command], [data-audience], [data-pending-command], [data-refresh]')).toHaveCount(0);
+    await expect(ui.panel.getByRole('button')).toHaveCount(1);
+    expect(backend.requests.commands.length).toBe(stage === 'submit' ? 1 : 0);
+    expect(backend.requests.receipts).toHaveLength(0);
+  });
+}
+
+test('OR-05 знакомство с назначенной программой и уточнение полномочий', async ({ page }) => {
+  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Участник' };
+  const assigned = { assessment_id: identity, assignment_id: 1, status: 'awaiting_profile',
+    timing: { time_budget_seconds: 7200, calendar_window_seconds: 259200 }, execution_contract: 'one_reply_v1', planned_total: 8 };
+  const acquaintance = { readiness: { status: 'ready', organization_id: 10, assignment_ref: 'synthetic', questionnaire_revision_id: 1,
+    briefing: { organizer: 'Учебная организация', questions: ['Q1', 'Q2', 'Q3'], consent_version: 1, consent_text: 'Согласие' } },
+    state: { answers_json: { answer_1: 'A', answer_2: 'B', answer_3: 'C' }, consent_accepted_at: 'synthetic',
+      answers_confirmed_at: 'synthetic', consent_version: 1 }, mandatory_complete: true,
+    onboarding: { status: 'in_progress', current_step: 7 }, late_readiness: { status: 'ready_to_prepare' },
+    assigned_assessment: assigned };
+  await page.route('**/users/**', async (route) => {
+    const p = new URL(route.request().url()).pathname;
+    if (p === '/users/session/restore' || p === '/users/8/session-bootstrap') {
+      return json(route, { user, authenticated: true, is_admin: false, dashboard: {} });
+    }
+    if (p === '/users/8/journey-state') return json(route, { next_action: 'show_onboarding', acquaintance,
+      profile: { status: 'complete' }, onboarding: acquaintance.onboarding, assessment: { status: 'not_started' } });
+    if (p === '/users/8/acquaintance') return json(route, acquaintance);
+    if (p === '/users/8/acquaintance/resolve-profile') return json(route, { detail: { code: 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' } }, 409);
+    if (p === '/users/8/onboarding') return json(route, acquaintance.onboarding);
+    return json(route, {}, 404);
+  });
+  await page.goto(base);
+  const panel = page.locator('#onboarding-panel');
+  await expect(panel).toContainText('Ситуаций в плане — 8. На ответы отведено 120 мин.');
+  await expect(panel).toContainText('Ответов от собеседника не будет');
+  await expect(panel).not.toContainText('виртуальный собеседник');
+  acquaintance.onboarding = { status: 'completed', current_step: 8 };
+  await page.reload();
+  await expect(panel).toContainText('роль и полномочия для всех ситуаций');
+  await expect(panel.getByRole('button', { name: 'Проверить ещё раз' })).toBeVisible();
+  // Cached acquaintance from before retirement must not re-open the old instructions or request a new plan.
+  const writes = [];
+  page.on('request', (request) => { if (request.method() === 'POST') writes.push(new URL(request.url()).pathname); });
+  acquaintance.assigned_assessment = { assessment_id: identity, assignment_id: 1, status: 'awaiting_profile',
+    program: { code: 'specialist_pilot', version: '2.3' } };
+  await page.reload();
+  await expect(page.locator('#assessment-run-panel [role=status]')).toContainText('больше недоступна для прохождения');
+  await expect(panel).not.toBeVisible();
+  expect(writes.filter((path) => /resolve-profile|prepare/.test(path))).toEqual([]);
 });

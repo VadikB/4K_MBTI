@@ -23,6 +23,9 @@ COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPIL
 
 
 def prompts(version=LEGACY_VERSION):
+    from Api.assessment import one_reply_templates
+    if version == one_reply_templates.VERSION:
+        return one_reply_templates.prompts()
     directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_CONTENT_VERSION: 'v7', COMPILED_TRANSFER_VERSION: 'v8', COMPILED_SPAN_VERSION: 'v9', substantive_review.PREVIOUS_VERSION: 'v10', COMPILED_VERSION: 'v11'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
@@ -54,6 +57,9 @@ def prepare_input(plan,position,operation_id):
         raise ValueError('ASSESSMENT_CASE_CHECKSUM_MISMATCH')
     if checksum(plan['profile']['content'])!=plan['profile']['content_checksum']:
         raise ValueError('ASSESSMENT_PROFILE_CHECKSUM_MISMATCH')
+    from Api.assessment import one_reply, one_reply_templates
+    if one_reply.selected(plan.get("program", {})) or "execution" in plan:
+        return one_reply_templates.prepare_input(plan, position, operation_id)
     original=entry['source']['passport']
     if 'Сценарий' in original:
         from Api.m5_specialist_passport_preparation import build_specialist_passport_input
@@ -94,6 +100,10 @@ def prepare_input(plan,position,operation_id):
 
 
 def messages(source,kind,*,candidate=None,history=None,action=None,actor=None,visible_items=None,previous_error=None,review_repair=None,previous_output=None,content_patch=None):
+    if 'execution' in source:
+        from Api.assessment import one_reply_templates
+        return one_reply_templates.messages(source, kind, candidate=candidate, previous_error=previous_error,
+                                             review_repair=review_repair, content_patch=content_patch)
     payload={'instruction':source['prompts']['texts'][kind]}
     if kind=='generation':
         spec = compiled_as.generation_spec(source) if compiled_as.enabled(source) else source['spec']

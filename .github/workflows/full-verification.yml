@@ -170,6 +170,11 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Attest the disposable browser PostgreSQL service
+        env:
+          TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
+        run: python -m tests.attest_legacy04_ci
+
       - name: Install browser test dependencies
         run: npm ci --include=dev
 

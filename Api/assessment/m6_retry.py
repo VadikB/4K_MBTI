@@ -3,7 +3,7 @@ from hashlib import sha256
 from json import JSONDecodeError, loads
 
 from pydantic import ValidationError
-from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, DECISION_VERSIONS, WIRE_RECOVERY_VERSION
+from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, DECISION_VERSIONS, RECOVERY_VERSIONS
 from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
@@ -22,7 +22,7 @@ _EXPECTED = {
 
 
 def uses_wire_recovery(source):
-    return source and source['mechanism']['ref']['version'] == WIRE_RECOVERY_VERSION
+    return source and source['mechanism']['ref']['version'] in RECOVERY_VERSIONS
 
 
 def decode_wire(content):
