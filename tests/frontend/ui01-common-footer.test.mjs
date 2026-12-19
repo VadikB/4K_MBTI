@@ -24,6 +24,9 @@ test('footer contains configured documents and one runtime copyright line', () =
 
 test('footer uses shared Onest and palette tokens with responsive flow layout', () => {
   assert.match(baseCss, /\.shell \{[\s\S]*flex-direction: column/);
+  assert.match(baseCss, /body\s*\{[^}]*background: var\(--app-page-bg\)/);
+  assert.match(baseCss, /\.shell\s*\{[^}]*background: var\(--app-page-bg\)/);
+  assert.match(componentsCss, /\.app-footer\s*\{[^}]*background: var\(--app-page-bg\)/);
   assert.match(componentsCss, /\.app-footer \{[^}]*padding-inline: var\(--app-page-gutter\);[^}]*font: 400 12px\/16px var\(--font-body\)/);
   assert.match(componentsCss, /\.app-footer-meta \{ color: var\(--app-footer-meta\);/);
   assert.match(componentsCss, /\.app-footer-documents \{[^}]*flex-wrap: wrap;[^}]*gap: 8px 24px;/);

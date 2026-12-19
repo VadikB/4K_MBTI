@@ -1,3 +1,4 @@
+import { pageSurfaceColor } from './helpers/page-surface.mjs';
 import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // Corrected cabinet: exact v10 layout assertions, synthetic owner HTTP.
 // Only explicit palette v1.2 / unsupported comparison differences are allowed.
@@ -224,7 +225,7 @@ test('breakpoint and interactive style probes', async ({ page, context }) => {
   for (const data of Object.values(results)) assertCabinet(data.reference, data.product);
   expect(results[1440].product.interactive.hovered).toBe('rgb(16, 158, 171)');
   expect(results[1440].product.interactive.focused).toEqual(results[1440].reference.interactive.focused);
-  expect(results[1440].product.nodes.footer[0].css.backgroundColor).toBe('rgb(246, 249, 249)');
+  expect(results[1440].product.nodes.footer[0].css.backgroundColor).toBe(pageSurfaceColor);
   expect(results[1440].product.footerContent[1][0].color).toBe('rgb(99, 114, 121)');
   await productPage.close();
   await progress('done-probes');

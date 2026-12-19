@@ -11,6 +11,7 @@
 - [Архитектурный контекст](docs/architecture/product-4k/1.0/context.md) и [Registry](docs/architecture/product-4k/registry.md): применимость источников и открытые решения.
 - [M1 v1.4](docs/architecture/product-4k/m1/v1.4/README.md): понятийный источник для анализа и проектирования, FROZEN / CURRENT=NO; не автоматический допуск runtime.
 - [Шаблон задачи](docs/evc/task-template.md), [ревью](docs/evc/review-checklist.md), [Git-процесс](CONTRIBUTING.md).
+- [Спецификация интерфейса](docs/design/ui-visual-spec.md): общие правила изменений и карта оценки.
 - [Реестр решений](docs/evc/decision-register.md): индекс подтверждённых решений,
   их области, преемственности и первичных оснований; состояние реализации ведётся
   отдельно в карточке задачи и `STATE.md`.

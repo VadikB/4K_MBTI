@@ -1120,7 +1120,7 @@ body.report-info-modal-open {
 
 .report-panel {
     padding: 0 0 var(--space-7);
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 .report-panel .dashboard-topbar {
@@ -2455,7 +2455,6 @@ body.report-info-modal-open {
     }
 }
 
-.report-panel.is-m8-report { background: var(--participant-canvas); }
 .m8-report-shell > .report-details-card {
     margin-top: 0;
     padding: 24px;
@@ -2499,7 +2498,6 @@ body.report-info-modal-open {
     --text-muted: var(--participant-secondary-text);
     --line: var(--participant-border);
     --control-bg: var(--participant-status-surface);
-    background: var(--participant-canvas);
     color: var(--participant-text);
     font-family: var(--font-body);
 }

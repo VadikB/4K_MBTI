@@ -1,7 +1,3 @@
-.admin-organizations-panel:has(.platform-problems:not(.hidden)) {
-    background: var(--palette-graphite-050);
-}
-
 .platform-problems {
     width: min(100%, 1144px);
     min-height: 55vh;

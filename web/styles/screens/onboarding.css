@@ -1,7 +1,6 @@
 /* W02 v5. These tokens and rules belong only to the acquaintance screen. */
 .shell:has(> #onboarding-panel:not(.hidden)),
 .shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) {
-    --w02-canvas: var(--participant-canvas);
     --w02-white: #ffffff;
     --w02-secondary: #f6f9f9;
     --w02-text: var(--participant-text);
@@ -20,7 +19,8 @@
 }
 #onboarding-panel {
     padding: 0;
-    background: var(--w02-canvas); color: var(--w02-text);
+    background: var(--app-page-bg);
+    color: var(--w02-text);
     font: 400 16px/24px var(--font-body);
 }
 #onboarding-panel:not(.hidden) { display: flex; }
@@ -96,7 +96,7 @@
 #onboarding-panel .onboarding-metrics div { background: var(--w02-highlight); border-radius: 8px; padding: 16px; }
 #onboarding-panel .onboarding-metrics strong { display: block; font-size: 24px; line-height: 32px; }
 #onboarding-panel .onboarding-spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--w02-text); border-right-color: transparent; border-radius: 50%; animation: onboarding-spin 1s linear infinite; margin-right: 8px; vertical-align: -2px; }
-#onboarding-panel .onboarding-composer { flex: 0 0 auto; padding: 20px 0 max(20px, env(safe-area-inset-bottom)); background: var(--w02-canvas); border: 0; }
+#onboarding-panel .onboarding-composer { flex: 0 0 auto; padding: 20px 0 max(20px, env(safe-area-inset-bottom)); background: var(--app-page-bg); border: 0; }
 #onboarding-panel .onboarding-composer-inner { box-sizing: border-box; display: flex; align-items: flex-end; gap: 16px; padding: 16px; border-radius: 8px; background: var(--w02-white); }
 #onboarding-panel .onboarding-composer-inner .onboarding-answer { flex: 1; min-width: 0; }
 #onboarding-panel .onboarding-send, #onboarding-panel .onboarding-send-placeholder { flex: 0 0 200px; min-width: 200px; width: 200px; height: 48px; }
@@ -176,7 +176,7 @@
 #onboarding-panel #onboarding-dialog.onboarding-issue-dialog .onboarding-actions { margin-top: 24px; }
 #onboarding-panel #onboarding-dialog.onboarding-issue-dialog .onboarding-actions button { flex: 1; min-width: 140px; }
 #onboarding-panel #onboarding-dialog.onboarding-issue-dialog .onboarding-dialog-close { width: 40px; height: 40px; background: var(--w02-secondary); font-size: 24px; }
-#auth-complete-panel.w02-waiting:not(.hidden) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; flex: 1; width: 100%; max-width: none; margin: 0; padding: 32px 16px; border: 0; border-radius: 0; box-shadow: none; background: var(--w02-canvas); color: var(--w02-text); font: 400 16px/24px var(--font-body); }
+#auth-complete-panel.w02-waiting:not(.hidden) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; flex: 1; width: 100%; max-width: none; margin: 0; padding: 32px 16px; border: 0; border-radius: 0; box-shadow: none; background: var(--app-page-bg); color: var(--w02-text); font: 400 16px/24px var(--font-body); }
 #auth-complete-panel.w02-waiting .auth-complete-card { display: block; box-sizing: border-box; width: 100%; max-width: 760px; padding: 32px; border-radius: 8px; background: var(--w02-white); overflow-wrap: anywhere; }
 #auth-complete-panel.w02-waiting .auth-complete-copy { display: block; min-width: 0; max-width: none; }
 #auth-complete-panel.w02-waiting .auth-complete-mark,

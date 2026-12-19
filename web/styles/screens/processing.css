@@ -4,14 +4,6 @@
     gap: var(--space-4);
 }
 
-.ai-welcome-panel,
-.prechat-panel,
-.processing-panel,
-.report-panel,
-.interview-panel {
-    background: var(--bg-soft);
-}
-
 .prechat-panel {
     display: flex;
     align-items: center;
@@ -21,7 +13,7 @@
 
 .processing-panel {
     padding: 0 0 var(--space-5);
-    background: var(--palette-outcome-canvas);
+    background: var(--app-page-bg);
 }
 
 .processing-topbar {

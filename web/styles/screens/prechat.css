@@ -6,7 +6,7 @@
     justify-content: center;
     gap: var(--space-6);
     padding: 0;
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 .prechat-topbar {

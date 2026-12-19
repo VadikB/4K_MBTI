@@ -52,6 +52,7 @@
     --palette-graphite-018: color-mix(in srgb, var(--palette-graphite-900) 18%, transparent);
     --bg-dark: var(--palette-graphite-900);
     --bg-soft: var(--palette-canvas);
+    --app-page-bg: var(--palette-outcome-canvas);
     --bg-lilac: var(--palette-graphite-050);
     --app-screen-width: 1440px;
     --container-narrow: 768px;

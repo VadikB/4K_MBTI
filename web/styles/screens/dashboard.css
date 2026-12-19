@@ -3,7 +3,7 @@
     display: grid;
     align-content: start;
     gap: var(--space-6);
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 
@@ -245,7 +245,7 @@
     min-height: 64px;
     padding: 0 var(--gutter-topbar);
     border-bottom: 1px solid var(--control-bg);
-    background: rgba(255, 255, 255, 0.8);
+    background: var(--app-page-bg);
     backdrop-filter: blur(12px);
 }
 
@@ -368,7 +368,6 @@
     min-height: 0;
     gap: 0;
     padding-bottom: 28px;
-    background: var(--participant-canvas);
     color: var(--participant-text);
 }
 #dashboard-panel .dashboard-hero { max-width: 1160px; padding: 24px 40px 0; }

@@ -890,7 +890,7 @@
 .interview-panel {
     padding: 0 64px 64px;
     gap: 24px;
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
     color: #222c30;
     font-family: "Onest", sans-serif;
 }
@@ -1141,7 +1141,6 @@
 /* POSTW02-02 / exact v10: one conversation and a separate finish action.
    Reuse the participant tokens already adopted by POSTW02-01. */
 .interview-panel {
-    background: var(--participant-canvas);
     color: var(--participant-text);
 }
 
