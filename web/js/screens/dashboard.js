@@ -12,6 +12,9 @@ import { openAssessmentRun, openAssignedAssessment } from './assessment-run.js';
 import { readApiResponse } from '../api.js';
 import { readParticipantAppeals, renderParticipantAppeals } from '../components/participant-appeals.js';
 import { assessmentMetadata, formatAssessmentDate } from '../dashboard-presentation.js';
+import { isRetiredSpecialist } from '../assessment-program.js';
+
+const availableCard = (card) => !isRetiredSpecialist(card) || ['open_report', 'open_processing'].includes(card.action);
 
 const DASHBOARD_REFRESH_INTERVAL_MS = 30000;
 const DASHBOARD_RETRY_INTERVAL_MS = 60000;
@@ -366,7 +369,7 @@ export const renderDashboard = () => {
   const wasAction = focused?.hasAttribute?.('data-dashboard-action');
   dashboardGreeting.textContent = 'Мои оценки';
   header.updateUser(user);
-  const current = Array.isArray(dashboard.current_assessments) ? dashboard.current_assessments : [];
+  const current = Array.isArray(dashboard.current_assessments) ? dashboard.current_assessments.filter(availableCard) : [];
   const completed = Array.isArray(dashboard.completed_assessments) ? dashboard.completed_assessments : [];
   currentAssessmentsTitle.textContent = current.length > 1 ? 'Текущие оценки' : 'Текущая оценка';
   renderCards(currentAssessments, current, 'Пока нет назначенных оценок', 'Когда вам назначат оценку, она появится здесь', reusable);
@@ -398,7 +401,7 @@ export const openDashboard = ({ refresh = false } = {}) => {
 };
 
 export const hasIncompleteAssessment = () =>
-  (state.dashboard?.current_assessments || []).some((card) => ['active', 'paused', 'interrupted', 'between', 'waiting'].includes(card.status));
+  (state.dashboard?.current_assessments || []).some((card) => availableCard(card) && ['active', 'paused', 'interrupted', 'between', 'waiting'].includes(card.status));
 
 export const hasAssessmentHistory = () => {
   const hasCycles = (state.dashboard?.completed_assessments || []).length > 0;

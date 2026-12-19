@@ -8,12 +8,15 @@ test('Assessment awaits M4 and rejects preparation before confirmation', async (
   expect((await context.request.post(endpoint(stand) + '/prepare')).status()).toBe(409);
 });
 
-test('M4 confirmation freezes the published nine-case Assessment route', async ({ context, stand }) => {
+test('M4 confirmation freezes the eight written situations on the synthetic stand', async ({ context, stand }) => {
   await owner(context, stand);
   await confirm(context.request, stand);
   const response = await context.request.post(endpoint(stand) + '/prepare');
   expect(response.status()).toBe(200);
+  expect(stand.route).toHaveLength(8);
+  expect(stand.route.at(-1).id).toBe('CASE.SPEC.09');
   expect(await response.json()).toMatchObject({ status: 'planned', route: stand.route,
+    program: { code: 'specialist_pilot', version: '2.4' }, execution_contract: 'one_reply_v1',
     timing: { time_budget_seconds: 7200, calendar_window_seconds: 259200 } });
 });
 

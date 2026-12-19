@@ -377,6 +377,7 @@ class ParticipantAdminContact(BaseModel):
 
 
 class ParticipantAssessmentCard(BaseModel):
+    program_code: str | None = None
     program_definition_id: int | None = None
     program_version: str | None = None
     assessment_id: str | None = None

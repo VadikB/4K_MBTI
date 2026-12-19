@@ -21,6 +21,7 @@ from tests.integration.test_assessment_assignment_db import _controlled_as, _con
 from tests.integration.test_one_reply_program_db import evidence, old, student
 from tests.one_reply_m6 import evaluate, publish_registered_result
 from tests.one_reply_stand import ANSWERS, controlled_as, install, issue, one_reply_ready, or_db, organization, prepare, user
+from tests.historical_specialist import before_retirement
 from tests.one_reply_support import logistics_context, logistics_response
 
 pytestmark = pytest.mark.integration
@@ -207,7 +208,64 @@ def ordinary(s, uid, assignment, student_mode=False):
     return a
 
 
-def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch):
+def _historical_snapshot(c, ids):
+    result = {}
+    for table in ("assessments", "assessment_situations", "assessment_actions", "assessment_work",
+                  "assessment_clock_intervals", "assessment_m6_pairs"):
+        rows = c.execute(f"""SELECT to_jsonb(t)::text AS contents FROM {table} t
+            WHERE assessment_id=ANY(%s::uuid[]) ORDER BY 1""", (ids,)).fetchall()
+        result[table] = checksum([r["contents"] for r in rows])
+    return result
+
+
+def _check_withdrawal(s, spec, a, pending, pending_id, queued):
+    from Api.assessment import retirement
+
+    assert retirement.retired({"code": "specialist_pilot", "version": "2.3"})
+    removed = spec["program_id"]
+    def denied(response):
+        assert payload(response, 409)["detail"] == retirement.ERROR
+
+    for url, key in (("/users/admin/assessment-programs", "items"),
+                     ("/users/admin/organizations", "assessment_programs")):
+        assert removed not in [item["id"] for item in payload(s.platform.get(url))[key]]
+    state = payload(s.platform.get(s.path + "/assessment-program"))["connection"]
+    assert state["available_for_new_assignments"] is False
+    assert "assessment_execution" not in state["source_refs_json"]
+    assert payload(s.admin.get(s.path + "/assessment-source-options")) == {"configurations": [], "roles": []}
+    unavailable = payload(s.admin.post(s.assign_path, json={"assignment_ref": "specialist-pilot",
+        "program_definition_id": removed, "user_ids": [s.participant], "operation_id": "after-removal"}), 409)
+    assert unavailable["detail"] == "PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS"
+    denied(a.owner.get(a.url + "/runtime"))
+    denied(a.owner.post(a.url + "/runtime/prepare"))
+    denied(a.owner.put(a.url + "/runtime/" + a.current["situation_id"] + "/draft",
+                       json={"expected_version": 1, "text": "Поздняя запись"}))
+    for kind in ("start", "turn", "submit", "finish"):
+        denied(a.owner.post(a.url + "/runtime/commands", json={"kind": kind, "expected_position": 0,
+            "request_id": "withdrawn-" + kind, "situation_id": a.current["situation_id"]}))
+    assert s.owner.get(a.url + "/runtime").status_code == 404
+    for uid, assignment, client in ((pending, pending_id, s.signed_in(pending)), (a.participant, a.assignment, a.owner)):
+        denied(client.get(f"/users/assessment/assignments/{assignment}/assessment"))
+        denied(client.post(f"/users/assessment/assignments/{assignment}/prepare"))
+        assert not payload(client.get(f"/users/{uid}/acquaintance")).get("assignment_id")
+        assert payload(client.get(f"/users/{uid}/journey-state"))["next_action"] != "resume_assessment"
+        dashboard = payload(client.get(f"/users/{uid}/session-bootstrap"))["dashboard"]
+        assert not any(card.get("assignment_id") == assignment for card in dashboard["current_assessments"])
+    with s.connect() as c:
+        job = c.execute("""SELECT id FROM assessment_work WHERE assessment_id=%s AND state='queued'
+            AND kind IN ('dialogue','character')""", (queued.identity,)).fetchone()
+        assert job and worker.claim(c, job["id"]) is None
+        with pytest.raises(ValueError, match=retirement.ERROR):
+            old(c, s.connect.publisher)
+    assert job["id"] not in [item["id"] for item in worker.Dispatcher().sync()]
+    return {"withdrawn_program_id": removed, "version": "2.3", "administrative_issue": unavailable["detail"],
+            "participant": retirement.ERROR, "dialogue_claim": False, "listed": False, "resume": False}
+
+
+def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch, request):
+    legacy = pytest.MonkeyPatch()
+    request.addfinalizer(legacy.undo)
+    before_retirement(legacy)
     with or_db() as c:
         spec = old(c, or_db.publisher)
         study = student(c, or_db.publisher)
@@ -217,6 +275,7 @@ def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch
             older = user(c, s.organization, "older")
             pending = user(c, s.organization, "pending")
             archived = user(c, s.organization, "completed")
+            waiting = user(c, s.organization, "queued")
         pending_id = issue(s, spec, pending, "issue-pending")
         a = ordinary(s, older, issue(s, spec, older, "issue-older"))
         text = "Сначала проверю ограничения."
@@ -231,6 +290,17 @@ def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch
         with or_db() as c:
             targets = len(storage.assessment(c, d.identity)["plan_json"]["route"][0]["targets"])
         old_path, old_report, old_pdf, _ = register(d, _controlled_m6, targets)
+        queued = ordinary(s, waiting, issue(s, spec, waiting, "queued-dialogue"))
+        step(queued, "turn", 0, situation_id=queued.current["situation_id"],
+             expected_revision=queued.current["revision"], text="Поясните запрос.", recipients=["participant"])
+        with or_db() as c:
+            ids = [str(x["assessment_id"]) for x in c.execute(
+                "SELECT assessment_id FROM assessments WHERE program_definition_id=%s AND status<>'collection_closed'",
+                (spec["program_id"],))]
+            assert len(ids) == 3
+            frozen = _historical_snapshot(c, ids)
+        legacy.undo()
+        proof = _check_withdrawal(s, spec, a, pending, pending_id, queued)
         enrollment = payload(b.admin.post(b.assign_path, json={"assignment_ref": "student-pilot",
             "user_ids": [b.participant], "operation_id": "issue-student", "program_definition_id": study["program_id"]}))
         enrolled = ordinary(b, b.participant, enrollment["items"][0]["assignment_id"], True)
@@ -238,7 +308,7 @@ def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch
             controls = sentinels(c, b.organization, user(c, b.organization, "control"))
             candidate = install(c, or_db.publisher)
             assert programs.current_connection(c, organization_id=s.organization)["program_definition_id"] == spec["program_id"]
-            assert old(c, or_db.publisher) == spec and student(c, or_db.publisher) == study
+            assert student(c, or_db.publisher) == study
             assert install(c, or_db.publisher) == candidate
         or_db.restart()
         or_db.application_check()
@@ -248,24 +318,30 @@ def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch
                  "assignment_ref": "specialist-pilot", "operation_id": "switch-issue"}
         assert payload(s.admin.post(s.assign_path, json=stale), 409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
         fresh = {**stale, "program_definition_id": candidate["program_id"]}
+        for uid in (older, pending):
+            protected_request = {**fresh, "user_ids": [uid], "operation_id": f"preserve-{uid}"}
+            assert payload(s.admin.post(s.assign_path, json=protected_request),
+                           409)["detail"] == "ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN"
         accepted = payload(s.admin.post(s.assign_path, json=fresh))
         s.assignment = accepted["items"][0]["assignment_id"]
         s.program = candidate
         prepare(s, professional=logistics_context())
-        assert read(a)["current_situation"] == previous["current_situation"]
+        assert payload(a.owner.get(a.url + "/runtime"), 409)["detail"] == "SPECIALIST_DIALOGUE_RETIRED"
         assert read(enrolled)["current_situation"] == enrolled.current
-        ordinary(s, pending, pending_id)
-        payload(s.platform.put(s.path + "/assessment-program", json={"program_definition_id": spec["program_id"],
-                                                                    "operation_id": "switch-back"}))
+        rejected = payload(s.platform.put(s.path + "/assessment-program", json={
+            "program_definition_id": spec["program_id"], "operation_id": "switch-back"}), 409)
+        assert rejected["detail"] == "PROGRAM_NOT_AVAILABLE"
+        payload(s.platform.put(s.path + "/assessment-program", json={
+            "program_definition_id": spec["program_id"], "operation_id": "initial-connect"}))
         assert payload(s.admin.post(s.assign_path, json=fresh)) == accepted
         assert payload(s.admin.post(s.assign_path, json=stale), 409)["detail"] == "ASSIGNMENT_OPERATION_SCOPE_MISMATCH"
         payload(s.platform.put(s.path + "/assessment-program", json=selected))
         with or_db() as c:
-            assert programs.current_connection(c, organization_id=s.organization)["program_definition_id"] == spec["program_id"]
+            assert programs.current_connection(c, organization_id=s.organization)["program_definition_id"] == candidate["program_id"]
             c.execute("UPDATE assessment_program_definitions SET status='retired' WHERE id=%s", (candidate["program_id"],))
             assert candidate["program_id"] not in {p["id"] for p in programs.list_assignable(c)}
         assert payload(s.admin.post(s.assign_path, json={**fresh, "operation_id": "withdrawn"}),
-                       409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
+                       409)["detail"] == "PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS"
 
         def eligible_neighbor():
             submit(enrolled, enrolled.current, recipients=["participant"])
@@ -280,6 +356,11 @@ def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch
         with or_db() as c:
             assert protected(c) == controls
             evidence("protected.json", controls)
+            assert _historical_snapshot(c, ids) == frozen
+            evidence("withdrawal.json", {**proof, "frozen": frozen, "unchanged": True, "open_old": len(ids),
+                                         "reconnect": rejected["detail"]})
+        closed_runtime = read(d)
+        assert not closed_runtime["current_situation"] and not closed_runtime["allowed_actions"]
         assert payload(s.owner.get(url)) == report
         assert payload(d.owner.get(old_path)) == old_report
         again = d.owner.get(old_path + "/pdf")
@@ -292,5 +373,5 @@ def test_switch_with_old_draft_pending_assignment_and_student(or_db, monkeypatch
             folder = Path(base) / "specialist-23"
             (folder / "before.pdf").write_bytes(old_pdf)
             (folder / "after.pdf").write_bytes(again.content)
-        assert read(a)["current_situation"] == previous["current_situation"]
+        assert payload(a.owner.get(a.url + "/runtime"), 409)["detail"] == "SPECIALIST_DIALOGUE_RETIRED"
         assert b.admin.get("/users/admin/m8-access/reports/" + report["id"]).status_code in (403, 404)

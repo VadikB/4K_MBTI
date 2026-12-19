@@ -68,6 +68,10 @@ def s02_open_first():
 @contextmanager
 def recovery_scenario(release_db, monkeypatch, *, program="specialist", open_first=True, owner_role="member",
                       prepare_first=True):
+    if program == "specialist":
+        from tests.historical_specialist import before_retirement
+
+        before_retirement(monkeypatch)
     clock = SimpleNamespace(now=datetime.now(timezone.utc))
     monkeypatch.setattr(storage, "now", lambda connection: clock.now)
     monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)

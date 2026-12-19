@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 from uuid import UUID
 
-from Api.assessment import storage as db
+from Api.assessment import retirement, storage as db
 from Api import preparation_observation as observations
 from Api.m5_case_runtime import checksum
 
@@ -309,8 +309,8 @@ def diagnose(c, scope, *, detail=False):
 
 def assessment_scope(c, identity, *, owner=None):
     """Allow diagnostics even when the broken plan cannot be read."""
-    return c.execute("""SELECT a.assessment_id,a.assignment_id,a.program_checksum,a.plan_checksum,
-        a.status,a.position,aa.organization_id
+    return c.execute(f"""SELECT a.assessment_id,a.assignment_id,a.program_checksum,a.plan_checksum,
+        a.status,a.position,aa.organization_id, {retirement.retired_sql('a')} AS is_withdrawn
         FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
         WHERE a.assessment_id=%s AND (%s::bigint IS NULL OR a.owner_user_id=%s)
           AND (%s::bigint IS NULL OR (aa.status='active' AND aa.revoked_at IS NULL
@@ -326,7 +326,8 @@ def profile_scope(c, assignment_id, owner):
 
     if not schema_available(c):
         return None
-    return c.execute("""SELECT a.assessment_id,a.assignment_id,a.program_checksum,a.plan_checksum,aa.organization_id
+    return c.execute(f"""SELECT a.assessment_id,a.assignment_id,a.program_checksum,a.plan_checksum,aa.organization_id,
+        {retirement.retired_sql('a')} AS is_withdrawn
         FROM assessments a JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
         WHERE a.assignment_id=%s AND a.owner_user_id=%s AND aa.recipient_user_id=a.owner_user_id
           AND aa.status='active' AND aa.revoked_at IS NULL
@@ -521,9 +522,10 @@ def report_delivery(c, report_id, stage, failed):
 def watchdog(c):
     """Project expired leases and delayed/missing jobs without changing business state."""
     delay = observations.delay_seconds()
-    queued = c.execute("""SELECT w.id,w.assessment_id,w.state FROM assessment_work w
+    queued = c.execute(f"""SELECT w.id,w.assessment_id,w.state FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE (a.status<>'collection_closed' OR w.kind IN ('m6','m6_indicator','report'))
+          AND ({retirement.active_sql('a')})
           AND (w.kind <> 'm6' OR a.status='collection_closed'
                OR a.plan_json->'execution'->>'m6_start' IS DISTINCT FROM 'after_collection_closed')
           AND ((w.state='running' AND w.lease_until<=clock_timestamp())
@@ -550,7 +552,7 @@ def watchdog(c):
         transition(c,assessment_scope(c,work['assessment_id']),'queue',work['id'],'failed',
                    code='ASSESSMENT_LEASE_EXPIRED' if work['state']=='running' else 'ASSESSMENT_WORK_DELAYED',
                    work_id=work['id'])
-    missing = c.execute("""SELECT * FROM (
+    missing = c.execute(f"""SELECT missing.* FROM (
         SELECT s.assessment_id,s.created_at,'missing:prepare:'||s.situation_id AS operation
           FROM assessment_situations s WHERE s.state='preparing'
             AND NOT EXISTS (SELECT 1 FROM assessment_work w WHERE w.situation_id=s.situation_id
@@ -570,7 +572,10 @@ def watchdog(c):
             AND NOT EXISTS (SELECT 1 FROM assessment_work w WHERE w.work_key='report:'||v.id::text)
             AND NOT EXISTS (SELECT 1 FROM m8_reports p WHERE p.result_revision_id=v.id AND p.audience='assessee')
         ) missing(assessment_id,at,operation)
+        JOIN assessments a ON a.assessment_id=missing.assessment_id
         WHERE at <= clock_timestamp() - %s * interval '1 second'
+          AND (NOT ({retirement.retired_sql('a')})
+               OR (a.status='collection_closed' AND split_part(operation,':',2) IN ('m6','report')))
           AND NOT EXISTS (SELECT 1 FROM preparation_observations o WHERE o.source='assessment_incident'
                AND o.stage='queue' AND o.scope_json->>'outcome'='failed'
                AND o.scope_json->>'assessment_id'=missing.assessment_id::text

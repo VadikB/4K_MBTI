@@ -1,7 +1,6 @@
-"""Публикация Specialist на общем TEST через штатный lifecycle №03.
+"""Автономный просмотр Specialist 2.4 (WORKING, CURRENT=False).
 
-Default — offline preview. Target guard shared with the existing STUD operator
-command; never accepts a remote database URL or a route inferred from old plans.
+Выпуск 2.3 закрыт. Публикация 2.4 на общем TEST недоступна.
 """
 from __future__ import annotations
 import argparse
@@ -14,13 +13,16 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def preview(*, one_reply=False):
     from Api import m5_one_reply_catalog, m5_specialist_passport_catalog
+    from Api.specialist_publication import require_installable
     source = m5_one_reply_catalog if one_reply else m5_specialist_passport_catalog
+    require_installable(source.PACKAGE_VERSION)
     from Api.assessment_role_profiles import role_checksum
     catalog=source.load_catalog(ROOT/source.CATALOG_PATH)
     package=json.loads((ROOT/'assessment_definitions/role_profiles/competencies_4k/1.1/base_roles.json').read_text(encoding='utf-8'))
     role=next(r for r in package['base_roles'] if r['code']=='specialist_expert')
     definition={'schema_version':1,'kind':'base_role','methodology_version':'1.1',**role}
     return {'program':f'{source.PROGRAM_CODE}@{source.PROGRAM_VERSION}',
+        **({key:catalog['manifest'][key] for key in ('source_status','CURRENT')} if one_reply else {}),
         'catalog':f'{source.CATALOG_ID}@{source.CATALOG_VERSION}',
         'route':[{'id':i,'version':v} for i,v in catalog['cases']],
         'role':{'code':role['code'],'checksum':role_checksum(definition)}}
@@ -71,13 +73,15 @@ def main(argv=None):
     if args.publish:
         if not args.publisher_user_id or args.publisher_user_id<1:parser.error('--publish requires positive --publisher-user-id')
         principal=_require_test_environment()
+        from Api.specialist_publication import require_installable
+        require_installable()
         from Api.database import get_connection
         with get_connection() as c:
             _require_test_connection(c)
             result=publish(c,publisher=args.publisher_user_id,principal=principal)
     else:
         if args.publisher_user_id is not None:parser.error('--publisher-user-id requires --publish')
-        result={'applied':False,**preview()}
+        result={'applied':False,**preview(one_reply=True)}
     print(json.dumps(result,ensure_ascii=False));return 0
 
 if __name__=='__main__':raise SystemExit(main())

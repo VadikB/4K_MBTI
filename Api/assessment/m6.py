@@ -4,7 +4,7 @@ from json import JSONDecodeError
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import addressing, m6_binding, m6_input, m6_result, m6_retry, problems, research
+from Api.assessment import addressing, m6_binding, m6_input, m6_result, m6_retry, problems, research, retirement
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -38,7 +38,8 @@ def related_problems(c,situation_id):
 def _waiting(row):
     policy = row['plan_json'].get('execution', {}).get('m6_start')
     return row['status'] != 'collection_closed' and (
-        research.marked(row) or policy == 'after_collection_closed' or addressing.one_reply(row['plan_json']))
+        retirement.unavailable(row) or research.marked(row)
+        or policy == 'after_collection_closed' or addressing.one_reply(row['plan_json']))
 
 
 def fanout(c,row,root):
@@ -88,9 +89,10 @@ def fanout(c,row,root):
 
 
 def fanout_pending(c, *, limit=50):
-    candidates = c.execute("""SELECT w.id,w.assessment_id FROM assessment_work w
+    candidates = c.execute(f"""SELECT w.id,w.assessment_id FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE w.kind='m6' AND w.state='queued'
+          AND ({retirement.active_sql('a')})
           AND (a.status='collection_closed' OR (
               a.plan_json->>'test_research' IS DISTINCT FROM %s
               AND a.plan_json->'execution'->>'m6_start' IS DISTINCT FROM 'after_collection_closed'
@@ -230,7 +232,8 @@ def process(connect,job,provider):
         work = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(job['id'],)).fetchone()
         disposition = 'discarded'
         terminal = False
-        if work['state'] == 'running' and work['attempt_token'] == job['attempt_token']:
+        if (work['state'] == 'running' and work['attempt_token'] == job['attempt_token']
+                and not retirement.unavailable(row)):
             try:
                 with c.transaction():
                     if error:
@@ -286,6 +289,7 @@ def process(connect,job,provider):
 
 def retry(c,identity,work_id,*,revalidate=False):
     row = db.assessment(c,identity)
+    require(not retirement.unavailable(row), retirement.ERROR)
     work = c.execute("SELECT * FROM assessment_work WHERE id=%s AND assessment_id=%s FOR UPDATE",(work_id,row['assessment_id'])).fetchone()
     require(work is not None and work['kind'] in {'m6','m6_indicator'} and work['state'] == 'failed', 'M6_NOT_RETRYABLE')
     payload={'max_attempts':work['attempt']+3}

@@ -52,6 +52,7 @@ export const dashboardHarness = () => {
   vm.createContext(context);
   const load = name => fs.readFileSync(new URL('../../../web/js/' + name, import.meta.url), 'utf8').replace(/^import[\s\S]*?from ['"][^'"]+['"];\n/gm, '').replace(/^export /gm, '');
   vm.runInContext(load('preparation-status.js'), context);
+  vm.runInContext(load('assessment-program.js'), context);
   vm.runInContext(load('screens/dashboard.js') + '\nglobalThis.subject = { renderDashboard, refreshDashboard };', context);
   return { context, document, state: context.state, render: context.subject.renderDashboard, refresh: context.subject.refreshDashboard,
     card: id => context.dashboardPanel.querySelectorAll('article').find(n => n.dataset.cycleId === id) };

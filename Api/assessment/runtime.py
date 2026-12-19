@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from Api.assessment import clock, storage as db
-from Api.assessment import addressing
+from Api.assessment import addressing, retirement
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
@@ -155,8 +155,11 @@ def _written_projection(c, row, situation, presented):
 
 
 def project(c,row,at):
+    if retirement.unavailable(row):
+        raise ValueError(retirement.ERROR)
     timing=clock_state(c,row,at)
-    situation=db.current(c,row)
+    # A closed historical report still has a processing screen, never a dialogue.
+    situation = None if retirement.retired(row["plan_json"].get("program")) else db.current(c,row)
     written = addressing.one_reply(row['plan_json'])
     current=None
     if situation:
@@ -235,6 +238,7 @@ def prepare_position(c,row,position,at):
 
 def prepare(c,identity,owner,*,at=None):
     row=db.assessment(c,identity,owner=owner)
+    retirement.require_available(row["plan_json"].get("program"))
     at=at or db.now(c)
     expire(c,row,at)
     if row['status']=='planned':
@@ -346,7 +350,7 @@ def close_collection(c,row,at,reason):
 
 
 def expire(c,row,at):
-    if row['status']=='collection_closed':return
+    if row['status']=='collection_closed' or retirement.unavailable(row):return
     state=clock_state(c,row,at)
     if state['expired_at'] is not None:
         close_collection(c,row,state['expired_at'],state['reason'])
@@ -378,7 +382,9 @@ def _lock_participant_assessment(c, identity, owner):
     assignment = recovery.assignment_scope(c, identity, owner=owner, lock=True)
     if not recovery.active_assignment(assignment):
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
-    return db.assessment(c, identity, owner=owner)
+    row = db.assessment(c, identity, owner=owner)
+    retirement.require_available(row["plan_json"].get("program"))
+    return row
 
 
 def command(c,identity,owner,request_id,request,*,at=None):

@@ -215,7 +215,8 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
     if not assignment:
         raise ValueError('ASSIGNMENT_NOT_AVAILABLE')
     from Api.assessment import research
-    from Api.assessment.assignment import record_assignment, schema_available as assessment_schema, supports_program
+    from Api.assessment.assignment import record_assignment, schema_available as assessment_schema
+    from Api.assessment_programs import assignable
 
     prior = connection.execute("""SELECT * FROM organization_assessment_source_bindings
         WHERE assignment_id=%s AND operation_id=%s""", (assignment_id, operation_id)).fetchone()
@@ -235,7 +236,7 @@ def bind(connection, *, assignment_id: int, organization_id: int, configuration_
             raise ValueError('ASSIGNMENT_EXECUTION_UNAVAILABLE')
         if not program_binding or pinned['program_definition_id'] != program_binding.get('program_definition_id'):
             raise ValueError('ASSESSMENT_ASSIGNMENT_PROGRAM_FROZEN')
-    if not program_binding or not supports_program(program_binding):
+    if not program_binding or not assignable(program_binding):
         raise ValueError('PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS')
     if (program_binding.get('organization_id'), program_binding.get('assignment_ref'),
             program_binding.get('assessment_configuration_id'), program_binding.get('role_profile_version_id')) != (

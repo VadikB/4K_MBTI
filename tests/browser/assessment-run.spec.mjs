@@ -351,7 +351,7 @@ function participantView({ position = 0, attempt = null, background = false, pre
   };
 }
 
-async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssessment = null, userId = 8, runId = identity } = {}) {
+async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssessment = null, userId = 8, runId = identity, retired = false } = {}) {
   const user = { id: userId, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
   const runtimePath = `/users/assessment/${runId}/runtime`;
   await page.route('**/users/**', async (route) => {
@@ -370,7 +370,8 @@ async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssess
   await page.goto(`${base}/?screen=assessment-run&assessment_id=${runId}`);
   const panel = page.locator('#assessment-run-panel');
   const refresh = panel.getByRole('button', { name: 'Проверить состояние', exact: true });
-  await expect(refresh).toBeVisible();
+  if (retired) await expect(panel.getByRole('status')).toContainText('больше недоступна для прохождения');
+  else await expect(refresh).toBeVisible();
   return { panel, refresh };
 }
 
@@ -1838,21 +1839,72 @@ test('OR-05 предупреждения, переход 7 → 8 и открыт
   await page.screenshot({ path: info.outputPath('or-report.png'), fullPage: true });
 });
 
-test('OR-05 два назначения в организации после смены версии', async ({ browser, page }) => {
+test('OR-05 Student сохраняет диалог, Специалист открывает письменный режим', async ({ browser, page }) => {
   const prior = await browser.newPage();
   const priorId = '349922ba-831b-4b93-91fe-86f7160bbd4f';
-  const dialogue = controlsRuntime({ ...participantView(), assessment_id: priorId, planned_total: 9 });
+  const dialogue = controlsRuntime({ ...participantView({ caseId: 'CASE.STUD.02', position: 1 }), assessment_id: priorId, planned_total: 5 });
   const a = await openControls(prior, dialogue, { userId: 7, runId: priorId });
   const b = await openControls(page, controlsRuntime(await writtenView(3)));
   await Promise.all([page.reload(), prior.reload()]);
   await expect(a.editor).toHaveValue(draftText);
   await expect(a.button('turn')).toBeEnabled();
-  await expect(a.panel).toContainText('Ситуаций в плане: 9');
+  await expect(a.panel).toContainText('Ситуаций в плане: 5');
   await expect(b.panel).toContainText('Ситуация 4 из 8');
   await expect(b.button('turn')).toHaveCount(0);
   await expect(b.editor).toHaveValue('');
   await prior.close();
 });
+
+test('OR-05 прежняя ссылка не запускает оценку, отчёт в истории открывается', async ({ page }, info) => {
+  const report = structuredClone(shortProgramReport);
+  const priorId = '349922ba-831b-4b93-91fe-86f7160bbd4f';
+  Object.assign(report, { assessment_id: priorId, owner_user_id: 8, program_name: 'Сохранённая оценка' });
+  const old = { program_code: 'specialist_pilot', program_version: '2.3', runtime_kind: 'assessment' };
+  const dashboard = {
+    current_assessments: [{ ...old, assessment_id: identity, title: 'Устаревший запуск', status: 'active',
+      action: 'resume_assessment', button_label: 'Продолжить прежнюю оценку' }],
+    completed_assessments: [{ ...old, assessment_id: priorId, report_id: report.id, title: report.program_name,
+      status: 'closed', status_label: 'Результаты готовы', action: 'open_report', button_label: 'Открыть отчёт' }],
+  };
+  const calls = [];
+  const { panel } = await openMockRun(page, (route, suffix) => {
+    calls.push([route.request().method(), suffix]);
+    return json(route, { detail: 'SPECIALIST_DIALOGUE_RETIRED' }, 409);
+  }, { dashboard, retired: true });
+  await page.reload();
+  await expect(panel.getByRole('status')).toContainText('сохранённые отчёты и новые назначения');
+  await expect(panel.locator('textarea, [data-command], [data-audience], [data-refresh]')).toHaveCount(0);
+  await expect(panel).not.toContainText(/2\.3|SPECIALIST|Ситуаций в плане/);
+  await page.screenshot({ path: info.outputPath('or12-retired.png'), fullPage: true });
+  await panel.getByRole('button', { name: 'Мои оценки' }).click();
+  const cabinet = page.locator('#dashboard-panel');
+  await expect(cabinet).toBeVisible();
+  await expect(cabinet).not.toContainText('Устаревший запуск');
+  await page.route('**/users/assessment/m8/reports/' + report.id, (route) => json(route, report));
+  await page.route('**/users/assessment/m8/assessments/' + priorId + '/reports/latest', (route) => json(route, report));
+  await cabinet.getByRole('button', { name: 'Открыть отчёт' }).click();
+  await expect(page.locator('#m8-report-metadata')).toContainText(report.program_name);
+  await expect(page.locator('#m8-report-state')).toHaveText('Результат готов');
+  expect(calls).toEqual([['GET', ''], ['GET', '']]);
+});
+
+for (const stage of ['read', 'draft', 'submit']) {
+  test('OR-05 открытая вкладка скрывает прежний диалог после отказа ' + stage, async ({ page }) => {
+    const backend = controlsRuntime(participantView());
+    const ui = await openControls(page, backend);
+    await expect(ui.editor).toHaveValue(draftText);
+    backend[stage] = (route) => json(route, { detail: { code: 'SPECIALIST_DIALOGUE_RETIRED' } }, 409);
+    if (stage === 'read') await ui.refresh.click();
+    else if (stage === 'draft') await ui.editor.fill('Устаревший черновик');
+    else await ui.button('turn').click();
+    await expect(ui.panel.getByRole('status')).toContainText('больше недоступна для прохождения');
+    await expect(ui.panel).not.toContainText(draftText);
+    await expect(ui.panel.locator('textarea, [data-command], [data-audience], [data-pending-command], [data-refresh]')).toHaveCount(0);
+    await expect(ui.panel.getByRole('button')).toHaveCount(1);
+    expect(backend.requests.commands.length).toBe(stage === 'submit' ? 1 : 0);
+    expect(backend.requests.receipts).toHaveLength(0);
+  });
+}
 
 test('OR-05 знакомство с назначенной программой и уточнение полномочий', async ({ page }) => {
   const user = { id: 8, email: 'synthetic@example.test', full_name: 'Участник' };
@@ -1885,4 +1937,13 @@ test('OR-05 знакомство с назначенной программой 
   await page.reload();
   await expect(panel).toContainText('роль и полномочия для всех ситуаций');
   await expect(panel.getByRole('button', { name: 'Проверить ещё раз' })).toBeVisible();
+  // Cached acquaintance from before retirement must not re-open the old instructions or request a new plan.
+  const writes = [];
+  page.on('request', (request) => { if (request.method() === 'POST') writes.push(new URL(request.url()).pathname); });
+  acquaintance.assigned_assessment = { assessment_id: identity, assignment_id: 1, status: 'awaiting_profile',
+    program: { code: 'specialist_pilot', version: '2.3' } };
+  await page.reload();
+  await expect(page.locator('#assessment-run-panel [role=status]')).toContainText('больше недоступна для прохождения');
+  await expect(panel).not.toBeVisible();
+  expect(writes.filter((path) => /resolve-profile|prepare/.test(path))).toEqual([]);
 });

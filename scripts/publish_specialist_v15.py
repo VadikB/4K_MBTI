@@ -7,7 +7,7 @@ from pathlib import Path
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
-from Api.specialist_publication import publish
+from Api.specialist_publication import publish, require_installable
 
 
 def main():
@@ -19,6 +19,7 @@ def main():
     parser.add_argument('--decision-basis', required=True)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
+    require_installable()
     url = os.environ.get('TEST_DATABASE_URL', '')
     parameters = conninfo_to_dict(url)
     database = parameters.get('dbname', '')

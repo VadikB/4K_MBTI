@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from Api.assessment import one_reply, research
+from Api.assessment import one_reply, research, retirement
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -119,9 +119,11 @@ def supports_program(program: dict) -> bool:
 
 def record_assignment(connection, assignment: dict, program: dict | None) -> None:
     """Record the Assessment in the transaction that creates its assignment."""
+    from Api.assessment_programs import assignable
+
     if assignment["assignment_ref"] == research.ASSIGNMENT_REF:
         raise ValueError("ASSESSMENT_RESEARCH_ASSIGNMENT_DISABLED")
-    if not program or not supports_program(program):
+    if not program or not assignable(program):
         raise ValueError("PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS")
     if one_reply.selected(program):
         one_reply.require_stand(connection)
@@ -263,13 +265,16 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
 
     if not schema_available(connection):
         return
-    row = connection.execute("""SELECT a.*, assignment.assignment_ref FROM assessments a
+    row = connection.execute("""SELECT a.*, assignment.assignment_ref, p.code, p.version FROM assessments a
         JOIN organization_assessment_assignments assignment ON assignment.id=a.assignment_id
+        JOIN assessment_program_definitions p ON p.id=a.program_definition_id
         WHERE a.assignment_id=%s AND a.owner_user_id=%s
           AND assignment.status='active' AND assignment.revoked_at IS NULL FOR UPDATE OF a""",
         (assignment_id, owner_user_id)).fetchone()
     if row is None:
         return
+    if row["status"] != "collection_closed":
+        retirement.require_available(row)
     if row["plan_json"] is not None:
         if profile_id != row["profile_id"] or checksum(row["plan_json"]) != row["plan_checksum"]:
             raise ValueError("ASSESSMENT_FROZEN_PLAN_MISMATCH")
@@ -338,7 +343,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                                     row["assessment_id"]))
 
 
-def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> dict | None:
+def read_assignment(connection, *, assignment_id: int, owner_user_id: int,
+                    for_preparation: bool = False) -> dict | None:
     if not schema_available(connection):
         return None
     row = connection.execute("""SELECT a.assessment_id,a.assignment_id,a.status,a.position,a.elapsed_seconds,
@@ -354,6 +360,10 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int) -> di
               WHERE m.user_id=a.owner_user_id AND m.organization_id=assignment.organization_id)""",
         (assignment_id, owner_user_id)).fetchone()
     if not row:
+        return None
+    if for_preparation:
+        retirement.require_available(row)
+    if row["status"] != "collection_closed" and retirement.retired(row):
         return None
     plan = row["plan_json"]
     public = {"assessment_id": str(row["assessment_id"]), "assignment_id": row["assignment_id"],
@@ -383,7 +393,8 @@ def prepare_assignment(connection, *, assignment_id: int, owner_user_id: int) ->
     from Api.acquaintance import preparation_scope
 
     try:
-        assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id)
+        assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=owner_user_id,
+                                   for_preparation=True)
     except ValueError as exc:
         raise PlanningFailure(str(exc), assignment_id) from exc
     if assigned is None:

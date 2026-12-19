@@ -12,13 +12,20 @@ from Api.assessment_methodology_publication import (
 from Api.assessment_role_profiles import load_published_role_profile
 from Api.m5_case_runtime import checksum
 from Api import m5_one_reply_catalog, m5_specialist_passport_catalog
-from Api.assessment import one_reply
+from Api.assessment import one_reply, retirement
 from Api.m5_specialist_passport_catalog import PACKAGE_VERSION
 from Api.m5_catalog_integrity import catalog_readback, publish_catalog, require_release_publisher
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGURATION = "specialist_pilot_v2_3"
 PROGRAM_NAME = "Пилот 4К · 9 кейсов"
+
+
+def require_installable(package_version=PACKAGE_VERSION):
+    """Keep archived passports readable for historical catalog verification."""
+    if package_version == PACKAGE_VERSION:
+        retirement.require_available({"code": m5_specialist_passport_catalog.PROGRAM_CODE,
+                                      "version": m5_specialist_passport_catalog.PROGRAM_VERSION})
 
 
 def _bank(connection, package_version):
@@ -46,6 +53,7 @@ def _targets(case, m2):
 
 
 def import_passports(connection, *, package_version=PACKAGE_VERSION):
+    require_installable(package_version)
     bank = _bank(connection, package_version)
     catalog = bank.load_catalog(ROOT / bank.CATALOG_PATH)
     manifest = catalog['manifest']
@@ -214,6 +222,7 @@ def _read_existing(connection, existing, source, keys, baseline, role_id, bank):
 
 def publish(connection, *, publisher, role_id, route, reason, baseline_configuration_id=None, package_version=PACKAGE_VERSION):
     """Publish the approved program or verify its exact existing definition."""
+    require_installable(package_version)
     require_release_publisher(connection, publisher)
     with connection.transaction():
         bank = _bank(connection, package_version)

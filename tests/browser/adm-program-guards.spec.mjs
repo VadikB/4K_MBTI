@@ -96,8 +96,12 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
     const current = connection(state.program);
     if (!current) return current;
     if (state.rolesMode === 'one-reply') Object.assign(current, {
-      assignment_ref: 'pilot-11', program_name: 'Специалист',
-      program_version: state.program === 11 ? '2.3' : '2.4', planned_total: state.program === 11 ? 9 : 8,
+      assignment_ref: 'pilot-11', program_code: 'specialist_pilot', program_name: 'Специалист',
+      program_version: state.program === 11 ? '2.4' : '2.4-test', planned_total: 8,
+    });
+    if (state.rolesMode === 'retired' && state.program === 11) Object.assign(current, {
+      program_code: 'specialist_pilot', program_version: '2.3', program_name: 'Прежний специалист',
+      planned_total: 9, available_for_new_assignments: true,
     });
     if (state.rolesMode === 'none') { current.roles = []; current.role_capabilities = []; }
     if (state.rolesMode === 'unavailable') current.role_capabilities = current.role_capabilities.map((role) => ({
@@ -131,7 +135,11 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       ...(state.unknown ? {} : { assessment_program: fixtureConnection() }) };
   };
   const listing = () => ({ is_superadmin: superadmin,
-    assessment_programs: [11, 12].map((id) => ({ id, name: `Синтетическая программа ${id}`, version: `synthetic-${id}` })),
+    assessment_programs: state.rolesMode === 'retired' ? [
+      { id: 11, code: 'specialist_pilot', name: 'Прежний специалист', version: '2.3' },
+      { id: 12, code: 'specialist_pilot', name: 'Специалист', version: '2.4', planned_total: 8 },
+      { id: 13, code: 'student_pilot', name: 'Студент', version: '1.0', planned_total: 5 },
+    ] : [11, 12].map((id) => ({ id, name: `Синтетическая программа ${id}`, version: `synthetic-${id}` })),
     items: [organization(3, 'Синтетическая организация'),
       ...(selfEnrollment ? [organization(4, 'Вторая организация')] : [])],
   });
@@ -254,6 +262,28 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   return state;
 }
 
+test('OR-05 устаревший каталог не предлагает отключённого специалиста', async ({ page }, info) => {
+  const state = await fixture(page, { rolesMode: 'retired', unknown: true });
+  await connectForm(page).locator('[data-action="check-program-connection"]').click();
+  await expect(connectForm(page)).toContainText('Сохранённое подключение больше не позволяет назначать оценки');
+  expect(state.reads).toBe(1);
+  const select = connectForm(page).locator('select[name="program_definition_id"]');
+  await expect(select.locator('option')).toHaveCount(3);
+  await expect(select).toHaveValue('');
+  await expect(select).not.toContainText('2.3');
+  await expect(select).toContainText('Специалист · ситуаций в плане — 8');
+  await expect(select).toContainText('Студент · ситуаций в плане — 5');
+  await expect(connectForm(page)).toContainText('Прежняя программа недоступна');
+  await evidence(page, state, info, 'or12-versions');
+  await select.evaluate((element) => {
+    element.add(new Option('Сохранённый выбор', '11'));
+    element.value = '11';
+  });
+  await forcedSubmit(connectForm(page));
+  await settled(page);
+  expect(state.puts).toBe(0);
+});
+
 for (const bulk of [false, true]) test('OR-05 подтверждение версии программы ' + (bulk ? 'для списка' : 'для участника'), async ({ page }, info) => {
   const state = await fixture(page, { superadmin: false, rolesMode: 'one-reply', saved: [revision('pilot-11')],
     additionalMembers: [{ user_id: 29, email: 'member29@example.test', full_name: 'Второй участник',
@@ -273,12 +303,12 @@ for (const bulk of [false, true]) test('OR-05 подтверждение вер�
     await expect(dialog.locator('[data-assignment-program]')).toContainText(expected);
     return dialog.getByRole('button', { name: 'Назначить оценку', exact: true });
   };
-  const old = await choose('2.3', 9);
+  const old = await choose('2.4', 8);
   state.program = 12;
   await old.click();
   await expect(card(page).getByRole('status').filter({ hasText: 'Программа изменилась. Проверьте версию и подтвердите назначение ещё раз.' })).toBeVisible();
   await evidence(page, state, info, 'or-stale-' + (bulk ? 'bulk' : 'individual'));
-  const fresh = await choose('2.4', 8);
+  const fresh = await choose('2.4-test', 8);
   expect(scopedPosts(state)).toHaveLength(1);
   await fresh.click();
   await expect.poll(() => scopedPosts(state).length).toBe(2);

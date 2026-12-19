@@ -342,6 +342,15 @@ def publication_plan(
     }
 
 
+def _require_installable_package(plan):
+    from Api import m5_specialist_passport_catalog
+
+    if plan["package_id"] == m5_specialist_passport_catalog.PACKAGE_ID:
+        from Api.specialist_publication import require_installable
+
+        require_installable(plan["package_version"])
+
+
 def publish_catalog(
     connection, *, catalog_id: str, catalog_version: str, package_db_id: int,
     case_version_ids: list[int], usage_scope: str, published_by: int, decision_basis: str,
@@ -430,6 +439,7 @@ def publish_catalog(
                "published_by": published_by, "decision_basis": decision_basis.strip()}
     request_hash = checksum(request)
     if dry_run:
+        _require_installable_package(plan)
         return {"dry_run": True, "request_hash": request_hash, **plan}
     if not plan["publishable"]:
         raise ValueError("M5_CATALOG_CASE_NOT_ADMITTED")
@@ -446,6 +456,7 @@ def publish_catalog(
             raise ValueError("IDEMPOTENCY_CONFLICT")
         return {"dry_run": False, "idempotent": True, "catalog_db_id": int(existing["id"]),
                 "manifest_checksum": existing["manifest_checksum"]}
+    _require_installable_package(plan)
     manifest = {"schema_version": 1, "catalog_id": catalog_id, "catalog_version": catalog_version,
                 "package_ref": {"id": plan["package_id"], "version": plan["package_version"],
                                 "checksum": plan["package_checksum"]},

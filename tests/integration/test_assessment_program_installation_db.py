@@ -64,7 +64,10 @@ def _registry(connection):
 
 
 @pytest.mark.parametrize("order", [(SPECIALIST, STUDENT), (STUDENT, SPECIALIST)], ids=["spec-first", "stud-first"])
-def test_install_and_read_same_version_in_either_order(release_db, sources, order):
+def test_historical_install_and_read_same_version_in_either_order(release_db, sources, order, monkeypatch):
+    from tests.historical_specialist import before_retirement
+
+    before_retirement(monkeypatch)
     publisher, alternate, ordinary_user = sources
     bundle = student_pilot_test_bundle.load_test_release()
     with release_db() as connection:
@@ -97,7 +100,10 @@ def test_install_and_read_same_version_in_either_order(release_db, sources, orde
 
 
 @pytest.mark.parametrize("key", [SPECIALIST, STUDENT], ids=["spec-conflict", "stud-conflict"])
-def test_conflicting_definition_is_preserved(release_db, sources, key):
+def test_historical_conflicting_definition_is_preserved(release_db, sources, key, monkeypatch):
+    from tests.historical_specialist import before_retirement
+
+    before_retirement(monkeypatch)
     publisher, alternate, _ = sources
     bundle = student_pilot_test_bundle.load_test_release()
     other = STUDENT if key == SPECIALIST else SPECIALIST
@@ -120,7 +126,10 @@ def test_conflicting_definition_is_preserved(release_db, sources, key):
         assert _registry(connection) == before
 
 
-def test_direct_specialist_preview_can_roll_back(release_db, sources):
+def test_historical_direct_specialist_preview_can_roll_back(release_db, sources, monkeypatch):
+    from tests.historical_specialist import before_retirement
+
+    before_retirement(monkeypatch)
     publisher, _, _ = sources
     contract = release_specialist_test.preview()
     with release_db() as connection:

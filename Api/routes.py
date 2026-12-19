@@ -533,6 +533,7 @@ def _assessment_card(item: dict, acquaintance_state: dict) -> ParticipantAssessm
     progress = item["progress"] or {}
     return ParticipantAssessmentCard(
         assessment_id=item["assessment_id"], assignment_id=item["assignment_id"], runtime_kind="assessment",
+        program_code=item.get("program_code"),
         program_definition_id=item["program_definition_id"], program_version=item["program_version"],
         title=item["title"], organization_name=item["organization_name"], status=status, journey_state=status,
         status_label=label, description=description, action=action, button_label=button,
@@ -1110,7 +1111,7 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
             })
             program = programs_by_org.get(member_key[0])
             if modern:
-                if (row["assignment_status"] != "archived" and program
+                if (not row.get("withdrawn") and row["assignment_status"] != "archived" and program
                         and program["program_definition_id"] == row["program_definition_id"]):
                     _remember_newest_assessment_stage(
                         assessment_stages, member_key, str(row["assignment_ref"]),
@@ -6043,6 +6044,12 @@ def read_assignment_assessment(assignment_id: int, request: Request):
     try:
         with get_connection() as connection:
             result = read_assignment(connection, assignment_id=assignment_id, owner_user_id=int(user.id))
+            if result is None:
+                scope = incidents.profile_scope(connection, assignment_id, int(user.id))
+                if scope and scope.get("is_withdrawn"):
+                    from Api.assessment import retirement
+
+                    raise ValueError(retirement.ERROR)
             intake = incidents.assignment_intake_scope(connection, assignment_id, int(user.id))
             if intake:
                 incidents.transition(connection, intake, 'assignment', 'binding',
@@ -6066,6 +6073,10 @@ def prepare_assignment_assessment(assignment_id: int, request: Request):
     try:
         with get_connection() as connection:
             scope = incidents.profile_scope(connection, assignment_id, int(user.id))
+            if scope and scope.get("is_withdrawn"):
+                from Api.assessment import retirement
+
+                raise ValueError(retirement.ERROR)
             try:
                 with connection.transaction():
                     result=prepare_assignment(connection,assignment_id=assignment_id,owner_user_id=int(user.id))

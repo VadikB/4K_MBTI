@@ -99,17 +99,21 @@ def test_clean_concurrent_install_reverse_order_and_readback(or_db, monkeypatch,
                 install(c, connect.publisher)
         assert _registry(c) == before
 
-    receipts = [first]
-    for publish in (old, student):
-        with connect() as c:
-            receipts.append(publish(c, connect.publisher))
+    with connect() as c:
+        before = _registry(c)
+        with pytest.raises(ValueError, match="SPECIALIST_DIALOGUE_RETIRED"):
+            old(c, connect.publisher)
+        assert _registry(c) == before
+        receipts = [first, student(c, connect.publisher)]
     connect.restart()
     connect.application_check()
     with connect() as c:
         c.execute("SET TRANSACTION READ ONLY")
         previous = _registry(c)
         assert not previous[-1]
-        assert [f(c, connect.publisher) for f in (install, old, student)] == receipts
+        assert [f(c, connect.publisher) for f in (install, student)] == receipts
+        assert {(p["code"], p["version"]) for p in programs.list_assignable(c)} == {
+            ("specialist_pilot", "2.4"), ("student_pilot", "1.0")}
         assert _registry(c) == previous
         evidence("clean.json", {"receipts": receipts, "schema": schema_marker(c), "counts": versions})
 

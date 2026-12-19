@@ -3,6 +3,7 @@ import { ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED } from '../config.js';
 import { state } from '../state.js';
 import { hideAllPanels } from '../router.js';
 import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
+import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const answerKinds = ['turn', 'submit'];
@@ -29,8 +30,7 @@ window.addEventListener('agent4k:assessment-context-cleared', () => {
   } catch { /* Storage may be unavailable. */ }
 });
 
-export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
-  const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
+const mountRunPanel = () => {
   hideAllPanels(); state.currentScreen = 'assessment-run';
   let panel = document.getElementById('assessment-run-panel');
   if (!panel) {
@@ -39,6 +39,27 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   }
   installAssessmentClipboardPolicy(panel,{enabled:ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED,isActive:()=>state.currentScreen==='assessment-run' && !panel.classList.contains('hidden')});
   panel.classList.remove('hidden');
+  return panel;
+};
+
+export function openRetiredAssessment() {
+  // Invalidate all in-flight reads, draft saves and receipt checks before replacing the editor.
+  const epoch = ++generation, identityEpoch = state.identityEpoch;
+  const panel = mountRunPanel();
+  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status"></p><button class="primary-button" data-home>Мои оценки</button>';
+  panel.querySelector('[role=status]').textContent = retiredSpecialistMessage;
+  panel.querySelector('[data-home]').onclick = async () => {
+    const { loadDashboard } = await import('../screen-loaders.js');
+    const { openDashboard } = await loadDashboard();
+    if (generation === epoch && identityEpoch === state.identityEpoch && state.currentScreen === 'assessment-run') {
+      openDashboard({ refresh: true });
+    }
+  };
+}
+
+export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
+  const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
+  const panel = mountRunPanel();
   window.history.replaceState({ screen: 'assessment-run' }, '', '/?screen=assessment-run&assessment_id=' + encodeURIComponent(identity));
   let model;
   let editor = null;
@@ -259,13 +280,18 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     value.current_situation?.history?.map((x) => x.id), value.current_situation?.materials,
   ]);
   const showUnavailable = (error) => {
-    if (!current() || ![401, 403, 404].includes(error.status)) return false;
+    const retired = isRetiredSpecialistError(error);
+    if (!current() || (!retired && ![401, 403, 404].includes(error.status))) return false;
     unavailable = true;
     pending = null;
     editor = null;
     notice = '';
     draftNotice = '';
     persist();
+    if (retired) {
+      openRetiredAssessment();
+      return true;
+    }
     if (!model) {
       feedback('Оценка недоступна.');
       return true;
@@ -674,8 +700,16 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
 export async function openAssignedAssessment() {
   const owner = state.pendingUser?.id; const epoch = state.identityEpoch;
   if (!owner) return;
-  const model = await readApiResponse(await fetch('/users/' + owner + '/acquaintance', { credentials: 'same-origin' }), 'Не удалось прочитать назначение оценки.');
+  let model;
+  try {
+    model = await readApiResponse(await fetch('/users/' + owner + '/acquaintance', { credentials: 'same-origin' }), 'Не удалось прочитать назначение оценки.');
+  } catch (error) {
+    if (state.pendingUser?.id !== owner || state.identityEpoch !== epoch) return;
+    if (isRetiredSpecialistError(error)) return openRetiredAssessment();
+    throw error;
+  }
   if (state.pendingUser?.id !== owner || state.identityEpoch !== epoch) return;
+  if (isRetiredSpecialist(model.assigned_assessment?.program)) return openRetiredAssessment();
   if (model.assigned_assessment && model.assigned_assessment.status !== 'awaiting_profile') {
     const assigned = model.assigned_assessment;
     await openAssessmentRun(assigned.assessment_id, {

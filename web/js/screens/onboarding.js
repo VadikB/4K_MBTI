@@ -1,7 +1,8 @@
 import { state, persistAssessmentContext, setCurrentScreen } from '../state.js';
 import { stepBadgeLabel, onboardingTitle, onboardingDescription, featureList, onboardingVisual, onboardingNext, onboardingSkip, onboardingStepBackButton, onboardingPanel } from '../dom.js';
 import { hideAllPanels, syncUrlState, openAcquaintanceWaiting } from '../router.js';
-import { readApiResponse, createOperationId, fetchWithDeadline as fetch } from '../api.js';
+import { ApiResponseError, readApiResponse, createOperationId, fetchWithDeadline as fetch } from '../api.js';
+import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
 import { participantReportAudience, readinessIcon, waitingPresentation } from '../readiness-presentation.js';
 import { acquaintanceErrorMessage } from '../acquaintance-errors.js';
 import { hasOptionalAnswers, hasAssignedPlan, resumeOnboardingIndex, onboardingScopeKey } from '../onboarding-flow.js';
@@ -179,12 +180,25 @@ const steps = () => {
 
 const identity = () => String(state.pendingUser?.id || '');
 const isCurrent = (owner, epoch, run) => identity() === owner && state.identityEpoch === epoch && generation === run;
+const leaveRetiredAssignment = async (owner, epoch, run) => {
+  const { openRetiredAssessment } = await import('./assessment-run.js');
+  if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
+  preparationTask?.controller.abort();
+  generation += 1;
+  openRetiredAssessment();
+};
+const checkAssignedProgram = (assigned) => {
+  if (isRetiredSpecialist(assigned?.program)) {
+    throw new ApiResponseError(retiredSpecialistMessage, 409, { code: 'SPECIALIST_DIALOGUE_RETIRED' });
+  }
+};
 const api = async (suffix, options = {}) => {
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   const result = await readApiResponse(await fetch('/users/' + encodeURIComponent(owner) + suffix,
     { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...options.headers } },
   ), 'Не удалось сохранить или загрузить состояние. Ваш текст оставлен для повтора.');
   if (!isCurrent(owner, epoch, run)) throw Object.assign(new Error('Сессия изменилась.'), { name: 'PreparationWaitStopped' });
+  checkAssignedProgram(result?.assigned_assessment);
   return result;
 };
 
@@ -506,11 +520,13 @@ const beginPreparation = () => {
         });
         const assigned = await readApiResponse(response, 'Не удалось прочитать план оценки.');
         if (!current() || assigned.assignment_id !== assignmentId) return;
+        checkAssignedProgram(assigned);
         model.assigned_assessment = assigned;
       }
       renderOnboarding();
     } catch (error) {
       if (!current() || ['PreparationWaitStopped', 'StaleApiResponseError'].includes(error.name)) return;
+      if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       if (error.status === 409) {
         try {
           await loadAcquaintance();
@@ -549,6 +565,7 @@ export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedRev
     if (!passiveDashboardEntry && !reviewMode && model.onboarding?.status === 'not_started') await saveProgress('in_progress');
   } catch (error) {
     if (!isCurrent(owner, epoch, run)) return;
+    if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
     loadFailed = true; errorMessage = acquaintanceErrorMessage(error);
   }
   if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
@@ -635,6 +652,7 @@ const advance = async (override = null) => {
     persistAssessmentContext();
   } catch (error) {
     if (isCurrent(owner, epoch, run)) {
+      if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       errorMessage = acquaintanceErrorMessage(error);
       const refusalStatus = error.status || error.cause?.status;
       if (step.action === 'refresh') {

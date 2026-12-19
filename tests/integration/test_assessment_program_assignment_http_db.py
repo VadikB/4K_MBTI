@@ -96,6 +96,9 @@ def assignment_context(request, release_db, monkeypatch):
             (organization, administrator, organization, second_participant),
         )
         if program_kind == "specialist":
+            from tests.historical_specialist import before_retirement
+
+            before_retirement(monkeypatch)
             bank = load_catalog(ROOT / CATALOG_PATH)
             published = specialist_publication.publish(
                 connection,

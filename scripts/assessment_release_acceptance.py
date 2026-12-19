@@ -15,6 +15,9 @@ def write(path,value):
 
 
 def seed(state,kind):
+    if kind=='specialist':
+        from Api.specialist_publication import require_installable
+        require_installable()
     from scripts.test_stand import owned
     with owned(state):pass
     from fastapi import FastAPI
@@ -185,7 +188,11 @@ def run(state,directory,resume=False,revalidate_saved=False):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--directory',type=Path,required=True);p.add_argument('--kind',choices=['specialist','student'],required=True)
     p.add_argument('--provider',choices=['real','controlled'],default='controlled');p.add_argument('--env-file',type=Path);p.add_argument('--port',type=int,default=18871)
-    p.add_argument('--resume',action='store_true');p.add_argument('--revalidate-saved',action='store_true');p.add_argument('--internal',choices=['seed','run','export']);a=p.parse_args();directory=a.directory.resolve();directory.mkdir(parents=True,exist_ok=True);directory.chmod(0o700)
+    p.add_argument('--resume',action='store_true');p.add_argument('--revalidate-saved',action='store_true');p.add_argument('--internal',choices=['seed','run','export']);a=p.parse_args()
+    if a.kind=='specialist' and a.internal!='export':
+        from Api.specialist_publication import require_installable
+        require_installable()
+    directory=a.directory.resolve();directory.mkdir(parents=True,exist_ok=True);directory.chmod(0o700)
     if a.revalidate_saved and not a.resume:raise ValueError('ACCEPTANCE_REVALIDATION_REQUIRES_RESUME')
     if directory.is_relative_to(ROOT):raise ValueError('ACCEPTANCE_PRIVATE_DIRECTORY_REQUIRED')
     statepath=directory/'state.json'
