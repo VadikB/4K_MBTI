@@ -1,6 +1,6 @@
 import { state, persistAssessmentContext, clearAssessmentContext } from './state.js';
 import { advanceSessionGeneration, getSessionGeneration, readApiResponse, fetchWithDeadline } from './api.js';
-import { isAdminUserPayload } from './utils/format.js';
+import { refreshAppHeader } from './components/app-header.js';
 import { resetChatScreen } from './screen-loaders.js';
 import { returnToStart } from './router.js';
 import { applyLogoutButtonPendingState, resetLogoutButtonsState } from './logout-ui.js';
@@ -93,6 +93,37 @@ export const resetStaleUserState = async ({ advance = true, broadcast = true } =
 const selectedProfileQuery = () => state.dashboard?.personalized_profile_id
   ? '?personalized_profile_id=' + encodeURIComponent(state.dashboard.personalized_profile_id) : '';
 
+export const applyAuthenticatedAccount = (data) => {
+  state.pendingUser = data.user || null;
+  state.canAdmin = typeof data.is_admin === 'boolean' ? data.is_admin : null;
+  state.isAdmin = state.canAdmin === true;
+  state.adminDashboard = data.admin_dashboard || null;
+  state.accountOrganizationName = data.organization?.organization_name || '';
+};
+
+let organizationReadGeneration = null;
+
+// Bootstrap includes the cabinet. Read the selected membership from the session when the menu needs it.
+export const loadAccountOrganization = async () => {
+  const generation = getSessionGeneration();
+  const ownerId = state.pendingUser?.id;
+  if (state.accountOrganizationName !== null || !ownerId ||
+      state.authenticatedSessionGeneration !== generation || organizationReadGeneration === generation) return;
+  organizationReadGeneration = generation;
+  try {
+    const response = await fetchWithDeadline('/users/session/restore', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (getSessionGeneration() !== generation || state.pendingUser?.id !== ownerId ||
+        !data.authenticated || data.user?.id !== ownerId) return;
+    state.accountOrganizationName = data.organization?.organization_name || '';
+    refreshAppHeader();
+  } catch { /* The other account fields remain available. */ }
+  finally {
+    if (organizationReadGeneration === generation) organizationReadGeneration = null;
+  }
+};
+
 export const restoreServerSession = async () => {
   let restoreAssessmentArea = state.canAdmin && state.activeArea === 'assessment';
   const response = await fetchWithDeadline('/users/session/restore' + selectedProfileQuery(), {
@@ -106,11 +137,8 @@ export const restoreServerSession = async () => {
     Number(state.pendingUser?.id) === Number(data.user.id);
   if (state.pendingUser?.id !== data.user.id) { clearAssessmentContext(); clearProfileDisplay(); }
   state.authenticatedSessionGeneration = advanceSessionGeneration({ broadcast: false });
-  state.pendingUser = data.user;
+  applyAuthenticatedAccount(data);
   state.dashboard = data.dashboard || null;
-  state.isAdmin = isAdminUserPayload(data.user, Boolean(data.is_admin));
-  state.canAdmin = state.isAdmin;
-  state.adminDashboard = data.admin_dashboard || null;
   if (state.isAdmin) {
     state.activeArea = restoreAssessmentArea ? 'assessment' : 'management';
     state.isAdmin = !restoreAssessmentArea;
@@ -141,11 +169,9 @@ export const restoreLocalUserSession = async () => {
     const data = await readApiResponse(response, 'Не удалось восстановить локальную пользовательскую сессию.');
     if (state.pendingUser?.id !== data.user.id) { clearAssessmentContext(); clearProfileDisplay(); }
     state.authenticatedSessionGeneration = advanceSessionGeneration({ broadcast: false });
-    state.pendingUser = data.user;
+    applyAuthenticatedAccount(data);
+    if (!Object.hasOwn(data, 'organization')) state.accountOrganizationName = null;
     state.dashboard = data.dashboard;
-    state.isAdmin = isAdminUserPayload(data.user, Boolean(data.is_admin));
-    state.canAdmin = state.isAdmin;
-    state.adminDashboard = data.admin_dashboard || null;
     if (state.isAdmin) {
       state.activeArea = restoreAssessmentArea && !state.adminDashboard?.is_superadmin ? 'assessment' : 'management';
       state.isAdmin = state.activeArea === 'management';
@@ -183,7 +209,7 @@ export const loadUserJourneyState = async ({ allowAdmin = false } = {}) => {
 let logoutInProgress = false;
 export const isLogoutInProgress = () => logoutInProgress;
 
-export const logoutAndReturnToStart = async (trigger = null) => {
+export const logoutAndReturnToStart = async (trigger = null, { pendingButton = trigger } = {}) => {
   if (logoutInProgress) return;
   const ownerId = String(state.pendingUser?.id || '');
   const draftState = { ownerId, unsynced: false };
@@ -218,7 +244,7 @@ export const logoutAndReturnToStart = async (trigger = null) => {
   } catch { /* local storage may be disabled */ }
   logoutInProgress = true;
   advanceSessionGeneration();
-  const restoreButton = applyLogoutButtonPendingState(trigger);
+  const restoreButton = applyLogoutButtonPendingState(pendingButton);
   const startedAt = Date.now();
   try {
     clearAssessmentContext();

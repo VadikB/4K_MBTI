@@ -1,7 +1,7 @@
 import { loadAssessmentRun } from './screen-loaders.js';
-import { APP_RELEASE } from './config.js';
+import { APP_RELEASE, PERSONAL_DATA_CONSENT_URL, PRIVACY_POLICY_URL } from './config.js';
 import { authPanel, emailInput, authTokenForm, magicTokenInput, authStatus, authError } from './dom.js';
-import { renderReleaseVersion, resolveReleaseVersion } from './release-version.js';
+import { resolveReleaseVersion } from './release-version.js';
 import {
   state,
   safeStorage,
@@ -29,6 +29,7 @@ import {
 import { hideAllPanels, returnToStart, openAcquaintanceWaiting } from './router.js';
 import { initPlatformNavigation, isPlatformScreen, openPlatformRoute } from './platform-navigation.js';
 import { initAppFooter } from './components/app-footer.js';
+import { initAccountNavigation } from './account-navigation.js';
 import { activateOrganizationInvitation, handleAuthActionToken, initWiring, verifyEmailMagicLinkToken } from './wiring.js';
 import {
   openProcessingScreen,
@@ -48,30 +49,36 @@ import {
   openAdminMethodologyScreen,
   loadAdminMethodologyData,
   loadDashboard,
+  loadAdminDashboard,
 } from './screen-loaders.js';
 
-renderReleaseVersion(document, resolveReleaseVersion(null, APP_RELEASE));
-
-const syncRuntimeReleaseNumber = async () => {
+const syncRuntimeReleaseNumber = async (setRelease) => {
   try {
     const response = await fetchWithDeadline('/users/version', {
-      credentials: 'same-origin',
+      credentials: 'omit',
+      cache: 'no-store',
     });
     if (!response.ok) {
       return;
     }
     const payload = await response.json();
-    renderReleaseVersion(document, resolveReleaseVersion(payload?.version, APP_RELEASE));
+    setRelease(resolveReleaseVersion(payload?.version, APP_RELEASE));
   } catch (_error) {
-    // keep fallback release number from the frontend config
+    // The footer still shows the current year when version metadata is unavailable.
   }
 };
 
 installSessionRequestTracking();
 initWiring();
 initPlatformNavigation();
-initAppFooter();
-void syncRuntimeReleaseNumber();
+initAccountNavigation();
+const setFooterRelease = initAppFooter({
+  privacyPolicyUrl: PRIVACY_POLICY_URL,
+  personalDataConsentUrl: PERSONAL_DATA_CONSENT_URL,
+});
+void syncRuntimeReleaseNumber(setFooterRelease);
+
+const sessionRestorePanel = document.getElementById('session-restore-panel');
 
 const resetInitialState = () => {
   advanceSessionGeneration({ broadcast: false });
@@ -93,7 +100,8 @@ const resetInitialState = () => {
   state.assessmentTotalCases = 0;
   state.currentScreen = 'auth';
   hideAllPanels();
-  document.getElementById('session-restore-panel')?.classList.remove('hidden');
+  sessionRestorePanel.removeAttribute('data-internal-error');
+  sessionRestorePanel.classList.remove('hidden');
   if (authTokenForm) {
     authTokenForm.classList.add('hidden');
   }
@@ -155,6 +163,7 @@ const bootApp = async () => {
     window.history.replaceState({}, '', '/?ui=' + Date.now());
   }
   const screen = params.get('screen') || (safeStorage.getItem(STORAGE_KEYS.completionPending) ? 'processing' : null);
+  const fromAccountMenu = params.get('source') === 'account-menu';
   restoreAssessmentContext();
   restoreAssessmentContextFromParams(params);
   if (authTokenFromLink) {
@@ -204,7 +213,7 @@ const bootApp = async () => {
     }
   }
 
-  if (state.canAdmin && state.adminDashboard?.is_superadmin &&
+  if (state.canAdmin && state.adminDashboard?.is_superadmin && screen !== 'profile' &&
       !isPlatformScreen(state.currentScreen)) {
     state.currentScreen = 'admin-organizations';
     state.activeArea = 'management';
@@ -221,7 +230,7 @@ const bootApp = async () => {
       state.activeArea = 'management';
       state.isAdmin = true;
     } else if (
-      ['auth-complete', 'onboarding', 'dashboard', 'ai-welcome', 'prechat', 'interview', 'profile', 'reports', 'processing', 'chat', 'assessment-run'].includes(screen)
+      ['auth-complete', 'onboarding', 'dashboard', 'ai-welcome', 'prechat', 'interview', 'reports', 'processing', 'chat', 'assessment-run'].includes(screen)
       || (screen === 'report' && params.get('report_access') !== 'customer')
     ) {
       state.activeArea = 'assessment';
@@ -232,6 +241,23 @@ const bootApp = async () => {
 
   if (state.pendingUser?.id) {
     if (openPlatformRoute(window.location.href, { preserveUrl: false })) return;
+    if (screen === 'profile' && state.canAdmin) {
+      await openProfileScreen({ replaceUrl: true, fromAccountMenu });
+      return;
+    }
+    if (state.canAdmin && !state.adminDashboard?.is_superadmin && ['dashboard', 'admin-assessment-empty'].includes(screen)) {
+      try {
+        const admin = await loadAdminDashboard();
+        await admin.openAdminAssessmentDashboard({ restore: true });
+      } catch (error) {
+        showSessionRestoreFailure(authenticatedJourneyErrorMessage(error), { internal: true });
+      }
+      return;
+    }
+    if (screen === 'onboarding' && fromAccountMenu && state.canAdmin === false) {
+      await openOnboardingScreen({ fromAccountMenu: true, replaceUrl: true });
+      return;
+    }
     if (state.currentScreen === 'admin-prompt-lab' && state.isAdmin) {
       void openAdminPromptLabScreen();
       return;
@@ -315,6 +341,15 @@ const bootApp = async () => {
         }
         const journey = await loadUserJourneyState();
         applyJourneyAssessmentContext(journey);
+        if (fromAccountMenu && screen === 'profile') {
+          await openProfileScreen({ fromAccountMenu, replaceUrl: true });
+          return;
+        }
+        if (fromAccountMenu && screen === 'dashboard') {
+          const dashboard = await loadDashboard();
+          dashboard.openDashboard({ fromAccountMenu, replaceUrl: true, refresh: !state.dashboard });
+          return;
+        }
         if (journey?.next_action === 'wait_for_acquaintance_data') {
           openAcquaintanceWaiting(journey.acquaintance?.readiness);
           return;
@@ -354,6 +389,10 @@ const bootApp = async () => {
         throw new Error(`Unknown journey action: ${journey?.next_action || 'empty'}`);
       } catch (error) {
         console.error('Failed to route by server journey state', error);
+        if (fromAccountMenu && state.pendingUser?.id) {
+          showSessionRestoreFailure(authenticatedJourneyErrorMessage(error), { internal: true });
+          return;
+        }
         returnToStart();
         if (authError) {
           authError.textContent = authenticatedJourneyErrorMessage(error);
@@ -364,10 +403,6 @@ const bootApp = async () => {
     }
     if (state.currentScreen === 'interview' && state.assessmentSessionCode) {
       await openPrechatScreen();
-      return;
-    }
-    if (state.currentScreen === 'profile') {
-      void openProfileScreen();
       return;
     }
     if (state.currentScreen === 'reports') {
@@ -397,11 +432,12 @@ window.addEventListener('popstate', () => {
 
 void bootApp();
 
-function showSessionRestoreFailure() {
+function showSessionRestoreFailure(message = 'Сервер временно недоступен. Повторите проверку доступа.', { internal = false } = {}) {
   hideAllPanels();
-  document.getElementById('session-restore-panel')?.classList.remove('hidden');
+  sessionRestorePanel.toggleAttribute('data-internal-error', internal);
+  sessionRestorePanel.classList.remove('hidden');
   document.getElementById('session-restore-title').textContent = 'Не удалось восстановить сессию';
-  document.getElementById('session-restore-message').textContent = 'Сервер временно недоступен. Повторите проверку доступа.';
+  document.getElementById('session-restore-message').textContent = message;
   const retry = document.getElementById('session-restore-retry');
   retry.classList.remove('hidden');
   retry.onclick = () => window.location.reload();

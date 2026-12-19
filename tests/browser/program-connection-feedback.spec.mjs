@@ -1,3 +1,4 @@
+import { accountMenuButton, chooseAccountItem } from './helpers/account-menu.mjs';
 // Synthetic HTTP only; real entry/dist, no replacement DOM/product methods.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -134,14 +135,15 @@ test('R10-STATUS same program in another organization never receives the old out
 });
 test('R10-STATUS logout and another account cannot restore the previous outcome', async ({ page }) => {
   const f = await fixture(page); await connect(page, f);
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   await page.locator('#email-input').fill('admin-28@example.test');
   await page.locator('#request-magic-link-button').click();
   await page.locator('#magic-token-input').fill('synthetic-password');
   await page.locator('#verify-magic-link-button').click();
-  await expect(page.locator('#admin-organizations-account-name .org-admin-account-name')).toHaveText('Synthetic admin 28');
+  await accountMenuButton(page).click();
+  await expect(page.locator('[data-account-field="name"]')).toHaveText('Synthetic admin 28');
+  await page.keyboard.press('Escape');
   await page.locator('#platform-org-rows [data-org-id="3"]:not([data-org-admins])').click();
   await expect(form(page)).toContainText('Подключено: Synthetic pilot 11');
   await expect(status(page)).toHaveCount(0);

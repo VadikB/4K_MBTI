@@ -22,7 +22,6 @@ import { hideAllPanels, syncUrlState } from '../../router.js';
 import { persistAssessmentContext, setCurrentScreen, state, safeStorage } from '../../state.js';
 import { createAdminOrganizationDraftKey } from './organization-draft-key.js';
 import { questionnaireAssignmentState } from './questionnaire-assignment-state.js';
-import { buildInitials } from '../../utils/format.js';
 import { mountOrganizationHistory, mountOrganizationPurgeRecovery, pendingOrganizationPurges } from './organization-history.js';
 import adminContextChoices from '../../../../assessment_definitions/contexts/competencies_4k/1.1/admin_context_choices.json' with { type: 'json' };
 
@@ -3309,21 +3308,6 @@ const restoreMemberMenuFocus = ({ control, wasOpen }) => {
   (item || menu?.querySelector('summary') || cardButton)?.focus({ preventScroll: true });
 };
 
-const renderAdminOrganizationAccount = (organizationName, isSuperadmin = false) => {
-  const summary = document.getElementById('admin-organizations-account-name');
-  if (!summary) return;
-  const fullName = state.pendingUser?.full_name?.trim().replace(/\s+/g, ' ');
-  const name = fullName || state.pendingUser?.email?.trim() || 'Аккаунт';
-  summary.setAttribute('aria-label', 'Меню аккаунта: ' + name + (isSuperadmin ? ' · Суперадминистратор' : ''));
-  summary.title = name;
-  summary.querySelector('.org-admin-account-name').textContent = name;
-  summary.querySelector('.org-admin-account-avatar').dataset.initials = buildInitials(name);
-  summary.querySelector('.platform-account-role').textContent = isSuperadmin ? 'Суперадминистратор' : '';
-  document.getElementById('admin-organizations-menu-name').textContent = name;
-  document.getElementById('admin-organizations-menu-role').textContent = isSuperadmin ? 'Суперадминистратор платформы'
-    : organizationName ? 'Администратор ' + organizationName : 'Администратор';
-};
-
 const registry = document.getElementById('platform-org-registry');
 const registryQuery = document.getElementById('platform-org-query');
 const registryFilter = document.getElementById('platform-org-filter');
@@ -3576,7 +3560,6 @@ export const renderAdminOrganizations = () => {
   clearOtherSelfParticipation(nextOrganizationId);
   selectedOrganizationId = nextOrganizationId;
   const view = managementCopy[organizationViews.get(selectedOrganizationId) || 'people'];
-  renderAdminOrganizationAccount(selectedOrganization?.name, isSuperadmin);
   const showingCreate = isSuperadmin && data && platformOrganizationView === 'create';
   const showingCard = isOrganizationView && selectedOrganization;
   const showingRegistry = isSuperadmin && !showingCreate && !showingCard;
@@ -4222,6 +4205,7 @@ export const toggleAppealsFilter = (organizationId) => {
 };
 
 export const saveAdminOrganizationsNavigation = () => {
+  restoreManagementSelection();
   captureAdminOrganizationsDraft();
   saveManagementSelection();
   return managementNavigation();
@@ -4267,10 +4251,7 @@ export const openAdminOrganizations = async ({
     syncUrlState('admin-organizations', { organizationId: requestedOrganization, organizationView: platformOrganizationView,
       organizationAnchor: anchor, replace: Boolean(requestedOrganization && previousAdminsLink) });
   }
-  const accountMenu = adminOrganizationsPanel.querySelector('.org-admin-account-menu');
-  if (accountMenu) accountMenu.open = false;
   setActivePlatformSection('organizations', platformAccess);
-  renderAdminOrganizationAccount(undefined, platformAccess);
   setStatus('');
   registry?.classList.add('hidden');
   adminOrganizationsPanel.querySelector('.admin-organizations-shell')?.classList.remove('hidden');
@@ -4344,7 +4325,6 @@ export const openPlatformAvailability = (section, { isRouteCurrent, navigate }) 
   setCurrentScreen(screen);
   persistAssessmentContext();
   setActivePlatformSection(section, true);
-  renderAdminOrganizationAccount(undefined, true);
   adminOrganizationsPanel.querySelector('.admin-organizations-shell')?.classList.add('hidden');
   const checks = document.getElementById('platform-checks');
   const problems = document.getElementById('platform-problems');

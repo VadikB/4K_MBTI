@@ -1,21 +1,12 @@
 const VERSION_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
-export const isReleaseVersion = (value) => typeof value === 'string' && VERSION_RE.test(value);
+export const isReleaseVersion = (value) =>
+  typeof value === 'string' && value.trim() === value && VERSION_RE.test(value);
 
 export const resolveReleaseVersion = (runtimeVersion, frontendVersion) => {
-  if (!isReleaseVersion(frontendVersion)) return null;
-  if (isReleaseVersion(runtimeVersion) && runtimeVersion !== frontendVersion) {
+  if (!isReleaseVersion(runtimeVersion) || runtimeVersion === '0.0.0') return null;
+  if (isReleaseVersion(frontendVersion) && runtimeVersion !== frontendVersion) {
     console.error(`Release mismatch: frontend ${frontendVersion}, backend ${runtimeVersion}`);
   }
-  return frontendVersion;
-};
-
-export const renderReleaseVersion = (root, version) => {
-  root.querySelectorAll('[data-app-release-badge]').forEach((badge) => {
-    badge.hidden = !isReleaseVersion(version);
-  });
-  if (!isReleaseVersion(version)) return;
-  root.querySelectorAll('[data-app-release-number]').forEach((target) => {
-    target.textContent = version;
-  });
+  return runtimeVersion;
 };

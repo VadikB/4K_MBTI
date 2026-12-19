@@ -3,6 +3,7 @@ import { ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED } from '../config.js';
 import { state } from '../state.js';
 import { hideAllPanels } from '../router.js';
 import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
+import { showParticipantDialog } from '../components/participant-dialog.js';
 import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -13,6 +14,23 @@ const writtenMaterials = (as) => as.materials.map(({ title, text, question }) =>
   '<article data-assessment-material class="assessment-document' + (question ? ' assessment-question' : '') + '">' +
   '<h3>' + escape(title) + '</h3><p>' + escape(text) + '</p></article>').join('') +
   '<p class="assessment-reply-to">Адресат — <strong>' + escape(as.reply_to) + '</strong></p>';
+
+const situationContent = (as, written, plannedTotal) => {
+  const heading = '<h2>Ситуация ' + (as.position + 1) + (written ? ' из ' + plannedTotal : '') + '</h2>';
+  if (written) return heading + writtenMaterials(as);
+  const materials = Object.entries(as.materials).map(([id, value]) =>
+    '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' +
+    escape(value) + '</p></details>').join('');
+  const turns = as.history.filter((entry) => entry.kind === 'turn').map((entry) => {
+    const own = entry.author === 'participant';
+    const author = own ? 'Вы' : as.actors.find((actor) => actor.id === entry.author)?.name || 'Ведущий';
+    return '<li data-assessment-role="' + (own ? 'own' : 'other') + '"><strong>' + escape(author) + '</strong> → ' +
+      escape(entry.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(entry.text) + '</p></li>';
+  }).join('');
+  return heading + '<p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) +
+    '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) +
+    '</p><div>' + materials + '</div><ol>' + turns + '</ol>';
+};
 let generation = 0;
 
 const sameEdition = (a, b) => a.revision === b.revision && a.version === b.version;
@@ -21,6 +39,13 @@ const sameChoices = (a, b) => answerKinds.every((kind) =>
 const sameDraft = (a, b) => a.editId === b.editId && a.text === b.text && sameChoices(a.choices, b.choices);
 
 const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
+let leaveAssessment = () => true;
+let hasUnconfirmedInput = () => false;
+export const confirmAssessmentNavigation = (trigger) => leaveAssessment(trigger);
+window.addEventListener('agent4k:before-logout', (event) => {
+  if (hasUnconfirmedInput()) event.detail.unsynced = true;
+});
+
 window.addEventListener('agent4k:assessment-context-cleared', () => {
   document.getElementById('assessment-run-panel')?.replaceChildren();
   try {
@@ -79,7 +104,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     try {
       if (!editor?.dirty && !pending) {
         window.sessionStorage.removeItem(recoveryKey);
-        return;
+        return true;
       }
       const local = editor?.dirty ? {
         situationId: editor.situationId, text: editor.text, choices: editor.choices, editId: editor.editId,
@@ -88,9 +113,24 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       window.sessionStorage.setItem(recoveryKey, JSON.stringify({
         assignmentId: model.assignment_id, editor: local, pending,
       }));
-    } catch { /* Keep the editor usable when storage is unavailable. */ }
+      return true;
+    } catch { return false; }
   };
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
+  hasUnconfirmedInput = () => current() && Boolean(editor?.dirty || pending);
+  leaveAssessment = async (trigger) => {
+    if (!hasUnconfirmedInput()) return true;
+    const recoverable = persist();
+    const confirmed = await showParticipantDialog(trigger, {
+      title: 'Покинуть ситуацию?',
+      body: recoverable
+        ? 'Сервер ещё не подтвердил последние изменения. Они сохранены в этой вкладке. Время оценки продолжит идти.'
+        : 'Последние изменения не сохранены. Скопируйте текст перед уходом. Время оценки продолжит идти.',
+      cancel: 'Остаться',
+      confirm: 'Покинуть ситуацию',
+    });
+    return confirmed && current();
+  };
   const url = '/users/assessment/' + encodeURIComponent(identity) + '/runtime';
   const active = () => current() && !unavailable;
   const requireActive = () => {
@@ -113,11 +153,6 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       throw new Error('Получено состояние другого назначения.');
     }
     return next;
-  };
-  const openHome = async () => {
-    const { loadDashboard } = await import('../screen-loaders.js');
-    const { openDashboard } = await loadDashboard();
-    if (current()) openDashboard({ refresh: true });
   };
   const feedback = (text) => { if (!current()) return; const element = panel.querySelector('[role=status]'); if (element) element.textContent = text; };
   const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
@@ -208,6 +243,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!current()) return;
     const as = model.current_situation;
     const active = model.state === 'active' && as?.state === 'active';
+    const previousHistory = panel.querySelector('.assessment-run-history');
+    const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
+    const scrollTop = sameSituation ? previousHistory.scrollTop : 0;
+    const wasAtEnd = sameSituation && scrollTop > 0 &&
+      previousHistory.scrollHeight - previousHistory.clientHeight - scrollTop <= 1;
     const written = writtenMode(model);
     const opening = model.position === 0 ? 'start' : 'next';
     const instructions = written && !model.position && !active && !model.waiting_for_result
@@ -220,10 +260,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
       instructions +
       (model.waiting_for_result ? completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
-        active ? (written ? '<h2>Ситуация ' + (as.position + 1) + ' из ' + model.planned_total + '</h2>' + writtenMaterials(as) :
-          '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
-          '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
-          '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>') +
+        active ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" tabindex="0" data-situation-id="' +
+          escape(as.situation_id) + '">' + situationContent(as, written, model.planned_total) + '</div><div class="assessment-run-controls">' +
           '<label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
           (written ? '' : renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога')) +
           conflictMarkup() + (written ? '' : '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>') +
@@ -238,10 +276,13 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
-      '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
+      '<button class="ghost-button" data-refresh>Проверить состояние</button>' + (active ? '</div>' : '');
+    if (sameSituation) {
+      const history = panel.querySelector('.assessment-run-history');
+      history.scrollTop = wasAtEnd ? history.scrollHeight : scrollTop;
+    }
     timer();
     syncControls();
-    panel.querySelector('[data-home]').onclick = openHome;
     panel.querySelector('[data-prepare]')?.addEventListener('click', () => void runExclusive(preparePlanned));
     panel.querySelector('[data-result]')?.addEventListener('click', async () => {
       const { loadProcessing } = await import('../screen-loaders.js');
@@ -682,9 +723,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     syncEditor();
     render();
   };
-  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>' +
-    '<button class="ghost-button" data-home>Мои оценки</button>';
-  panel.querySelector('[data-home]').onclick = openHome;
+  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
   try {
     if (prepare) await preparePlanned();
     else await readModel();

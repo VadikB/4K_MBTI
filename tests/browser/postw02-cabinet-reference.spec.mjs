@@ -78,7 +78,7 @@ async function fixture(page, scene, title) {
 }
 const selectors = {
   reference: { header: '.product-header', heading: '.personal-cabinet h1', subtitle: '.heading-row .meta', grid: '.cabinet-grid', current: '.cabinet-current', top: '.cabinet-card-top', org: '.cabinet-organization', status: '.cabinet-status', title: '.cabinet-current h2', description: '.cabinet-description', metadata: '.cabinet-meta', term: '.cabinet-meta dt', detail: '.cabinet-meta dd', action: '.cabinet-current .primary, .cabinet-current .secondary', aside: '.cabinet-aside', info: '.cabinet-aside .card', infoTitle: '.cabinet-aside h3', infoText: '.cabinet-aside p', history: '.cabinet-history', historyTitle: '.cabinet-history h2', historyList: '.history-list', row: '.history-item', rowTitle: '.history-item h3', rowText: '.history-item p', rowAction: '.history-item .secondary', footer: '.product-footer' },
-  product: { header: '#dashboard-panel .dashboard-topbar', heading: '#dashboard-greeting', subtitle: '#dashboard-panel .dashboard-subtitle', grid: '.dashboard-cabinet-grid', current: '#current-assessments .participant-assessment-card', top: '#current-assessments .participant-assessment-top', org: '#current-assessments .participant-assessment-organization', status: '#current-assessments .participant-assessment-status', title: '#current-assessments .participant-assessment-title', description: '#current-assessments .participant-assessment-description', metadata: '#current-assessments .participant-assessment-metadata', term: '#current-assessments dt', detail: '#current-assessments dd', action: '#assessment-action-button', aside: '.dashboard-information', info: '.dashboard-info-card', infoTitle: '.dashboard-info-card h3', infoText: '.dashboard-info-card p', history: '.dashboard-history', historyTitle: '.dashboard-history > .dashboard-section-title', historyList: '#completed-assessments', row: '#completed-assessments article', rowTitle: '#completed-assessments .participant-assessment-title', rowText: '#completed-assessments .participant-assessment-history-details', rowAction: '#completed-assessments .participant-assessment-action', footer: '.app-footer' },
+  product: { header: '[data-app-header]', heading: '#dashboard-greeting', subtitle: '#dashboard-panel .dashboard-subtitle', grid: '.dashboard-cabinet-grid', current: '#current-assessments .participant-assessment-card', top: '#current-assessments .participant-assessment-top', org: '#current-assessments .participant-assessment-organization', status: '#current-assessments .participant-assessment-status', title: '#current-assessments .participant-assessment-title', description: '#current-assessments .participant-assessment-description', metadata: '#current-assessments .participant-assessment-metadata', term: '#current-assessments dt', detail: '#current-assessments dd', action: '#assessment-action-button', aside: '.dashboard-information', info: '.dashboard-info-card', infoTitle: '.dashboard-info-card h3', infoText: '.dashboard-info-card p', history: '.dashboard-history', historyTitle: '.dashboard-history > .dashboard-section-title', historyList: '#completed-assessments', row: '#completed-assessments article', rowTitle: '#completed-assessments .participant-assessment-title', rowText: '#completed-assessments .participant-assessment-history-details', rowAction: '#completed-assessments .participant-assessment-action', footer: '.app-footer' },
 };
 async function measure(page, kind) {
   return page.evaluate((mapping) => {
@@ -214,7 +214,7 @@ test('breakpoint and interactive style probes', async ({ page, context }) => {
       }
       for (const [kind, target, selectors] of [
         ['reference', page, ['.product-footer div span', '.product-footer p']],
-        ['product', productPage, ['.app-footer-documents span', '.app-footer-copyright']],
+        ['product', productPage, ['.app-footer-documents a', '.app-footer-meta']],
       ]) {
         results[width][kind].footerContent = await target.evaluate((selectors) => selectors.map((selector) => [...document.querySelectorAll(selector)].map((el) => { const css = getComputedStyle(el); return { text: el.textContent, font: css.font, color: css.color, letterSpacing: css.letterSpacing }; })), selectors);
       }
@@ -224,8 +224,8 @@ test('breakpoint and interactive style probes', async ({ page, context }) => {
   for (const data of Object.values(results)) assertCabinet(data.reference, data.product);
   expect(results[1440].product.interactive.hovered).toBe('rgb(16, 158, 171)');
   expect(results[1440].product.interactive.focused).toEqual(results[1440].reference.interactive.focused);
-  expect(results[1440].product.nodes.footer[0].css.backgroundColor).toBe('rgb(247, 247, 247)');
-  expect(results[1440].product.nodes.footer[0].css.color).toBe('rgba(100, 116, 139, 0.6)');
+  expect(results[1440].product.nodes.footer[0].css.backgroundColor).toBe('rgb(246, 249, 249)');
+  expect(results[1440].product.footerContent[1][0].color).toBe('rgb(99, 114, 121)');
   await productPage.close();
   await progress('done-probes');
 });

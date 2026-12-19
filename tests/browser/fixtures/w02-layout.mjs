@@ -2,7 +2,7 @@
 export async function w02Layout(page, reference = false) {
   return page.evaluate((isReference) => {
     const selectors = isReference ? { header: '.product-header', main: '#history', group: '#messages', card: '.status-card', title: '.status-title', section: '#section-name', actions: '.status-card .actions', diagnostics: '.operation-details', tail: '.status-tail', footer: '#footer' }
-      : { header: '#onboarding-panel .onboarding-topbar', main: '.onboarding-history', group: '.onboarding-thread', card: '.onboarding-copy > .onboarding-bubble', title: '.onboarding-status-title', section: '.onboarding-section-label', actions: '#onboarding-actions', diagnostics: '.onboarding-copy > .onboarding-bubble > .onboarding-diagnostics', tail: '#onboarding-status-tail', footer: '.app-footer' };
+      : { header: '[data-app-header]', main: '.onboarding-history', group: '.onboarding-thread', card: '.onboarding-copy > .onboarding-bubble', title: '.onboarding-status-title', section: '.onboarding-section-label', actions: '#onboarding-actions', diagnostics: '.onboarding-copy > .onboarding-bubble > .onboarding-diagnostics', tail: '#onboarding-status-tail', footer: '.app-footer' };
     const describe = (node) => {
       if (!node) return null;
       const r = node.getBoundingClientRect(), s = getComputedStyle(node);

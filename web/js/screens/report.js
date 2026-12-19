@@ -38,7 +38,6 @@ import { getLevelPercent } from '../utils/competency.js';
 import { readApiResponse } from '../api.js';
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { projectReportRadar, radarPoint, summarizeReportScores } from '../utils/report-radar.js';
-import { reportHeader } from '../components/report-header.js';
 import { mountReportComparison } from '../utils/report-comparison.js';
 import { openAdminOrganizationsScreen } from '../screen-loaders.js';
 import { openHomePage } from './ai-welcome.js';
@@ -1427,7 +1426,6 @@ export const openReport = (options = {}) => {
     void openReports();
     return;
   }
-  reportHeader(reportPanel).updateUser(state.pendingUser);
   const requestEpoch = ++state.reportRequestEpoch;
   const identityEpoch = state.identityEpoch;
   const ownerId = state.pendingUser?.id;

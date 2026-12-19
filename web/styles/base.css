@@ -18,6 +18,7 @@
 body {
     margin: 0;
     min-height: 100vh;
+    min-height: 100dvh;
     font-family: var(--font-body);
     font-size: var(--fs-body);
     line-height: var(--lh-normal);
@@ -57,13 +58,21 @@ body {
 }
 
 .shell {
+    --app-page-gutter: 16px;
     min-height: 100vh;
+    min-height: 100dvh;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    align-items: stretch;
     padding: 0;
     background: var(--bg-soft);
+}
+
+@media (min-width: 768px) {
+    .shell { --app-page-gutter: 24px; }
+}
+
+@media (min-width: 1024px) {
+    .shell { --app-page-gutter: 48px; }
 }
 
 .panel {
@@ -73,24 +82,6 @@ body {
     border: 0;
     border-radius: 0;
     backdrop-filter: none;
-}
-
-.dashboard-panel,
-.admin-panel,
-.admin-organizations-panel,
-.admin-methodology-panel,
-.admin-reports-panel,
-.ai-welcome-panel,
-.prechat-panel,
-.profile-panel,
-.reports-panel,
-.processing-panel,
-.report-panel,
-.interview-panel,
-.chat-panel,
-.onboarding-panel {
-    width: 100%;
-    min-height: 100vh;
 }
 
 .auth-panel {

@@ -1,3 +1,4 @@
+import { chooseAccountItem } from './helpers/account-menu.mjs';
 // Real entry/dist and real recovery. Only HTTP fixtures/asset delivery are synthetic.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -187,7 +188,7 @@ test('AUTH-RESUME S-03 an old journey 401 after a new login cannot revoke the ne
     await expect(page.locator('#auth-complete-continue-button')).toBeDisabled();
 
     // The readiness request belongs to the account that is explicitly logged out.
-    await page.locator('#auth-complete-logout-button').click();
+    await chooseAccountItem(page, 'Выйти');
     await expect(page.locator('#auth-email-form')).toBeVisible();
     await login(page, 'newer-person@example.test');
     await expect(page.locator('#auth-complete-panel')).toBeVisible();

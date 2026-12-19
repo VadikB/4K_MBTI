@@ -19,20 +19,25 @@
     --w02-list-hover: #e5f4f5;
 }
 #onboarding-panel {
-    height: 100dvh; min-height: 0; padding: 0; overflow: hidden;
+    padding: 0;
     background: var(--w02-canvas); color: var(--w02-text);
     font: 400 16px/24px var(--font-body);
 }
-#onboarding-panel .onboarding-shell { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 0; gap: 0; }
-#onboarding-panel .onboarding-topbar {
-    position: relative; flex: 0 0 72px; display: flex; flex-direction: row; align-items: center;
-    justify-content: flex-start; margin: 0; gap: 16px; padding: 0 32px;
-    background: var(--w02-white); border-bottom: 1px solid var(--w02-border);
+#onboarding-panel:not(.hidden) { display: flex; }
+#onboarding-panel .onboarding-shell { flex: 1; width: 100%; display: flex; flex-direction: column; }
+#onboarding-panel .onboarding-controls {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 0 16px;
+    width: min(100%, 1120px);
+    margin-inline: auto;
 }
-#onboarding-panel #onboarding-home { border: 0; background: transparent; color: inherit; padding: 8px 0; min-height: 44px; text-align: left; }
-#onboarding-panel .onboarding-section-label { position: absolute; left: 50%; transform: translateX(-50%); font-size: 14px; line-height: 20px; color: var(--w02-muted); text-transform: uppercase; letter-spacing: .04em; }
+#onboarding-panel .onboarding-controls:not(:has(#onboarding-appeals:not([hidden]))) { display: none; }
+#onboarding-panel .onboarding-section-label { color: var(--w02-muted); font: 400 14px/20px var(--font-body); }
+#onboarding-panel .onboarding-composer[hidden] { display: none; }
 #onboarding-panel .step-badge-back { display: none; }
-#onboarding-panel .onboarding-history { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 32px 0; }
+#onboarding-panel .onboarding-history { padding: 32px 0; }
 #onboarding-panel .onboarding-thread, #onboarding-panel .onboarding-composer-inner { width: calc(100% - 128px); max-width: 1120px; margin-inline: auto; }
 #onboarding-panel .onboarding-message { margin: 0 0 24px; overflow-wrap: anywhere; }
 #onboarding-panel .onboarding-message--assistant { width: min(880px, 80%); }
@@ -69,7 +74,6 @@
 #onboarding-panel .onboarding-text-action { align-self: center; min-height: 44px; padding: 10px 0; border: 0; background: transparent; color: var(--w02-focus); font: 400 14px/20px var(--font-body); text-decoration: underline; cursor: pointer; }
 #onboarding-panel button:disabled { background: var(--w02-disabled); color: var(--w02-disabled-text); cursor: default; opacity: 1; }
 #onboarding-panel .onboarding-text-action:disabled { background: transparent; }
-#onboarding-panel #onboarding-home:disabled { background: transparent; }
 #onboarding-panel :focus-visible { outline: 3px solid var(--w02-focus); outline-offset: 3px; }
 #onboarding-panel a { color: var(--w02-focus); }
 #onboarding-panel [hidden] { display: none !important; }
@@ -110,9 +114,6 @@
     #onboarding-panel .onboarding-knowledge { grid-template-columns: 1fr; }
 }
 @media (max-width: 600px) {
-    #onboarding-panel .onboarding-topbar { flex-basis: 64px; padding-inline: 16px; gap: 8px; }
-    #onboarding-panel #onboarding-home { font-size: 18px; line-height: 24px; white-space: nowrap; }
-    #onboarding-panel .onboarding-section-label { position: static; transform: none; margin-left: auto; font-size: 12px; line-height: 16px; text-align: right; }
     #onboarding-panel .onboarding-thread, #onboarding-panel .onboarding-composer-inner { width: calc(100% - 32px); }
     #onboarding-panel .onboarding-message--assistant { width: 100%; }
     #onboarding-panel .onboarding-message--user { max-width: 90%; }
@@ -130,10 +131,7 @@
 @media (prefers-reduced-motion: reduce) { #onboarding-panel .onboarding-spinner { animation: none; } }
 
 /* Standalone readiness states share W02-01 tokens; the transcript stays in history. */
-#onboarding-panel.onboarding-standalone { height: auto; min-height: 0; overflow: visible; }
-#onboarding-panel.onboarding-standalone:not(.hidden) { display: flex; }
-#onboarding-panel.onboarding-standalone .onboarding-shell { flex: 1; height: auto; min-height: 0; }
-#onboarding-panel.onboarding-standalone .onboarding-history { flex: 1; display: flex; overflow: visible; padding: 32px 16px; }
+#onboarding-panel.onboarding-standalone .onboarding-history { flex: 1 0 auto; display: flex; min-height: 0; overflow: visible; contain: none; padding: 32px 16px; }
 #onboarding-panel.onboarding-standalone .onboarding-thread { width: 100%; max-width: 760px; margin: auto; }
 #onboarding-panel.onboarding-standalone .onboarding-copy { width: 100%; margin: 0; }
 #onboarding-panel.onboarding-standalone .onboarding-copy > .onboarding-author,
@@ -149,8 +147,6 @@
 #onboarding-panel .onboarding-time-notice { font-size: 14px; color: var(--w02-muted); }
 #onboarding-panel .onboarding-diagnostics { margin-top: 16px; font-size: 14px; overflow-wrap: anywhere; color: var(--w02-muted); }
 #onboarding-panel .onboarding-diagnostics summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--w02-focus); }
-.shell:has(> #onboarding-panel.onboarding-standalone:not(.hidden)) > .app-footer,
-.shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) > .app-footer { background: var(--w02-canvas); color: rgb(100 116 139 / 60%); }
 /* The default auth grid still sees its original children through these wrappers. */
 #auth-complete-panel .auth-complete-card, #auth-complete-panel .auth-complete-status-title { display: contents; }
 #auth-complete-panel .auth-waiting-icon, #auth-complete-panel:not(.w02-waiting) .auth-waiting-note { display: none; }
@@ -217,38 +213,25 @@
 #onboarding-panel .onboarding-live { color: var(--w02-muted); }
 #onboarding-panel #onboarding-title:focus, #auth-complete-panel.w02-waiting #auth-complete-title:focus { outline: none; }
 
-/* Waiting reuses the shared product header while ordinary auth keeps its layout. */
-.auth-waiting-section { display: none; }
-.shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) > .auth-header { position: relative; display: flex; flex: 0 0 72px; min-height: 72px; margin: 0; padding: 0 32px; border-bottom: 1px solid var(--w02-border); }
-.shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) .auth-header-brand { font: 700 20px/28px var(--font-body); }
-.shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) .auth-waiting-section { display: block; position: absolute; left: 50%; transform: translateX(-50%); color: var(--w02-muted); font: 400 14px/20px var(--font-body); text-transform: uppercase; }
-.shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) .auth-release-badge { display: none; }
 #auth-complete-panel.w02-waiting .auth-complete-actions button { width: auto; }
 #onboarding-panel #onboarding-dialog.onboarding-issue-dialog .onboarding-actions { gap: 12px; }
 #onboarding-panel #onboarding-dialog.onboarding-issue-dialog .onboarding-actions button { margin-top: 20px; }
 #onboarding-panel .onboarding-competency-label { line-height: 16px; }
 #onboarding-panel .onboarding-diagnostics summary { display: list-item; padding-block: 10px; color: var(--w02-muted); }
 @media (max-width: 767px) {
-    .shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) > .auth-header { flex-basis: 64px; min-height: 64px; padding: 0 16px; }
-    .shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) .auth-header-brand { font-size: 18px; line-height: 24px; }
-    .shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) .auth-waiting-section { position: static; transform: none; margin-left: auto; font-size: 12px; line-height: 16px; }
     #auth-complete-panel.w02-waiting .auth-complete-actions button { width: 100%; }
 }
 
-#onboarding-panel :is(#onboarding-dashboard, #onboarding-appeals) {
-    margin-left: auto; min-height: 44px; padding: 8px 0;
-    color: var(--participant-focus); font-size: 14px; text-align: right;
+#onboarding-panel #onboarding-appeals {
+    margin-left: auto;
+    min-height: 44px;
+    padding: 8px 0;
+    color: var(--participant-focus);
+    font-size: 14px;
+    text-align: right;
 }
-#onboarding-panel #onboarding-dashboard { white-space: nowrap; }
-#onboarding-panel :is(#onboarding-dashboard, #onboarding-appeals)[hidden], #auth-complete-appeals[hidden] { display: none; }
-#onboarding-panel :is(#onboarding-dashboard, #onboarding-appeals):focus-visible { outline: 3px solid var(--participant-focus); outline-offset: 2px; }
-@media (max-width: 600px) {
-    #onboarding-panel .onboarding-topbar:has(#onboarding-appeals:not([hidden])) {
-        flex-basis: auto;
-        flex-wrap: wrap;
-        padding-block: 8px;
-    }
-}
+#onboarding-appeals[hidden], #auth-complete-appeals[hidden] { display: none; }
+#onboarding-panel #onboarding-appeals:focus-visible { outline: 3px solid var(--participant-focus); outline-offset: 2px; }
 
 #onboarding-panel.onboarding-standalone:has(.assessment-state-card) .onboarding-thread {
     max-width: 640px;

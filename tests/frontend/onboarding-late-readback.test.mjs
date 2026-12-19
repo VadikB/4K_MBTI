@@ -22,7 +22,7 @@ test('late acquaintance GET cannot replace a newer assignment generation', async
   const context = vm.createContext({
     acquaintanceRequest: 0, dashboardEntryAssignmentId: null, scopeKey: '', generation: 1,
     state: { identityEpoch: 1 }, model: null, savedAnswers: {}, answers: {},
-    loadFailed: false, localOperation: null, draftKeys: new Set(),
+    loadFailed: false, menuEntry: false, localOperation: null, draftKeys: new Set(),
     identity: () => '99', isCurrent: () => true, onboardingScopeKey,
     api: () => requests.shift(), draftKey: () => 'draft', operationKey: () => 'operation',
     readDraft: () => ({}), window: { sessionStorage: {

@@ -164,7 +164,6 @@
 .ai-welcome-panel .ai-welcome-shell {
     width: 100%;
     max-width: var(--container-page);
-    min-height: calc(100vh - 64px);
     display: flex;
     flex-direction: column;
     align-items: center;

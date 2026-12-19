@@ -1,3 +1,4 @@
+import { accountMenuButton, chooseAccountItem } from './helpers/account-menu.mjs';
 import { browserStand } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
@@ -39,7 +40,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
     await page.locator('#magic-token-input').fill(state.password);
     await page.locator('#verify-magic-link-button').click();
     await expect(page.locator('#admin-organizations-panel')).toBeVisible();
-    const summary = page.locator('.org-admin-account-menu summary');
+    const summary = accountMenuButton(page);
     await summary.click();
     await expect(page.getByRole('button', { name: 'К сводке', exact: true })).toHaveCount(0);
     const organizationsUrl = base + '/users/admin/organizations';
@@ -64,7 +65,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       page.on('request', (request) => {
         if (request.method() === 'POST' && request.url() === addUrl) additions += 1;
       });
-      await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+      await chooseAccountItem(page, 'Моя оценка');
       const organizationChoice = empty.getByRole('combobox', { name: 'Выберите организацию' });
       await expect(organizationChoice).toBeVisible();
       await expect(organizationChoice).toHaveValue(String(organization.id));
@@ -139,7 +140,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       await expect(ownRow.locator('[data-action="open-member-card"]')).toBeFocused();
       await expect(target.locator('form[data-action="assign-member-assessment"]')).toHaveCount(0);
 
-      await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+      await chooseAccountItem(page, 'Моя оценка');
       await expect(empty.getByRole('button', { name: 'Перейти к участникам и назначению' })).toBeVisible();
       await empty.getByRole('button', { name: 'Перейти к участникам и назначению' }).click();
       await expect(target).toBeVisible();
@@ -304,7 +305,8 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       await page.screenshot({ path: path.join(dir, `management-${width}.png`), fullPage: true });
     }
     await page.setViewportSize({ width: 1440, height: 936 });
-    await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+    await chooseAccountItem(page, 'Моя оценка');
+    await page.locator('#current-assessments').getByRole('button', { name: 'Продолжить знакомство', exact: true }).click();
     await expect(page.locator('#onboarding-panel')).toBeVisible();
     await expect(page.locator('#admin-assessment-empty-panel')).toBeHidden();
     await expect(page.locator('#auth-panel')).toBeHidden();
@@ -339,7 +341,7 @@ test('ADM28 real isolated backend: draft, publication, self-assignment and own j
       }));
     });
     expect(starts).toBe(0);
-    await page.getByRole('button', { name: 'Управление', exact: true }).click();
+    await chooseAccountItem(page, 'Управление');
     await expect(page.locator('#admin-organizations-panel')).toBeVisible();
     const assignments = await (await page.request.get(`${base}/users/admin/organizations`)).json();
     expect(assignments.items[0].members.filter((member) => ['admin@example.test', 'colleague@example.test'].includes(member.email))

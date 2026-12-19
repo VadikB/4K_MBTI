@@ -42,53 +42,6 @@
 }
 .platform-navigation a[aria-current="page"] { color: var(--palette-graphite-900); font-weight: 600; border-bottom-color: currentColor; }
 .platform-navigation a:focus-visible { outline: 2px solid var(--palette-outcome-link); outline-offset: 2px; }
-.admin-organizations-panel[data-superadmin="true"] .admin-account-navigation { display: none; }
-.admin-organizations-panel[data-superadmin="true"] .org-admin-product-header {
-    grid-template-columns: minmax(0, 1fr) auto;
-    min-height: 76px;
-    padding-inline: max(var(--platform-gutter), calc((100% - 1080px) / 2));
-}
-.admin-organizations-panel[data-superadmin="true"] .org-admin-product-header .brand {
-    font: 750 22px/30px var(--font-body);
-    letter-spacing: -1px;
-}
-.platform-account-role, .platform-account-chevron { display: none; }
-.admin-organizations-panel[data-superadmin="true"] .org-admin-account-menu summary {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 44px;
-    font: 500 14px/20px var(--font-body);
-}
-.admin-organizations-panel[data-superadmin="true"] .org-admin-account-name { display: none; }
-.admin-organizations-panel[data-superadmin="true"] .platform-account-chevron {
-    display: block;
-    width: 7px;
-    height: 7px;
-    border: solid currentColor;
-    border-width: 0 1px 1px 0;
-    transform: translateY(-2px) rotate(45deg);
-}
-.admin-organizations-panel[data-superadmin="true"] .org-admin-account-identity {
-    display: grid;
-    gap: 3px;
-    padding: 10px;
-}
-.admin-organizations-panel[data-superadmin="true"] .org-admin-account-identity p { margin: 0; }
-@media (min-width: 768px) {
-    .admin-organizations-panel[data-superadmin="true"] .platform-account-role { display: inline; }
-}
-.admin-organizations-panel[data-superadmin="true"] .org-admin-account-menu summary::before {
-    content: 'СА';
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--palette-cyan-050);
-    color: var(--palette-graphite-900);
-    font: 600 13px/18px var(--font-body);
-}
 .admin-organizations-panel[data-superadmin="true"] .admin-organizations-hero {
     padding: 0;
     border: 0;
@@ -369,8 +322,6 @@
 }
 @media (max-width: 767px) {
     .admin-organizations-panel[data-superadmin="true"] { --platform-gutter: 16px; }
-    .admin-organizations-panel[data-superadmin="true"] .org-admin-product-header { min-height: 62px; }
-    .admin-organizations-panel[data-superadmin="true"] .org-admin-product-header .brand { font-size: 20px; }
     .admin-organizations-panel[data-superadmin="true"] .platform-navigation { gap: 16px; }
     .platform-navigation a { padding-bottom: 4px; font-size: 13px; }
     .admin-organizations-panel[data-superadmin="true"] .admin-organizations-shell { padding-top: 20px; gap: 14px; }
@@ -381,54 +332,18 @@
         letter-spacing: normal;
     }
 }
-.org-admin-product-header {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-5);
-    min-height: 80px;
-    padding: 0 max(20px, calc((100vw - 1136px) / 2));
-    border-bottom: 1px solid var(--palette-graphite-200);
-    background: #fff;
-}
 
-.org-admin-product-header .brand {
-    font-size: 22px;
-    line-height: 28px;
-    white-space: nowrap;
-}
 
-.admin-organizations-panel .org-admin-product-header .admin-account-navigation {
-    min-width: 0;
-    max-width: 100%;
-}
 
-.org-admin-account {
+
+.admin-assessment-empty-panel {
     display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    color: var(--text-muted);
-    font-size: var(--fs-meta);
+    flex-direction: column;
 }
-.org-admin-account-menu { position: relative; }
-.org-admin-account-menu summary {
-    cursor: pointer; list-style: none; color: var(--admin-primary); font-weight: var(--fw-semibold);
-}
-.org-admin-account-menu summary::-webkit-details-marker { display: none; }
-.org-admin-account-menu > div {
-    position: absolute; right: 0; top: calc(100% + 12px); z-index: 30;
-    min-width: 148px; padding: 6px; background: #fff;
-    border: 1px solid var(--palette-graphite-200); border-radius: var(--radius-sm);
-    box-shadow: 0 12px 32px rgb(15 23 42 / 18%);
-}
-.org-admin-account-menu button { width: 100%; text-align: left; }
-.org-admin-account-avatar, .org-admin-account-identity { display: none; }
-
 .admin-assessment-empty-content {
+    flex: 1 0 auto;
     display: grid;
     place-items: center;
-    min-height: calc(100vh - 72px);
     padding: clamp(24px, 7vw, 96px);
     background: var(--palette-graphite-050);
 }
@@ -569,33 +484,9 @@
 .admin-questionnaire-load-state.error { color: var(--danger); }
 .admin-readiness-panel--empty { background: var(--palette-graphite-050); }
 
-.admin-account-navigation {
-    display: flex;
-    gap: var(--space-4);
-    overflow-x: auto;
-    border-bottom: 1px solid var(--palette-graphite-200);
-}
 
-.admin-account-navigation-item {
-    min-height: 48px;
-    border: 0;
-    border-bottom: 3px solid transparent;
-    background: transparent;
-    color: var(--text-muted);
-    font: inherit;
-    font-weight: var(--fw-bold);
-    white-space: nowrap;
-}
 
-.admin-account-navigation-item.current {
-    border-bottom-color: var(--palette-cyan-500);
-    color: var(--text-main);
-}
 
-.admin-account-navigation-item:disabled {
-    cursor: not-allowed;
-    opacity: 0.56;
-}
 
 .admin-organization-steps {
     display: flex;
@@ -1453,22 +1344,8 @@
 }
 
 @media (max-width: 860px) {
-    .org-admin-product-header {
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-    }
 
-    .admin-organizations-panel .org-admin-product-header .brand {
-        min-width: 0;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
 
-    .org-admin-product-header .admin-account-navigation {
-        grid-column: 1 / -1;
-        grid-row: 2;
-    }
 
     .admin-organizations-form,
     .admin-organization-inline-form,
@@ -1699,9 +1576,6 @@
     font-size: var(--fs-body-sm);
     line-height: 20px;
 }
-.shell:has(> #admin-organizations-panel[data-superadmin="false"]:not(.hidden)) > .app-footer {
-    background-color: var(--palette-outcome-canvas);
-}
 .admin-organizations-panel[data-superadmin="false"] .admin-organizations-shell {
     width: min(100%, 1144px);
     padding: 48px 32px 76px;
@@ -1745,11 +1619,6 @@
     color: var(--text-main);
     font-weight: var(--fw-semibold);
 }
-.org-admin-product-header .admin-account-navigation-item.current {
-    border-bottom-color: var(--admin-primary);
-    border-radius: 0;
-}
-.org-admin-product-header .admin-account-navigation { justify-content: center; border-bottom: 0; }
 .admin-organizations-panel .ghost-button { color: var(--admin-primary); border-color: var(--palette-graphite-200); }
 .admin-organizations-panel form > [data-operation-status] { grid-column: 1 / -1; }
 .admin-organizations-panel input,
@@ -1814,7 +1683,6 @@
     .admin-organization-bulk-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
     .admin-organization-bulk-actions button { width: 100%; }
     .admin-organization-member-form, .admin-organization-import-form { min-width: 0; }
-    .org-admin-product-header .admin-account-navigation { justify-content: flex-start; }
     .admin-assignment-readiness dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .admin-assignment-readiness dd + dt { margin-top: 8px; }
 }
@@ -1834,103 +1702,6 @@
 .admin-invitation-details dl { margin: 12px 0; }
 .admin-invitation-details button { margin: 4px 8px 4px 0; max-width: 100%; }
 
-.admin-organizations-panel[data-superadmin="false"] .org-admin-product-header {
-    min-height: 81px;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 24px;
-    padding-inline: max(32px, calc((100% - 1080px) / 2));
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-product-header .brand {
-    width: fit-content;
-    margin: 0;
-    font-size: 22px;
-    font-weight: 750;
-    line-height: 30px;
-    letter-spacing: -1px;
-}
-.admin-organizations-panel[data-superadmin="false"] .admin-account-navigation {
-    align-self: stretch;
-    justify-content: center;
-    gap: 32px;
-}
-.admin-organizations-panel[data-superadmin="false"] .admin-account-navigation-item {
-    padding: 4px 0;
-    color: var(--palette-outcome-text);
-    font-weight: var(--fw-medium);
-}
-.admin-organizations-panel[data-superadmin="false"] .admin-account-navigation-item.current {
-    border-bottom-color: var(--text-main);
-    color: var(--text-main);
-    font-weight: var(--fw-semibold);
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account { min-width: 0; }
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu { min-width: 0; }
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu summary {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 50px;
-    max-width: 260px;
-    padding: 8px 0 8px 8px;
-    color: var(--text-main);
-    font-size: var(--fs-meta);
-    font-weight: var(--fw-regular);
-    line-height: 20px;
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu summary::after {
-    content: "⌄";
-    flex: none;
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu summary:focus-visible {
-    outline: 2px solid var(--palette-outcome-link);
-    outline-offset: 2px;
-    border-radius: var(--radius-sm);
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-avatar {
-    display: grid;
-    place-items: center;
-    flex: 0 0 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--accent-soft);
-    font-size: var(--fs-micro);
-    font-weight: 650;
-}
-.org-admin-account-avatar::before { content: attr(data-initials); }
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-name {
-    display: -webkit-box;
-    min-width: 0;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu > div {
-    top: calc(100% + 6px);
-    width: 280px;
-    max-width: calc(100vw - 40px);
-    min-width: 0;
-    padding: 20px;
-    color: var(--text-main);
-    font-size: var(--fs-body-sm);
-    line-height: 20px;
-    box-shadow: none;
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-identity { display: block; }
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-identity p {
-    margin: 6px 0 0;
-    color: var(--palette-outcome-text);
-}
-.admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu button {
-    width: auto;
-    min-height: 44px;
-    margin-top: 6px;
-    padding-inline: 0;
-    color: var(--palette-outcome-link);
-    font: inherit;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-}
 
 .admin-organizations-panel[data-superadmin="false"] .admin-organization-head,
 .admin-people-list,
@@ -2398,25 +2169,9 @@
 }
 
 @media (max-width: 1000px) {
-    .admin-organizations-panel[data-superadmin="false"] .org-admin-product-header { padding-inline: 24px; }
     .admin-organizations-panel[data-superadmin="false"] .admin-organizations-shell { padding: 40px 24px 68px; }
 }
 
-@media (max-width: 860px) {
-    .admin-organizations-panel[data-superadmin="false"] .org-admin-product-header {
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-rows: minmax(50px, 1fr) 48px;
-        gap: 8px;
-        min-height: 119px;
-        padding: 12px 20px 0;
-    }
-    .admin-organizations-panel[data-superadmin="false"] .org-admin-product-header .brand { font-size: 20px; }
-    .admin-organizations-panel[data-superadmin="false"] .admin-account-navigation { justify-self: stretch; }
-    .admin-organizations-panel[data-superadmin="false"] .org-admin-account-menu summary {
-        max-width: calc(50vw - 16px);
-        padding-block: 4px;
-    }
-}
 
 @media (max-width: 767px) {
     .admin-organizations-panel[data-superadmin="false"] .admin-organizations-shell { padding: 30px 14px 56px; }

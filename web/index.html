@@ -2,40 +2,40 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>4К Ассистент</title>
   <!-- CSS is modularized under /web/styles/. Load order: tokens → base → components → screens → utilities. -->
-  <link rel="stylesheet" href="/web/styles/tokens.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/base.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/components.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/auth.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/onboarding.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/processing.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/profile.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/report.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/ai-welcome.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/prechat.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/chat.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/interview.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/assessment-run.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/dashboard.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/reports.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/app-loader.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/admin.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/admin-organizations.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/platform-checks.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/support-preparation.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/admin-reports.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/admin-methodology.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/screens/admin-prompt-lab.css?v=2.2.33">
-  <link rel="stylesheet" href="/web/styles/utilities.css?v=2.2.33">
+  <link rel="stylesheet" href="/web/styles/tokens.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/base.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/components.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/auth.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/onboarding.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/processing.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/profile.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/report.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/ai-welcome.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/prechat.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/chat.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/interview.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/assessment-run.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/dashboard.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/reports.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/app-loader.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/admin.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/admin-organizations.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/platform-checks.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/support-preparation.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/admin-reports.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/admin-methodology.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/screens/admin-prompt-lab.css?v=2.2.34">
+  <link rel="stylesheet" href="/web/styles/utilities.css?v=2.2.34">
       <!--Favicons-->
   <link rel="icon" href="/favicons/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicons/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/favicons/favicon-16x16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/favicons/apple-touch-icon.png">
   <link rel="manifest" href="/favicons/site.webmanifest">
-  <link rel="stylesheet" href="/web/styles/preparation-status.css?v=2.2.33">
+  <link rel="stylesheet" href="/web/styles/preparation-status.css?v=2.2.34">
 </head>
 <body>
   <div id="app-loader" class="app-loader hidden" aria-live="polite">
@@ -56,15 +56,25 @@
     </div>
   </div>
   <main class="shell">
-    <header class="auth-header" aria-label="4К Ассистент">
-      <span class="auth-header-brand product-brand">4К Ассистент</span>
-      <span class="auth-waiting-section">Оценка</span>
-      <span class="auth-release-badge" data-app-release-badge>Релиз <span data-app-release-number>2.2.33</span></span>
+    <header class="app-header" data-app-header aria-label="4К Ассистент">
+      <span class="app-header-brand">4К Ассистент</span>
+      <div class="app-header-account" hidden>
+        <button class="app-header-avatar" type="button" aria-label="Меню пользователя"
+                aria-expanded="false" aria-controls="app-account-menu">
+          <span data-header-initials aria-hidden="true"></span>
+          <span class="app-header-avatar-icon" aria-hidden="true" hidden></span>
+        </button>
+        <div id="app-account-menu" class="app-header-menu" hidden>
+          <div class="app-header-identity" hidden>
+            <strong data-account-field="name" hidden></strong>
+            <span data-account-field="email" hidden></span>
+            <span data-account-field="organization" hidden></span>
+          </div>
+          <nav class="app-header-menu-items" aria-label="Разделы аккаунта"></nav>
+        </div>
+        <p class="app-header-feedback" role="status"></p>
+      </div>
     </header>
-    <nav id="participant-area-navigation" class="participant-area-navigation hidden" aria-label="Разделы аккаунта">
-      <button id="participant-return-management-button" class="ghost-button compact-ghost" type="button">Управление</button>
-      <span aria-current="page">Моя оценка</span>
-    </nav>
     <section class="panel auth-panel" id="session-restore-panel" role="status" aria-live="polite">
       <h1 id="session-restore-title">Восстанавливаем сессию</h1>
       <p id="session-restore-message">Проверяем доступ и открываем ваш раздел…</p>
@@ -156,21 +166,18 @@
       <div class="auth-complete-actions">
         <button id="auth-complete-continue-button" type="button" class="primary-button">Продолжить</button>
         <button id="auth-complete-appeals" type="button" class="ghost-button" aria-haspopup="dialog" hidden>Ответы на обращения</button>
-        <button id="auth-complete-logout-button" type="button" class="ghost-button">Выйти</button>
       </div>
       </div>
     </section>
 
     <section class="panel onboarding-panel hidden" id="onboarding-panel">
       <div class="onboarding-shell">
-        <div class="onboarding-topbar">
-          <button id="onboarding-home" type="button" class="brand dashboard-brand product-brand">4К Ассистент</button>
+        <div class="onboarding-controls">
           <button id="onboarding-step-back" type="button" class="step-badge-back" aria-label="Назад" hidden></button>
           <span class="onboarding-section-label" id="step-badge-label">Знакомство</span>
           <button id="onboarding-appeals" type="button" class="text-link" aria-haspopup="dialog" hidden>Ответы на обращения</button>
-          <button id="onboarding-dashboard" type="button" class="text-link" hidden>Мои оценки</button>
         </div>
-        <main id="onboarding-history" class="onboarding-history" aria-label="История знакомства">
+        <div id="onboarding-history" class="onboarding-history app-chat-history" role="region" aria-label="История знакомства" tabindex="0">
         <div class="onboarding-thread">
           <div id="onboarding-messages"></div>
         <section class="onboarding-copy onboarding-message onboarding-message--assistant" aria-labelledby="onboarding-title">
@@ -190,7 +197,7 @@
         </section>
         <div id="onboarding-status-tail" class="onboarding-status-tail" hidden></div>
         </div>
-        </main>
+        </div>
         <div class="onboarding-composer">
           <div class="onboarding-composer-inner">
             <textarea class="onboarding-answer" rows="1" maxlength="4000" aria-label="Ваш ответ" aria-describedby="onboarding-error" placeholder="Сейчас выберите действие под сообщением" disabled></textarea>
@@ -203,33 +210,6 @@
     </section>
 
     <section class="panel dashboard-panel hidden" id="dashboard-panel">
-      <header class="dashboard-topbar app-header app-header--participant" data-app-header>
-        <button class="brand dashboard-brand product-brand" type="button" data-header-home>4К Ассистент</button>
-        <nav class="app-header-navigation" aria-label="Разделы аккаунта">
-          <button id="dashboard-cabinet-button" class="app-header-navigation-current" type="button" aria-current="page" data-header-home>Мои оценки</button>
-        </nav>
-        <div class="dashboard-topbar-actions">
-          <button id="dashboard-mobile-exit-button" class="topbar-exit-button dashboard-mobile-exit-button" type="button">
-            <span class="topbar-user-icon" aria-hidden="true">👤</span>
-            <span>Выйти</span>
-          </button>
-          <div class="user-menu">
-            <div class="user-chip" data-header-user-menu tabindex="0" aria-haspopup="true" aria-label="Меню пользователя">
-              <div id="dashboard-avatar" class="user-avatar" data-header-avatar aria-hidden="true">У</div>
-              <div class="user-chip-copy">
-                <strong id="dashboard-user-name" data-header-name>Участник</strong>
-                <span id="dashboard-user-role" data-header-role></span>
-              </div>
-            </div>
-            <div class="user-menu-dropdown" role="menu" aria-label="Меню пользователя">
-              <span class="app-header-mobile-name" data-header-name>Участник</span>
-              <button id="dashboard-onboarding-button" class="user-menu-item" type="button" role="menuitem">Как это работает</button>
-              <button id="dashboard-profile-button" class="user-menu-item" type="button" role="menuitem">Настройки</button>
-              <button id="dashboard-restart-button" class="user-menu-item" type="button" role="menuitem">Выйти</button>
-            </div>
-          </div>
-        </div>
-      </header>
 
       <div class="dashboard-hero">
         <h1 id="dashboard-greeting">Мои оценки</h1>
@@ -264,14 +244,8 @@
 
     <section class="panel ai-welcome-panel hidden" id="ai-welcome-panel">
       <div class="dashboard-topbar">
-        <div class="brand dashboard-brand product-brand">4К Ассистент</div>
         <div class="dashboard-topbar-actions">
           <button class="icon-button" type="button" aria-label="Уведомления">⌁</button>
-          <button id="welcome-profile-button" class="topbar-profile-button" type="button">Профиль</button>
-          <button id="new-user-exit-button" class="topbar-exit-button" type="button">
-            <span class="topbar-user-icon" aria-hidden="true">👤</span>
-            <span>Выйти</span>
-          </button>
         </div>
       </div>
 
@@ -335,25 +309,6 @@
     </section>
 
     <section class="panel admin-panel hidden" id="admin-panel">
-      <div class="dashboard-topbar">
-        <div class="brand dashboard-brand product-brand">4К Ассистент</div>
-        <div class="dashboard-topbar-actions">
-          <div class="user-menu">
-            <div class="topbar-user-chip" tabindex="0" aria-haspopup="true" aria-label="Меню администратора">
-              <div class="topbar-user-copy">
-                <strong id="admin-user-name">Администратор системы</strong>
-                <span id="admin-user-role">Администратор</span>
-              </div>
-              <div id="admin-avatar" class="user-avatar">АД</div>
-            </div>
-            <div class="user-menu-dropdown" role="menu" aria-label="Меню администратора">
-              <button id="admin-profile-button" class="user-menu-item" type="button" role="menuitem">Настройки</button>
-              <button id="admin-logout-button" class="user-menu-item" type="button" role="menuitem">Выйти</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <div class="admin-shell">
         <section class="card card--lg admin-hero-card">
           <div>
@@ -413,30 +368,6 @@
     </section>
 
     <section class="panel admin-organizations-panel hidden" id="admin-organizations-panel">
-      <header class="org-admin-product-header">
-        <div class="brand product-brand">4К Ассистент</div>
-        <nav class="admin-account-navigation" aria-label="Разделы аккаунта">
-          <button class="admin-account-navigation-item current" type="button" data-admin-area="management" aria-current="page">Управление</button>
-          <button class="admin-account-navigation-item" type="button" data-admin-area="assessment">Моя оценка</button>
-        </nav>
-        <div class="org-admin-account">
-          <details class="org-admin-account-menu">
-            <summary id="admin-organizations-account-name" aria-label="Меню аккаунта" aria-controls="admin-organizations-account-menu">
-              <span class="org-admin-account-avatar" data-initials="А" aria-hidden="true"></span>
-              <span class="org-admin-account-name">Аккаунт</span>
-              <span class="platform-account-role"></span>
-              <span class="platform-account-chevron" aria-hidden="true"></span>
-            </summary>
-            <div id="admin-organizations-account-menu">
-              <div class="org-admin-account-identity">
-                <strong id="admin-organizations-menu-name"></strong>
-                <p id="admin-organizations-menu-role"></p>
-              </div>
-              <button id="admin-organizations-logout-button" class="user-menu-item" type="button">Выйти</button>
-            </div>
-          </details>
-        </div>
-      </header>
       <nav class="platform-navigation" aria-label="Разделы управления платформой">
         <a id="admin-open-organizations-button" href="/?screen=admin-organizations" data-platform-section="organizations">Организации</a>
         <a href="/?screen=admin-platform-problems" data-platform-section="problems">Проблемы</a>
@@ -517,14 +448,6 @@
     </section>
 
     <section class="panel admin-assessment-empty-panel hidden" id="admin-assessment-empty-panel">
-      <header class="org-admin-product-header">
-        <div class="brand product-brand">4К Ассистент</div>
-        <nav class="admin-account-navigation" aria-label="Разделы аккаунта">
-          <button class="admin-account-navigation-item" type="button" data-admin-area="management">Управление</button>
-          <button class="admin-account-navigation-item current" type="button" data-admin-area="assessment" aria-current="page">Моя оценка</button>
-        </nav>
-        <button id="admin-assessment-empty-logout-button" class="ghost-button compact-ghost" type="button">Выйти</button>
-      </header>
       <main class="admin-assessment-empty-content">
         <section class="card card--lg admin-assessment-empty-card">
           <p class="section-label accent-label">Моя оценка</p>
@@ -1004,18 +927,6 @@
 
     <section class="panel prechat-panel hidden" id="prechat-panel">
       <div class="prechat-shell">
-        <div class="prechat-topbar">
-          <div class="brand centered-brand product-brand">4К Ассистент</div>
-          <button
-            id="prechat-exit-button"
-            class="topbar-exit-button"
-            type="button"
-            onclick="this.disabled=true;this.setAttribute('aria-busy','true');var s=this.querySelector('span:last-child');if(s){s.textContent='Выходим...';}window.location.href='/?reset=1';"
-          >
-            <span class="topbar-user-icon" aria-hidden="true">👤</span>
-            <span>Выйти</span>
-          </button>
-        </div>
         <div class="prechat-copy">
           <h2>Добро пожаловать в систему<br><span>ИИ-оценки</span></h2>
           <p>Решите серию кейсов, чтобы определить свой профиль компетенций 4К с помощью нейросетевого анализа.</p>
@@ -1056,21 +967,6 @@
     </section>
 
     <section class="panel interview-panel hidden" id="interview-panel">
-      <div class="interview-topbar">
-        <div class="interview-topbar-head">
-          <div class="interview-title-row">
-            <strong id="interview-section-title" class="product-brand">4К Ассистент</strong>
-          </div>
-          <div class="interview-topbar-actions">
-            <button id="interview-profile-button" type="button" class="ghost-button compact-ghost">Мои оценки</button>
-            <button id="interview-exit-button" type="button" class="topbar-exit-button">
-              <span class="topbar-user-icon" aria-hidden="true">👤</span>
-              <span>Выйти</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       <div class="interview-layout">
         <div class="interview-main">
           <div class="interview-case-header">
@@ -1233,21 +1129,6 @@
     </section>
 
     <section class="panel reports-panel hidden" id="reports-panel">
-      <header class="dashboard-topbar app-header app-header--participant" data-app-header>
-        <button class="brand dashboard-brand product-brand" type="button" data-header-home>4К Ассистент</button>
-        <nav class="app-header-navigation" aria-label="Разделы аккаунта"><button class="app-header-navigation-current" type="button" data-header-home>Мои оценки</button></nav>
-        <div class="user-menu">
-          <button class="user-chip" type="button" data-header-user-menu aria-haspopup="true" aria-label="Меню пользователя">
-            <span class="user-avatar" data-header-avatar aria-hidden="true">У</span>
-            <span class="user-chip-copy"><strong data-header-name>Участник</strong><span data-header-role></span></span>
-          </button>
-          <div class="user-menu-dropdown" role="menu" aria-label="Меню пользователя">
-            <span class="app-header-mobile-name" data-header-name>Участник</span>
-            <button class="user-menu-item" type="button" role="menuitem" data-header-profile>Настройки</button>
-            <button class="user-menu-item" type="button" role="menuitem" data-header-logout>Выйти</button>
-          </div>
-        </div>
-      </header>
       <div class="report-page-actions"><button id="reports-back-button" class="ghost-button compact-ghost" type="button">← Назад</button><h1>Мои оценки</h1></div>
 
       <div class="profile-shell reports-shell">
@@ -1266,9 +1147,6 @@
     </section>
 
     <section class="panel processing-panel hidden" id="processing-panel">
-      <div class="processing-topbar">
-        <span class="brand processing-brand product-brand">4К Ассистент</span>
-      </div>
 
       <div class="processing-shell">
         <section class="processing-outcome-card" id="processing-outcome-card" aria-labelledby="processing-outcome-title">
@@ -1320,24 +1198,8 @@
     </section>
 
     <section class="panel report-panel hidden" id="report-panel">
-      <header class="dashboard-topbar app-header app-header--participant" data-app-header>
-        <button class="brand dashboard-brand product-brand" type="button" data-header-home>4К Ассистент</button>
-        <nav class="app-header-navigation" aria-label="Разделы аккаунта"><button class="app-header-navigation-current" type="button" data-header-home>Мои оценки</button></nav>
-        <div class="user-menu">
-          <button class="user-chip" type="button" data-header-user-menu aria-haspopup="true" aria-label="Меню пользователя">
-            <span class="user-avatar" data-header-avatar aria-hidden="true">У</span>
-            <span class="user-chip-copy"><strong data-header-name>Участник</strong><span data-header-role></span></span>
-          </button>
-          <div class="user-menu-dropdown" role="menu" aria-label="Меню пользователя">
-            <span class="app-header-mobile-name" data-header-name>Участник</span>
-            <button class="user-menu-item" type="button" role="menuitem" data-header-profile>Настройки</button>
-            <button class="user-menu-item" type="button" role="menuitem" data-header-logout>Выйти</button>
-          </div>
-        </div>
-      </header>
       <div class="report-page-actions">
         <button id="report-back-button" class="ghost-button compact-ghost" type="button" aria-label="Назад">← Назад</button>
-        <button id="report-home-button" class="ghost-button compact-ghost" type="button">Мои оценки</button>
         <div class="report-page-download"><button id="report-download-button" class="primary-button compact-primary" type="button"><img class="button-icon" src="/web/assets/icons/download-icon.svg" alt="" aria-hidden="true"><span data-report-pdf-label>Скачать PDF</span></button><span id="report-download-status" class="report-pdf-status" role="status"></span></div>
       </div>
 
@@ -1489,19 +1351,10 @@
     </section>
 
     <section class="panel chat-panel hidden" id="chat-panel">
-      <div class="chat-header">
-        <div>
-          <div class="brand product-brand">4К Ассистент</div>
-          <h2>Агент профиля сотрудника</h2>
-        </div>
-        <button id="restart-button" class="topbar-exit-button" type="button">
-          <span class="topbar-user-icon" aria-hidden="true">👤</span>
-          <span>Выйти</span>
-        </button>
-      </div>
+      <div class="chat-header"><h2>Агент профиля сотрудника</h2></div>
 
       <div id="status-card" class="status-card hidden"></div>
-      <div id="messages" class="messages"></div>
+      <div id="messages" class="messages app-chat-history" role="region" aria-label="История сообщений" tabindex="0"></div>
       <div id="chat-profile-confirmation" class="chat-profile-confirmation hidden"></div>
       <div id="chat-consent-details" class="chat-consent-details hidden"></div>
       <div id="chat-role-options" class="chat-role-options hidden"></div>
@@ -1513,13 +1366,12 @@
       <p id="chat-error" class="error" hidden></p>
     </section>
 
-    <footer class="app-footer" aria-label="Правовая информация" aria-hidden="false">
+    <footer class="app-footer" aria-label="Правовая информация">
       <div class="app-footer-documents">
-        <span>Политика конфиденциальности</span>
-        <a href="/web/assets/docs/personal-data-consent.pdf">Согласие на обработку персональных данных</a>
+        <a data-footer-document="privacy" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a>
+        <a data-footer-document="consent" target="_blank" rel="noopener noreferrer">Согласие на обработку персональных данных</a>
       </div>
-      <span class="app-footer-release">Версия <span data-app-release-number>2.2.33</span></span>
-      <span class="app-footer-copyright">© <span data-app-footer-year></span> LIDUM</span>
+      <div class="app-footer-meta">© <span data-app-footer-year></span> LIDUM<span data-app-footer-release hidden> · Релиз <span data-app-release-number></span></span></div>
     </footer>
   </main>
 
@@ -1534,6 +1386,6 @@
 
   <script src="/app-config.js"></script>
   <script src="/web/vendor/chart.js/chart.umd.min.js" defer></script>
-  <script type="module" src="/web/dist/main.js?v=2.2.33"></script>
+  <script type="module" src="/web/dist/main.js?v=2.2.34"></script>
 </body>
 </html>

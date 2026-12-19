@@ -615,14 +615,3 @@
 .interview-panel.hidden {
     display: none;
 }
-
-/* Product identity only; role headings retain their existing typography/navigation. */
-.shell .panel .product-brand,
-.shell > .auth-header .product-brand {
-    font: 700 20px/24px var(--font-heading);
-    letter-spacing: -0.4px;
-}
-@media (max-width: 900px) {
-    .shell .panel .product-brand,
-    .shell > .auth-header .product-brand { font-size: 18px; line-height: 24px; }
-}

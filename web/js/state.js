@@ -10,6 +10,7 @@ export const state = {
   dashboard: null,
   isAdmin: false,
   canAdmin: false,
+  accountOrganizationName: '',
   activeArea: 'assessment',
   adminDashboard: null,
   adminOrganizations: null,
@@ -436,6 +437,7 @@ export const clearAssessmentContext = () => {
   clearAssessmentStorage();
   state.identityEpoch += 1;
   state.authenticatedSessionGeneration = null;
+  state.accountOrganizationName = '';
   state.adminOrganizations = null;
   state.reportRequestEpoch += 1;
   state.pendingUser = null;
