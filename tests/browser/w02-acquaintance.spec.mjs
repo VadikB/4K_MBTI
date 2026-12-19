@@ -513,7 +513,7 @@ test('W02 remaps untouched answers after a concurrent edit without discarding th
 });
 
 test('W02 native paste keeps overflow visible in the question and the shared editor', async ({ context, page }) => {
-  await context.grantPermissions(['clipboard-write'], { origin: base });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const run = await fixture(page);
   const title = page.locator('#onboarding-title');
   const answer = page.locator('.onboarding-answer');
@@ -526,11 +526,20 @@ test('W02 native paste keeps overflow visible in the question and the shared edi
   expect(edited.length).toBe(4000);
 
   const paste = async (input, value) => {
-    await input.focus();
-    await page.keyboard.press('ControlOrMeta+A');
-    await page.evaluate(text => navigator.clipboard.writeText(text), value);
-    await page.keyboard.press('ControlOrMeta+V');
-    await expect(input).toHaveValue(value.replace(/\r\n?/g, '\n'));
+    const expected = value.replace(/\r\n?/g, '\n');
+    await input.selectText();
+    await expect(input).toBeFocused();
+    await test.step('Clipboard contains the complete synthetic answer', async () => {
+      const clipboard = await page.evaluate(async text => {
+        await navigator.clipboard.writeText(text);
+        return navigator.clipboard.readText();
+      }, value);
+      expect(clipboard.replace(/\r\n?/g, '\n')).toBe(expected);
+    });
+    await test.step('Chromium pastes the complete answer into the active textarea', async () => {
+      await input.press('ControlOrMeta+v');
+      await expect(input).toHaveValue(expected);
+    });
   };
   const answerWrites = () => run.writes.filter(command => command.path.endsWith('/answers'));
 
