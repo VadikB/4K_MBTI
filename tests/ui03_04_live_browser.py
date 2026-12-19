@@ -10,9 +10,9 @@ from threading import Thread
 from urllib.parse import unquote, urlsplit
 
 
-def check_live_written_browser(s, tmp_path, *, marker):
+def check_live_written_browser(s, *, situation, markers):
     """Проверить кабинет и ленту через настоящий HTTP-код сессии s.owner."""
-    assert isinstance(marker, str) and marker, "Для проверки утечки нужна контрольная фраза W02"
+    assert markers and all(markers), "Для проверки выдачи нужны контрольные фразы W02"
     web_root = Path(__file__).resolve().parents[1] / "web"
     person = f"/users/{s.participant}"
     runtime = s.url + "/runtime"
@@ -86,7 +86,8 @@ def check_live_written_browser(s, tmp_path, *, marker):
                     "participant": s.participant,
                     "assessment": s.identity,
                     "assignment": s.assignment,
-                    "marker": marker,
+                    "situation": situation,
+                    "markers": markers,
                 }),
                 encoding="utf-8",
                 stdout=subprocess.PIPE,
@@ -96,9 +97,8 @@ def check_live_written_browser(s, tmp_path, *, marker):
         finally:
             server.shutdown()
             thread.join()
-    assert reads.count(("restore", 200)) >= 2
+    assert ("restore", 200) in reads and ("cabinet", 200) in reads
     assert reads.count(("runtime", 200)) >= 2
-    receipt = {**json.loads(completed.stdout), "owner_http": reads}
-    (tmp_path / "live-written-browser.json").write_text(
-        json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    receipt = json.loads(completed.stdout)
+    assert all(receipt.get(key) is True for key in ("chromium", "same_assessment", "same_assignment"))
     return receipt

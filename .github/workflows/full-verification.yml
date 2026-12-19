@@ -220,6 +220,27 @@ jobs:
           fi
           exit "$draft_status"
 
+      - name: UI-03 and UI-04 on one saved Assessment
+        if: matrix.lane == 'fast'
+        shell: bash
+        env:
+          TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
+          DB_POOL_MIN_SIZE: "0"
+          PYTHON_DOTENV_DISABLED: "1"
+          P4K_UI03_04_LIVE_BROWSER: "1"
+        run: |
+          pytest_dir="$(mktemp -d "$RUNNER_TEMP/ui03-04-joint-pytest.XXXXXX")"
+          junit="$RUNNER_TEMP/ui03-04-joint.xml"
+          rm -f -- "$junit"
+          if ! python -B -m pytest -p no:cacheprovider --run-integration -vv -rs \
+            --basetemp="$pytest_dir" --junitxml="$junit" \
+            tests/integration/test_one_reply_ui_presentation_w02_db.py::test_corporate_w02_and_presentation_share_one_saved_assessment \
+            > "$pytest_dir.log" 2>&1; then
+            echo '::error title=UI-03/04 verification failed::Pytest or its fixture exited with an error.'
+            exit 1
+          fi
+          python -B -m tests.ui03_04_ci "$junit" "$pytest_dir" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Current Assessment in both cabinets
         if: matrix.lane == 'fast'
         env:

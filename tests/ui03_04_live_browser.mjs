@@ -1,10 +1,11 @@
 import { chromium, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 
-const { port, access, participant, assessment, assignment, marker } = JSON.parse(readFileSync(0, 'utf8'));
+const { port, access, participant, assessment, assignment, situation, markers } = JSON.parse(readFileSync(0, 'utf8'));
 const base = 'http://127.0.0.1:' + port;
 const runtime = '/users/assessment/' + assessment + '/runtime';
 const restore = '/users/session/restore';
+const cabinet = `/users/${participant}/session-bootstrap`;
 
 function reading(page, target) {
   return page.waitForResponse(response => {
@@ -19,12 +20,10 @@ async function successful(response) {
 }
 
 function checkOwner(shell) {
-  expect(shell.authenticated).toBe(true);
-  expect(shell.user.id).toBe(participant);
+  expect(String(shell.user.id)).toBe(String(participant));
   const card = shell.dashboard.current_assessments.find(item =>
     String(item.assessment_id) === String(assessment) && String(item.assignment_id) === String(assignment));
   expect(card?.action).toBe('resume_assessment');
-  return card;
 }
 
 async function checkWrittenView(panel, answer) {
@@ -32,9 +31,11 @@ async function checkWrittenView(panel, answer) {
   expect(String(answer.assessment_id)).toBe(String(assessment));
   expect(String(answer.assignment_id)).toBe(String(assignment));
   const current = answer.current_situation;
+  expect(current.situation_id).toBe(situation);
   const { presentation, materials } = current;
   expect(presentation.version).toBe('1.2.0');
-  expect(JSON.stringify(answer).includes(marker), 'Отметка W02 отсутствует в HTTP-ответе оценки').toBe(false);
+  const response = JSON.stringify(answer);
+  expect(markers.some(marker => response.includes(marker)), 'Отметки W02 отсутствуют в HTTP-ответе оценки').toBe(false);
   const assignments = presentation.fragments.filter(fragment => fragment.kind === 'assignment');
   expect(assignments).toHaveLength(1);
   const order = presentation.fragments.filter(fragment => fragment.kind !== 'assignment').concat(assignments);
@@ -57,7 +58,8 @@ async function checkWrittenView(panel, answer) {
       && text === materials[fragment.material_index].text.slice(...range).replace(/\r\n?/g, '\n');
   });
   expect(matches, 'Лента повторяет исходный порядок и текст участника').toBe(true);
-  expect((await panel.textContent()).includes(marker), 'Отметка W02 отсутствует на экране оценки').toBe(false);
+  const timeline = await panel.textContent();
+  expect(markers.some(marker => timeline.includes(marker)), 'Отметки W02 отсутствуют на экране оценки').toBe(false);
   return { current, materials: materials.length, fragments: rendered.length };
 }
 
@@ -82,28 +84,33 @@ try {
     reading(page, restore),
     page.goto(base + '/?screen=dashboard'),
   ]);
-  const card = checkOwner(await successful(firstRestore));
-  const action = page.locator('#current-assessments [data-dashboard-action="resume_assessment"]')
-    .filter({ hasText: card.button_label });
-  await expect(action).toBeVisible();
-  const [initialResponse] = await Promise.all([reading(page, runtime), action.click()]);
+  const firstShell = await successful(firstRestore);
+  expect(firstShell.authenticated).toBe(true);
+  checkOwner(firstShell);
+  const assessmentCard = page.locator(`#current-assessments article[data-assessment-id="${assessment}"]`);
+  await expect(assessmentCard).toHaveCount(1);
+  const resume = assessmentCard.locator('[data-dashboard-action="resume_assessment"]');
+  await expect(resume).toBeVisible();
+  const [initialResponse] = await Promise.all([reading(page, runtime), resume.click()]);
   const panel = page.locator('#assessment-run-panel');
   const initial = await checkWrittenView(panel, await successful(initialResponse));
   expect(new URL(page.url()).searchParams.get('assessment_id')).toBe(String(assessment));
 
-  const [secondRestore, reopenedResponse] = await Promise.all([
-    reading(page, restore),
+  const [secondCabinet, reopenedResponse] = await Promise.all([
+    reading(page, cabinet),
     reading(page, runtime),
     page.reload(),
   ]);
-  checkOwner(await successful(secondRestore));
+  checkOwner(await successful(secondCabinet));
   const reopened = await checkWrittenView(panel, await successful(reopenedResponse));
   expect(JSON.stringify(initial.current) === JSON.stringify(reopened.current),
     'При повторном чтении вернулась та же закреплённая ситуация').toBe(true);
   expect(writes).toEqual([]);
 
   console.log(JSON.stringify({
-    case_id: reopened.current.case_id,
+    chromium: true,
+    same_assessment: true,
+    same_assignment: true,
     presentation: reopened.current.presentation.version,
     fragments: reopened.fragments,
     materials: reopened.materials,

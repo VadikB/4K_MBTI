@@ -7,7 +7,6 @@ import pytest
 from Api import m8_descriptive_report, specialist_publication
 from Api.assessment import one_reply, one_reply_presentation, results, storage
 from Api.m5_case_runtime import checksum
-from Api.w02_answers import utf16_length
 from tests.assessment_assignment_fixtures import payload
 from tests.integration.test_one_reply_journey_db import drive, read, step
 from tests.one_reply_stand import controlled_as, install, issue, or_db, organization  # noqa: F401
@@ -92,7 +91,9 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
     answers = dict(zip(("answer_1", "answer_2", "answer_3"), (
         prefix + markers[0], f"Принимаю решение о сроках. {markers[1]}", f"Согласую изменения. {markers[2]}",
     ), strict=True))
-    assert 1000 < utf16_length(prefix) < utf16_length(answers["answer_1"]) <= 4000
+    prefix_units = len(prefix.encode("utf-16-le")) // 2
+    answer_units = len(answers["answer_1"].encode("utf-16-le")) // 2
+    assert 1000 < prefix_units < answer_units <= 4000
     program = _install_pinned(or_db, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         s.assignment = issue(s, program, s.participant, "ui-presentation-w02")
@@ -137,4 +138,7 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
         if os.getenv("P4K_UI03_04_LIVE_BROWSER") == "1":
             from tests.ui03_04_live_browser import check_live_written_browser
 
-            check_live_written_browser(s, tmp_path, marker=markers[0])
+            receipt = check_live_written_browser(s, situation=case["situation_id"], markers=(lead, *markers))
+            (tmp_path / "live-written-browser.json").write_text(json.dumps({
+                **receipt, "m8_descriptive_wire": expected_wire["version"],
+            }) + "\n", encoding="utf-8")
