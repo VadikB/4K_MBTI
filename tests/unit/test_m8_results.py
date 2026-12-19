@@ -1,7 +1,9 @@
+import pytest
+
 from Api import m8_results
 from Api.m8_results import _comparison, _coverage_context, _partial_result_projection, _report_content
 from Api.m8_report_package import load_package
-from Api.m8_report_access import public_projection
+from Api.m8_report_access import customer_projection, public_projection
 
 
 def skill(outcome="full_score", score=None):
@@ -345,3 +347,26 @@ def test_saved_descriptive_contact_projection_keeps_exact_as_quote_and_private_s
     assert captured == [public]
     assert set(public) == {"status", "summary", "claims"}
     assert report["c67"]["descriptive"]["summary"] == [quote, phone_text, other, explanation_text]
+
+
+@pytest.mark.parametrize(("source", "generated", "expected"), [
+    ("Для связи {phone}. Две задачи.", "Для связи {phone}. 2 задачи.", "Для связи {mask}. 2 задачи."),
+    ("Для связи {phone}. 2 задачи.", "Для связи {phone}. Две задачи.", "Для связи {mask}. Две задачи."),
+    ("Созвон 10.12.2026 10:00.", "Созвон 10.12.2026 10:00.", "Созвон 10.12.2026 10:00."),
+    ("Бюджет 1 200 000 000 рублей.", "Бюджет 1 200 000 000 рублей.", "Бюджет 1 200 000 000 рублей."),
+], ids=["number-in-report", "number-in-w02", "date-and-time", "budget"])
+def test_w02_phone_projection_keeps_adjacent_numbers_and_plain_quantities(source, generated, expected):
+    constants = {"phone": "+7 (000) 555-01-99", "mask": "[контакт скрыт]"}
+    text = generated.format(**constants)
+    ref = "user_context.regular_tasks"
+    saved = {"status": "ready", "summary": [text], "input": {
+        "context": [{"ref": ref, "text": "Согласование. " * 80 + source.format(**constants)}],
+    }, "claims": [
+        {"kind": "context", "text": text, "context_refs": [ref]},
+        {"kind": "explanation", "text": text, "basis_refs": ["basis-1"]},
+    ]}
+    for project in (public_projection, customer_projection):
+        projected = project({"c67": {"descriptive": saved}})["c67"]["descriptive"]
+        assert projected["summary"] == [expected.format(**constants)]
+        assert [claim["text"] for claim in projected["claims"]] == projected["summary"] * 2
+    assert saved["summary"] == [text]

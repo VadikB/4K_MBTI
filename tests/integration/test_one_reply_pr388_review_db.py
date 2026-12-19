@@ -63,6 +63,12 @@ def test_old_tab_cannot_overwrite_saved_w02(w02):
     saved = payload(s.owner.put(route, json=edit))
     assert saved["answers_json"] == current and saved["answers_revision"] != initial["answers_revision"]
     assert payload(s.owner.put(route, json=edit))["answers_revision"] == saved["answers_revision"]
+    receipt = payload(s.owner.put(route, json={
+        "answers": {"answer_3": initial["answers_json"]["answer_3"]}, "confirm": False,
+        "expected_answers_revision": initial["answers_revision"],
+    }))
+    assert receipt["answers_json"] == current and receipt["answers_revision"] == saved["answers_revision"]
+    assert receipt["updated_at"] == saved["updated_at"]
 
     old = {**first_body, "answers": {**ANSWERS, "answer_2": "Текст, введённый в старой вкладке."}}
     assert payload(s.owner.put(route, json={**old, "expected_answers_revision": initial["answers_revision"]}),
@@ -95,12 +101,20 @@ def test_old_tab_cannot_overwrite_saved_w02(w02):
         assert [context[k] for k in ("regular_tasks", "decision_situations", "constraints_and_interactions")] == list(corrected.values())
 
 
-@pytest.mark.parametrize("repeat", [1, 80], ids=["short", "after-1000"])
-def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, monkeypatch, caplog):
+@pytest.mark.parametrize(("repeat", "source_contact", "report_contact"), [
+    (1, CONTACT, CONTACT.upper()),
+    (80, CONTACT, CONTACT.upper()),
+    (80, "+7 (000) 555-01-99", "+70005550199"),
+], ids=["email-short", "email-after-1000", "phone-after-1000"])
+def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, source_contact, report_contact,
+                                                            monkeypatch, caplog):
     caplog.set_level("INFO", logger="Api.m8_descriptive_report")
     s = w02
-    paragraph = f"Для согласований пишите на {CONTACT}."
-    answer = "Согласование. " * repeat + paragraph
+    quantities = "Созвон 10.12.2026 10:00. Бюджет 1 200 000 000 рублей."
+    source_paragraph = f"Для связи {source_contact}. Две задачи в неделю. {quantities}"
+    context = f"Для связи {source_contact}. 2 задачи в неделю. {quantities}"
+    explanation = f"Обозначен порядок передачи задач. Для связи {report_contact}. 2 задачи в неделю."
+    answer = "Согласование. " * repeat + source_paragraph
     answers = {**ANSWERS, "answer_1": answer}
     _confirm(s, s.consent, answers)
     s.identity = payload(s.owner.post(f"/users/assessment/assignments/{s.assignment}/prepare"))["assessment_id"]
@@ -121,10 +135,9 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, monke
             shared = {"skill_ids": [basis["skill_id"]], "limitation_refs": []}
             output["claims"][:0] = [
                 {**shared, "kind": "context", "basis_refs": [], "context_refs": ["user_context.regular_tasks"],
-                 "text": paragraph if CONTACT in seen[-1][0] else "Участник описал согласование."},
+                 "text": context},
                 {**shared, "kind": "explanation", "basis_refs": [basis["ref"]], "context_refs": [],
-                 "text": f"Обозначен порядок передачи задач с адресом {CONTACT.upper()}." if CONTACT in seen[-1][0]
-                 else "Обозначен порядок передачи задач."},
+                 "text": explanation},
             ]
             return json.dumps({**output, "summary_claim_indexes": [0, 1]}, ensure_ascii=False)
 
@@ -139,14 +152,19 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, monke
     assert stored["wire"] == load_wire_package(WIRE_FULL_W02_PACKAGE)[1]
     assert stored["input"]["context"][0]["text"] == answer
     assert seen == [list(answers.values())] * 2
-    assert CONTACT in stored["summary"][0] and CONTACT.upper() in stored["summary"][1]
+    assert stored["summary"] == [context, explanation]
     quote = next(claim["text"] for claim in stored["claims"] if claim["kind"] == "quote")
 
     exposed = []
     for client, url in ((s.owner, owner_url), (s.admin, customer_url)):
         api = payload(client.get(url))
         assert payload(client.get(url)) == api
-        assert api["c67"]["descriptive"]["status"] == "ready" and "input" not in api["c67"]["descriptive"]
+        descriptive = api["c67"]["descriptive"]
+        assert descriptive["status"] == "ready" and "input" not in descriptive
+        expected = [context.replace(source_contact, "[контакт скрыт]"),
+                    explanation.replace(report_contact, "[контакт скрыт]")]
+        assert descriptive["summary"] == expected
+        assert [item["text"] for item in descriptive["claims"][:2]] == expected
         assert quote in [claim["text"] for claim in api["c67"]["descriptive"]["claims"] if claim["kind"] == "quote"]
         assert api["c67"]["coverage"] == report["c67"]["coverage"]
         assert [skill["score"] for skill in api["c67"]["skills"]] == [skill["score"] for skill in report["c67"]["skills"]]
@@ -157,10 +175,14 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, monke
             text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
             normalized = " ".join(text.split())
             assert "Обозначен порядок передачи задач" in normalized
+            assert "2 задачи в неделю." in normalized
+            assert quantities in normalized
             assert " ".join(quote.split()) in normalized
             exposed.append((url + "/pdf", "".join(text.split())))
     assert len(seen) == 2
     with s.connect() as c:
         assert c.execute("SELECT c67_json FROM m8_reports WHERE id=%s", (report["id"],)).fetchone()["c67_json"] == saved
-    assert CONTACT not in caplog.text.casefold()
-    assert [channel for channel, content in exposed if CONTACT in content.casefold()] == []
+    contacts = {source_contact.casefold(), report_contact.casefold()}
+    assert all(value not in caplog.text.casefold() for value in contacts)
+    assert [channel for channel, content in exposed if any(
+        "".join(value.split()) in "".join(content.casefold().split()) for value in contacts)] == []

@@ -46,10 +46,17 @@ const readDraft = () => {
   const key = draftKey(); draftKeys.add(key);
   try { return JSON.parse(window.sessionStorage.getItem(key) || '{}') || {}; } catch { return {}; }
 };
+const unsavedAnswers = () => Object.fromEntries(Object.entries(answers).filter(([key, value]) => {
+  const saved = savedAnswers[key];
+  if (!optionalAnswers() && typeof value === 'string' && typeof saved === 'string') {
+    return normalizeAnswer(value) !== normalizeAnswer(saved);
+  }
+  return value !== saved;
+}));
 const writeDraft = () => {
   if (!scopeKey) return;
   const key = draftKey(); draftKeys.add(key);
-  const dirty = Object.fromEntries(Object.entries(answers).filter(([name, value]) => value !== savedAnswers[name]));
+  const dirty = unsavedAnswers();
   try {
     if (Object.keys(dirty).length) window.sessionStorage.setItem(key, JSON.stringify(dirty));
     else window.sessionStorage.removeItem(key);
@@ -265,8 +272,7 @@ const loadAcquaintance = async () => {
   }
   const nextScope = onboardingScopeKey(owner, next);
   if (next.one_reply_mandate || model?.one_reply_mandate) confirmedCases.clear();
-  const dirty = nextScope === scopeKey && !next.mandatory_complete
-    ? Object.fromEntries(Object.entries(answers).filter(([key, value]) => value !== savedAnswers[key])) : {};
+  const dirty = nextScope === scopeKey && !next.mandatory_complete ? unsavedAnswers() : {};
   scopeKey = nextScope;
   model = next;
   savedAnswers = { ...(next.state?.answers_json || {}) };
@@ -739,8 +745,13 @@ const advance = async (override = null) => {
       const currentAnswer = { [step.answerKey]: answers[step.answerKey] };
       const overLimit = answerTooLong(currentAnswer);
       if (overLimit) throw new Error(overLimit.message);
-      model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(answersPayload(currentAnswer, false)) });
-      savedAnswers = { ...model.state.answers_json };
+      const receipt = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(answersPayload(currentAnswer, false)) });
+      if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
+      const dirty = unsavedAnswers();
+      delete dirty[step.answerKey];
+      model.state = receipt;
+      savedAnswers = { ...receipt.answers_json };
+      answers = { ...savedAnswers, ...dirty };
       writeDraft();
       state.onboardingIndex += 1; persistProgress();
     } else if (step.action === 'consent') {

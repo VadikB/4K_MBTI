@@ -583,3 +583,52 @@ test('W02 native paste keeps overflow visible in the question and the shared edi
   await expect(editor).not.toBeVisible();
   expect(answerWrites().at(-1).body.answers.answer_1).toBe(edited);
 });
+
+for (const withLocalDraft of [false, true]) {
+  const suffix = withLocalDraft ? ' and keeps the local draft' : '';
+  test('W02 refreshes untouched answers on successful repeated submission of one field' + suffix, async ({ page }) => {
+    const run = await mandateFixture(page, 'Синтетический специалист');
+    const previous = 'a'.repeat(64);
+    const current = 'b'.repeat(64);
+    const initial = { ...run.model.state.answers_json };
+    const remote = { ...initial, answer_1: 'Окончательное решение принимает руководитель.' };
+    const draft = { answer_2: 'Локальное уточнение о порядке согласования.' };
+    const expected = withLocalDraft ? { ...remote, ...draft } : remote;
+    const title = page.locator('#onboarding-title');
+    const summary = page.locator('#feature-list .onboarding-summary-answer');
+    run.model.state.answers_revision = previous;
+    // Вкладка Б открывает вопрос до того, как во вкладке А принят тот же третий ответ.
+    delete run.model.state.answers_json.answer_3;
+    if (withLocalDraft) {
+      await page.evaluate(value => {
+        sessionStorage.setItem('agent4k.onboardingDraft:8:10:specialist-pilot:41:91', JSON.stringify(value));
+      }, draft);
+    }
+    await page.reload();
+    const question = page.locator('#onboarding-panel .onboarding-answer');
+    await expect(question).toBeEnabled();
+    await question.fill(initial.answer_3);
+
+    // Вкладка А сохранила первый ответ. Вкладка Б повторяет только третий.
+    // Имитируем полный актуальный state, который вернёт сервер при точном повторе.
+    run.model.state.answers_json = { ...remote };
+    run.model.state.answers_revision = current;
+    await next(page).click();
+    await expect(title).toHaveText('Всё верно?');
+    const requests = () => run.writes.filter(w => w.path.endsWith('/answers')).map(w => w.body);
+    expect(requests().at(-1)).toEqual({ answers: { answer_3: initial.answer_3 },
+      confirm: false, expected_answers_revision: previous });
+    expect.soft(await summary.allTextContents()).toEqual(Object.values(expected));
+    expect(run.model.state.answers_json).toEqual(remote);
+
+    const boxes = page.getByRole('group', { name: 'Какие действия входят в ваши полномочия?' }).getByRole('checkbox');
+    await expect(boxes).toHaveCount(run.model.one_reply_mandate.cases.length);
+    for (const box of await boxes.all()) await box.check();
+    await next(page).click();
+    await expect.poll(() => requests().filter(body => body.confirm).length).toBe(1);
+    const confirmation = requests().find(body => body.confirm);
+    expect(confirmation.expected_answers_revision).toBe(current);
+    expect(confirmation.answers).toEqual(expected);
+    expect(run.model.state.answers_json).toEqual(expected);
+  });
+}
