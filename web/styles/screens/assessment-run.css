@@ -20,7 +20,7 @@
 .assessment-reply-to strong { color: var(--text); }
 .assessment-run-panel details { padding: 16px; margin: 12px 0; background: var(--bg-soft); border-radius: var(--radius-lg); }
 .assessment-run-panel summary { cursor: pointer; font-weight: var(--fw-semibold); }
-.assessment-run-controls > label { display: grid; gap: 8px; margin: 12px 0; font-weight: var(--fw-semibold); }
+.assessment-run-controls [data-answer-editor] > label { display: grid; gap: 8px; margin: 12px 0; font-weight: var(--fw-semibold); }
 .assessment-run-panel textarea { width: 100%; max-width: 100%; min-height: 160px; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); font: inherit; }
 .assessment-run-panel textarea:focus { outline: 3px solid var(--accent-soft); border-color: var(--accent); }
 .assessment-run-panel fieldset { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; margin: 0 0 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
@@ -43,9 +43,9 @@
   .assessment-run-panel { margin-block: 16px; }
   .assessment-run-panel button { display: block; width: 100%; margin: 8px 0; }
   .assessment-run-panel:has(> .assessment-run-history) { margin-block: 12px; }
-  .assessment-run-controls > label { margin-block: 8px; }
+  .assessment-run-controls [data-answer-editor] > label { margin-block: 8px; }
   .assessment-run-controls textarea { height: 112px; }
-  .assessment-run-controls > button { margin: 4px 0; }
+  .assessment-run-controls > button, .assessment-run-controls [data-answer-editor] > button { margin: 4px 0; }
 }
 
 .assessment-draft-conflict,

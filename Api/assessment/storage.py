@@ -7,9 +7,10 @@ from uuid import UUID, uuid4
 
 from fastapi.encoders import jsonable_encoder
 from Api.m5_case_runtime import checksum
+from Api.assessment.submission import EMPTY
 
 
-COMPLETED_AS_REASONS = ("explicit_submission", "clear_submission", "passport_alternative")
+COMPLETED_AS_REASONS = ("explicit_submission", "clear_submission", "passport_alternative", EMPTY)
 
 
 def encoded(value):

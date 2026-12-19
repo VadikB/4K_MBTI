@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from Api.assessment import assignment, research, storage as db
+from Api.assessment.submission import CONTRACT as WRITTEN_SUBMISSION
 from Api.assessment.validation import require
 from Api.m5_case_runtime import checksum
 
@@ -142,13 +143,19 @@ def resolve_basis(c, result):
     require(saved['results']==result['results'] and saved['assessment_id']==result['assessment_id'],
             'ASSESSMENT_REPORT_RESULT_MISMATCH')
     payload=saved['results']; projections=[]
-    from Api.assessment import addressing, m6_binding
+    from Api.assessment import addressing, m6, m6_binding, submission
     written = addressing.one_reply(payload['plan'])
     if written:
         frozen = db.assessment(c, result['assessment_id'], lock=False)
-        expected = {(item['situation_id'], target['indicator_id'])
-                    for item in m6_binding.presented(frozen)
-                    for target in frozen['plan_json']['route'][item['position']]['targets']}
+        if submission.enabled(frozen['plan_json']):
+            packet = m6.collection(c, result['assessment_id'])
+            require(packet['ready_for_total'], 'ASSESSMENT_REPORT_M6_UNRESOLVED')
+            expected = {(item['as_id'], target) for item in packet['closed_as']
+                        for target in item['expected_targets']}
+        else:
+            expected = {(item['situation_id'], target['indicator_id'])
+                        for item in m6_binding.presented(frozen)
+                        for target in frozen['plan_json']['route'][item['position']]['targets']}
         actual = [(item['assessment_situation_id'], item['indicator_id']) for item in payload['observations']]
         require(len(actual) == len(expected) and set(actual) == expected, 'ASSESSMENT_REPORT_M6_UNRESOLVED')
     for observation in payload['observations']:
@@ -186,8 +193,10 @@ def resolve_basis(c, result):
 
 
 # SQL aliases: "a" is the Assessment and "p" is the saved C-67.
-CLOSED_ASSESSMENT_SQL = """a.status='collection_closed' AND a.closed_at IS NOT NULL
-    AND a.started_at IS NOT NULL AND a.close_reason IS DISTINCT FROM 'assignment_revoked'
+CLOSED_ASSESSMENT_SQL = f"""a.status='collection_closed' AND a.closed_at IS NOT NULL
+    AND (a.started_at IS NOT NULL OR (a.close_reason='participant_finished'
+        AND a.plan_json->>'submission_contract'='{WRITTEN_SUBMISSION}'))
+    AND a.close_reason IS DISTINCT FROM 'assignment_revoked'
     AND a.plan_json->>'test_research' IS NULL"""
 _VALID_FROZEN_ROUTE_SQL = f"""EXISTS (
     SELECT 1 FROM jsonb_array_elements({assignment.PLAN_ROUTE_SQL}) AS route(item)

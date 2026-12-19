@@ -2,7 +2,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from uuid import UUID,uuid4
-from Api.assessment import storage as db,m6,results,aggregation,m6_input,incidents,addressing,m6_binding
+from Api.assessment import storage as db,m6,results,aggregation,m6_input,incidents,addressing,m6_binding,submission
 from Api.assessment.validation import require
 from Api.m5_case_runtime import checksum
 
@@ -43,8 +43,13 @@ def register(c,identity):
                 'm6_result':value,'criterion':deepcopy(source['criterion'])})
     planned=sorted({t['indicator_id'] for item in row['plan_json']['route'] for t in item['targets']})
     package=aggregation.load_package()
+    absence = defaultdict(set)
+    for situation in packet['closed_as']:
+        for target in situation.get('unassessed_targets', []):
+            absence[target['indicator_id']].add(target['reason'])
     calculated=aggregation.calculate(hierarchy=hierarchy,observations=observations,
-        planned_indicator_ids=planned,composition_version=any_criterion['ref']['definition_checksum'],package=package)
+        planned_indicator_ids=planned,composition_version=any_criterion['ref']['definition_checksum'],
+        package=package,unassessed=absence)
     dependencies=results.freeze_report_dependencies(row['plan_json'])
     from Api.m8_report_package import load_package
     template=load_package(results.ROOT/dependencies['paths']['report'])['template']
@@ -58,6 +63,15 @@ def register(c,identity):
             'presented_at':situation.get('presented_at'),'closed_at':situation.get('closed_at'),
             'state':situation.get('state','not_presented'),
             'reason':situation.get('close_reason') or (row['close_reason'] if not situation.get('presented_at') else None)})
+    if submission.enabled(row['plan_json']):
+        unassessed = {item['as_id']: item['unassessed_targets'] for item in packet['closed_as']
+                      if 'unassessed_targets' in item}
+        for item in route:
+            if not item['presented_at']:
+                item['unassessed_targets'] = [submission.unassessed(target, 'not_presented')
+                                              for target in item['target_ids']]
+            elif item['as_id'] in unassessed:
+                item['unassessed_targets'] = unassessed[item['as_id']]
     partial=_partial(row,route,calculated,template)
     coverage_context = _coverage_context(criteria, planned, calculated)
     if addressing.one_reply(row['plan_json']):
@@ -136,6 +150,16 @@ def _written_scope(plan, result, partial, context, catalog, packet):
 def _partial(row,route,result,template):
     planned=len(route);presented=sum(bool(x['presented_at']) for x in route);closed=sum(bool(x['closed_at']) for x in route)
     completed=sum(bool(x['closed_at']) and x['reason'] in db.COMPLETED_AS_REASONS for x in route)
+    progress = {'completed':completed,'closed':closed,'planned':planned,'presented':presented,
+                'interrupted':presented-completed,'not_presented':planned-presented,
+                'formula':'submitted AS / immutable Assessment plan route'}
+    if submission.enabled(row['plan_json']):
+        text = sum(x['reason'] == submission.TEXT for x in route)
+        empty = sum(x['reason'] == submission.EMPTY for x in route)
+        skipped = sum(x['reason'] == submission.SKIPPED for x in route)
+        completed = text + empty
+        progress.update(completed=completed, answers_submitted=text, empty_submissions=empty,
+                        skipped=skipped, interrupted=presented-completed-skipped)
     complete=planned>0 and completed==planned
     full=result['coverage']['full_m2']['indicator_assessments'];plan=result['coverage']['cycle_plan']['indicator_assessments']
     codes=[]
@@ -143,13 +167,17 @@ def _partial(row,route,result,template):
     if not complete:codes.append('collection_incomplete')
     if plan['numerator']<plan['denominator']:codes.append('observation_missing')
     text=template['partial_result']
+    reasons = [{'code':x,'message':text['reasons'][x]} for x in codes]
+    if progress.get('empty_submissions'):
+        reasons.insert(0, {'code': 'no_answer_text', 'message': submission.ABSENCE_LABELS['no_answer_text'] + '.'})
+    if submission.enabled(row['plan_json']) and progress['interrupted']:
+        reasons.append({'code': 'interrupted', 'message': 'Оценка по прерванным ситуациям не выставлена.'})
+    if progress.get('skipped'):
+        reasons.append({'code': 'skipped', 'message': 'Оценка по пропущенным ситуациям не выставлена.'})
     return {'contract_version':'m8-partial-result/1.1.0','is_incomplete':not complete,'plan_completed':complete,
         'plan_scope_limited':'plan_scope' in codes,'observation_limited':'observation_missing' in codes,
         'context_limited':False,'source_limited':False,'technical_failure':False,'close_reason':row['close_reason'],
-        'progress':{'completed':completed,'closed':closed,'planned':planned,'presented':presented,'interrupted':presented-completed,
-            'not_presented':planned-presented,'formula':'submitted AS / immutable Assessment plan route'},
-        'plan_revision_id':row['plan_checksum'],
-        'limitation_reasons':[{'code':x,'message':text['reasons'][x]} for x in codes],
+        'progress':progress,'plan_revision_id':row['plan_checksum'],'limitation_reasons':reasons,
         'messages':{'title':text.get('completed_title','Оценка завершена') if complete else text['incomplete_title'],
                     'confirmed':text['confirmed'],'not_inferred':text['not_inferred']}}
 
@@ -201,8 +229,10 @@ def pending(c):
 def retry(c,identity):
     row=db.assessment(c,identity)
     require(results.logical(c,identity) is None,'TOTAL_ALREADY_REGISTERED')
-    changed=c.execute("UPDATE assessment_result_failures SET retry_requested=TRUE WHERE assessment_id=%s RETURNING assessment_id",
+    changed=c.execute("UPDATE assessment_result_failures SET retry_requested=TRUE WHERE assessment_id=%s RETURNING error_code",
                       (row['assessment_id'],)).fetchone()
     require(changed is not None,'TOTAL_NOT_RETRYABLE')
+    if submission.enabled(row['plan_json']) and changed['error_code'] == 'M6_ACCEPTED_RESULT_MISSING':
+        m6.recover_missing_results(c, row)
     incidents.transition(c,row,'calculation','total','recovering')
     return {'queued':True,'assessment_id':str(identity)}

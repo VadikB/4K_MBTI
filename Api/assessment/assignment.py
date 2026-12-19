@@ -329,7 +329,10 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         "timing": timing,
     }
     if one_reply.selected(program):
+        from Api.assessment import submission
         from Api.assessment.one_reply_templates import preflight
+
+        plan.update(submission.freeze())
         from Api.m5_catalog_integrity import publication_plan
         ref = plan["catalog"]["package"]
         if (ref["id"], ref["version"]) != (execution["package"]["id"], execution["package"]["version"]):

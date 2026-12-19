@@ -217,12 +217,16 @@ export const logoutAndReturnToStart = async (trigger = null, { pendingButton = t
   let unsynced = draftState.unsynced;
   try { unsynced ||= hasUnconfirmedDrafts(ownerId); } catch { unsynced = true; }
   const unsyncedNotice = 'Последние изменения черновика ещё не подтверждены сервером. После выхода локальная копия будет удалена. Скопируйте текст, если он нужен.';
+  const exitBody = unsynced ? unsyncedNotice : 'Подтверждённые ответы и результаты сохранятся.';
+  const epoch = state.identityEpoch;
+  const inline = draftState.confirmInAssessment?.(trigger, exitBody);
   const participantExit = ['dashboard', 'interview', 'onboarding'].includes(state.currentScreen);
-  if (participantExit) {
-    const epoch = state.identityEpoch;
+  if (inline) {
+    if (!await inline || epoch !== state.identityEpoch) return;
+  } else if (participantExit) {
     const confirmed = await showParticipantDialog(trigger, {
       title: 'Выйти из кабинета?',
-      body: unsynced ? unsyncedNotice : 'Подтверждённые ответы и результаты сохранятся.',
+      body: exitBody,
       cancel: 'Остаться',
       confirm: 'Выйти',
     });

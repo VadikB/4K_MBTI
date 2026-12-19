@@ -4,7 +4,7 @@ from json import JSONDecodeError
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import addressing, m6_binding, m6_input, m6_result, m6_retry, problems, research, retirement
+from Api.assessment import addressing, m6_binding, m6_input, m6_result, m6_retry, problems, research, retirement, submission
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -58,6 +58,9 @@ def fanout(c,row,root):
     require(situation['final_checksum'] == root['payload']['checksum'] == checksum(root['payload']['snapshot'])
             and final == root['payload']['snapshot'], 'M6_CLOSED_SOURCE_MISMATCH')
     require(final['source']['targets'] == row['plan_json']['route'][situation['position']]['targets'], 'M6_TARGET_SET_MISMATCH')
+    if submission.enabled(row['plan_json']):
+        require(final['close_reason'] == submission.TEXT and m6_input.recording(final, [])['has_text'],
+                'M6_UNEXPECTED_WORK_FOR_CLOSED_AS')
     targets = final['source']['targets']
     require(bool(targets) and len({t['indicator_id'] for t in targets}) == len(targets), 'M6_TARGET_SET_MISMATCH')
     criteria = m6_input.resolve_criteria(c,row)
@@ -311,38 +314,93 @@ def retry(c,identity,work_id,*,revalidate=False):
     return {'queued':True,'work_id':str(work['id'])}
 
 
+def recover_missing_results(c, row):
+    """Reuse the original input and an accepted response when available."""
+    works = c.execute("""SELECT w.* FROM assessment_work w
+        JOIN assessment_m6_pairs p ON p.work_id=w.id
+        LEFT JOIN assessment_m6_results r ON r.pair_id=p.id
+        WHERE w.assessment_id=%s AND w.kind='m6_indicator' AND w.state='completed' AND r.id IS NULL
+        FOR UPDATE OF w""", (row['assessment_id'],)).fetchall()
+    for work in works:
+        item = pair(c, work)
+        m6_binding.verify_pair(c, row, item)
+        prior = c.execute("""SELECT id,messages_json,response_json FROM assessment_llm_attempts
+            WHERE work_id=%s AND disposition='applied' ORDER BY created_at DESC LIMIT 1""", (work['id'],)).fetchone()
+        payload = {'max_attempts': work['attempt'] + 3}
+        if prior:
+            source = item['input_json']
+            _, previous = replay_context(c, work['id'], prior, source)
+            decode_result(prior['response_json'], source, previous)
+            payload.update(revalidate_attempt_id=str(prior['id']), max_attempts=work['attempt'] + 1)
+        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+            payload=(payload-ARRAY['revalidate_attempt_id','m6_repair','m6_repair_attempt_token',
+                                   'm6_transport_retried'])||%s::jsonb WHERE id=%s""",
+            (db.dump(payload), work['id']))
+
+
 def collection(c,identity):
     row = db.assessment(c,identity)
     closed = c.execute("SELECT situation_id,position,case_id,case_version,final_json,final_checksum FROM assessment_situations WHERE assessment_id=%s AND state='closed' ORDER BY position",(identity,)).fetchall()
     written = addressing.one_reply(row['plan_json']) and row['status'] == 'collection_closed'
+    current_contract = submission.enabled(row['plan_json'])
     if written:
         require([str(s['situation_id']) for s in closed] ==
                 [item['situation_id'] for item in m6_binding.presented(row)], 'M6_PRESENTED_SOURCE_MISMATCH')
+    roots = c.execute("""SELECT id,situation_id,state,error_code FROM assessment_work
+        WHERE assessment_id=%s AND kind='m6' ORDER BY created_at,id""", (identity,)).fetchall()
+    root_states = {root['situation_id']: root['state'] for root in roots}
+    expected_roots = set()
     output = []
     total = 0
     accepted = 0
     for situation in closed:
         if written:
             m6_binding.verify_situation(row, situation)
-        require(checksum(situation['final_json']) == situation['final_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
-        targets = situation['final_json']['source']['targets']
-        total += len(targets)
+        final = situation['final_json']
+        require(checksum(final) == situation['final_checksum'], 'M6_CLOSED_SOURCE_MISMATCH')
+        targets = final['source']['targets']
+        target_ids = [target['indicator_id'] for target in targets]
+        excluded = None
+        if current_contract:
+            require(targets == row['plan_json']['route'][situation['position']]['targets']
+                    and len(target_ids) == len(set(target_ids)), 'M6_TARGET_SET_MISMATCH')
+            recording = m6_input.recording(final, [])
+            require(recording['has_text'] == (final['close_reason'] == submission.TEXT), 'M6_SUBMISSION_MISMATCH')
+            if recording['has_text']:
+                expected_roots.add(situation['situation_id'])
+            else:
+                excluded = submission.absence_reason(final['close_reason'])
+        expected = [] if excluded else target_ids
+        total += len(expected)
         rows = c.execute('''SELECT p.id,p.work_id,p.indicator_id,p.source_checksum,p.input_checksum,
             p.input_json->'target' AS target,p.input_json->'criterion' AS criterion,w.state,w.error_code,
             r.result_json,r.result_checksum FROM assessment_m6_pairs p JOIN assessment_work w ON w.id=p.work_id
             LEFT JOIN assessment_m6_results r ON r.pair_id=p.id WHERE p.situation_id=%s ORDER BY p.ordinal''',(situation['situation_id'],)).fetchall()
-        require({x['indicator_id'] for x in rows} <= {t['indicator_id'] for t in targets}, 'M6_RESULT_SET_MISMATCH')
+        found = [record['indicator_id'] for record in rows]
+        require(set(found) <= set(expected), 'M6_RESULT_SET_MISMATCH')
+        if current_contract and root_states.get(situation['situation_id']) == 'completed':
+            require(found == expected, 'M6_RESULT_SET_MISMATCH')
         for value in rows:
             require(value['source_checksum'] == situation['final_checksum'], 'M6_PAIR_SOURCE_CHANGED')
+            if current_contract:
+                require(value['state'] != 'completed' or value['result_json'] is not None, 'M6_ACCEPTED_RESULT_MISSING')
+                require(value['result_json'] is None or value['state'] == 'completed', 'M6_RESULT_SET_MISMATCH')
             if value['result_json'] is not None:
                 require(checksum(value['result_json']) == value['result_checksum'], 'M6_RESULT_CHECKSUM_MISMATCH')
                 accepted += 1
         output.append({'as_id':str(situation['situation_id']),'case_id':situation['case_id'],'case_version':situation['case_version'],
-            'source_checksum':situation['final_checksum'],'expected_targets':[t['indicator_id'] for t in targets],
-            'records':[dict(x) for x in rows], 'problems':related_problems(c,situation['situation_id'])})
-    roots = c.execute("SELECT id,state,error_code FROM assessment_work WHERE assessment_id=%s AND kind='m6' ORDER BY created_at,id",(identity,)).fetchall()
+            'source_checksum':situation['final_checksum'],'expected_targets':expected,
+            'records':[dict(x) for x in rows], 'problems':related_problems(c,situation['situation_id']),
+            **({'unassessed_targets': [submission.unassessed(key, excluded) for key in target_ids]} if excluded else {})})
+    if current_contract:
+        require(len(roots) == len(expected_roots) and root_states.keys() == expected_roots, 'M6_RESULT_SET_MISMATCH')
+        require(not c.execute('''SELECT 1 FROM assessment_work w
+            LEFT JOIN assessment_m6_pairs p ON p.work_id=w.id
+            WHERE w.assessment_id=%s AND w.kind='m6_indicator'
+              AND (p.id IS NULL OR p.assessment_id<>w.assessment_id OR p.situation_id<>w.situation_id)
+            LIMIT 1''', (identity,)).fetchone(), 'M6_RESULT_SET_MISMATCH')
     return db.encoded({'contract':'assessment-m6-collection/1','assessment_id':str(identity),
         'plan_checksum':row['plan_checksum'],'collection_checksum':row['collection_checksum'],
         'collection_closed':row['status'] == 'collection_closed','expected_pairs':total,'accepted_pairs':accepted,
         'ready_for_total':row['status'] == 'collection_closed' and total == accepted and all(x['state'] == 'completed' for x in roots),
-        'closed_as':output,'close_events':[dict(x) for x in roots]})
+        'closed_as':output,'close_events':[{k: x[k] for k in ('id', 'state', 'error_code')} for x in roots]})

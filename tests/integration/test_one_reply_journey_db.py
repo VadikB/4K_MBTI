@@ -82,6 +82,17 @@ def drive(s, kinds, provider):
 
 def step(s, kind, position, **fields):
     command = {"request_id": f"{kind}-{position}", "expected_position": position, "kind": kind, **fields}
+    if kind in {"submit", "finish", "skip"}:
+        view = read(s)
+        if view.get("submission_contract"):
+            current = view["current_situation"]
+            command.setdefault("expected_state", view["state"])
+            command.setdefault("confirmation", ("answer" if command.get("text", "").strip() else "empty")
+                               if kind == "submit" else kind)
+            if current:
+                command.setdefault("expected_revision", current["revision"])
+                command.setdefault("situation_id", current["situation_id"])
+                command.setdefault("draft_version", current["draft"].get("version", 0))
     return payload(s.owner.post(s.url + "/runtime/commands", json=command))
 
 

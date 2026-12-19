@@ -191,8 +191,8 @@ test('Прежняя отметка research не меняет старт, по�
   await expect(panel.getByText('Перерыв. Таймер ответов остановлен.')).toBeVisible();
   await panel.getByRole('button',{name:'Открыть ситуацию'}).click();
   await expect(panel.getByRole('heading',{name:'Ситуация 2'})).toBeVisible();
-  page.once('dialog', dialog => dialog.accept());
   await panel.getByRole('button',{name:'Завершить оценку с сохранёнными ответами'}).click();
+  await panel.locator('[data-confirm-action]').click();
   await expect(panel.getByRole('button',{name:'Перейти к результату'})).toBeVisible();
   await expect(panel.getByRole('link',{name:'Скачать разбор (HTML и JSON)'})).toHaveCount(0);
   expect(commands).toEqual(['start','turn','retry','submit','next','finish']);
@@ -1801,14 +1801,16 @@ test('OR-05 предупреждения, переход 7 → 8 и открыт
   };
   await expect(ui.panel).toContainText('Ситуация 7 из 8');
   await page.screenshot({ path: info.outputPath('or-7.png'), fullPage: true });
-  page.once('dialog', async (dialog) => { expect(dialog.message()).toContain('Черновик'); await dialog.dismiss(); });
   await ui.button('finish').click();
+  await expect(ui.panel.locator('[data-action-confirmation]')).toContainText('Черновик');
+  await ui.panel.locator('[data-cancel-action]').click();
   await ui.editor.fill('  ');
-  page.once('dialog', async (dialog) => { expect(dialog.message()).toContain('без текста'); await dialog.dismiss(); });
   await ui.button('submit').click();
+  await expect(ui.panel.locator('[data-action-confirmation]')).toContainText('без текста');
+  await ui.panel.locator('[data-cancel-action]').click();
   expect(backend.requests.commands).toHaveLength(0);
-  page.once('dialog', (dialog) => dialog.accept());
   await ui.button('submit').click();
+  await ui.panel.locator('[data-confirm-action]').click();
   await expect(ui.panel).toContainText('Ситуация сдана без текста');
   await ui.button('next').click();
   await expect(ui.panel).toContainText('Ситуация 8 из 8');
@@ -1945,4 +1947,109 @@ test('OR-05 знакомство с назначенной программой 
   await expect(page.locator('#assessment-run-panel [role=status]')).toContainText('больше недоступна для прохождения');
   await expect(panel).not.toBeVisible();
   expect(writes.filter((path) => /resolve-profile|prepare/.test(path))).toEqual([]);
+});
+
+test('P4K-S24-02 confirms inline and preserves the written editor through cancellation and autosave', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 660 });
+  const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1',
+    accepted_answers: 2, allowed_actions: ['submit', 'skip', 'finish'] });
+  const hold = Promise.withResolvers();
+  const originalDraft = backend.draft;
+  backend.draft = async (route, value) => { await hold.promise; return originalDraft(route, value); };
+  backend.submit = (route) => route.abort('connectionreset');
+  const ui = await openControls(page, backend);
+  const review = ui.panel.locator('[data-action-confirmation]');
+  const cancel = review.getByRole('button', { name: 'Отмена', exact: true });
+  const confirm = review.locator('[data-confirm-action]');
+  const before = 'Последний текст ответа\n'.repeat(16);
+  try {
+    await ui.editor.fill(before);
+    await expect.poll(() => backend.requests.drafts.at(0)?.text).toBe(before);
+    const latest = before + 'Последняя редакция после начала автосохранения.';
+    await ui.editor.fill(latest);
+    await ui.editor.evaluate(element => { element.dataset.reviewEditor = 'original'; });
+    await ui.editor.evaluate(element => {
+      element.setSelectionRange(4, 17, 'backward');
+      element.scrollTop = 90;
+    });
+    const selection = await ui.editor.evaluate(element => [
+      element.selectionStart, element.selectionEnd, element.selectionDirection, element.scrollTop,
+    ]);
+    const history = ui.panel.getByRole('region', { name: 'Материалы и история ситуации' });
+    await history.evaluate(element => { element.scrollTop = 40; });
+    const materialScroll = await history.evaluate(element => element.scrollTop);
+
+    await ui.button('finish').click();
+    await expect(review).toContainText('Ответов с текстом принято: 2 из 8');
+    await expect(cancel).toBeFocused();
+    expect(backend.requests.commands).toEqual([]);
+    await cancel.click();
+    await expect(ui.editor).toHaveAttribute('data-review-editor', 'original');
+    await expect(ui.editor).toHaveValue(latest);
+    expect(await ui.editor.evaluate(element => [
+      element.selectionStart, element.selectionEnd, element.selectionDirection, element.scrollTop,
+    ])).toEqual(selection);
+    await expect.poll(() => history.evaluate(element => element.scrollTop)).toBe(materialScroll);
+
+    await ui.button('skip').click();
+    await expect(review).toContainText('Пропустить ситуацию?');
+    await cancel.click();
+    await ui.button('submit').click();
+    await expect(review).toContainText('Сдать ответ?');
+    expect(backend.requests.commands).toHaveLength(0);
+    await confirm.click();
+    await expect.poll(() => backend.requests.commands.length).toBe(1);
+    const sent = backend.requests.commands[0].command;
+    expect(sent).toMatchObject({ kind: 'submit', text: latest, confirmation: 'answer', draft_version: 0,
+      draft_predecessor_id: backend.requests.drafts[0].edit_id, expected_state: 'active' });
+    await expect(ui.verify).toBeEnabled();
+    await ui.verify.click();
+    await expect.poll(() => backend.requests.receipts).toEqual([sent.request_id, sent.request_id]);
+    expect(backend.requests.commands).toHaveLength(1);
+    expect(backend.requests.drafts).toHaveLength(1);
+  } finally { hold.resolve(); }
+});
+
+test('P4K-S24-02 sends an empty answer only after explicit inline confirmation', async ({ page }) => {
+  const view = await writtenView();
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 0,
+    allowed_actions: ['finish', 'submit', 'skip'] });
+  backend.submit = (route) => {
+    backend.view = { ...backend.view, state: 'between', position: 1, current_situation: null, allowed_actions: ['next', 'finish'] };
+    return json(route, backend.view);
+  };
+  const ui = await openControls(page, backend);
+  await ui.button('submit').click();
+  const review = ui.panel.locator('[data-action-confirmation]');
+  await expect(review).toContainText('Сдать ситуацию без текста?');
+  expect(backend.requests.commands).toEqual([]);
+  await review.getByRole('button', { name: 'Сдать без текста', exact: true }).click();
+  await expect.poll(() => backend.requests.commands.map(({command}) => command)).toEqual([
+    expect.objectContaining({ kind: 'submit', confirmation: 'empty', text: '', draft_version: 0 }),
+  ]);
+  await expect(ui.panel).toContainText('Ситуация сдана без текста');
+});
+
+test('P4K-S24-02 cancellation of ordinary navigation keeps the draft in the same Assessment', async ({ page }) => {
+  const view = await writtenView();
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 0 });
+  const put = Promise.withResolvers();
+  backend.draft = async (route) => { await put.promise; return route.abort('connectionreset'); };
+  const ui = await openControls(page, backend);
+  try {
+    await ui.editor.fill('Черновик для продолжения ситуации');
+    await expect.poll(() => backend.requests.drafts.length).toBe(1);
+    await chooseAccountItem(page, 'Мои оценки');
+    const review = ui.panel.locator('[data-action-confirmation]');
+    await expect(review).toContainText('Покинуть ситуацию?');
+    await expect(ui.panel.getByRole('dialog')).toHaveCount(0);
+    await review.getByRole('button', { name: 'Остаться', exact: true }).click();
+    await expect(ui.editor).toHaveValue('Черновик для продолжения ситуации');
+    await chooseAccountItem(page, 'Выйти');
+    await expect(review).toContainText('Выйти из кабинета?');
+    await expect(ui.panel.getByRole('dialog')).toHaveCount(0);
+    await review.getByRole('button', { name: 'Остаться', exact: true }).click();
+    await expect(ui.editor).toHaveValue('Черновик для продолжения ситуации');
+    expect(backend.requests.commands).toEqual([]);
+  } finally { put.resolve(); }
 });

@@ -183,3 +183,18 @@ def one_reply_ready(or_db, monkeypatch):
         s.assignment = issue(s, program, s.participant, "initial-issue")
         prepare(s)
         yield s
+
+
+@pytest.fixture
+def historical_one_reply_ready(or_db, monkeypatch):
+    """Freeze a plan as it existed before №02 and use the real compatibility reader."""
+    from Api.assessment import submission
+
+    with or_db() as c:
+        program = install(c, or_db.publisher)
+    with organization(or_db, monkeypatch, program) as s:
+        s.assignment = issue(s, program, s.participant, "initial-issue")
+        with monkeypatch.context() as legacy:
+            legacy.setattr(submission, "freeze", lambda: {})
+            prepare(s)
+        yield s

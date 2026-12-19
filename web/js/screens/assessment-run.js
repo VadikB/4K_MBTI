@@ -10,6 +10,7 @@ const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;'
 const answerKinds = ['turn', 'submit'];
 const emptyAudience = { allowed: [], default: [] };
 const writtenMode = (runtime) => runtime?.execution_contract === 'one_reply_v1';
+const submissionMode = (runtime) => runtime?.submission_contract === 'written-submission/1';
 const writtenMaterials = (as) => as.materials.map(({ title, text, question }) =>
   '<article data-assessment-material class="assessment-document' + (question ? ' assessment-question' : '') + '">' +
   '<h3>' + escape(title) + '</h3><p>' + escape(text) + '</p></article>').join('') +
@@ -41,9 +42,11 @@ const sameDraft = (a, b) => a.editId === b.editId && a.text === b.text && sameCh
 const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
 let leaveAssessment = () => true;
 let hasUnconfirmedInput = () => false;
+let confirmWrittenLogout = () => null;
 export const confirmAssessmentNavigation = (trigger) => leaveAssessment(trigger);
 window.addEventListener('agent4k:before-logout', (event) => {
   if (hasUnconfirmedInput()) event.detail.unsynced = true;
+  event.detail.confirmInAssessment = confirmWrittenLogout;
 });
 
 window.addEventListener('agent4k:assessment-context-cleared', () => {
@@ -90,6 +93,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   let editor = null;
   let saving = Promise.resolve();
   let pending = null;
+  let confirmation = null;
   let busy = false;
   let notice = '';
   let draftNotice = '';
@@ -118,14 +122,24 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
   hasUnconfirmedInput = () => current() && Boolean(editor?.dirty || pending);
+  const confirmNavigation = (trigger, body, title, label) => {
+    if (confirmation) closeConfirmation();
+    return new Promise(resolve => openConfirmation('leave', null, { trigger, body, title, label, resolve }));
+  };
+  confirmWrittenLogout = (trigger, body) => current() && submissionMode(model)
+    ? confirmNavigation(trigger, body, 'Выйти из кабинета?', 'Выйти') : null;
   leaveAssessment = async (trigger) => {
     if (!hasUnconfirmedInput()) return true;
     const recoverable = persist();
+    const body = recoverable
+      ? 'Сервер ещё не подтвердил последние изменения. Они сохранены в этой вкладке. Время оценки продолжит идти.'
+      : 'Последние изменения не сохранены. Скопируйте текст перед уходом. Время оценки продолжит идти.';
+    if (submissionMode(model)) {
+      return confirmNavigation(trigger, body, 'Покинуть ситуацию?', 'Покинуть ситуацию');
+    }
     const confirmed = await showParticipantDialog(trigger, {
       title: 'Покинуть ситуацию?',
-      body: recoverable
-        ? 'Сервер ещё не подтвердил последние изменения. Они сохранены в этой вкладке. Время оценки продолжит идти.'
-        : 'Последние изменения не сохранены. Скопируйте текст перед уходом. Время оценки продолжит идти.',
+      body,
       cancel: 'Остаться',
       confirm: 'Покинуть ситуацию',
     });
@@ -160,7 +174,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       model.retry_target.situation_id === model.current_situation?.situation_id));
   const audienceOptions = (as, kind) => as?.recipient_options?.[kind] ?? emptyAudience;
   const invalidAudience = (kind) => editor?.choices[kind].some((id) => !audienceOptions(model.current_situation, kind).allowed.includes(id));
-  const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'finish'].includes(kind);
+  const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'skip', 'finish'].includes(kind);
   const canSend = (kind) => allowed(kind) && !busy && !pending && !conflictBlocks(kind) &&
     (!answerKinds.includes(kind) || Boolean(editor && !invalidAudience(kind)));
   const canResolve = () => editor?.issue === 'conflict' && !busy && !editor.inFlight;
@@ -189,7 +203,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const syncControls = () => {
     if (!current()) return;
-    for (const button of panel.querySelectorAll('[data-command]')) button.disabled = !canSend(button.dataset.command);
+    for (const button of panel.querySelectorAll('[data-command]')) button.disabled = Boolean(confirmation) || !canSend(button.dataset.command);
     for (const kind of answerKinds) {
       panel.querySelector(`[data-audience="${kind}"] [data-audience-warning]`)?.classList.toggle('hidden', !invalidAudience(kind));
     }
@@ -239,13 +253,112 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<dt>Получатели итога</dt><dd data-draft-recipients="submit"></dd></dl>') + '</div>').join('') + '</div>' +
     '<button class="ghost-button" data-draft-choice="local">Оставить мой вариант</button>' +
     '<button class="ghost-button" data-draft-choice="saved">Использовать сохранённый вариант</button></section>';
+  const actionScope = () => JSON.stringify([model.state, model.position,
+    model.current_situation?.situation_id, model.current_situation?.revision]);
+  const confirmationCurrent = (choice) => choice.scope === actionScope() &&
+    (choice.navigation ? active() : canSend(choice.kind)) && choice.editId === editor?.editId;
+  const closeConfirmation = ({ restoreFocus = false, acceptNavigation = false } = {}) => {
+    const choice = confirmation;
+    confirmation = null;
+    panel.querySelector('[data-action-confirmation]').hidden = true;
+    const controls = panel.querySelector('[data-answer-editor]');
+    if (controls) controls.hidden = false;
+    syncControls();
+    choice?.navigation?.resolve(acceptNavigation && current());
+    if (!restoreFocus || !choice) return;
+    if (choice.input) {
+      choice.input.setSelectionRange(...choice.selection);
+      choice.input.scrollTop = choice.inputScroll;
+    }
+    const focus = choice.kind === 'finish' || choice.navigation ? choice.trigger : choice.input ?? choice.trigger;
+    focus?.focus({ preventScroll: true });
+    const materials = panel.querySelector('.assessment-run-history');
+    if (materials) materials.scrollTop = choice.materialScroll;
+    window.scrollTo(...choice.pageScroll);
+  };
+  const openConfirmation = (kind, text = null, navigation = null) => {
+    let title, description, label;
+    if (navigation) {
+      ({ title, body: description, label } = navigation);
+    } else if (kind === 'finish') {
+      title = 'Завершить оценку досрочно?';
+      label = 'Завершить оценку';
+      if (submissionMode(model)) {
+        const accepted = model.accepted_answers;
+        if (!Number.isSafeInteger(accepted) || accepted < 0 ||
+            !Number.isSafeInteger(model.planned_total) || accepted > model.planned_total) {
+          feedback('Число принятых ответов пока недоступно. Проверьте состояние оценки.');
+          return;
+        }
+        description = 'Ответов с текстом принято: ' + accepted + ' из ' + model.planned_total +
+          '. Принятые ответы будут учтены в результате.';
+      } else {
+        description = 'Будут сохранены уже предъявленные ситуации и ответы.';
+      }
+      if (writtenMode(model) && editor) {
+        description += ' Черновик текущей ситуации не будет засчитан как ответ.';
+      } else if (editor?.dirty) {
+        description += ' Несохранённые изменения черновика будут потеряны.';
+      }
+    } else if (kind === 'skip') {
+      title = 'Пропустить ситуацию?';
+      description = 'Черновик не будет считаться ответом. Вернуться к ситуации после пропуска нельзя.';
+      label = 'Пропустить ситуацию';
+    } else if (!text.trim()) {
+      title = 'Сдать ситуацию без текста?';
+      description = 'По этой ситуации не будет оценки. Вернуться к ответу после сдачи нельзя.';
+      label = 'Сдать без текста';
+    } else {
+      title = 'Сдать ответ?';
+      description = 'После сдачи изменить текст этой ситуации нельзя.';
+      label = 'Подтвердить сдачу';
+    }
+    const input = panel.querySelector('[data-answer-editor] textarea');
+    confirmation = { kind, text, input, navigation, editId: editor?.editId, scope: actionScope(),
+      trigger: navigation?.trigger ?? panel.querySelector('[data-command="' + kind + '"]'),
+      selection: input ? [input.selectionStart, input.selectionEnd, input.selectionDirection] : null,
+      inputScroll: input?.scrollTop, materialScroll: panel.querySelector('.assessment-run-history')?.scrollTop,
+      pageScroll: [window.scrollX, window.scrollY] };
+    const controls = panel.querySelector('[data-answer-editor]');
+    if (controls) controls.hidden = true;
+    const area = panel.querySelector('[data-action-confirmation]');
+    area.querySelector('h2').textContent = title;
+    area.querySelector('p').textContent = description;
+    area.querySelector('[data-confirm-action]').textContent = label;
+    area.querySelector('[data-cancel-action]').textContent = navigation ? 'Остаться' : 'Отмена';
+    area.hidden = false;
+    syncControls();
+    area.querySelector('[data-cancel-action]').focus({ preventScroll: true });
+  };
+  const confirmAction = () => {
+    const choice = confirmation;
+    if (!choice) return;
+    if (!confirmationCurrent(choice)) {
+      closeConfirmation({ restoreFocus: true });
+      feedback('Состояние оценки изменилось. Проверьте текущий шаг.');
+      return;
+    }
+    closeConfirmation({ acceptNavigation: true });
+    if (!choice.navigation) void deliverCommand(choice.kind, choice.text);
+  };
   const render = () => {
     if (!current()) return;
+    if (confirmation) {
+      if (confirmationCurrent(confirmation)) {
+        timer();
+        syncControls();
+        return;
+      }
+      confirmation.navigation?.resolve(false);
+      confirmation = null;
+      notice = 'Состояние оценки изменилось. Проверьте текущий шаг.';
+    }
     const as = model.current_situation;
     const active = model.state === 'active' && as?.state === 'active';
     const previousHistory = panel.querySelector('.assessment-run-history');
     const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
     const scrollTop = sameSituation ? previousHistory.scrollTop : 0;
+    const disclosures = sameSituation ? [...previousHistory.querySelectorAll('details')].map(item => item.open) : [];
     const wasAtEnd = sameSituation && scrollTop > 0 &&
       previousHistory.scrollHeight - previousHistory.clientHeight - scrollTop <= 1;
     const written = writtenMode(model);
@@ -254,21 +367,31 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       ? '<p>На все ситуации отведено ' + Math.ceil(model.timing.time_budget_seconds / 60) +
         ' мин. Прочитайте материалы и напишите одно сообщение. До сдачи его можно менять. Ответов от собеседника не будет.</p>'
       : '';
-    const completion = written && model.close_reason === 'route_completed'
-      ? '<h2>Сдано ситуаций — ' + model.position + ' из ' + model.planned_total + '</h2>'
-      : '<h2>Ответы сохранены</h2>';
+    let completion = '<h2>Ответы сохранены</h2>';
+    if (submissionMode(model)) {
+      completion = '<h2>Оценка завершена</h2>';
+      if (Number.isSafeInteger(model.accepted_answers)) {
+        completion += '<p>Ответов с текстом принято: ' + model.accepted_answers + ' из ' + model.planned_total + '.</p>';
+      }
+    } else if (written && model.close_reason === 'route_completed') {
+      completion = '<h2>Сдано ситуаций — ' + model.position + ' из ' + model.planned_total + '</h2>';
+    }
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
       instructions +
       (model.waiting_for_result ? completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
         active ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" tabindex="0" data-situation-id="' +
           escape(as.situation_id) + '">' + situationContent(as, written, model.planned_total) + '</div><div class="assessment-run-controls">' +
-          '<label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
+          '<div data-answer-editor><label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
           (written ? '' : renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога')) +
           conflictMarkup() + (written ? '' : '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>') +
-          '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' :
+          '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' +
+          (allowed('skip') ? '<button class="ghost-button" data-command="skip">Пропустить ситуацию</button>' : '') + '</div>' :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
           (model.state === 'planned' ? '<button data-prepare>Перейти к подготовке</button>' : '') +
           (allowed(opening) ? '<button data-command="' + opening + '">Открыть ситуацию</button>' : '')) +
+      '<section data-action-confirmation hidden aria-labelledby="assessment-action-title">' +
+      '<h2 id="assessment-action-title"></h2><p></p><button class="primary-button" data-confirm-action></button>' +
+      '<button class="ghost-button" data-cancel-action>Отмена</button></section>' +
       (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
       (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
       '<section class="hidden assessment-pending-command" data-pending-command aria-label="Предыдущая отправка">' +
@@ -279,6 +402,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<button class="ghost-button" data-refresh>Проверить состояние</button>' + (active ? '</div>' : '');
     if (sameSituation) {
       const history = panel.querySelector('.assessment-run-history');
+      history.querySelectorAll('details').forEach((item, index) => {
+        if (index in disclosures) item.open = disclosures[index];
+      });
       history.scrollTop = wasAtEnd ? history.scrollHeight : scrollTop;
     }
     timer();
@@ -293,6 +419,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
     panel.querySelector('[data-retry-delivery]').onclick = () => {
       if (pending && !conflictBlocks(pending.request.kind)) void runExclusive(() => verifyReceipt(true));
+    };
+    panel.querySelector('[data-confirm-action]').onclick = confirmAction;
+    panel.querySelector('[data-cancel-action]').onclick = () => closeConfirmation({ restoreFocus: true });
+    panel.querySelector('[data-action-confirmation]').onkeydown = event => {
+      if (event.key === 'Escape') closeConfirmation({ restoreFocus: true });
     };
     panel.querySelectorAll('[data-command]').forEach((button) => { button.onclick = () => { void command(button.dataset.command); }; });
     panel.querySelectorAll('[data-draft-choice]').forEach((button) => {
@@ -317,7 +448,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     value.allowed_actions, value.status_message, value.retry_target,
     value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
     value.current_situation?.draft?.version, value.current_situation?.recipient_options,
-    value.execution_contract, value.current_situation?.reply_to,
+    value.execution_contract, value.submission_contract, value.accepted_answers, value.current_situation?.reply_to,
     value.current_situation?.history?.map((x) => x.id), value.current_situation?.materials,
   ]);
   const showUnavailable = (error) => {
@@ -506,7 +637,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (draft.queuedEdit === editId) return;
     draft.queuedEdit = editId;
     const writable = () => current() && !unavailable && editor === draft && draft.dirty &&
-      !draft.issue && draft.editId === editId && model.current_situation.revision === draft.base.revision;
+      !draft.issue && draft.editId === editId && (!submissionMode(model) || !pending) &&
+      model.current_situation.revision === draft.base.revision;
     saving = saving.then(async () => {
       try {
         if (!writable()) return;
@@ -524,8 +656,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const save = (kind) => {
     if (!active() || !editor) return;
-    if (kind) editor.choices = { ...editor.choices, [kind]: readRecipients(kind) };
-    Object.assign(editor, { text: readText(), editId: crypto.randomUUID(), dirty: true });
+    const text = readText();
+    const choices = kind ? { ...editor.choices, [kind]: readRecipients(kind) } : editor.choices;
+    if (text === editor.text && sameChoices(choices, editor.choices)) return;
+    Object.assign(editor, { text, choices, editId: crypto.randomUUID(), dirty: true });
     persist();
     syncControls();
     if (!editor.issue) queueDraft(editor);
@@ -555,8 +689,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!active() || pending !== sent) return;
     pending = null;
     const { request } = sent;
-    notice = writtenMode(model) && request.kind === 'submit'
-      ? (request.text.trim() ? 'Ответ принят.' : 'Ситуация сдана без текста.') : '';
+    notice = request.kind === 'skip' ? 'Ситуация пропущена.' :
+      writtenMode(model) && request.kind === 'submit'
+        ? (request.text.trim() ? 'Ответ принят.' : 'Ситуация сдана без текста.') : '';
     if (request.text && editor?.situationId === request.situation_id) {
       acceptedAnswer = sent;
       if (matchesSentAnswer(sent)) {
@@ -671,13 +806,24 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
   };
   const command = async (kind) => {
-    if (!current() || !canSend(kind)) return;
-    if (kind === 'finish') {
-      const confirmation = 'Завершить оценку? Будут сохранены уже предъявленные ситуации и ответы.';
-      const unsaved = writtenMode(model) && editor ? ' Черновик текущей ситуации не будет засчитан как ответ.' :
-        editor?.dirty ? ' Несохранённые изменения черновика будут потеряны.' : '';
-      if (!window.confirm(confirmation + unsaved)) return;
+    if (!current() || !canSend(kind) || confirmation) return;
+    let text = null;
+    if (answerKinds.includes(kind)) {
+      const field = panel.querySelector('[data-answer-editor] textarea');
+      if (typeof field?.value !== 'string') {
+        feedback('Не удалось прочитать ответ. Проверьте состояние оценки.');
+        return;
+      }
+      text = field.value;
     }
+    if (kind === 'finish' || kind === 'skip' ||
+        (kind === 'submit' && (submissionMode(model) || (writtenMode(model) && !text.trim())))) {
+      openConfirmation(kind, text);
+      return;
+    }
+    await deliverCommand(kind, text);
+  };
+  const deliverCommand = async (kind, text) => {
     const as = model.current_situation;
     const request = { request_id: crypto.randomUUID(), kind, expected_position: model.position,
       situation_id: as?.situation_id, expected_revision: as?.revision };
@@ -685,9 +831,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       const { work_id, action_id, failure_version } = model.retry_target;
       Object.assign(request, { work_id, action_id, failure_version });
     } else if (answerKinds.includes(kind)) {
-      const input = { text: readText(), recipients: readRecipients(kind) };
-      if (writtenMode(model) && !input.text.trim() &&
-          !window.confirm('Сдать ситуацию без текста? Вернуться к ответу после сдачи нельзя.')) return;
+      const input = { text, recipients: readRecipients(kind) };
       const selected = editor.choices[kind];
       if (input.text !== editor.text || input.recipients.length !== selected.length ||
           input.recipients.some((id) => !selected.includes(id))) {
@@ -697,6 +841,14 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       Object.assign(request, input, { turn_id: crypto.randomUUID(), draft_version: editor.base.version });
       if (writtenMode(model)) delete request.recipients;
       if (editor.editId) request.draft_edit_id = editor.editId;
+    }
+    if (submissionMode(model) && ['submit', 'skip', 'finish'].includes(kind)) {
+      request.confirmation = kind === 'submit' ? (text.trim() ? 'answer' : 'empty') : kind;
+      request.expected_state = model.state;
+      if (editor) {
+        request.draft_version = editor.base.version;
+        if (editor.attempt?.editId) request.draft_predecessor_id = editor.attempt.editId;
+      }
     }
     const draftWasInFlight = Boolean(request.draft_edit_id && editor?.dirty);
     pending = { request, body: JSON.stringify(request), draftWasInFlight };
