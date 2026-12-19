@@ -3,6 +3,7 @@ import { ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED } from '../config.js';
 import { state } from '../state.js';
 import { hideAllPanels } from '../router.js';
 import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
+import { showParticipantDialog } from '../components/participant-dialog.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const answerKinds = ['turn', 'submit'];
@@ -15,6 +16,13 @@ const sameChoices = (a, b) => answerKinds.every((kind) =>
 const sameDraft = (a, b) => a.editId === b.editId && a.text === b.text && sameChoices(a.choices, b.choices);
 
 const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
+let leaveAssessment = () => true;
+let hasUnconfirmedInput = () => false;
+export const confirmAssessmentNavigation = (trigger) => leaveAssessment(trigger);
+window.addEventListener('agent4k:before-logout', (event) => {
+  if (hasUnconfirmedInput()) event.detail.unsynced = true;
+});
+
 window.addEventListener('agent4k:assessment-context-cleared', () => {
   document.getElementById('assessment-run-panel')?.replaceChildren();
   try {
@@ -53,7 +61,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     try {
       if (!editor?.dirty && !pending) {
         window.sessionStorage.removeItem(recoveryKey);
-        return;
+        return true;
       }
       const local = editor?.dirty ? {
         situationId: editor.situationId, text: editor.text, choices: editor.choices, editId: editor.editId,
@@ -62,9 +70,24 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       window.sessionStorage.setItem(recoveryKey, JSON.stringify({
         assignmentId: model.assignment_id, editor: local, pending,
       }));
-    } catch { /* Keep the editor usable when storage is unavailable. */ }
+      return true;
+    } catch { return false; }
   };
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
+  hasUnconfirmedInput = () => current() && Boolean(editor?.dirty || pending);
+  leaveAssessment = async (trigger) => {
+    if (!hasUnconfirmedInput()) return true;
+    const recoverable = persist();
+    const confirmed = await showParticipantDialog(trigger, {
+      title: 'Покинуть ситуацию?',
+      body: recoverable
+        ? 'Сервер ещё не подтвердил последние изменения. Они сохранены в этой вкладке. Время оценки продолжит идти.'
+        : 'Последние изменения не сохранены. Скопируйте текст перед уходом. Время оценки продолжит идти.',
+      cancel: 'Остаться',
+      confirm: 'Покинуть ситуацию',
+    });
+    return confirmed && current();
+  };
   const url = '/users/assessment/' + encodeURIComponent(identity) + '/runtime';
   const active = () => current() && !unavailable;
   const requireActive = () => {
@@ -87,11 +110,6 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       throw new Error('Получено состояние другого назначения.');
     }
     return next;
-  };
-  const openHome = async () => {
-    const { loadDashboard } = await import('../screen-loaders.js');
-    const { openDashboard } = await loadDashboard();
-    if (current()) openDashboard({ refresh: true });
   };
   const feedback = (text) => { if (!current()) return; const element = panel.querySelector('[role=status]'); if (element) element.textContent = text; };
   const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
@@ -200,10 +218,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
-      '<button class="ghost-button" data-refresh>Проверить состояние</button><button class="ghost-button" data-home>Мои оценки</button>';
+      '<button class="ghost-button" data-refresh>Проверить состояние</button>';
     timer();
     syncControls();
-    panel.querySelector('[data-home]').onclick = openHome;
     panel.querySelector('[data-prepare]')?.addEventListener('click', () => void runExclusive(preparePlanned));
     panel.querySelector('[data-result]')?.addEventListener('click', async () => {
       const { loadProcessing } = await import('../screen-loaders.js');
@@ -632,9 +649,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     syncEditor();
     render();
   };
-  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>' +
-    '<button class="ghost-button" data-home>Мои оценки</button>';
-  panel.querySelector('[data-home]').onclick = openHome;
+  panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
   try {
     if (prepare) await preparePlanned();
     else await readModel();

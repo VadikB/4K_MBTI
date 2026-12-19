@@ -1,3 +1,4 @@
+import { chooseAccountItem } from './helpers/account-menu.mjs';
 import { browserStand } from './fixtures/run-evidence.mjs';
 // One owned synthetic UI/HTTP/PG run for F23 + F10 + F11 + INT; no provider or EXEC.
 import { test, expect } from '@playwright/test';
@@ -168,7 +169,8 @@ test('F23/F10/F11: superadmin connects A, grants U, U assigns self, A survives B
     expect(afterAssignment.cycles).toHaveLength(0);
     save('after-assignment', afterAssignment);
 
-    await userPage.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+    await chooseAccountItem(userPage, 'Моя оценка');
+    await userPage.locator('#current-assessments').getByRole('button', { name: 'Продолжить знакомство', exact: true }).click();
     await expect(userPage.locator('#onboarding-panel')).toBeVisible();
     await userPage.reload();
     await expect(userPage.locator('#onboarding-panel')).toBeVisible();

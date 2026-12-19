@@ -2504,8 +2504,6 @@ body.report-info-modal-open {
     color: var(--participant-text);
     font-family: var(--font-body);
 }
-.report-panel .app-header.app-header--participant,
-.reports-panel .app-header.app-header--participant { width: 100%; min-height: 72px; margin: 0; padding: 0 32px; flex-direction: row; background: var(--panel); border-bottom: 1px solid var(--participant-border); }
 .report-panel .m8-report-shell { width: min(1120px, calc(100% - 32px)); padding-inline: 0; }
 .report-panel .m8-report-shell h2 { font-size: var(--fs-h2); line-height: var(--lh-snug); }
 .report-panel .m8-report-shell h3 { font-size: var(--fs-h3); line-height: var(--lh-snug); }
@@ -2525,8 +2523,6 @@ body.report-info-modal-open {
 .report-panel.is-comparison #m8-comparison-content { padding: 24px; border-radius: var(--radius-sm); background: var(--panel); }
 .report-panel .m8-comparison-actions select { width: min(420px, 100%); min-height: 44px; }
 .report-panel .m8-comparison-periods > div { border-radius: var(--radius-sm); background: var(--participant-status-surface); }
-.report-panel .app-header .user-chip,
-.reports-panel .app-header .user-chip { background: transparent; color: inherit; text-align: left; border: 0; }
 .report-page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); width: min(1120px, 100%); margin: 24px auto 0; }
 .report-page-actions h1 { font-size: var(--fs-h1); }
 .report-page-download { margin-left: auto; max-width: 100%; }
@@ -2574,12 +2570,6 @@ body.report-info-modal-open {
     .report-panel.is-comparison #m8-comparison-title { font-size: 24px; line-height: 32px; }
     .report-page-actions { padding-inline: var(--space-3); }
     .report-page-download { width: 100%; }
-    .report-panel .app-header.app-header--participant,
-    .reports-panel .app-header.app-header--participant { padding: 0 12px; min-height: 64px; }
-    .report-panel .app-header .dashboard-brand,
-    .reports-panel .app-header .dashboard-brand { font-size: var(--fs-body); }
-    .report-panel .app-header .app-header-navigation-current,
-    .reports-panel .app-header .app-header-navigation-current { font-size: var(--fs-caption); white-space: normal; }
     .m8-comparison-table th:first-child { width: auto; }
     .m8-comparison-table td { overflow-wrap: anywhere; }
     .m8-comparison-actions { display: block; }

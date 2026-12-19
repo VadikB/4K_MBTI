@@ -1,3 +1,4 @@
+import { accountMenuButton, accountMenuItem } from './helpers/account-menu.mjs';
 import { browserStand } from './fixtures/run-evidence.mjs';
 import { dirname as standDirectory, join as standPath } from 'node:path';
 import { test, expect } from '@playwright/test';
@@ -62,18 +63,15 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
     await expect(tabs).toHaveText(['Участники оценки', 'Данные организации', 'Анкета']);
     const footer = page.locator('.app-footer');
     await expect(card.locator('.admin-organization-steps + .admin-organization-head')).toContainText('Synthetic test program');
-    const summary = panel.locator('.org-admin-account-menu summary');
+    const summary = accountMenuButton(page);
     await summary.focus();
     await page.keyboard.press('Enter');
     const organizationLabel = await orgSelect.locator('option:checked').textContent();
-    await expect(panel.locator('#admin-organizations-menu-role')).toHaveText(
-      'Администратор ' + organizationLabel.split(' · ')[0],
-    );
+    await expect(page.locator('[data-account-field="organization"]')).toHaveText(organizationLabel.split(' · ')[0]);
     await expect(panel.getByRole('button', { name: 'К сводке', exact: true })).toHaveCount(0);
-    const logout = panel.getByRole('button', { name: 'Выйти', exact: true });
-    await expect(logout).toBeVisible();
+    await expect(accountMenuItem(page, 'Выйти')).toBeVisible();
     await page.keyboard.press('Tab');
-    await expect(logout).toBeFocused();
+    await expect(accountMenuItem(page, 'Личный кабинет')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(summary).toBeFocused();
     await expect(row('assign').getByRole('button', { name: 'Пригласить', exact: true })).toBeVisible();

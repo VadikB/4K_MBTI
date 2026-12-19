@@ -7,7 +7,6 @@ import {
 } from '../dom.js';
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
-import { initAppHeader } from '../components/app-header.js';
 import { openAssessmentRun, openAssignedAssessment } from './assessment-run.js';
 import { readApiResponse } from '../api.js';
 import { readParticipantAppeals, renderParticipantAppeals } from '../components/participant-appeals.js';
@@ -20,7 +19,6 @@ let dashboardVisit = 0;
 let dashboardRefreshPending;
 let appealsReadGeneration = 0;
 const appealSnapshots = new WeakMap();
-const header = initAppHeader({ root: dashboardPanel.querySelector('[data-app-header]'), onHome: () => openDashboard() });
 
 const contactButton = dashboardPanel.querySelector('#dashboard-contact-button');
 
@@ -349,8 +347,7 @@ const renderCards = (container, cards, emptyTitle, emptyDescription, reusable) =
 };
 
 export const renderDashboard = () => {
-  const dashboard = state.dashboard;
-  if (!dashboard) return;
+  const dashboard = state.dashboard || {};
   const user = state.pendingUser;
   const sameOwner = renderedOwner === user?.id && renderedEpoch === state.identityEpoch;
   const reusable = new Map(sameOwner ? [...dashboardPanel.querySelectorAll('article[data-cycle-id]')]
@@ -365,7 +362,6 @@ export const renderDashboard = () => {
   const wasCopy = focused?.hasAttribute?.('data-preparation-copy');
   const wasAction = focused?.hasAttribute?.('data-dashboard-action');
   dashboardGreeting.textContent = 'Мои оценки';
-  header.updateUser(user);
   const current = Array.isArray(dashboard.current_assessments) ? dashboard.current_assessments : [];
   const completed = Array.isArray(dashboard.completed_assessments) ? dashboard.completed_assessments : [];
   currentAssessmentsTitle.textContent = current.length > 1 ? 'Текущие оценки' : 'Текущая оценка';
@@ -383,11 +379,11 @@ export const renderDashboard = () => {
   }
 };
 
-export const openDashboard = ({ refresh = false } = {}) => {
+export const openDashboard = ({ refresh = false, replaceUrl = false, fromAccountMenu = false } = {}) => {
   dashboardVisit += 1;
   setCurrentScreen('dashboard');
   persistAssessmentContext();
-  syncUrlState('dashboard');
+  syncUrlState('dashboard', { replace: replaceUrl, fromAccountMenu });
   hideAllPanels();
   renderDashboard();
   void refreshAppeals();

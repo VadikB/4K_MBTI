@@ -1,3 +1,4 @@
+import { chooseAccountItem } from './helpers/account-menu.mjs';
 // P4K-ADM-PROGRAM-UI-FIX-01. Synthetic HTTP against the actual built UI.
 // No source-module replacement, working DB, email, provider, or published TEST.
 import { test, expect } from '@playwright/test';
@@ -270,8 +271,7 @@ for (const student of [false, true]) {
     await open();
     await expect(selfForm.getByLabel('ФИО')).toHaveValue('');
     await selfForm.getByLabel('ФИО').fill('Черновик до выхода');
-    await page.locator('.org-admin-account-menu summary').click();
-    await page.locator('#admin-organizations-logout-button').click();
+    await chooseAccountItem(page, 'Выйти');
     await expect(page.locator('#auth-panel')).toBeVisible();
     await page.locator('#email-input').fill('synthetic-admin@example.test');
     await page.locator('#request-magic-link-button').click();
@@ -508,7 +508,7 @@ test('PATH05 R4 return from My Assessment restores the pending operation and sel
   await form.getByLabel('Должность').fill('Локальная должность перед переходом');
 
   state.collectionStatus = 200;
-  await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+  await chooseAccountItem(page, 'Моя оценка');
   const empty = page.locator('#admin-assessment-empty-panel');
   const selection = empty.getByRole('combobox', { name: 'Выберите организацию' });
   await expect(selection).toBeVisible();
@@ -550,8 +550,7 @@ for (const scope of ['organization', 'account']) {
       nextCard = page.locator('[data-organization-id="4"]');
     } else {
       state.nextUser = { id: 19, email: 'other-admin@example.test', full_name: null };
-      await page.locator('.org-admin-account-menu summary').click();
-      await page.locator('#admin-organizations-logout-button').click();
+      await chooseAccountItem(page, 'Выйти');
       await expect(page.locator('#auth-panel')).toBeVisible();
       await page.locator('#email-input').fill(state.nextUser.email);
       await page.locator('#request-magic-link-button').click();
@@ -696,8 +695,7 @@ test('REMAIN-03 late invitation result cannot change a logged-out actor', async 
   const pending = gate(); state.invitationPostGate = pending.promise;
   await card(page).locator('[data-action="send-member-invitation"]').click();
   await expect.poll(() => state.invitationPosts).toBe(1);
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   pending.release();
   await expect(page.locator('#admin-organizations-status')).not.toContainText('Приняты сервисом: 1');
@@ -844,7 +842,9 @@ for (const superadmin of [false, true]) test(`ADM-PROGRAM AC02 unknown ${superad
 
 async function readExternalConnection(page, state, program) {
   state.program = program;
-  await page.locator('#admin-organizations-panel [data-admin-area="management"]').click();
+  const people = card(page).getByRole('button', { name: 'Участники оценки', exact: true });
+  if (await people.getAttribute('aria-pressed') === 'true') await view(page, 'Данные организации');
+  await chooseAccountItem(page, 'Управление');
 }
 
 test('ADM-PROGRAM AC04 absent to first connection preserves both unscoped drafts', async ({ page }, info) => {

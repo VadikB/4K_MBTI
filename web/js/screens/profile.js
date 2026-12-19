@@ -16,6 +16,7 @@ import { sanitizeDisplayRole, sanitizeDisplayMetaText } from '../utils/format.js
 import { readApiResponse } from '../api.js';
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { renderProfileAvatar, setProfileStatus } from '../components/profile-avatar.js';
+import { refreshAppHeader } from '../components/app-header.js';
 
 export const renderProfile = () => {
   const summary = state.profileSummary;
@@ -65,6 +66,7 @@ export const saveProfile = async (options = {}) => {
     const data = await readApiResponse(response, 'Не удалось сохранить изменения профиля.');
     if (state.pendingUser?.id !== ownerId || state.identityEpoch !== epoch) return;
     state.pendingUser = data;
+    refreshAppHeader();
     if (state.profileSummary?.user) {
       state.profileSummary.user = data;
     }
@@ -95,11 +97,11 @@ export const loadProfileSummary = async () => {
   state.profileHistoryPage = 1;
 };
 
-export const openProfile = async () => {
+export const openProfile = async ({ replaceUrl = false, fromAccountMenu = false } = {}) => {
   const epoch = state.identityEpoch;
   setCurrentScreen('profile');
   persistAssessmentContext();
-  syncUrlState('profile');
+  syncUrlState('profile', { replace: replaceUrl, fromAccountMenu });
   hideAllPanels();
   profilePanel.classList.remove('hidden');
   state.profileSummary = null;

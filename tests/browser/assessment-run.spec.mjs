@@ -1,5 +1,6 @@
 /** №04: synthetic HTTP projections. PostgreSQL execution is checked separately. */
 import { test, expect } from '@playwright/test';
+import { chooseAccountItem, returnToAssessments } from './helpers/account-menu.mjs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -117,7 +118,7 @@ for (const width of [1440,390,320]) test(`Assessment restores same AS/draft and 
     await page.route(`**/users/assessment/${identity}/runtime`,async(route)=>{requested=true;await held;return json(route,view());});
     await panel.getByRole('button',{name:'Проверить состояние',exact:true}).click();
     await expect.poll(()=>requested).toBe(true);
-    await panel.getByRole('button',{name:'Мои оценки',exact:true}).click();
+    await returnToAssessments(page);
     await expect(page.locator('#dashboard-panel')).toBeVisible();
     const before=await panel.innerHTML();release();
     await expect(panel).toBeHidden();
@@ -1303,7 +1304,7 @@ test('ADM-PATH-02 две вкладки восстанавливают оба в
   await expect(second.button('turn')).toBeDisabled();
   expect(backend.requests.drafts).toHaveLength(2);
 
-  await second.panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+  await returnToAssessments(otherPage);
   const dashboard = otherPage.locator('#dashboard-panel');
   await dashboard.getByRole('button', { name: 'Продолжить оценку', exact: true }).click();
   await expect(second.editor).toHaveValue(localConflictAnswer);
@@ -1561,7 +1562,7 @@ for (const status of [409, 422, 401, 403, 404, 'network', 200]) {
       await ui.editor.fill(localConflictAnswer);
       await ui.button('turn').click();
       await postStarted.promise;
-      await ui.panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+      await returnToAssessments(page);
       await page.locator('#dashboard-panel').getByRole('button', { name: 'Продолжить оценку', exact: true }).click();
       await expect(ui.editor).toHaveValue(localConflictAnswer);
       await ui.audience('turn').getByRole('checkbox', { name: 'Себе', exact: true }).check();
@@ -1630,10 +1631,8 @@ test('ADM-PATH-02 AC-R2 поздний POST после выхода не вос�
     await ui.editor.fill(localConflictAnswer);
     await ui.button('turn').click();
     await entered.promise;
-    await ui.panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
-    const dashboard = page.locator('#dashboard-panel');
-    await dashboard.locator('[data-header-user-menu]').click();
-    await dashboard.getByRole('menuitem', { name: 'Выйти', exact: true }).click();
+    await returnToAssessments(page);
+    await chooseAccountItem(page, 'Выйти');
     await page.getByRole('dialog', { name: 'Выйти из кабинета?' }).getByRole('button', { name: 'Выйти', exact: true }).click();
     await expect(page.locator('#auth-panel')).toBeVisible();
     await expect(ui.panel).toBeHidden();

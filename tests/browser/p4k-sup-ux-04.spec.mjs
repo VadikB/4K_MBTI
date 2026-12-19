@@ -1,3 +1,4 @@
+import { chooseAccountItem } from './helpers/account-menu.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
@@ -295,8 +296,7 @@ test('sign-out prevents the previous session from reading back the pending comma
     const sent = waitForCall(page, org.command);
     await lifecycleConfirm(page, org).click();
     await sent;
-    await page.locator('#admin-organizations-account-name').click();
-    await page.locator('#admin-organizations-logout-button').click();
+    await chooseAccountItem(page, 'Выйти');
     await expect(page.locator('#admin-organizations-panel')).toBeHidden();
     const response = page.waitForResponse((result) =>
       result.request().method() === org.command.method && new URL(result.url()).pathname === org.command.pathname);

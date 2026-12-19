@@ -15,6 +15,7 @@ let savedAnswers = {};
 let scopeKey = '';
 let acquaintanceRequest = 0;
 let reviewMode = false;
+let menuEntry = false;
 let busy = false;
 let loadFailed = false;
 let loading = false;
@@ -406,6 +407,8 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   input.setAttribute('aria-invalid', 'false');
   const actions = document.getElementById('onboarding-actions');
   const composer = document.querySelector('.onboarding-composer-inner');
+  const historyOnly = menuEntry && reviewMode;
+  composer.closest('.onboarding-composer').hidden = historyOnly;
   (step.answerKey ? composer : actions).prepend(onboardingNext);
   composer.querySelector('.onboarding-send-placeholder').hidden = Boolean(step.answerKey);
   if (step.answerKey) onboardingNext.setAttribute('aria-label', step.button);
@@ -425,7 +428,6 @@ export const renderOnboarding = ({ focus = false } = {}) => {
       button.addEventListener('click', async () => {
         if (kind === 'refresh') { await advance({ action: 'refresh' }); return; }
         if (kind === 'history') { await openOnboarding({ reviewMode: true, readOnlyEntry: passiveDashboardEntry, expectedAssignmentId: dashboardEntryAssignmentId }); return; }
-        if (kind === 'logout') { const { logoutAndReturnToStart } = await import('../session.js'); await logoutAndReturnToStart(button); return; }
         openDialog(kind, button);
       });
       (kind === 'history' ? tail : actions).append(button);
@@ -434,7 +436,6 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     if (standalone) {
       if (step.action === 'retry') secondary('onboarding-check-state', 'Проверить состояние', 'refresh');
       if (model?.mandatory_complete) secondary('onboarding-view-history', 'Посмотреть знакомство', 'history');
-      if (step.status === 'access') secondary('onboarding-logout', 'Выйти', 'logout');
     }
     if (step.action === 'confirm' && !model?.mandatory_complete) secondary('onboarding-edit-answers', 'Изменить мои ответы', 'answers');
     if (step.action === 'consent' || step.action === 'confirm') secondary('onboarding-report-issue', 'Сообщить о неточности', 'issue');
@@ -450,14 +451,12 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   }).join('');
   onboardingNext.textContent = busy ? 'Подождите…' : reviewMode ? 'Вернуться к готовности оценки'
     : step.button || 'Далее';
+  onboardingNext.hidden = historyOnly;
   onboardingNext.disabled = loading || busy || (!loadFailed && step.action === 'consent' && !model?.readiness?.briefing?.consent_text);
   onboardingSkip.hidden = true;
   onboardingNext.classList.toggle('primary-button', !standalone || ['start', 'retry'].includes(step.action));
   onboardingNext.classList.toggle('ghost-button', standalone && !['start', 'retry'].includes(step.action));
   onboardingSkip.disabled = true;
-  document.getElementById('onboarding-home').disabled = loading || busy;
-  const dashboardLink = document.getElementById('onboarding-dashboard');
-  dashboardLink.hidden = !standalone; dashboardLink.disabled = loading || busy;
   if (repliesLink) {
     repliesLink.hidden = standalone || !state.pendingUser?.id;
     repliesLink.disabled = busy;
@@ -465,7 +464,10 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   showMessages();
   if (focus) window.requestAnimationFrame(() => {
     const current = onboardingPanel.querySelector('.onboarding-copy');
-    current.scrollIntoView({ block: 'start' });
+    if (!standalone && !onboardingPanel.classList.contains('hidden')) {
+      const history = document.getElementById('onboarding-history');
+      history.scrollTop += current.getBoundingClientRect().top - history.getBoundingClientRect().top;
+    }
     if (errorMessage) document.getElementById('onboarding-error').focus({ preventScroll: true });
     else if (step.answerKey && !busy) onboardingPanel.querySelector('.onboarding-answer')?.focus({ preventScroll: true });
     else { onboardingTitle.tabIndex = -1; onboardingTitle.focus({ preventScroll: true }); }
@@ -517,8 +519,13 @@ const beginPreparation = () => {
   return task.promise;
 };
 
-export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false, expectedAssignmentId = null } = {}) => {
-  passiveDashboardEntry = Boolean(readOnlyEntry); dashboardEntryAssignmentId = expectedAssignmentId;
+export const openOnboarding = async ({
+  currentStep = 0, reviewMode: requestedReview = false, readOnlyEntry = false,
+  expectedAssignmentId = null, fromAccountMenu = false, replaceUrl = false,
+} = {}) => {
+  menuEntry = fromAccountMenu;
+  passiveDashboardEntry = readOnlyEntry || menuEntry;
+  dashboardEntryAssignmentId = expectedAssignmentId;
   closeDialog();
   generation += 1; preparationTask?.controller.abort(); busy = false; progressTail = Promise.resolve();
   const owner = identity(), epoch = state.identityEpoch, run = generation;
@@ -526,13 +533,14 @@ export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedRev
   setCurrentScreen('onboarding'); hideAllPanels(); onboardingPanel.classList.remove('hidden');
   state.onboardingShown = true; state.onboardingIndex = Number(currentStep || 0);
   // Preserve navigation intent even if reload happens while the first GET is pending.
-  persistAssessmentContext(); syncUrlState('onboarding');
+  persistAssessmentContext(); syncUrlState('onboarding', { fromAccountMenu, replace: replaceUrl });
   loading = true; renderOnboarding();
   try {
     await loadAcquaintance();
     if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
     if (model.readiness.status !== 'ready') { loading = false; openAcquaintanceWaiting(model.readiness); return; }
-    reviewMode = reviewMode && Boolean(model.mandatory_complete);
+    const completed = ['completed', 'skipped'].includes(model.onboarding?.status);
+    reviewMode = Boolean(model.mandatory_complete && (requestedReview || (menuEntry && completed)));
     state.onboardingIndex = reviewMode ? readinessIndex() : resumeOnboardingIndex(model, model.onboarding);
     if (!passiveDashboardEntry && !reviewMode && model.onboarding?.status === 'not_started') await saveProgress('in_progress');
   } catch (error) {
@@ -541,7 +549,8 @@ export const openOnboarding = async ({ currentStep = 0, reviewMode: requestedRev
   }
   if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
   loading = false;
-  persistAssessmentContext(); syncUrlState('onboarding'); renderOnboarding({ focus: true });
+  persistAssessmentContext();
+  renderOnboarding({ focus: true });
   if (!passiveDashboardEntry && !loadFailed && model?.mandatory_complete && !reviewMode && model.late_readiness?.status === 'ready_to_prepare') void beginPreparation();
 };
 
@@ -552,14 +561,15 @@ export const goBackInOnboarding = () => {
 };
 
 const advance = async (override = null) => {
-  if (loading || busy) return;
+  if (loading || busy || (menuEntry && reviewMode)) return;
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   captureInput();
   const step = override || steps()[state.onboardingIndex];
   busy = true; errorMessage = ''; notice = ''; renderOnboarding();
   try {
     if (loadFailed) {
-      await openOnboarding({ readOnlyEntry: passiveDashboardEntry, expectedAssignmentId: dashboardEntryAssignmentId });
+      await openOnboarding({ readOnlyEntry: passiveDashboardEntry, expectedAssignmentId: dashboardEntryAssignmentId,
+        fromAccountMenu: menuEntry, replaceUrl: true });
       return;
     }
     if (reviewMode) {
@@ -659,38 +669,13 @@ export const initOnboarding = () => {
     event.preventDefault(); onboardingNext.click();
   });
   onboardingStepBackButton.addEventListener('click', goBackInOnboarding);
-  const returnToDashboard = async () => {
-    if (busy) return;
-    captureInput();
-    if (Object.entries(answers).some(([key, value]) => value !== savedAnswers[key])) {
-      writeDraft();
-    }
-    const owner = identity(), epoch = state.identityEpoch, run = generation;
-    busy = true; renderOnboarding();
-    try {
-      const { loadUserJourneyState } = await import('../session.js');
-      if (!isCurrent(owner, epoch, run)) return;
-      const journey = await loadUserJourneyState({ allowAdmin: true });
-      if (!isCurrent(owner, epoch, run)) return;
-      if (journey?.can_open_dashboard) {
-        const payload = await api('/session-bootstrap');
-        state.dashboard = payload.dashboard;
-        const dashboard = await import('./dashboard.js');
-        if (isCurrent(owner, epoch, run)) dashboard.openDashboard();
-      } else if (journey?.next_action === 'wait_for_acquaintance_data') openAcquaintanceWaiting(journey.acquaintance.readiness);
-      else { notice = 'Сейчас доступно продолжение знакомства. Уже сохранённые ответы остаются на месте.'; showMessages(); }
-    } catch (error) { if (isCurrent(owner, epoch, run)) { errorMessage = acquaintanceErrorMessage(error); showMessages(); } }
-    finally { if (isCurrent(owner, epoch, run)) { busy = false; if (state.currentScreen === 'onboarding') renderOnboarding(); } }
-  };
-  document.getElementById('onboarding-home').addEventListener('click', returnToDashboard);
-  document.getElementById('onboarding-dashboard').addEventListener('click', returnToDashboard);
   window.addEventListener('agent4k:assessment-context-cleared', () => {
     closeDialog(); issueDrafts.clear();
     generation += 1; preparationTask?.controller.abort(); preparationTask = null;
     progressTail = Promise.resolve();
     for (const key of draftKeys) { try { window.sessionStorage.removeItem(key); } catch { /* No storage access. */ } }
     draftKeys.clear();
-    model = null; answers = {}; savedAnswers = {}; scopeKey = '';
+    model = null; answers = {}; savedAnswers = {}; scopeKey = ''; menuEntry = false;
     busy = false; loading = false; errorMessage = ''; notice = ''; preparationError = null;
   });
 };

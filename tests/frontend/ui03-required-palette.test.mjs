@@ -97,6 +97,12 @@ const participantFollowUpTokens = {
   // REPORT-FIX-02 UI_BASELINE v1.1: saved previous series / secondary text.
   '--participant-secondary-text': '#64748b',
 };
+// 4K_Header_Footer v1.1 §2–3 grants these values to the common header only.
+const headerColors = {
+  '--app-header-avatar-hover': '#9de1e6',
+  '--app-header-current-surface': '#d9f5f7',
+  '--app-header-meta': '#59696e',
+};
 test('UI03 prevents local six-digit hex colors outside the owner palette', () => {
   for (const file of [...cssFiles, ...collectFiles('web/js', '.js')]) {
     let source = readFileSync(file, 'utf8').toLowerCase();
@@ -117,7 +123,7 @@ test('UI03 prevents local six-digit hex colors outside the owner palette', () =>
       source = source.replace(authBorder, (block) => block.replace('#cbd5e1', ''));
     }
     if (file === 'web/styles/tokens.css') {
-      for (const [name, color] of Object.entries({ ...sharedParticipantColors, ...participantFollowUpTokens })) {
+      for (const [name, color] of Object.entries({ ...sharedParticipantColors, ...participantFollowUpTokens, ...headerColors })) {
         assert.equal(rootTokens.get(name), color);
         source = source.replace(`${name}: ${color};`, '');
       }

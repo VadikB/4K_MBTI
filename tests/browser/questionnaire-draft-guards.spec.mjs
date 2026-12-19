@@ -1,3 +1,4 @@
+import { accountMenuButton, chooseAccountItem } from './helpers/account-menu.mjs';
 // Synthetic HTTP lifecycle guards through real entry/dist. No DOM/product-method
 // replacement. These tests do not claim real DB, admission or real-provider PATH.
 import { test, expect } from '@playwright/test';
@@ -243,13 +244,13 @@ test('Q-DRAFT pending read of organization A cannot overwrite organization B dra
 test('Q-DRAFT pending read cannot clone a draft into a different connected assessment', async ({ page }) => {
   const f = await fixture(page); await fill(page, fields('A'));
   f.state.programs[3] = 12;
-  await page.locator('#admin-organizations-panel [data-admin-area="management"]').click();
+  await chooseAccountItem(page, 'Управление');
   await card(page).getByRole('button', { name: 'Данные организации', exact: true }).click();
   await expect(form(page).locator('[name="assignment_ref"]')).toHaveValue('pilot-12');
   await assertValues(page, empty); await fill(page, fields('B'));
   await finishRead(page, f); await assertValues(page, fields('B'));
   f.state.programs[3] = 11;
-  await page.locator('#admin-organizations-panel [data-admin-area="management"]').click();
+  await chooseAccountItem(page, 'Управление');
   await card(page).getByRole('button', { name: 'Данные организации', exact: true }).click();
   await assertValues(page, fields('A'));
 });
@@ -287,8 +288,7 @@ test('ADM-UI-02 restores pending confirmation only for its account, organization
   };
   const signInAs = async (id) => {
     f.state.loginId = id;
-    await page.locator('#admin-organizations-account-name').click();
-    await page.locator('#admin-organizations-logout-button').click();
+    await chooseAccountItem(page, 'Выйти');
     await expect(page.locator('#auth-panel')).toBeVisible();
     await page.locator('#email-input').fill(`admin-${id}@example.test`);
     await page.locator('#request-magic-link-button').click();
@@ -325,14 +325,15 @@ test('ADM-UI-02 restores pending confirmation only for its account, organization
 
 test('Q-DRAFT old account read cannot erase or restore drafts after re-login', async ({ page }) => {
   const f = await fixture(page); await fill(page, fields('A'));
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   await page.locator('#email-input').fill('admin-28@example.test');
   await page.locator('#request-magic-link-button').click();
   await page.locator('#magic-token-input').fill('synthetic-password');
   await page.locator('#verify-magic-link-button').click();
-  await expect(page.locator('#admin-organizations-account-name')).toHaveText('Synthetic admin 28');
+  await accountMenuButton(page).click();
+  await expect(page.locator('[data-account-field="name"]')).toHaveText('Synthetic admin 28');
+  await page.keyboard.press('Escape');
   await page.locator('#admin-organization-select').selectOption('3');
   await card(page).getByRole('button', { name: 'Данные организации', exact: true }).click();
   await expect(card(page).locator('[data-admin-view="organization-data"] .admin-questionnaire-load-state')).toHaveCount(0);

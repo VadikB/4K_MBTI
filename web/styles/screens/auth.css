@@ -985,44 +985,6 @@ body:has(#session-restore-panel:not(.hidden)),
     }
 }
 
-/* AUTH-FIX-01: the original page header and white auth-only canvas. */
-.auth-header {
-    display: none;
-    flex: 0 0 auto;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px;
-    min-height: 48px;
-    margin: 32px 32px 16px;
-    padding: 12px 30px;
-    background: #ffffff;
-}
-
-.shell:has(#auth-panel:not(.hidden)) > .auth-header,
-.shell:has(#session-restore-panel:not(.hidden)) > .auth-header {
-    display: flex;
-}
-
-.auth-header-brand {
-    color: #222c30;
-    font: 700 20px/24px "Onest", sans-serif;
-}
-
-.auth-release-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-height: 24px;
-    padding-inline: 12px;
-    border-radius: 8px;
-    background: #b3ebef;
-    color: #222c30;
-    font: 400 12px/16px "Onest", sans-serif;
-    white-space: nowrap;
-}
-
-.auth-release-badge[hidden] { display: none; }
-
 .shell:has(#auth-panel:not(.hidden)) > .app-footer,
 .shell:has(#session-restore-panel:not(.hidden)) > .app-footer {
     background: #ffffff;
@@ -1060,5 +1022,4 @@ body:has(#session-restore-panel:not(.hidden)),
 .auth-panel:not(.auth-panel--password-create) #auth-token-form { gap: 8px; }
 
 @media (max-width: 767px) {
-    .auth-header { margin: 16px 16px 24px; padding: 12px 0; }
 }

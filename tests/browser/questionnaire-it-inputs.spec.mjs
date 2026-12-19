@@ -1,3 +1,4 @@
+import { chooseAccountItem } from './helpers/account-menu.mjs';
 import { browserStand } from './fixtures/run-evidence.mjs';
 // Free questionnaire-only probe. Actual HTTP/PG, existing synthetic ADM28 inputs.
 // Not AC18, not pilot admission, no resolver/Connection replacement or LLM.
@@ -240,8 +241,7 @@ test('IT questionnaire: actual preview, confirmation, reload and PostgreSQL read
       try {
         await form.getByRole('button', { name: 'Подтвердить сведения', exact: true }).click();
         await committedGate;
-        await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+        await chooseAccountItem(page, 'Выйти');
         await expect(page.locator('#email-input')).toBeVisible();
         await page.locator('#email-input').fill('admin@example.test');
         await page.locator('#request-magic-link-button').click();

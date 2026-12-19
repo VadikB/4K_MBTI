@@ -1,3 +1,4 @@
+import { accountMenuButton, accountMenuItem } from './helpers/account-menu.mjs';
 import { browserEvidence, writeProgress } from './fixtures/run-evidence.mjs';
 // Synthetic HTTP only; dedicated follow-up, no real user/storage/provider.
 import { test, expect } from '@playwright/test';
@@ -57,8 +58,8 @@ async function fixture(page, fullName) {
     calls.push({ method: request.method(), pathname });
     const send = (body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
     if (pathname === '/users/version') return send({ version: appRelease });
-    if (pathname === '/users/session/restore') return send({ authenticated: true, user, dashboard });
-    if (pathname === '/users/8/session-bootstrap') return send({ user, dashboard });
+    if (pathname === '/users/session/restore') return send({ authenticated: true, user, dashboard, is_admin: false });
+    if (pathname === '/users/8/session-bootstrap') return send({ user, dashboard, is_admin: false });
     if (pathname === '/users/8/journey-state') return send({ next_action: 'show_dashboard', can_open_dashboard: true,
       profile: { status: 'complete' }, onboarding: { status: 'completed', current_step: 8 },
       assessment: { status: 'in_progress', runtime_kind: 'cycle', cycle_id: card.cycle_id } });
@@ -86,10 +87,9 @@ for (const width of [1440, 390]) {
       page.on('pageerror', (e) => errors.push(e.message));
       await page.goto(base); await expect(page.locator('#dashboard-panel')).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      await expect(page.locator('#dashboard-user-name')).toHaveText(fullName || 'Участник');
-      await expect(page.locator('#dashboard-avatar')).toHaveText(fullName ? 'МТ' : 'У');
-      await expect(page.locator('[data-header-user-menu]')).toHaveAttribute('aria-label', `Меню пользователя: ${fullName || 'Участник'}`);
-      if (width === 1440) await expect(page.locator('#dashboard-user-name')).toBeVisible();
+      await expect(accountMenuButton(page)).toHaveText(fullName ? 'МТ' : '');
+      await expect(accountMenuButton(page)).toHaveAttribute('aria-label', 'Меню пользователя');
+      await expect(page.locator('.app-header-avatar-icon')).toBeVisible({ visible: !fullName });
       await expect(page.locator('#current-assessments h2')).toHaveText(card.title);
       await expect(page.locator('#current-assessments dl')).toContainText('2 ситуация из 5');
       await expect(page.locator('#current-assessments dl')).toContainText(card.organization_name);
@@ -97,15 +97,15 @@ for (const width of [1440, 390]) {
       await expect(page.locator('#completed-assessments')).toContainText(previous.title);
       await expect(page.locator('#dashboard-panel')).not.toContainText('ООО «Север»');
       await expect(page.locator('#dashboard-panel')).not.toContainText('3 ситуация из 8');
-      const actual = await styles(page, { header: '[data-app-header]', avatar: '#dashboard-avatar', status: '#current-assessments .participant-assessment-status',
+      const actual = await styles(page, { header: '[data-app-header]', avatar: '.app-header-avatar', status: '#current-assessments .participant-assessment-status',
         footer: '.app-footer', grid: '.dashboard-cabinet-grid', aside: '.dashboard-information', title: '#current-assessments h2' });
-      expect(actual.avatar.width).toBe(32); expect(actual.avatar.height).toBe(32);
-      expect(actual.avatar.radius).toBe('50%'); expect(actual.avatar.background).toBe('rgb(240, 240, 240)');
+      expect(actual.avatar.width).toBe(40); expect(actual.avatar.height).toBe(40);
+      expect(actual.avatar.radius).toBe('50%'); expect(actual.avatar.background).toBe('rgb(179, 235, 239)');
       expect(actual.avatar.color).toBe('rgb(34, 44, 48)'); expect(actual.status.background).toBe('rgb(250, 250, 250)');
       expect(actual.footer.color).toBe('rgba(100, 116, 139, 0.6)'); expect(actual.footer.background).toBe('rgb(247, 247, 247)');
       await expect(page.locator('.app-footer-release')).toHaveText(`Версия ${appRelease}`);
-      expect(actual.header.height).toBe(width === 1440 ? 72 : 64);
-      expect(actual.grid.x).toBe(width === 1440 ? 160 : 16); expect(actual.grid.y).toBe(width === 1440 ? 208 : 200);
+      expect(actual.header.height).toBe(72);
+      expect(actual.grid.x).toBe(width === 1440 ? 160 : 16); expect(actual.grid.y).toBe(208);
       expect(actual.grid.gap).toBe(width === 1440 ? '24px' : '16px'); expect(actual.aside.gap).toBe('16px');
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       await page.screenshot({ path: path.join(evidence, `${key}.png`), fullPage: true });
@@ -114,39 +114,22 @@ for (const width of [1440, 390]) {
         await refPage.goto(`${base}/reference/report.html?scene=report-history-active`);
         await expect(refPage.locator('.personal-cabinet')).toBeVisible(); await refPage.evaluate(() => document.fonts.ready);
         const ref = await styles(refPage, { avatar: '.avatar', status: '.cabinet-status', footer: '.product-footer' });
-        for (const prop of ['width', 'height', 'background', 'color', 'radius']) expect(actual.avatar[prop]).toBe(ref.avatar[prop]);
         expect(actual.status.background).toBe(ref.status.background); expect(actual.footer.color).toBe(ref.footer.color);
         await fs.writeFile(path.join(evidence, `exact-reference-${width}.json`), JSON.stringify({ actual, reference: ref }, null, 2));
         await refPage.close();
       }
-      // Existing home actions re-render the saved dashboard; they do not start/prepare.
-      await page.locator('#dashboard-cabinet-button').click();
+      const before = run.calls.length;
+      await accountMenuButton(page).click();
+      const identity = page.locator('[data-account-field="name"]');
+      if (fullName) await expect(identity).toHaveText(fullName);
+      else await expect(identity).toBeHidden();
+      await expect(accountMenuItem(page, 'Мои оценки')).toHaveAttribute('aria-current', 'page');
+      await accountMenuItem(page, 'Мои оценки').click();
+      expect(run.calls.length).toBe(before);
       await expect(page.locator('#current-assessments dl')).toContainText('2 ситуация из 5');
-      await page.locator('[data-header-home]').first().click();
-      if (width === 1440) {
-        const a = await page.locator('#dashboard-avatar').boundingBox(), exit = await page.locator('#dashboard-mobile-exit-button').boundingBox();
-        const name = await page.locator('#dashboard-user-name').boundingBox();
-        expect(name.x - (a.x + a.width)).toBe(10);
-        expect(exit.x).toBeGreaterThan(a.x + a.width);
-        expect(exit.x).toBeGreaterThan(name.x + name.width);
-      } else {
-        await page.locator('[data-header-user-menu]').focus();
-        await expect(page.locator('.app-header-mobile-name')).toHaveText(fullName || 'Участник');
-        await expect(page.locator('#dashboard-restart-button')).toBeVisible();
-        await page.locator('#dashboard-cabinet-button').click();
+      if (width === 390) {
         await page.setViewportSize({ width: 320, height: 844 });
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-      }
-      if (fullName && width === 1440) {
-        // Computed-style isolation only, not a new runtime path through another section.
-        await page.evaluate(() => {
-          document.getElementById('dashboard-panel').classList.add('hidden');
-          document.getElementById('admin-panel').classList.remove('hidden');
-        });
-        await expect(page.locator('.app-footer')).not.toHaveClass(/app-footer--participant/);
-        const legacy = await styles(page, { avatar: '#admin-avatar', footer: '.app-footer' });
-        expect(legacy.avatar.width).toBe(36); expect(legacy.avatar.background).toBe('rgb(34, 44, 48)');
-        expect(legacy.footer.color).toBe('rgb(104, 119, 124)');
       }
       expect(run.calls.every((call) => call.method === 'GET')).toBe(true); expect(run.unexpected).toEqual([]); expect(errors).toEqual([]);
       await fs.writeFile(path.join(evidence, `${key}.json`), JSON.stringify({ appRelease, user: run.user, dashboard: run.dashboard, actual, calls: run.calls }, null, 2));

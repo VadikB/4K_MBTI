@@ -24,7 +24,7 @@ test('FIX-02 P01/P02: menu, saved scores, gaps, modes and keyboard detail on act
   let frame = await openExample(page, 'P01', true);
   const version = (await fs.readFile('pyproject.toml', 'utf8')).match(/^version = "([^"]+)"$/m)[1];
   expect(await frame.evaluate(async () => (await fetch('/users/version')).json())).toEqual({ version });
-  await expect(frame.locator('#report-panel [data-app-header]')).toContainText('4К Ассистент');
+  await expect(frame.locator('[data-app-header]')).toContainText('4К Ассистент');
   await expect(frame.locator('#report-panel')).not.toContainText('Результат оценки');
   await expect(frame.locator('.m8-radar-point')).toHaveCount(preview.payload.fixture.skills.length);
   await frame.locator('[data-chart-mode="outline"]').click();

@@ -1,4 +1,4 @@
-import { ADMIN_EMAIL, DUTIES_DETAIL_EXAMPLE } from '../config.js';
+import { DUTIES_DETAIL_EXAMPLE } from '../config.js';
 
 export const parseApiDateTime = (value) => {
   if (!value) {
@@ -76,13 +76,6 @@ export const sanitizeDisplayMetaText = (value) => {
     return '';
   }
   return String(value).trim();
-};
-
-export const isAdminUserPayload = (user, explicitFlag = false) => {
-  if (explicitFlag) {
-    return true;
-  }
-  return String(user?.email || '').trim().toLowerCase() === ADMIN_EMAIL;
 };
 
 export const harmonizeNoChangesPrompt = (message) => {

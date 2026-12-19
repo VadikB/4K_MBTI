@@ -90,9 +90,9 @@ export const openChatScreen = async () => {
   module.openChat();
 };
 
-export const openProfileScreen = async () => {
+export const openProfileScreen = async (options) => {
   const module = await loadProfile();
-  await module.openProfile();
+  await module.openProfile(options);
 };
 
 export const openReportsScreen = async () => {
