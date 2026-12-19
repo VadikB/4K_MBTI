@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { accountFixture, assessmentId, organizationName, savedAnswer, serveHeaderFixture } from './fixtures/hf-01-app.mjs';
+import { onboardingScopeKey } from '../../web/js/onboarding-flow.js';
 
 let stand;
 test.beforeAll(async () => { stand = await serveHeaderFixture(); });
@@ -197,6 +198,9 @@ test('HF-01 participant can read saved acquaintance and open the existing profil
   await page.goto(stand.url + '/?screen=admin-organizations');
   await expect(panel(page, 'dashboard')).toBeVisible();
   await expect(panel(page, 'admin-organizations')).toBeHidden();
+  const draftKey = 'agent4k.onboardingDraft:' + onboardingScopeKey(account.user.id, account.acquaintance);
+  const earlierDraft = JSON.stringify({ answer_1: 'Предыдущий локальный черновик' });
+  await page.evaluate(([key, draft]) => sessionStorage.setItem(key, draft), [draftKey, earlierDraft]);
   await openMenu(page, participantItems);
   await expect(item(page, 'Мои оценки')).toHaveAttribute('aria-current', 'page');
   await item(page, 'Как это работает').click();
@@ -207,6 +211,7 @@ test('HF-01 participant can read saved acquaintance and open the existing profil
   await expect(page.locator('.onboarding-answer')).toBeHidden();
   await page.reload();
   await expect(page.locator('#onboarding-messages')).toContainText(savedAnswer);
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), draftKey)).toBe(earlierDraft);
   await select(page, 'Личный кабинет');
   await expect(page.locator('#profile-name')).toHaveText(account.user.full_name);
   await page.goBack();
@@ -228,6 +233,126 @@ test('HF-01 participant resumes incomplete acquaintance without saving on menu e
   await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
   await expect(page.locator('#feature-list')).toContainText(savedAnswer);
   expect(account.state.calls.filter(({ method }) => method !== 'GET')).toEqual([]);
+});
+
+test('HF-FINAL participant without an assignment sees help only from the menu', async ({ page }) => {
+  const { state, acquaintance } = await accountFixture(page, { assigned: false });
+  await page.goto(stand.url);
+  await expect(panel(page, 'auth-complete')).toContainText('Оценка пока не назначена');
+  await expect(page.locator('#onboarding-title')).toBeHidden();
+
+  let releaseRead;
+  const readGate = new Promise((resolve) => { releaseRead = resolve; });
+  await page.route('**/users/8/acquaintance', async (route) => {
+    await readGate;
+    await route.fulfill({ json: acquaintance });
+  });
+  const previousDraft = 'agent4k.onboardingDraft:previous-assignment';
+  await page.evaluate((key) => sessionStorage.setItem(key, 'Сохранённый черновик'), previousDraft);
+  await select(page, 'Как это работает');
+  await expect(page.locator('#onboarding-title')).toHaveText('Загружаем знакомство');
+  await expect(page.getByRole('button', { name: 'К моим оценкам' })).toBeHidden();
+  releaseRead();
+  await expect(page.locator('#onboarding-title')).toHaveText('Как это работает');
+  await expect(page.locator('#onboarding-description')).toContainText('Когда вам назначат оценку');
+  await expect(page.locator('#feature-list')).toContainText('вести диалог или подготовить письменный ответ');
+  await expect(page.locator('.onboarding-answer')).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#onboarding-title')).toHaveText('Как это работает');
+  await page.getByRole('button', { name: 'К моим оценкам', exact: true }).click();
+  await expect(panel(page, 'dashboard')).toContainText('Пока нет назначенных оценок');
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), previousDraft)).toBe('Сохранённый черновик');
+  expect(state.calls.filter(({ method }) => method !== 'GET')).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+for (const [label, response, heading] of [
+  ['ошибка чтения', { status: 503, json: { detail: 'Временно недоступно' } }, 'Не удалось загрузить знакомство'],
+  ['подготовка данных назначения', { json: { readiness: {
+    status: 'waiting_for_organization', reason: 'confirmed_questionnaire',
+  }, assignment_id: 91, mandatory_complete: false } }, 'Анкета назначения пока не подтверждена'],
+]) {
+  test(`HF-FINAL меню знакомства сохраняет отдельное состояние · ${label}`, async ({ page }) => {
+    const { state } = await accountFixture(page);
+    await page.route('**/users/8/acquaintance', (route) => route.fulfill(response));
+    await page.goto(stand.url);
+    await expect(panel(page, 'dashboard')).toBeVisible();
+    await select(page, 'Как это работает');
+    await expect(page.getByRole('heading', { name: heading })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'К моим оценкам' })).toBeHidden();
+    expect(state.calls.filter(({ method }) => method !== 'GET')).toEqual([]);
+    expect(state.unexpected).toEqual([]);
+  });
+}
+
+test('HF-FINAL reads organization once after bootstrap and discards a late response after account switch', async ({ page }) => {
+  const account = await accountFixture(page);
+  const oldOrganization = menu(page).locator('[data-account-field="organization"]');
+  await page.goto(stand.url);
+  await expect(panel(page, 'dashboard')).toBeVisible();
+  const restoresBeforeMenu = account.state.calls.filter(({ pathname }) => pathname === '/users/session/restore').length;
+  for (let count = 0; count < 2; count += 1) {
+    await openMenu(page, participantItems);
+    await expect(oldOrganization).toHaveText(organizationName);
+    await page.keyboard.press('Escape');
+  }
+  expect(account.state.calls.filter(({ pathname }) => pathname === '/users/session/restore')).toHaveLength(restoresBeforeMenu);
+
+  let releaseOld;
+  const oldResponse = new Promise((resolve) => { releaseOld = resolve; });
+  const restoreUrl = '**/users/session/restore';
+  let organizationReads = 0;
+  await page.route(restoreUrl, async (route) => {
+    organizationReads += 1;
+    await oldResponse;
+    await route.fulfill({ json: { authenticated: true, user: account.user, is_admin: false,
+      organization: { organization_name: organizationName } } });
+  });
+  await page.reload();
+  await expect(panel(page, 'dashboard')).toBeVisible();
+  await expect.poll(() => account.state.calls.some(({ pathname }) => pathname === '/users/8/session-bootstrap')).toBe(true);
+  expect(organizationReads).toBe(0);
+  const requested = page.waitForRequest(restoreUrl);
+  await openMenu(page, participantItems);
+  await requested;
+  await expect(oldOrganization).toBeHidden();
+  await page.keyboard.press('Escape');
+  await openMenu(page, participantItems);
+  expect(organizationReads).toBe(1);
+
+  await item(page, 'Выйти').click();
+  await page.getByRole('dialog', { name: 'Выйти из кабинета?' }).getByRole('button', { name: 'Выйти' }).click();
+  await expect(panel(page, 'auth')).toBeVisible();
+  await expect(oldOrganization).toHaveText('');
+  const next = { id: 19, email: 'next-account@example.test', full_name: 'Новый оператор' };
+  await page.route('**/users/auth/email/request-link', (route) => route.fulfill({ json: { email: next.email, auth_mode: 'password' } }));
+  await page.route('**/users/auth/email/password-login', (route) => {
+    account.state.signedIn = true;
+    return route.fulfill({ json: { exists: true, user: next, dashboard: account.dashboard, is_admin: true,
+      admin_dashboard: { is_superadmin: true, metrics: [] },
+      organization: { organization_id: 4, organization_name: 'Другая организация' } } });
+  });
+  await page.route('**/users/admin/organizations', (route) => route.fulfill({ json: { items: [], is_superadmin: true } }));
+  await page.route('**/users/admin/support/preparation', (route) => route.fulfill({ json: { items: [], checks: [] } }));
+  await page.locator('#email-input').fill(next.email);
+  await page.locator('#request-magic-link-button').click();
+  await page.locator('#magic-token-input').fill('Synthetic-password-42');
+  await page.locator('#verify-magic-link-button').click();
+  await expect(panel(page, 'admin-organizations')).toBeVisible();
+  const newItems = ['Личный кабинет', 'Выйти'];
+  await openMenu(page, newItems);
+  const late = page.waitForResponse(restoreUrl);
+  releaseOld();
+  await (await late).finished();
+  // Process the buffered JSON body before checking the new account again.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.keyboard.press('Escape');
+  await openMenu(page, newItems);
+  await expect(menu(page).locator('[data-account-field="name"]')).toHaveText(next.full_name);
+  await expect(menu(page).locator('[data-account-field="email"]')).toHaveText(next.email);
+  await expect(oldOrganization).toHaveText('Другая организация');
+  expect(organizationReads).toBe(1);
+  expect(account.state.unexpected).toEqual([]);
 });
 
 test('HF-01 menu keyboard, mouse, touch and scrolling with long account fields', async ({ browser }) => {

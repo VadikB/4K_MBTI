@@ -56,6 +56,15 @@ const writeDraft = () => {
   } catch { /* The in-memory draft remains available until navigation. */ }
 };
 const paragraph = (text) => '<p>' + escape(text) + '</p>';
+const generalHelp = {
+  title: 'Как это работает',
+  description: 'Когда вам назначат оценку, она появится в разделе «Мои оценки». Перед началом вы узнаете, как проходит оценка и сколько времени на неё отведено.',
+  body: paragraph('В каждой ситуации вы получите задание. В зависимости от ситуации вы сможете вести диалог или подготовить письменный ответ. Когда отчёт будет готов, его можно будет открыть в разделе «Мои оценки».'),
+  button: 'К моим оценкам', action: 'dashboard', status: 'help',
+};
+const showGeneralHelp = () => menuEntry && model?.readiness?.status === 'waiting_for_assignment' &&
+  model.assignment_id == null && model.readiness.assignment_id == null && !model.assigned_assessment;
+
 const resizeAnswer = (input) => {
   input.style.height = '48px';
   input.style.height = Math.min(120, Math.max(48, input.scrollHeight)) + 'px';
@@ -246,9 +255,11 @@ const loadAcquaintance = async () => {
   model = next;
   savedAnswers = { ...(next.state?.answers_json || {}) };
   if (next.mandatory_complete) {
-    const key = draftKey();
-    draftKeys.add(key);
-    try { window.sessionStorage.removeItem(key); } catch { /* Confirmed server state remains authoritative. */ }
+    if (!menuEntry) {
+      const key = draftKey();
+      draftKeys.add(key);
+      try { window.sessionStorage.removeItem(key); } catch { /* Confirmed server state remains authoritative. */ }
+    }
     answers = { ...savedAnswers };
   } else {
     answers = { ...savedAnswers, ...readDraft(), ...dirty };
@@ -424,22 +435,24 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   const all = steps();
   state.onboardingIndex = Math.max(0, Math.min(state.onboardingIndex || 0, all.length - 1));
   const index = state.onboardingIndex;
+  const help = !loading && !loadFailed && showGeneralHelp();
   const step = loading ? { title: 'Загружаем знакомство', description: 'Проверяем назначение и сохранённый этап.', button: 'Загрузка…', body: '' }
     : loadFailed ? { title: 'Не удалось загрузить знакомство', description: 'Сейчас не удалось получить сохранённое состояние. Попробуйте ещё раз.', action: 'reload', button: 'Повторить', body: paragraph('Повторная проверка не стирает ранее сохранённые ответы.') }
-      : reviewMode ? { title: 'Знакомство завершено', description: 'Вы можете прочитать сохранённые сообщения и ответы.', button: 'Вернуться к готовности оценки', body: '' } : all[index];
-  const standalone = loading || loadFailed || (!reviewMode && index === readinessIndex());
+      : help ? generalHelp
+        : reviewMode ? { title: 'Знакомство завершено', description: 'Вы можете прочитать сохранённые сообщения и ответы.', button: 'Вернуться к готовности оценки', body: '' } : all[index];
+  const standalone = loading || loadFailed || help || (!reviewMode && index === readinessIndex());
   onboardingPanel.classList.toggle('onboarding-standalone', standalone);
   onboardingPanel.querySelector('.onboarding-bubble').classList.toggle('assessment-state-card', standalone && !loading && !loadFailed);
   onboardingPanel.dataset.readiness = standalone ? step.status || (loading ? 'loading' : 'load-error') : '';
   onboardingPanel.dataset.step = String(index < 2 ? 1 : index <= summaryIndex() ? 2 : 3);
   stepBadgeLabel.textContent = standalone ? 'Оценка' : reviewMode ? 'История знакомства' : 'Знакомство';
-  onboardingStepBackButton.hidden = loading || loadFailed || reviewMode || index === 0;
+  onboardingStepBackButton.hidden = loading || loadFailed || help || reviewMode || index === 0;
   onboardingStepBackButton.disabled = busy;
   onboardingTitle.textContent = step.title;
   onboardingDescription.textContent = step.description;
   onboardingDescription.hidden = !step.description;
   const statusIcon = document.getElementById('onboarding-status-icon');
-  statusIcon.hidden = !standalone || ['preparing', 'failed'].includes(step.status);
+  statusIcon.hidden = !standalone || help || ['preparing', 'failed'].includes(step.status);
   statusIcon.innerHTML = standalone ? readinessIcon(step.status || (loading ? 'loading' : 'load-error')) : '';
   statusIcon.classList.toggle('is-error', ['failed', 'service', 'network', 'load-error'].includes(step.status || (loadFailed ? 'load-error' : '')));
   onboardingDescription.classList.toggle('onboarding-question-hint', Boolean(step.answerKey));
@@ -474,7 +487,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   const tail = document.getElementById('onboarding-status-tail');
   tail.replaceChildren(); tail.hidden = true;
   actions.querySelectorAll('[data-secondary]').forEach((node) => node.remove());
-  if (!loading && !loadFailed && !reviewMode) {
+  if (!loading && !loadFailed && !reviewMode && !help) {
     const secondary = (id, label, kind) => {
       const button = document.createElement('button'); button.type = 'button'; button.id = id;
       button.className = ['issue', 'history'].includes(kind) ? 'onboarding-text-action' : 'ghost-button'; button.dataset.secondary = ''; button.textContent = label; button.disabled = busy;
@@ -521,8 +534,9 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     update();
   }
   onboardingSkip.hidden = true;
-  onboardingNext.classList.toggle('primary-button', !standalone || ['start', 'retry'].includes(step.action));
-  onboardingNext.classList.toggle('ghost-button', standalone && !['start', 'retry'].includes(step.action));
+  const primaryAction = !standalone || ['start', 'retry', 'dashboard'].includes(step.action);
+  onboardingNext.classList.toggle('primary-button', primaryAction);
+  onboardingNext.classList.toggle('ghost-button', !primaryAction);
   onboardingSkip.disabled = true;
   if (repliesLink) {
     repliesLink.hidden = standalone || !state.pendingUser?.id;
@@ -611,7 +625,12 @@ export const openOnboarding = async ({
   try {
     await loadAcquaintance();
     if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
-    if (model.readiness.status !== 'ready') { loading = false; openAcquaintanceWaiting(model.readiness); return; }
+    if (model.readiness.status !== 'ready') {
+      loading = false;
+      if (showGeneralHelp()) renderOnboarding({ focus: true });
+      else openAcquaintanceWaiting(model.readiness);
+      return;
+    }
     const completed = ['completed', 'skipped'].includes(model.onboarding?.status);
     reviewMode = Boolean(model.mandatory_complete && (requestedReview || (menuEntry && completed)));
     state.onboardingIndex = reviewMode ? readinessIndex() : resumeOnboardingIndex(model, model.onboarding);
@@ -644,6 +663,13 @@ const advance = async (override = null) => {
     if (loadFailed) {
       await openOnboarding({ readOnlyEntry: passiveDashboardEntry, expectedAssignmentId: dashboardEntryAssignmentId,
         fromAccountMenu: menuEntry, replaceUrl: true });
+      return;
+    }
+    if (step.action === 'dashboard') {
+      const { openDashboard } = await import('./dashboard.js');
+      if (isCurrent(owner, epoch, run) && state.currentScreen === 'onboarding') {
+        openDashboard({ refresh: true, fromAccountMenu: true });
+      }
       return;
     }
     if (reviewMode) {
@@ -747,7 +773,7 @@ const advance = async (override = null) => {
 };
 
 export const initOnboarding = () => {
-  onboardingNext.addEventListener('click', () => { void advance(); });
+  onboardingNext.addEventListener('click', () => { void advance(showGeneralHelp() ? generalHelp : null); });
   repliesLink?.addEventListener('click', () => { void openParticipantReplies(repliesLink); });
   const input = onboardingPanel.querySelector('.onboarding-answer');
   input.addEventListener('input', () => {

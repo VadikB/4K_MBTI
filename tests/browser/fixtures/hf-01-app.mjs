@@ -51,8 +51,8 @@ export async function accountFixture(page, options = {}) {
     readiness: { status: assigned ? 'ready' : 'waiting_for_assignment', organization_id: company.organization_id,
       organization_name: company.organization_name, assignment_ref: 'synthetic', questionnaire_revision_id: 4,
       briefing: { organizer: company.organization_name, questions: ['Как вы согласуете решение?'], consent_version: 1 } },
-    assignment_id: assignment.assignment_id, assigned_assessment: assigned ? assignment : null,
-    mandatory_complete: !options.incomplete, late_readiness: { status: 'ready_to_prepare' },
+    assignment_id: assigned ? assignment.assignment_id : null, assigned_assessment: assigned ? assignment : null,
+    mandatory_complete: assigned && !options.incomplete, late_readiness: { status: 'ready_to_prepare' },
     state: { answers_json: { answer_1: savedAnswer }, consent_accepted_at: '2026-12-19', consent_version: 1 },
     onboarding: { status: options.incomplete ? 'in_progress' : 'completed', current_step: options.incomplete ? 2 : 6 },
   };

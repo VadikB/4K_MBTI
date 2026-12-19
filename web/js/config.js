@@ -1,5 +1,24 @@
-export const APP_RELEASE = "2.2.33";
-export const PRIVACY_POLICY_URL = window.__APP_CONFIG__?.privacyPolicyUrl || '';
+export const APP_RELEASE = "2.2.34";
+
+const resolvePrivacyPolicyUrl = (config) => {
+    if (config == null || !Object.hasOwn(config, 'privacyPolicyUrl')) {
+        return '/web/assets/docs/privacy-policy.pdf';
+    }
+    if (typeof config.privacyPolicyUrl !== 'string') return '';
+    const address = config.privacyPolicyUrl.trim();
+    const localPath = address.startsWith('/') && !address.startsWith('//');
+    if (!localPath && !/^https:\/\//i.test(address)) return '';
+    try {
+        const origin = window.location.origin;
+        const url = new URL(address, origin);
+        if (url.username || url.password || (localPath && url.origin !== origin)) return '';
+        return url.href;
+    } catch {
+        return '';
+    }
+};
+
+export const PRIVACY_POLICY_URL = resolvePrivacyPolicyUrl(window.__APP_CONFIG__);
 export const PERSONAL_DATA_CONSENT_URL = '/web/assets/docs/personal-data-consent.pdf';
 export const ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED =
     window.__APP_CONFIG__?.assessmentExternalAnswerTransferEnabled === true;

@@ -10,6 +10,7 @@ const releaseLine = yearLine + ' · Релиз ' + release;
 const contact = 'account@example.test';
 const privacyName = 'Политика конфиденциальности';
 const consentName = 'Согласие на обработку персональных данных';
+const defaultPrivacyPath = '/web/assets/docs/privacy-policy.pdf';
 const consentPath = '/web/assets/docs/personal-data-consent.pdf';
 const viewports = [[1440, 900, 48], [1280, 720, 48], [768, 1024, 24], [360, 800, 16]];
 const answer = 'Уточню ограничения и согласую порядок действий.';
@@ -272,6 +273,21 @@ test('релиз доступен во время восстановления �
   await assertRelease(page);
 });
 
+async function openFooterDocument(page, name, pathname) {
+  const link = footer(page).getByRole('link', { name, exact: true });
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(link).toHaveCSS('text-decoration-line', 'underline');
+  const originUrl = page.url();
+  const newTab = page.context().waitForEvent('page');
+  await link.click();
+  const document = await newTab;
+  await expect(document).toHaveURL(stand.url + pathname);
+  expect(await document.evaluate(() => window.opener)).toBeNull();
+  await document.close();
+  await expect(page).toHaveURL(originUrl);
+}
+
 test('документы открываются отдельно с защищённым opener и сохраняют ввод', async ({ page, context }) => {
   await accountFixture(page, { role: 'guest' });
   const privacyPath = '/synthetic-privacy-policy';
@@ -288,24 +304,15 @@ test('документы открываются отдельно с защищё
   await page.goto(stand.url);
   const email = emailInput(page);
   await email.fill(contact);
-  const originUrl = page.url();
 
   for (const [name, pathname] of [[privacyName, privacyPath], [consentName, consentPath]]) {
     const link = footer(page).getByRole('link', { name, exact: true });
-    await expect(link).toHaveAttribute('target', '_blank');
-    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     await expect(link).toHaveCSS('text-decoration-line', 'underline');
     await expect(link).toHaveCSS('color', 'rgb(70, 69, 84)');
     await link.hover();
     await expect(link).toHaveCSS('color', 'rgb(0, 92, 101)');
     await expect(link).toHaveCSS('text-decoration-line', 'underline');
-    const newTab = context.waitForEvent('page');
-    await link.click();
-    const document = await newTab;
-    await expect(document).toHaveURL(stand.url + pathname);
-    expect(await document.evaluate(() => window.opener)).toBeNull();
-    await document.close();
-    await expect(page).toHaveURL(originUrl);
+    await openFooterDocument(page, name, pathname);
     await expect(email).toHaveValue(contact);
   }
   await footer(page).getByRole('link', { name: consentName }).focus();
@@ -315,6 +322,71 @@ test('документы открываются отдельно с защищё
   await expect(privacy).toHaveCSS('outline-color', 'rgb(0, 125, 137)');
   await expect(privacy).toHaveCSS('outline-offset', '2px');
 });
+
+test('HF-FINAL оба PDF по умолчанию открываются до и после входа и сохраняют состояние', async ({ page }) => {
+  const { state } = await accountFixture(page, { allowPasswordLogin: true });
+  state.signedIn = false;
+  await page.route('**/app-config.js', (route) => route.fulfill({
+    contentType: 'application/javascript',
+    body: 'window.__APP_CONFIG__ = Object.freeze({ assessmentExternalAnswerTransferEnabled: false });',
+  }));
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(stand.url);
+  const email = emailInput(page);
+  await email.fill(contact);
+  const documents = [[privacyName, defaultPrivacyPath], [consentName, consentPath]];
+  const pdfs = [];
+  for (const [name, pathname] of documents) {
+    const file = await page.request.get(stand.url + pathname);
+    expect(file.status()).toBe(200);
+    expect(file.headers()['content-type']).toBe('application/pdf');
+    const body = await file.body();
+    expect(body.subarray(0, 5).toString()).toBe('%PDF-');
+    pdfs.push(body);
+    await openFooterDocument(page, name, pathname);
+    await expect(email).toHaveValue(contact);
+  }
+  expect(pdfs[0].equals(pdfs[1])).toBe(false);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#request-magic-link-button').click();
+  await page.locator('#magic-token-input').fill('Synthetic-password-42');
+  await page.locator('#verify-magic-link-button').click();
+  await page.locator('#assessment-action-button').click();
+  const editor = page.getByRole('textbox', { name: 'Ваш ответ' });
+  await editor.fill(answer);
+  const timer = page.locator('[data-timer]');
+  await expect(timer).toContainText('Осталось 4 мин.');
+  state.remainingSeconds = 179;
+  for (const [name, pathname] of documents) {
+    await openFooterDocument(page, name, pathname);
+    await expect(editor).toHaveValue(answer);
+  }
+  await expect(timer).toContainText('Осталось 3 мин.');
+  expect(state.unexpected).toEqual([]);
+});
+
+for (const [label, privacyPolicyUrl] of [
+  ['пустой адрес', ''],
+  ['адрес без HTTP', 'mailto:policy@example.test'],
+  ['адрес без явной схемы', '//example.test/policy.pdf'],
+  ['некорректный адрес', 'https://'],
+]) {
+  test(`HF-FINAL политика остаётся подписью · ${label}`, async ({ page }) => {
+    await accountFixture(page, { role: 'guest' });
+    await page.route('**/app-config.js', (route) => route.fulfill({
+      contentType: 'application/javascript',
+      body: 'window.__APP_CONFIG__ = ' + JSON.stringify({ privacyPolicyUrl }),
+    }));
+    await page.goto(stand.url);
+    await expect(emailInput(page)).toBeVisible();
+    const policy = footer(page).locator('[data-footer-document="privacy"]');
+    await expect(policy).toHaveText(privacyName);
+    expect(await policy.getAttribute('href')).toBeNull();
+    await expect(footer(page).getByRole('link', { name: privacyName })).toHaveCount(0);
+    await expect(footer(page).getByRole('link', { name: consentName })).toHaveAttribute('href', consentPath);
+  });
+}
 
 test.describe('HF-02 малая высота при касании', () => {
   test.use({ viewport: { width: 360, height: 800 }, hasTouch: true });
