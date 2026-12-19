@@ -511,3 +511,66 @@ test('W02 remaps untouched answers after a concurrent edit without discarding th
   expect(edits.at(-1).body).toEqual({ answers: { answer_1: localAnswer }, confirm: false, expected_answers_revision: concurrentRevision });
   expect(run.model.state.answers_json.answer_2).toBe(concurrentAnswer);
 });
+
+test('W02 native paste keeps overflow visible in the question and the shared editor', async ({ context, page }) => {
+  await context.grantPermissions(['clipboard-write'], { origin: base });
+  const run = await fixture(page);
+  const title = page.locator('#onboarding-title');
+  const answer = page.locator('.onboarding-answer');
+  const overflow = 'я'.repeat(3990) + '😀\r\nКОНЕЦ123';
+  const normalized = overflow.replace(/\r\n/g, '\n');
+  const accepted = normalized.slice(1);
+  const edited = 'Б' + accepted.slice(1);
+  expect(normalized.length).toBe(4001);
+  expect(accepted.length).toBe(4000);
+  expect(edited.length).toBe(4000);
+
+  const paste = async (input, value) => {
+    await input.focus();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.evaluate(text => navigator.clipboard.writeText(text), value);
+    await page.keyboard.press('ControlOrMeta+V');
+    await expect(input).toHaveValue(value.replace(/\r\n?/g, '\n'));
+  };
+  const answerWrites = () => run.writes.filter(command => command.path.endsWith('/answers'));
+
+  await page.goto(base);
+  await expect(title).toHaveText('Рады знакомству!');
+  await next(page).click();
+  await expect(page.locator('#onboarding-panel')).toContainText('Действующий серверный текст согласия');
+  await next(page).click();
+  await expect(title).toHaveText(schema.questions[0].text);
+  await paste(answer, overflow);
+  await next(page).click();
+  await expect(page.locator('#onboarding-error')).toContainText('Сократите ответ');
+  await expect(title).toHaveText(schema.questions[0].text);
+  await expect(answer).toHaveValue(normalized);
+  expect(answerWrites()).toHaveLength(0);
+
+  await paste(answer, accepted);
+  await next(page).click();
+  await expect(title).toHaveText(schema.questions[1].text);
+  expect(answerWrites()[0].body.answers.answer_1).toBe(accepted);
+  for (const index of [1, 2]) {
+    await expect(title).toHaveText(schema.questions[index].text);
+    await answer.fill('Синтетический ответ');
+    await next(page).click();
+  }
+  await expect(title).toHaveText('Всё верно?');
+  await page.locator('#onboarding-edit-answers').click();
+  const editor = dialog(page);
+  const first = editor.getByLabel('Задачи и рабочие ситуации');
+  const save = editor.getByRole('button', { name: 'Сохранить', exact: true });
+  const previous = answerWrites().length;
+  await paste(first, overflow);
+  await save.click();
+  await expect(editor.getByRole('alert')).toContainText('Сократите ответ');
+  await expect(first).toHaveValue(normalized);
+  expect(answerWrites()).toHaveLength(previous);
+  expect(run.model.state.answers_json.answer_1).toBe(accepted);
+
+  await paste(first, edited);
+  await save.click();
+  await expect(editor).not.toBeVisible();
+  expect(answerWrites().at(-1).body.answers.answer_1).toBe(edited);
+});
