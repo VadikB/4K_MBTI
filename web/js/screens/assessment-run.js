@@ -313,14 +313,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       title = 'Пропустить ситуацию?';
       description = 'Черновик не будет считаться ответом. Вернуться к ситуации после пропуска нельзя.';
       label = 'Пропустить ситуацию';
-    } else if (!text.trim()) {
+    } else {
       title = 'Сдать ситуацию без текста?';
       description = 'По этой ситуации не будет оценки. Вернуться к ответу после сдачи нельзя.';
       label = 'Сдать без текста';
-    } else {
-      title = 'Сдать ответ?';
-      description = 'После сдачи изменить текст этой ситуации нельзя.';
-      label = 'Подтвердить сдачу';
     }
     const input = panel.querySelector('[data-answer-editor] textarea');
     confirmation = { kind, text, input, navigation, editId: editor?.editId, scope: actionScope(),
@@ -824,8 +820,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       }
       text = field.value;
     }
-    if (kind === 'finish' || kind === 'skip' ||
-        (kind === 'submit' && (submissionMode(model) || (writtenMode(model) && !text.trim())))) {
+    if (kind === 'finish' || kind === 'skip' || (kind === 'submit' && writtenMode(model) && !text.trim())) {
       openConfirmation(kind, text);
       return;
     }

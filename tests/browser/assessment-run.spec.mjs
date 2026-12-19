@@ -1949,7 +1949,7 @@ test('OR-05 знакомство с назначенной программой 
   expect(writes.filter((path) => /resolve-profile|prepare/.test(path))).toEqual([]);
 });
 
-test('P4K-S24-02 confirms inline and preserves the written editor through cancellation and autosave', async ({ page }, info) => {
+test('P4K-S24-02 sends text with one action after cancelled confirmation and during autosave', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 660 });
   const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1',
     accepted_answers: 2, allowed_actions: ['submit', 'skip', 'finish'] });
@@ -1960,12 +1960,14 @@ test('P4K-S24-02 confirms inline and preserves the written editor through cancel
   const ui = await openControls(page, backend);
   const review = ui.panel.locator('[data-action-confirmation]');
   const cancel = review.getByRole('button', { name: 'Отмена', exact: true });
-  const confirm = review.locator('[data-confirm-action]');
   const before = 'Последний текст ответа\n'.repeat(180);
   expect(before.length).toBeGreaterThan(4000);
   try {
     await ui.editor.fill(before);
     await expect.poll(() => backend.requests.drafts.at(0)?.text).toBe(before);
+    await ui.editor.press('Enter');
+    await expect(review).toBeHidden();
+    expect(backend.requests.commands).toEqual([]);
     const latest = before + 'Последняя редакция после начала автосохранения.';
     await ui.editor.fill(latest);
     await ui.editor.evaluate(element => { element.dataset.reviewEditor = 'original'; });
@@ -1996,11 +1998,10 @@ test('P4K-S24-02 confirms inline and preserves the written editor through cancel
     await ui.button('skip').click();
     await expect(review).toContainText('Пропустить ситуацию?');
     await cancel.click();
-    await ui.button('submit').click();
-    await expect(review).toContainText('Сдать ответ?');
     expect(backend.requests.commands).toHaveLength(0);
-    await confirm.click();
+    await ui.button('submit').click();
     await expect.poll(() => backend.requests.commands.length).toBe(1);
+    await expect(review).toBeHidden();
     const sent = backend.requests.commands[0].command;
     expect(sent).toMatchObject({ kind: 'submit', text: latest, confirmation: 'answer', draft_version: 0,
       draft_predecessor_id: backend.requests.drafts[0].edit_id, expected_state: 'active' });
@@ -2012,7 +2013,10 @@ test('P4K-S24-02 confirms inline and preserves the written editor through cancel
   } finally { hold.resolve(); }
 });
 
-test('P4K-S24-02 sends an empty answer only after explicit inline confirmation', async ({ page }) => {
+for (const action of [
+  { kind: 'submit', confirmation: 'empty', title: 'Сдать ситуацию без текста?', label: 'Сдать без текста', text: '' },
+  { kind: 'skip', confirmation: 'skip', title: 'Пропустить ситуацию?', label: 'Пропустить ситуацию' },
+]) test(`P4K-S24-02 uses the shared inline confirmation for ${action.kind}`, async ({ page }) => {
   const view = await writtenView();
   const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 0,
     allowed_actions: ['finish', 'submit', 'skip'] });
@@ -2021,15 +2025,18 @@ test('P4K-S24-02 sends an empty answer only after explicit inline confirmation',
     return json(route, backend.view);
   };
   const ui = await openControls(page, backend);
-  await ui.button('submit').click();
+  await ui.button(action.kind).click();
   const review = ui.panel.locator('[data-action-confirmation]');
-  await expect(review).toContainText('Сдать ситуацию без текста?');
+  await expect(review).toContainText(action.title);
+  await expect(review.getByRole('button', { name: 'Отмена', exact: true })).toBeFocused();
   expect(backend.requests.commands).toEqual([]);
-  await review.getByRole('button', { name: 'Сдать без текста', exact: true }).click();
+  await review.getByRole('button', { name: action.label, exact: true }).click();
+  const { kind, confirmation, text } = action;
   await expect.poll(() => backend.requests.commands.map(({command}) => command)).toEqual([
-    expect.objectContaining({ kind: 'submit', confirmation: 'empty', text: '', draft_version: 0 }),
+    expect.objectContaining({ kind, confirmation, draft_version: 0, ...(text !== undefined ? { text } : {}) }),
   ]);
-  await expect(ui.panel).toContainText('Ситуация сдана без текста');
+  if (kind === 'skip') expect(backend.requests.commands[0].command).not.toHaveProperty('text');
+  else await expect(ui.panel).toContainText('Ситуация сдана без текста');
 });
 
 test('P4K-S24-02 cancellation of ordinary navigation keeps the draft in the same Assessment', async ({ page }) => {

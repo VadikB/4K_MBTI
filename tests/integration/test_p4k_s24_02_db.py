@@ -68,6 +68,8 @@ def test_two_text_answers_then_early_finish(one_reply_ready, third, reason):
         view = open_case(s, position)
         journey.submit(s, view["current_situation"])
     assert journey.read(s)["accepted_answers"] == 2
+    with s.connect() as c:
+        assert not c.execute("SELECT id FROM assessment_m6_pairs WHERE assessment_id=%s", (s.identity,)).fetchall()
     if third != "unopened":
         view = open_case(s, 2)
         assert view["accepted_answers"] == 2
@@ -149,14 +151,24 @@ def test_skip_has_no_level_and_logout_does_not_close_current_case(one_reply_read
 
 def test_missing_m6_result_blocks_total_and_replays_only_that_pair(one_reply_ready):
     s = one_reply_ready
-    journey.submit(s, open_case(s, 0)["current_situation"])
-    journey.step(s, "finish", 1)
+    for position in range(2):
+        journey.submit(s, open_case(s, position)["current_situation"])
+    journey.step(s, "finish", 2)
     with s.connect() as c:
         m6.fanout_pending(c)
-    assert len(journey.drive(s, ["m6_indicator"], evaluate)) == 3
+    assert len(journey.drive(s, ["m6_indicator"], evaluate)) == 12
     with s.connect() as c:
         records = c.execute("SELECT pair_id,result_checksum FROM assessment_m6_results ORDER BY pair_id").fetchall()
         missing, *kept = records
+        with c.transaction(force_rollback=True):
+            c.execute("ALTER TABLE assessment_m6_pairs DISABLE TRIGGER immutable_assessment_m6")
+            c.execute("UPDATE assessment_m6_pairs SET indicator_id=%s WHERE id=%s",
+                      ("synthetic-substitute", missing["pair_id"]))
+            assert c.execute("SELECT count(*) AS count FROM assessment_m6_pairs WHERE assessment_id=%s",
+                             (s.identity,)).fetchone()["count"] == len(records)
+            with pytest.raises(ValueError, match="M6_RESULT_SET_MISMATCH"):
+                total.register(c, s.identity)
+            assert not results.logical(c, s.identity)
         with c.transaction(force_rollback=True):
             stolen = c.execute("SELECT result_json FROM assessment_m6_results WHERE pair_id=%s",
                               (missing["pair_id"],)).fetchone()["result_json"]
@@ -184,4 +196,4 @@ def test_missing_m6_result_blocks_total_and_replays_only_that_pair(one_reply_rea
         current = c.execute("SELECT pair_id,result_checksum FROM assessment_m6_results WHERE pair_id<>%s ORDER BY pair_id",
                             (missing["pair_id"],)).fetchall()
         assert current == kept
-        assert len(total.register(c, s.identity)["results"]["observations"]) == 3
+        assert len(total.register(c, s.identity)["results"]["observations"]) == 12
