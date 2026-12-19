@@ -107,7 +107,7 @@
 }
 
 .ai-welcome-panel {
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 .ai-welcome-panel .dashboard-topbar {

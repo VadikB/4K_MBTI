@@ -375,7 +375,7 @@ textarea {
     gap: 8px;
     padding-block: 24px calc(24px + env(safe-area-inset-bottom));
     padding-inline: var(--app-page-gutter);
-    background: var(--palette-canvas);
+    background: var(--app-page-bg);
     font: 400 12px/16px var(--font-body);
     letter-spacing: normal;
     text-align: center;

@@ -53,6 +53,9 @@ test('UI03 exposes the owner palette and semantic aliases from one token source'
     '#f6f9f9', '#ffffff', '#b42318',
   ]) assert.match(tokens, new RegExp(color));
   assert.match(tokens, /--bg-soft:\s*var\(--palette-canvas\)/);
+  assert.equal(resolveRootToken('--palette-canvas'), '#f6f9f9');
+  assert.equal(resolveRootToken('--app-page-bg'), 'var(--palette-outcome-canvas)');
+  assert.equal(resolveRootToken('--palette-outcome-canvas'), '#f7f7f7');
   assert.match(tokens, /--success-soft:\s*var\(--palette-cyan-050\)/);
   assert.match(tokens, /--warning-surface:\s*var\(--palette-coral-050\)/);
   assert.match(tokens, /--danger:\s*var\(--palette-error\)/);
@@ -133,10 +136,12 @@ test('UI03 prevents local six-digit hex colors outside the owner palette', () =>
       }
     }
     if (file === 'web/styles/screens/onboarding.css') {
-      // W02 aliases resolve to the same accepted participant values.
+      // W02 retains its element aliases. Its page surfaces use the UI-02 token.
       const scoped = source.match(/\.shell:has\(> #auth-complete-panel\.w02-waiting:not\(\.hidden\)\)\s*\{([^}]+)\}/)?.[1] || '';
       const w02 = new Set(['#e5f4f5']);
-      for (const name of Object.keys(sharedParticipantColors)) assert.ok(scoped.includes(`var(${name})`));
+      const elementColors = Object.keys(sharedParticipantColors).filter(name => name !== '--participant-canvas');
+      for (const name of elementColors) assert.ok(scoped.includes(`var(${name})`));
+      assert.doesNotMatch(scoped, /--w02-canvas/);
       for (const color of w02) assert.ok(scoped.includes(color), `Missing W02 token ${color}`);
       source = source.replace(/\.shell:has\(> #onboarding-panel:not\(\.hidden\)\),\s*\.shell:has\(> #auth-complete-panel\.w02-waiting:not\(\.hidden\)\)\s*\{[^}]+\}/, (block) =>
         block.replace(/#[0-9a-f]{6}\b/g, (color) => w02.has(color) ? '' : color));

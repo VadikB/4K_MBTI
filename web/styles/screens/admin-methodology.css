@@ -1,6 +1,6 @@
 /* Scoped additions from main kept on top of the design-fix baseline. */
 .admin-methodology-panel {
-    background: var(--bg-soft);
+    background: var(--app-page-bg);
 }
 
 .admin-methodology-shell,

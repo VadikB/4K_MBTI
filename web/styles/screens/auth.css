@@ -825,13 +825,6 @@
 @media (max-width: 479px) { .auth-panel.auth-panel { padding: 32px 24px; } }
 @media (max-width: 359px) { .auth-panel.auth-panel { padding: 28px 16px; } }
 
-/* R01 canonical dimensions replace the retired UX-01 entry-screen surface. */
-body:has(#auth-panel:not(.hidden)),
-body:has(#session-restore-panel:not(.hidden)),
-.shell:has(#auth-panel:not(.hidden)),
-.shell:has(#session-restore-panel:not(.hidden)) {
-    background: #ffffff;
-}
 .auth-panel.auth-panel--password-create {
     width: min(calc(100% - 32px), 502px);
     max-width: 502px;

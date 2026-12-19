@@ -1,6 +1,3 @@
-.admin-organizations-panel:has(.platform-checks:not(.hidden)) {
-    background: var(--palette-graphite-050);
-}
 .platform-checks {
     width: min(100%, 1144px);
     min-height: 55vh;

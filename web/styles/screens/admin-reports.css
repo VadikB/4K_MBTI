@@ -1,5 +1,5 @@
 
-.admin-reports-panel { padding-bottom: var(--space-5); background: var(--bg-soft); }
+.admin-reports-panel { padding-bottom: var(--space-5); background: var(--app-page-bg); }
 .admin-reports-shell { gap: var(--space-4); }
 .admin-reports-hero { display: grid; gap: var(--space-4); }
 .admin-reports-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }

@@ -1,15 +1,10 @@
 .admin-organizations-shell {
     gap: var(--space-4);
-    background: var(--palette-graphite-050);
 }
 
 .admin-organizations-panel {
     overflow-wrap: anywhere;
-}
-
-.shell:has(> #admin-organizations-panel[data-superadmin="true"]:not(.hidden)),
-.admin-organizations-panel[data-superadmin="true"] .admin-organizations-shell {
-    background: var(--palette-outcome-canvas);
+    background: var(--app-page-bg);
 }
 .admin-organizations-panel[data-superadmin="true"] {
     --platform-gutter: 32px;
@@ -345,7 +340,7 @@
     display: grid;
     place-items: center;
     padding: clamp(24px, 7vw, 96px);
-    background: var(--palette-graphite-050);
+    background: var(--app-page-bg);
 }
 
 .admin-assessment-empty-card {
@@ -1572,7 +1567,6 @@
 /* Organization administration shares the desktop and mobile scale from reference v3. */
 .admin-organizations-panel[data-superadmin="false"] {
     min-height: 0;
-    background: var(--palette-outcome-canvas);
     font-size: var(--fs-body-sm);
     line-height: 20px;
 }

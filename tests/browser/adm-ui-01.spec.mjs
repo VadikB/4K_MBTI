@@ -1,3 +1,4 @@
+import { pageSurfaceColor } from './helpers/page-surface.mjs';
 import { accountMenuButton, accountMenuItem } from './helpers/account-menu.mjs';
 import { browserStand } from './fixtures/run-evidence.mjs';
 import { dirname as standDirectory, join as standPath } from 'node:path';
@@ -134,7 +135,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
         await card.getByRole('button', { name: title, exact: true }).click();
         await expect(card.locator(`[data-admin-view="${view}"]`)).toBeVisible();
         await expect(footer).toBeVisible();
-        await expect(footer).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+        await expect(footer).toHaveCSS('background-color', pageSurfaceColor);
         footerColors.push({ width, view, color: await footer.evaluate((element) => getComputedStyle(element).backgroundColor) });
       }
     }
@@ -310,7 +311,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
       await expect(row(key)).toBeVisible();
       await openReports();
       await expect(registryOrganization).toHaveValue(String(id));
-      await expect(footer).toHaveCSS('background-color', 'rgb(246, 249, 249)');
+      await expect(footer).toHaveCSS('background-color', pageSurfaceColor);
       await expect(registryProgram).toHaveValue(selectedProgram);
       await checkReport(registryOpen(name), publication);
       if (key === 'ready') await page.reload();
