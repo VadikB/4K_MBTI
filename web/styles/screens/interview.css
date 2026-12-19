@@ -424,12 +424,6 @@
 }
 
 .interview-panel {
-    height: 100vh;
-    height: 100dvh;
-    min-height: 0;
-    max-height: 100vh;
-    max-height: 100dvh;
-    overflow: hidden;
     padding: var(--space-4) var(--space-4) var(--space-5);
     display: flex;
     flex-direction: column;
@@ -894,10 +888,6 @@
 
 /* UX-E01: assessment is a continuation of the W01 conversation. */
 .interview-panel {
-    min-height: 100dvh;
-    height: auto;
-    max-height: none;
-    overflow: visible;
     padding: 0 64px 64px;
     gap: 24px;
     background: var(--bg-soft);
@@ -932,7 +922,6 @@
 .interview-layout {
     flex: none;
     grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
-    min-height: calc(100dvh - 160px);
     overflow: visible;
 }
 
@@ -1061,7 +1050,6 @@
 
 @media (max-width: 900px) {
     .interview-panel {
-        min-height: 100dvh;
         padding-right: 16px;
         padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
         padding-left: 16px;
@@ -1607,14 +1595,7 @@
 
 /* Participant answer workspace. The history takes the remaining viewport
    height; the composer and its current action stay outside the scroller. */
-.shell:has(.product-answer-screen:not(.hidden)) {
-    min-height: 0;
-    height: var(--interview-viewport-height, 100dvh);
-}
 .interview-panel.product-answer-screen {
-    flex: 1 1 auto;
-    height: auto;
-    min-height: 0;
     padding: 0 12px;
     gap: 0;
 }
@@ -1684,9 +1665,10 @@
 }
 .product-answer-screen .interview-messages-shell {
     flex: 1 1 0;
-    min-height: 0;
+    min-height: 112px;
     height: auto;
     max-height: none;
+    contain: size;
 }
 .product-answer-screen .interview-scroll-area {
     overflow-anchor: none;
@@ -1804,21 +1786,6 @@
     border-radius: 50%;
     background: var(--participant-focus);
 }
-.app-footer.app-footer--interview {
-    flex-flow: row wrap;
-    justify-content: center;
-    gap: 0 18px;
-    padding: 4px 12px calc(4px + env(safe-area-inset-bottom));
-    border-top: 1px solid var(--participant-border);
-    color: var(--participant-caption);
-}
-.app-footer--interview .app-footer-documents {
-    gap: 0 12px;
-    letter-spacing: 0;
-}
-.app-footer--interview .app-footer-copyright {
-    font-size: 11px;
-}
 @media (max-width: 550px) {
     :is(.product-answer-screen, .return-required) .interview-title-row {
         flex-direction: column;
@@ -1843,9 +1810,6 @@
     }
     .product-answer-screen .interview-bubble {
         padding: 10px 12px;
-    }
-    .app-footer--interview .app-footer-documents {
-        flex: 0 0 100%;
     }
 }
 

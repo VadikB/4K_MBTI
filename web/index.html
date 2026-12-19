@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>4К Ассистент</title>
   <!-- CSS is modularized under /web/styles/. Load order: tokens → base → components → screens → utilities. -->
   <link rel="stylesheet" href="/web/styles/tokens.css?v=2.2.32">
@@ -177,7 +177,7 @@
           <span class="onboarding-section-label" id="step-badge-label">Знакомство</span>
           <button id="onboarding-appeals" type="button" class="text-link" aria-haspopup="dialog" hidden>Ответы на обращения</button>
         </div>
-        <main id="onboarding-history" class="onboarding-history" aria-label="История знакомства">
+        <div id="onboarding-history" class="onboarding-history app-chat-history" role="region" aria-label="История знакомства" tabindex="0">
         <div class="onboarding-thread">
           <div id="onboarding-messages"></div>
         <section class="onboarding-copy onboarding-message onboarding-message--assistant" aria-labelledby="onboarding-title">
@@ -197,7 +197,7 @@
         </section>
         <div id="onboarding-status-tail" class="onboarding-status-tail" hidden></div>
         </div>
-        </main>
+        </div>
         <div class="onboarding-composer">
           <div class="onboarding-composer-inner">
             <textarea class="onboarding-answer" rows="1" maxlength="4000" aria-label="Ваш ответ" aria-describedby="onboarding-error" placeholder="Сейчас выберите действие под сообщением" disabled></textarea>
@@ -1354,7 +1354,7 @@
       <div class="chat-header"><h2>Агент профиля сотрудника</h2></div>
 
       <div id="status-card" class="status-card hidden"></div>
-      <div id="messages" class="messages"></div>
+      <div id="messages" class="messages app-chat-history" role="region" aria-label="История сообщений" tabindex="0"></div>
       <div id="chat-profile-confirmation" class="chat-profile-confirmation hidden"></div>
       <div id="chat-consent-details" class="chat-consent-details hidden"></div>
       <div id="chat-role-options" class="chat-role-options hidden"></div>
@@ -1366,13 +1366,12 @@
       <p id="chat-error" class="error" hidden></p>
     </section>
 
-    <footer class="app-footer" aria-label="Правовая информация" aria-hidden="false">
+    <footer class="app-footer" aria-label="Правовая информация">
       <div class="app-footer-documents">
-        <span>Политика конфиденциальности</span>
-        <a href="/web/assets/docs/personal-data-consent.pdf">Согласие на обработку персональных данных</a>
+        <a data-footer-document="privacy" target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a>
+        <a data-footer-document="consent" target="_blank" rel="noopener noreferrer">Согласие на обработку персональных данных</a>
       </div>
-      <span class="app-footer-release">Версия <span data-app-release-number>2.2.32</span></span>
-      <span class="app-footer-copyright">© <span data-app-footer-year></span> LIDUM</span>
+      <div class="app-footer-meta">© <span data-app-footer-year></span> LIDUM<span data-app-footer-release hidden> · Релиз <span data-app-release-number></span></span></div>
     </footer>
   </main>
 

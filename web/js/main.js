@@ -1,7 +1,7 @@
 import { loadAssessmentRun } from './screen-loaders.js';
-import { APP_RELEASE } from './config.js';
+import { APP_RELEASE, PERSONAL_DATA_CONSENT_URL, PRIVACY_POLICY_URL } from './config.js';
 import { authPanel, emailInput, authTokenForm, magicTokenInput, authStatus, authError } from './dom.js';
-import { renderReleaseVersion, resolveReleaseVersion } from './release-version.js';
+import { resolveReleaseVersion } from './release-version.js';
 import {
   state,
   safeStorage,
@@ -52,20 +52,19 @@ import {
   loadAdminDashboard,
 } from './screen-loaders.js';
 
-renderReleaseVersion(document, resolveReleaseVersion(null, APP_RELEASE));
-
-const syncRuntimeReleaseNumber = async () => {
+const syncRuntimeReleaseNumber = async (setRelease) => {
   try {
     const response = await fetchWithDeadline('/users/version', {
-      credentials: 'same-origin',
+      credentials: 'omit',
+      cache: 'no-store',
     });
     if (!response.ok) {
       return;
     }
     const payload = await response.json();
-    renderReleaseVersion(document, resolveReleaseVersion(payload?.version, APP_RELEASE));
+    setRelease(resolveReleaseVersion(payload?.version, APP_RELEASE));
   } catch (_error) {
-    // keep fallback release number from the frontend config
+    // The footer still shows the current year when version metadata is unavailable.
   }
 };
 
@@ -73,8 +72,11 @@ installSessionRequestTracking();
 initWiring();
 initPlatformNavigation();
 initAccountNavigation();
-initAppFooter();
-void syncRuntimeReleaseNumber();
+const setFooterRelease = initAppFooter({
+  privacyPolicyUrl: PRIVACY_POLICY_URL,
+  personalDataConsentUrl: PERSONAL_DATA_CONSENT_URL,
+});
+void syncRuntimeReleaseNumber(setFooterRelease);
 
 const sessionRestorePanel = document.getElementById('session-restore-panel');
 

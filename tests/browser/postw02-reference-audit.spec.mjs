@@ -190,7 +190,7 @@ test('breakpoint and interactive style probes', async ({ page, context }) => {
       }
       for (const [kind, target, selectors] of [
         ['reference', page, ['.product-footer div span', '.product-footer p']],
-        ['product', productPage, ['.app-footer-documents a', '.app-footer-copyright']],
+        ['product', productPage, ['.app-footer-documents a', '.app-footer-meta']],
       ]) {
         results[width][kind].footerContent = await target.evaluate((selectors) => selectors.map((selector) => [...document.querySelectorAll(selector)].map((el) => { const css = getComputedStyle(el); return { text: el.textContent, font: css.font, color: css.color, letterSpacing: css.letterSpacing }; })), selectors);
       }

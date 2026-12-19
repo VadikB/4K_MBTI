@@ -1119,7 +1119,6 @@ body.report-info-modal-open {
 }
 
 .report-panel {
-    min-height: 100vh;
     padding: 0 0 var(--space-7);
     background: var(--bg-soft);
 }

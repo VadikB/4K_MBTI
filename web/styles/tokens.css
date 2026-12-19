@@ -116,11 +116,12 @@
     /* POSTW02-01 owner visual follow-up: explicit v10 participant values. */
     --participant-avatar-surface: #f0f0f0;
     --participant-status-surface: #fafafa;
-    --participant-footer-text: rgb(100 116 139 / 60%);
     --participant-secondary-text: #64748b;
     /* HF-01, 4K_Header_Footer v1.1. */
     --app-header-height: 72px;
     --app-header-avatar-hover: #9de1e6;
     --app-header-current-surface: #d9f5f7;
     --app-header-meta: #59696e;
+    --app-footer-meta: #637279;
+    --app-footer-link-hover: #005c65;
 }

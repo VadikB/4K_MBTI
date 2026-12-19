@@ -889,11 +889,7 @@ body:has(#session-restore-panel:not(.hidden)),
     }
 }
 
-/* UX-R04-CLOSE: final R01 alignment and the shared non-interactive footer. */
-.shell {
-    flex-direction: column;
-}
-
+/* UX-R04-CLOSE: final R01 alignment. */
 .auth-panel.auth-panel {
     flex: 0 0 auto;
     margin-block: auto;
@@ -983,16 +979,6 @@ body:has(#session-restore-panel:not(.hidden)),
         left: 16px;
         width: calc(100% - 32px);
     }
-}
-
-.shell:has(#auth-panel:not(.hidden)) > .app-footer,
-.shell:has(#session-restore-panel:not(.hidden)) > .app-footer {
-    background: #ffffff;
-}
-
-.shell:has(#auth-panel:not(.hidden)) .app-footer-release,
-.shell:has(#session-restore-panel:not(.hidden)) .app-footer-release {
-    display: none;
 }
 
 .auth-panel.auth-panel input {

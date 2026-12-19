@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const contentTypes = {
   '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript',
-  '.woff': 'font/woff', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.woff': 'font/woff', '.svg': 'image/svg+xml', '.png': 'image/png', '.pdf': 'application/pdf',
 };
 
 export async function serveHeaderFixture() {
@@ -60,6 +60,10 @@ export async function accountFixture(page, options = {}) {
     ...(role === 'unknown' ? {} : { is_admin: admin }),
     ...(admin ? { admin_dashboard: { is_superadmin: superadmin, metrics: [] } } : {}) };
   const state = { signedIn: role !== 'guest', calls: [], unexpected: [], remainingSeconds: 240, draft: null, declineDraft: false };
+  const written = Boolean(options.writtenMaterials);
+  const history = options.history ?? [
+    { id: 1, kind: 'turn', author: 'participant', recipients: [], text: 'Сохранённый ход оценки' },
+  ];
   await page.route('**/users/**', async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -68,7 +72,11 @@ export async function accountFixture(page, options = {}) {
     state.calls.push({ method, pathname });
     if (pathname === '/users/version') return json({ version: '2.2.31' });
     if (pathname === '/users/auth/email/request-link') return json({ email: user.email, auth_mode: 'password' });
-    if (pathname === '/users/auth/email/password-login') return json({ detail: 'Неверный пароль' }, 401);
+    if (pathname === '/users/auth/email/password-login') {
+      if (!options.allowPasswordLogin) return json({ detail: 'Неверный пароль' }, 401);
+      state.signedIn = true;
+      return json({ exists: true, organization: company, ...account });
+    }
     if (pathname === '/users/session/logout' && method === 'POST') { state.signedIn = false; return json({}); }
     if (pathname === '/users/session/restore') {
       if (bootGate) await bootGate;
@@ -90,10 +98,11 @@ export async function accountFixture(page, options = {}) {
     const runtime = `/users/assessment/${assessmentId}/runtime`;
     if (pathname === runtime && method === 'GET') return json({ assessment_id: assessmentId, assignment_id: 91,
       state: 'active', position: 0, planned_total: 1, remaining_seconds: state.remainingSeconds,
-      calendar_deadline: '2027-01-19T13:00:00Z', allowed_actions: ['turn', 'submit'],
+      calendar_deadline: '2027-01-19T13:00:00Z', allowed_actions: written ? ['submit'] : ['turn', 'submit'],
+      ...(written ? { execution_contract: 'one_reply_v1' } : {}),
       current_situation: { situation_id: 'as-1', state: 'active', revision: 1, position: 0,
-        scene: 'Синтетическая ситуация', assignment: 'Распределите работу.', actors: [], materials: {},
-        history: [{ id: 1, kind: 'turn', author: 'participant', recipients: [], text: 'Сохранённый ход оценки' }], draft: state.draft },
+        scene: 'Синтетическая ситуация', assignment: 'Распределите работу.', actors: [],
+        materials: options.writtenMaterials ?? {}, reply_to: 'Руководитель проекта', history, draft: state.draft },
     });
     if (pathname === `${runtime}/as-1/draft` && method === 'PUT') {
       if (state.declineDraft) return json({ detail: 'Повторите сохранение' }, 503);

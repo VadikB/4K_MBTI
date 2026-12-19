@@ -128,7 +128,7 @@ test('ADM-UI-01 organization cabinet on owned PostgreSQL', async ({ page, contex
         await card.getByRole('button', { name: title, exact: true }).click();
         await expect(card.locator(`[data-admin-view="${view}"]`)).toBeVisible();
         await expect(footer).toBeVisible();
-        await expect(footer).toHaveCSS('background-color', 'rgb(247, 247, 247)');
+        await expect(footer).toHaveCSS('background-color', 'rgb(246, 249, 249)');
         footerColors.push({ width, view, color: await footer.evaluate((element) => getComputedStyle(element).backgroundColor) });
       }
     }

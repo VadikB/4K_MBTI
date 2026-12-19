@@ -372,12 +372,12 @@ textarea {
     flex-direction: column;
     align-items: center;
     width: 100%;
-    gap: 16px;
-    padding: 24px max(24px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+    gap: 8px;
+    padding-block: 24px calc(24px + env(safe-area-inset-bottom));
+    padding-inline: var(--app-page-gutter);
     background: var(--palette-canvas);
-    color: var(--palette-graphite-600);
-    font-family: "Onest", sans-serif;
-    font-weight: 400;
+    font: 400 12px/16px var(--font-body);
+    letter-spacing: normal;
     text-align: center;
 }
 
@@ -385,44 +385,31 @@ textarea {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 32px;
-    font-size: 12px;
-    line-height: 16px;
-    letter-spacing: 0.8px;
+    gap: 8px 24px;
+    color: var(--participant-caption);
 }
-.app-footer-documents a { color: inherit; }
-
-.app-footer-copyright {
-    font-size: 10px;
-    line-height: 16px;
-    letter-spacing: 0;
+.app-footer-documents a[href] {
+    color: inherit;
+    text-decoration: underline;
 }
-
-.app-footer-release {
-    font-size: 12px;
-    line-height: 16px;
+.app-footer-documents a[href]:hover { color: var(--app-footer-link-hover); }
+.app-footer-documents a[href]:focus-visible {
+    outline: 2px solid var(--palette-outcome-link);
+    outline-offset: 2px;
 }
 
-@media (max-width: 479px) {
-    .app-footer {
-        padding-right: max(16px, env(safe-area-inset-right));
-        padding-left: max(16px, env(safe-area-inset-left));
-    }
+.app-footer-meta { color: var(--app-footer-meta); }
 
-    .app-footer-documents {
-        flex-direction: column;
-        gap: 12px;
-    }
-}
-
-/* One shared footer; its theme follows the active common-zone panel. */
-.app-footer.app-footer--participant {
-    background: var(--participant-canvas);
-    color: var(--participant-footer-text);
+/* Keep the editor in page flow while long transcripts scroll independently. */
+.app-chat-history {
+    flex: 1 1 0;
+    min-height: 112px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    contain: size;
 }
 
 .app-header {
-    --app-header-gutter: 16px;
     --app-header-avatar-size: 40px;
     --app-header-focus: var(--palette-outcome-link);
     position: relative;
@@ -432,18 +419,10 @@ textarea {
     align-items: center;
     justify-content: space-between;
     height: var(--app-header-height);
-    padding-inline: var(--app-header-gutter);
+    padding-inline: var(--app-page-gutter);
     color: var(--palette-graphite-900);
     background: #fff;
     border-bottom: 1px solid var(--palette-graphite-200);
-}
-
-@media (min-width: 768px) {
-    .app-header { --app-header-gutter: 24px; }
-}
-
-@media (min-width: 1024px) {
-    .app-header { --app-header-gutter: 48px; }
 }
 
 .app-header-brand {

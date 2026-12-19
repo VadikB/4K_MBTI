@@ -214,7 +214,7 @@ test('breakpoint and interactive style probes', async ({ page, context }) => {
       }
       for (const [kind, target, selectors] of [
         ['reference', page, ['.product-footer div span', '.product-footer p']],
-        ['product', productPage, ['.app-footer-documents span', '.app-footer-copyright']],
+        ['product', productPage, ['.app-footer-documents a', '.app-footer-meta']],
       ]) {
         results[width][kind].footerContent = await target.evaluate((selectors) => selectors.map((selector) => [...document.querySelectorAll(selector)].map((el) => { const css = getComputedStyle(el); return { text: el.textContent, font: css.font, color: css.color, letterSpacing: css.letterSpacing }; })), selectors);
       }
@@ -224,8 +224,8 @@ test('breakpoint and interactive style probes', async ({ page, context }) => {
   for (const data of Object.values(results)) assertCabinet(data.reference, data.product);
   expect(results[1440].product.interactive.hovered).toBe('rgb(16, 158, 171)');
   expect(results[1440].product.interactive.focused).toEqual(results[1440].reference.interactive.focused);
-  expect(results[1440].product.nodes.footer[0].css.backgroundColor).toBe('rgb(247, 247, 247)');
-  expect(results[1440].product.nodes.footer[0].css.color).toBe('rgba(100, 116, 139, 0.6)');
+  expect(results[1440].product.nodes.footer[0].css.backgroundColor).toBe('rgb(246, 249, 249)');
+  expect(results[1440].product.footerContent[1][0].color).toBe('rgb(99, 114, 121)');
   await productPage.close();
   await progress('done-probes');
 });

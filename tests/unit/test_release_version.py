@@ -37,13 +37,31 @@ def test_dry_run_and_consistency(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "agent-4k"\nversion = "2.0.1"\n')
     (tmp_path / "uv.lock").write_text('version = 1\n\n[[package]]\nname = "agent-4k"\nversion = "2.0.1"\nsource = { virtual = "." }\n')
     (tmp_path / "web/js/config.js").write_text('export const APP_RELEASE = "2.0.1";\n')
-    (tmp_path / "web/index.html").write_text('<link href="/web/styles/base.css?v=2.0.1"><script src="/web/dist/main.js?v=2.0.1"></script><span data-app-release-number>2.0.1</span>')
-    before = (tmp_path / "web/index.html").read_text()
+    index = tmp_path / "web/index.html"
+    slot = '<span data-app-release-number></span>'
+    before = ('<link href="/web/styles/base.css?v=2.0.1"><script src="/web/dist/main.js?v=2.0.1"></script>'
+              f'<footer class="app-footer">{slot}</footer>')
+    index.write_text(before)
     assert check_consistency(tmp_path) == "2.0.1"
     assert len(write_updates(tmp_path, "2.0.2", dry_run=True)) == 4
-    assert (tmp_path / "web/index.html").read_text() == before
+    assert index.read_text() == before
     write_updates(tmp_path, "2.0.2")
     assert check_consistency(tmp_path) == "2.0.2"
+    after = before.replace("v=2.0.1", "v=2.0.2")
+    assert index.read_text() == after
+    for wrong in (
+        after.replace(slot, '<span data-app-release-number>2.0.2</span>'),
+        after + slot,
+        after.replace(slot, "") + slot,
+        after + '<span data-app-release-badge></span>',
+    ):
+        index.write_text(wrong)
+        with pytest.raises(ValueError, match="one empty runtime release slot"):
+            check_consistency(tmp_path)
+    index.write_text(after.replace("base.css?v=2.0.2", "base.css?v=2.0.1"))
+    with pytest.raises(ValueError, match="asset query versions"):
+        check_consistency(tmp_path)
+    index.write_text(after)
     (tmp_path / "web/js/config.js").write_text('export const APP_RELEASE = "2.0.1";\n')
     with pytest.raises(ValueError):
         check_consistency(tmp_path)

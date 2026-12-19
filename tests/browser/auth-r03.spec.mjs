@@ -415,17 +415,18 @@ test('ADM28 temporary restore failure offers retry and does not show login crede
   await expect(page.locator('#session-restore-retry')).toBeVisible();
   await expect(page.locator('#email-input')).toBeHidden();
   await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
-  await expect(page.locator('.app-footer-release')).toBeHidden();
+  await expect(page.locator('[data-app-footer-release]')).toBeHidden();
 });
 
-test('ADM28 initial HTML has a complete frontend version before JavaScript', async ({ browser }) => {
+test('ADM28 initial HTML contains an empty runtime release slot before JavaScript', async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   try {
     const page = await context.newPage();
     await page.goto(base);
     await expect(page.locator('#session-restore-panel')).toBeVisible();
     await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
-    await expect(page.locator('.app-footer-release')).toBeHidden();
+    await expect(page.locator('[data-app-footer-release]')).toBeHidden();
+    await expect(page.locator('[data-app-release-number]')).toHaveText('');
     await expect(page.locator('#email-input')).toBeHidden();
   } finally { await context.close(); }
 });
@@ -3072,11 +3073,12 @@ test('R03 AUTH 01 and password creation keep canonical R01 metrics', async ({ pa
 });
 
 test('R04 shared footer stays in document flow and stacks on mobile', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-19T12:00:00Z'));
   await baseRoutes(page);
   await page.goto(base);
   const footer = page.locator('.app-footer');
   await expect(footer).toBeVisible();
-  await expect(footer).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(footer).toHaveCSS('background-color', 'rgb(246, 249, 249)');
   await expect(footer.getByText('Политика конфиденциальности')).toBeVisible();
   await expect(footer.getByText('Согласие на обработку персональных данных')).toBeVisible();
   await expect(footer.getByText('© 2026 LIDUM')).toBeVisible();
@@ -3085,7 +3087,9 @@ test('R04 shared footer stays in document flow and stacks on mobile', async ({ p
   await expect(footer).toHaveCSS('position', 'static');
   await page.setViewportSize({ width: 360, height: 760 });
   await expect(page.locator('#email-input')).toHaveCSS('font-size', '16px');
-  await expect(page.locator('.app-footer-documents')).toHaveCSS('flex-direction', 'column');
+  const [privacy, consent] = await footer.locator('[data-footer-document]').all();
+  const first = await privacy.boundingBox();
+  expect((await consent.boundingBox()).y).toBe(first.y + first.height + 8);
   const layout = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
@@ -3093,7 +3097,7 @@ test('R04 shared footer stays in document flow and stacks on mobile', async ({ p
   expect(layout.scrollWidth).toBe(layout.clientWidth);
 });
 
-test('REL-VERSION-01 shows the frontend build number in the common footer with a safe fallback', async ({ page }) => {
+test('REL-VERSION-01 shows the runtime version only in the common footer across panels', async ({ page }) => {
   await page.route('**/users/**', (route) => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname === '/users/session/restore') return fulfillJson(route, { authenticated: false });
@@ -3104,16 +3108,16 @@ test('REL-VERSION-01 shows the frontend build number in the common footer with a
   await expect(page.locator('.app-header-brand')).toHaveText('4К Ассистент');
   await expect(page.locator('.app-header-brand')).toBeVisible();
   await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
-  await expect(page.locator('.app-footer-release')).toBeHidden();
+  await expect(page.locator('[data-app-footer-release]')).toHaveText('· Релиз 2.0.7');
   await page.setViewportSize({ width: 360, height: 760 });
   await expect(page.locator('.app-header-brand')).toBeInViewport();
   await page.locator('#auth-panel').evaluate((panel) => panel.classList.add('hidden'));
   await page.locator('#auth-complete-panel').evaluate((panel) => panel.classList.remove('hidden'));
-  await expect(page.locator('.app-footer-release')).toHaveText(`Версия ${appRelease}`);
-  await expect(page.locator('.app-footer-release')).toBeVisible();
+  await expect(page.locator('.app-footer-meta')).toContainText('LIDUM · Релиз 2.0.7');
   await page.locator('#auth-complete-panel').evaluate((panel) => panel.classList.add('hidden'));
   await page.locator('#chat-panel').evaluate((panel) => panel.classList.remove('hidden'));
-  await expect(page.locator('.app-footer')).toBeHidden();
+  await expect(page.locator('.app-footer')).toBeVisible();
+  await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(1);
 });
 
 test('R03 refresh obeys server journey and fails closed on journey outage', async ({ page }) => {
@@ -3139,7 +3143,7 @@ test('R03 refresh obeys server journey and fails closed on journey outage', asyn
   });
   await page.goto(base);
   await expect(page.locator('#dashboard-panel')).toBeVisible();
-  await expect(page.locator('.app-footer--participant')).toHaveCSS('background-color', 'rgb(247, 247, 247)');
+  await expect(page.locator('.app-footer')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
 
   journeyStatus = 503;
   await page.reload();

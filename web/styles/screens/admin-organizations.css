@@ -336,10 +336,14 @@
 
 
 
+.admin-assessment-empty-panel {
+    display: flex;
+    flex-direction: column;
+}
 .admin-assessment-empty-content {
+    flex: 1 0 auto;
     display: grid;
     place-items: center;
-    min-height: calc(100vh - 72px);
     padding: clamp(24px, 7vw, 96px);
     background: var(--palette-graphite-050);
 }
@@ -1571,9 +1575,6 @@
     background: var(--palette-outcome-canvas);
     font-size: var(--fs-body-sm);
     line-height: 20px;
-}
-.shell:has(> #admin-organizations-panel[data-superadmin="false"]:not(.hidden)) > .app-footer {
-    background-color: var(--palette-outcome-canvas);
 }
 .admin-organizations-panel[data-superadmin="false"] .admin-organizations-shell {
     width: min(100%, 1144px);

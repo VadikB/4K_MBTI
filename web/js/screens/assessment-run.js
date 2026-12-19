@@ -14,6 +14,23 @@ const writtenMaterials = (as) => as.materials.map(({ title, text, question }) =>
   '<article data-assessment-material class="assessment-document' + (question ? ' assessment-question' : '') + '">' +
   '<h3>' + escape(title) + '</h3><p>' + escape(text) + '</p></article>').join('') +
   '<p class="assessment-reply-to">Адресат — <strong>' + escape(as.reply_to) + '</strong></p>';
+
+const situationContent = (as, written, plannedTotal) => {
+  const heading = '<h2>Ситуация ' + (as.position + 1) + (written ? ' из ' + plannedTotal : '') + '</h2>';
+  if (written) return heading + writtenMaterials(as);
+  const materials = Object.entries(as.materials).map(([id, value]) =>
+    '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' +
+    escape(value) + '</p></details>').join('');
+  const turns = as.history.filter((entry) => entry.kind === 'turn').map((entry) => {
+    const own = entry.author === 'participant';
+    const author = own ? 'Вы' : as.actors.find((actor) => actor.id === entry.author)?.name || 'Ведущий';
+    return '<li data-assessment-role="' + (own ? 'own' : 'other') + '"><strong>' + escape(author) + '</strong> → ' +
+      escape(entry.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(entry.text) + '</p></li>';
+  }).join('');
+  return heading + '<p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) +
+    '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) +
+    '</p><div>' + materials + '</div><ol>' + turns + '</ol>';
+};
 let generation = 0;
 
 const sameEdition = (a, b) => a.revision === b.revision && a.version === b.version;
@@ -226,6 +243,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!current()) return;
     const as = model.current_situation;
     const active = model.state === 'active' && as?.state === 'active';
+    const previousHistory = panel.querySelector('.assessment-run-history');
+    const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
+    const scrollTop = sameSituation ? previousHistory.scrollTop : 0;
+    const wasAtEnd = sameSituation && scrollTop > 0 &&
+      previousHistory.scrollHeight - previousHistory.clientHeight - scrollTop <= 1;
     const written = writtenMode(model);
     const opening = model.position === 0 ? 'start' : 'next';
     const instructions = written && !model.position && !active && !model.waiting_for_result
@@ -238,10 +260,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
       instructions +
       (model.waiting_for_result ? completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
-        active ? (written ? '<h2>Ситуация ' + (as.position + 1) + ' из ' + model.planned_total + '</h2>' + writtenMaterials(as) :
-          '<h2>Ситуация ' + (as.position + 1) + '</h2><p data-assessment-material style="white-space:pre-wrap">' + escape(as.scene) + '</p><p data-assessment-material style="white-space:pre-wrap">' + escape(as.assignment) + '</p>' +
-          '<div>' + Object.entries(as.materials).map(([id, value]) => '<details data-assessment-material open><summary>' + escape(id) + '</summary><p style="white-space:pre-wrap">' + escape(value) + '</p></details>').join('') + '</div>' +
-          '<ol>' + as.history.filter((x) => x.kind === 'turn').map((x) => '<li data-assessment-role="' + (x.author === 'participant' ? 'own' : 'other') + '"><strong>' + escape(x.author === 'participant' ? 'Вы' : as.actors.find((a) => a.id === x.author)?.name || 'Ведущий') + '</strong> → ' + escape(x.recipients.join(', ')) + '<p style="white-space:pre-wrap">' + escape(x.text) + '</p></li>').join('') + '</ol>') +
+        active ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" tabindex="0" data-situation-id="' +
+          escape(as.situation_id) + '">' + situationContent(as, written, model.planned_total) + '</div><div class="assessment-run-controls">' +
           '<label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
           (written ? '' : renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога')) +
           conflictMarkup() + (written ? '' : '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>') +
@@ -256,7 +276,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
-      '<button class="ghost-button" data-refresh>Проверить состояние</button>';
+      '<button class="ghost-button" data-refresh>Проверить состояние</button>' + (active ? '</div>' : '');
+    if (sameSituation) {
+      const history = panel.querySelector('.assessment-run-history');
+      history.scrollTop = wasAtEnd ? history.scrollHeight : scrollTop;
+    }
     timer();
     syncControls();
     panel.querySelector('[data-prepare]')?.addEventListener('click', () => void runExclusive(preparePlanned));

@@ -19,11 +19,12 @@
     --w02-list-hover: #e5f4f5;
 }
 #onboarding-panel {
-    height: max(360px, calc(100dvh - var(--app-header-height))); min-height: 0; padding: 0; overflow: hidden;
+    padding: 0;
     background: var(--w02-canvas); color: var(--w02-text);
     font: 400 16px/24px var(--font-body);
 }
-#onboarding-panel .onboarding-shell { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 0; gap: 0; }
+#onboarding-panel:not(.hidden) { display: flex; }
+#onboarding-panel .onboarding-shell { flex: 1; width: 100%; display: flex; flex-direction: column; }
 #onboarding-panel .onboarding-controls {
     display: flex;
     align-items: center;
@@ -36,7 +37,7 @@
 #onboarding-panel .onboarding-section-label { color: var(--w02-muted); font: 400 14px/20px var(--font-body); }
 #onboarding-panel .onboarding-composer[hidden] { display: none; }
 #onboarding-panel .step-badge-back { display: none; }
-#onboarding-panel .onboarding-history { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 32px 0; }
+#onboarding-panel .onboarding-history { padding: 32px 0; }
 #onboarding-panel .onboarding-thread, #onboarding-panel .onboarding-composer-inner { width: calc(100% - 128px); max-width: 1120px; margin-inline: auto; }
 #onboarding-panel .onboarding-message { margin: 0 0 24px; overflow-wrap: anywhere; }
 #onboarding-panel .onboarding-message--assistant { width: min(880px, 80%); }
@@ -125,10 +126,7 @@
 @media (prefers-reduced-motion: reduce) { #onboarding-panel .onboarding-spinner { animation: none; } }
 
 /* Standalone readiness states share W02-01 tokens; the transcript stays in history. */
-#onboarding-panel.onboarding-standalone { height: auto; min-height: 0; overflow: visible; }
-#onboarding-panel.onboarding-standalone:not(.hidden) { display: flex; }
-#onboarding-panel.onboarding-standalone .onboarding-shell { flex: 1; height: auto; min-height: 0; }
-#onboarding-panel.onboarding-standalone .onboarding-history { flex: 1; display: flex; overflow: visible; padding: 32px 16px; }
+#onboarding-panel.onboarding-standalone .onboarding-history { flex: 1 0 auto; display: flex; min-height: 0; overflow: visible; contain: none; padding: 32px 16px; }
 #onboarding-panel.onboarding-standalone .onboarding-thread { width: 100%; max-width: 760px; margin: auto; }
 #onboarding-panel.onboarding-standalone .onboarding-copy { width: 100%; margin: 0; }
 #onboarding-panel.onboarding-standalone .onboarding-copy > .onboarding-author,
@@ -144,8 +142,6 @@
 #onboarding-panel .onboarding-time-notice { font-size: 14px; color: var(--w02-muted); }
 #onboarding-panel .onboarding-diagnostics { margin-top: 16px; font-size: 14px; overflow-wrap: anywhere; color: var(--w02-muted); }
 #onboarding-panel .onboarding-diagnostics summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--w02-focus); }
-.shell:has(> #onboarding-panel.onboarding-standalone:not(.hidden)) > .app-footer,
-.shell:has(> #auth-complete-panel.w02-waiting:not(.hidden)) > .app-footer { background: var(--w02-canvas); color: rgb(100 116 139 / 60%); }
 /* The default auth grid still sees its original children through these wrappers. */
 #auth-complete-panel .auth-complete-card, #auth-complete-panel .auth-complete-status-title { display: contents; }
 #auth-complete-panel .auth-waiting-icon, #auth-complete-panel:not(.w02-waiting) .auth-waiting-note { display: none; }

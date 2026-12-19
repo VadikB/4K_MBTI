@@ -1,4 +1,6 @@
 export const APP_RELEASE = "2.2.32";
+export const PRIVACY_POLICY_URL = window.__APP_CONFIG__?.privacyPolicyUrl || '';
+export const PERSONAL_DATA_CONSENT_URL = '/web/assets/docs/personal-data-consent.pdf';
 export const ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED =
     window.__APP_CONFIG__?.assessmentExternalAnswerTransferEnabled === true;
 export const PROFILE_NO_CHANGES_LABEL = "Профиль актуален";

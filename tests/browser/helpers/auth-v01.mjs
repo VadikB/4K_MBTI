@@ -12,11 +12,11 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
     await expect(page.locator('.app-header-brand:visible')).toHaveCount(1);
     await expect(page.locator('.app-header-brand')).toHaveText('4К Ассистент');
     await expect(page.locator('.auth-panel .brand:visible, .auth-external-brand:visible')).toHaveCount(0);
-    for (const selector of ['body', '.shell', '.app-header', '.app-footer']) {
+    for (const selector of ['body', '.shell', '.app-header']) {
       await expect(page.locator(selector)).toHaveCSS('background-color', white);
     }
     await expect(page.locator('.app-footer')).toBeVisible();
-    await expect(page.locator('.app-footer-release')).toBeHidden();
+    await expect(page.locator('.app-footer')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
     await expect(page.locator('.app-header').getByRole('button')).toHaveCount(0);
     await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
   }
@@ -131,7 +131,9 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
         expect(metrics.card.width).toBe(474);
         expect(metrics.card.height).toBe(474);
         expect(metrics.card.x).toBe(483);
-        expect(Math.abs(metrics.card.y - 263)).toBeLessThanOrEqual(1);
+        expect(Math.abs(metrics.card.y - (metrics.header.height + metrics.footer.y - metrics.card.height) / 2))
+          .toBeLessThanOrEqual(1);
+        expect(metrics.footer).toMatchObject({ y: 936, height: 88 });
         expect(metrics.card).toMatchObject({ borderRadius: '8px', padding: '36px 64px', background: 'rgb(179, 235, 239)', shadow: 'none' });
         expect(metrics.title).toMatchObject({ fontSize: '24px', lineHeight: '32px', fontWeight: '700' });
         expect(metrics.input).toMatchObject({ width: 346, height: 56, fontSize: '16px', borderRadius: '8px', background: 'rgb(246, 249, 249)' });
@@ -151,7 +153,7 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
 
   test('AUTH-V01 TC-04 auth header stays logo-only through backend mismatch, outage and reload', async ({ page }) => {
     await baseRoutes(page);
-    const backendVersion = appRelease === '0.0.0' ? '0.0.1' : '0.0.0';
+    const backendVersion = appRelease === '9.8.7' ? '9.8.8' : '9.8.7';
     let outage = false;
     let versionRequests = 0;
     await page.route('**/users/version', (route) => {
@@ -161,46 +163,46 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
     await page.goto(base);
     await expect.poll(() => versionRequests).toBe(1);
     await shell(page);
-    await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(0);
+    await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(1);
+    await expect(page.locator('.app-footer-meta')).toContainText('LIDUM · Релиз ' + backendVersion);
     outage = true;
     await page.reload();
     await expect.poll(() => versionRequests).toBe(2);
     await shell(page);
     await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(0);
-    await expect(page.locator('.app-footer [data-app-release-number]')).toHaveText(appRelease);
+    await expect(page.locator('.app-footer-meta')).toHaveText(/^© \d{4} LIDUM$/, { useInnerText: true });
     await expect(page.locator('.app-header')).not.toContainText(backendVersion);
   });
 
   test('AUTH-V01 TC-04 unknown release preserves the static brand', async ({ page }) => {
     await baseRoutes(page);
+    await page.route('**/users/version', (route) => fulfillJson(route, { version: '0.0.0' }));
+    const versionResponse = page.waitForResponse('**/users/version');
     await page.goto(base);
+    await versionResponse;
     await shell(page);
-    // Exercise the real rendering boundary independently of the valid build config.
-    await page.evaluate(async () => {
-      const { renderReleaseVersion, resolveReleaseVersion } = await import('/web/js/release-version.js');
-      renderReleaseVersion(document, resolveReleaseVersion('0.0.0', undefined));
-    });
     await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
+    await expect(page.locator('[data-app-footer-release]')).toBeHidden();
     await expect(page.locator('.app-header-brand')).toBeVisible();
     await expect(page.locator('.app-header-brand')).toHaveText('4К Ассистент');
   });
 
   for (const year of [2026, 2027]) {
-    test(`AUTH-V01 TC-05 footer uses the fixture year ${year}, exact legal names and no release row`, async ({ page }) => {
+    test(`AUTH-V01 TC-05 footer uses the fixture year ${year}, exact legal names and an inline release`, async ({ page }) => {
       await page.clock.setFixedTime(new Date(`${year}-01-01T12:00:00+03:00`));
       await baseRoutes(page);
+      await page.route('**/users/version', (route) => fulfillJson(route, { version: appRelease }));
       await page.goto(base);
       await shell(page);
       const footer = page.locator('.app-footer');
       await expect(footer.locator('.app-footer-documents > *')).toHaveText([
         'Политика конфиденциальности', 'Согласие на обработку персональных данных',
       ]);
-      await expect(footer.locator('.app-footer-copyright')).toHaveText(`© ${year} LIDUM`);
+      await expect(footer.locator('.app-footer-meta')).toHaveText(`© ${year} LIDUM · Релиз ${appRelease}`);
       await expect(footer.getByRole('link', { name: 'Согласие на обработку персональных данных' }))
         .toHaveAttribute('href', '/web/assets/docs/personal-data-consent.pdf');
       await expect(footer).toHaveCSS('font-family', /Onest/);
       await expect(footer.locator('.app-footer-documents')).toHaveCSS('line-height', '16px');
-      await expect(footer.locator('.app-footer-release')).toBeHidden();
     });
   }
 
@@ -429,6 +431,7 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
 
   test('AUTH-V01 TC-16 footer and normal canvas survive common panel → chat → auth transitions and reload', async ({ page }) => {
     await baseRoutes(page);
+    await page.route('**/users/version', (route) => fulfillJson(route, { version: appRelease }));
     await page.goto(base);
     await shell(page);
     // Same synthetic panel boundary fixture as REL-VERSION-01; no real account or chat request.
@@ -439,13 +442,12 @@ export function registerAuthV01Tests({ test, expect, baseRoutes, base, fulfillJs
     await expect(page.locator('.app-header')).toBeVisible();
     await expect(page.locator('.shell')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
     await expect(page.locator('.app-footer')).toBeVisible();
-    await expect(page.locator('.app-footer-release')).toBeVisible();
-    await expect(page.locator('.app-footer-release')).toHaveText(`Версия ${appRelease}`);
+    await expect(page.locator('.app-footer-meta')).toContainText(`LIDUM · Релиз ${appRelease}`);
     await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(1);
     for (const panel of ['chat-panel', 'interview-panel', 'onboarding-panel']) {
       await show(panel);
-      await expect(page.locator('.app-footer')).toBeHidden();
-      await expect(page.locator('.app-footer')).toHaveAttribute('aria-hidden', 'true');
+      await expect(page.locator('.app-footer')).toBeVisible();
+      await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(1);
     }
     await show('auth-panel');
     await shell(page);

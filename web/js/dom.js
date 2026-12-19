@@ -315,7 +315,6 @@ export const processingOutcomeIndicator = document.getElementById('processing-ou
 export const reportBackButton = document.getElementById('report-back-button');
 export const reportDownloadButton = document.getElementById('report-download-button');
 export const profileBackButton = document.getElementById('profile-back-button');
-export const appReleaseNumber = document.getElementById('app-release-number');
 export const reportsBackButton = document.getElementById('reports-back-button');
 export const profileAvatar = document.getElementById('profile-avatar');
 export const profileAvatarImage = document.getElementById('profile-avatar-image');

@@ -93,7 +93,6 @@ const sharedParticipantColors = {
 // Explicit POSTW02-01 owner follow-up resolves the v10/palette1.2 conflict only for these semantic roles.
 const participantFollowUpTokens = {
   '--participant-avatar-surface': '#f0f0f0', '--participant-status-surface': '#fafafa',
-  '--participant-footer-text': 'rgb(100 116 139 / 60%)',
   // REPORT-FIX-02 UI_BASELINE v1.1: saved previous series / secondary text.
   '--participant-secondary-text': '#64748b',
 };
@@ -102,6 +101,11 @@ const headerColors = {
   '--app-header-avatar-hover': '#9de1e6',
   '--app-header-current-surface': '#d9f5f7',
   '--app-header-meta': '#59696e',
+};
+// HF-02 v3 §4 gives the common footer two local color roles.
+const footerColors = {
+  '--app-footer-meta': '#637279',
+  '--app-footer-link-hover': '#005c65',
 };
 test('UI03 prevents local six-digit hex colors outside the owner palette', () => {
   for (const file of [...cssFiles, ...collectFiles('web/js', '.js')]) {
@@ -123,7 +127,7 @@ test('UI03 prevents local six-digit hex colors outside the owner palette', () =>
       source = source.replace(authBorder, (block) => block.replace('#cbd5e1', ''));
     }
     if (file === 'web/styles/tokens.css') {
-      for (const [name, color] of Object.entries({ ...sharedParticipantColors, ...participantFollowUpTokens, ...headerColors })) {
+      for (const [name, color] of Object.entries({ ...sharedParticipantColors, ...participantFollowUpTokens, ...headerColors, ...footerColors })) {
         assert.equal(rootTokens.get(name), color);
         source = source.replace(`${name}: ${color};`, '');
       }
