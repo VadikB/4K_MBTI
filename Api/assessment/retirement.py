@@ -33,4 +33,5 @@ def retired_sql(alias):
 
 
 def active_sql(alias):
-    return f"({alias}.status='collection_closed' OR NOT {retired_sql(alias)})"
+    from Api.assessment.one_reply import permitted_sql
+    return f"(({alias}.status='collection_closed' OR NOT {retired_sql(alias)}) AND {permitted_sql(alias)})"

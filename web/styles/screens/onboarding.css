@@ -79,6 +79,11 @@
 #onboarding-panel .onboarding-summary-item { margin-bottom: 20px; }
 #onboarding-panel .onboarding-summary-label { display: block; margin-bottom: 6px; font: 400 14px/21px var(--font-body); color: var(--w02-muted); }
 #onboarding-panel .onboarding-summary-answer { white-space: pre-wrap; font: 400 16px/24px var(--font-body); color: var(--w02-text); }
+#onboarding-panel .onboarding-mandate { margin: 24px 0 0; padding: 0; border: 0; min-width: 0; }
+#onboarding-panel .onboarding-mandate legend { padding: 0; margin-bottom: 8px; font-weight: 700; }
+#onboarding-panel .onboarding-mandate label { display: flex; align-items: flex-start; gap: 12px; border-top: 1px solid var(--w02-border); padding: 12px 0; cursor: pointer; }
+#onboarding-panel .onboarding-mandate input { margin: 2px 0; width: 20px; height: 20px; flex: none; accent-color: var(--w02-primary); }
+#onboarding-panel .onboarding-mandate output { display: block; margin: 4px 0 12px; font-size: 14px; color: var(--w02-muted); }
 #onboarding-panel .onboarding-bubble .onboarding-summary-note { margin: 20px 0 0; border-left: 3px solid var(--w02-border); padding-left: 14px; font: 400 14px/21px var(--font-body); color: var(--w02-muted); }
 #onboarding-panel .onboarding-knowledge { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 20px 0; }
 #onboarding-panel .onboarding-knowledge article { padding: 16px; border-top: 3px solid var(--w02-hover); border-radius: 8px; background: var(--w02-secondary); }

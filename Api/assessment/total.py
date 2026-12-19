@@ -175,7 +175,9 @@ def _coverage_context(criteria,planned,result):
 
 
 def pending(c):
-    rows=c.execute("""SELECT a.assessment_id FROM assessments a WHERE a.status='collection_closed'
+    from Api.assessment.one_reply import permitted_sql
+    rows=c.execute(f"""SELECT a.assessment_id FROM assessments a WHERE a.status='collection_closed'
+        AND {permitted_sql('a')}
         AND NOT EXISTS(SELECT 1 FROM m8_results r WHERE r.assessment_id=a.assessment_id)
         AND NOT EXISTS(SELECT 1 FROM assessment_result_failures f WHERE f.assessment_id=a.assessment_id AND NOT f.retry_requested)
         ORDER BY a.assessment_id""").fetchall()

@@ -1,12 +1,12 @@
-"""Автономный просмотр Specialist 2.4 (WORKING, CURRENT=False).
+"""Просмотр Specialist 2.4 (WORKING, CURRENT=False) или явный выпуск только на общем TEST.
 
-Выпуск 2.3 закрыт. Публикация 2.4 на общем TEST недоступна.
+Без --publish подключения к БД нет. Выпуск 2.3 закрыт.
 """
 from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from scripts.release_student_pilot_test import _require_test_environment,_require_test_connection
+from Api.shared_test_target import _require_test_environment,_require_test_connection
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -29,7 +29,7 @@ def preview(*, one_reply=False):
 
 
 def install_working_on_stand(connection, *, publisher):
-    """Только отдельный owned stand. Общий CLI публикации не принимает этот выбор."""
+    """Только отдельный синтетический стенд с проверяемым владельцем."""
     from Api import m5_one_reply_catalog as bank, specialist_publication
     from Api.assessment.one_reply import require_stand
 
@@ -51,6 +51,7 @@ def _role(connection, contract):
 
 
 def publish(connection,*,publisher,principal):
+    """Историческая точка входа для проверок отзыва 2.3."""
     from Api import specialist_publication
     contract=preview()
     result=specialist_publication.publish(connection,publisher=publisher,role_id=_role(connection, contract),route=contract['route'],
@@ -66,22 +67,54 @@ def publish(connection,*,publisher,principal):
     return {'applied':True,'principal':principal,**contract,**result,'readback':'PASS'}
 
 
+def publish_test_one_reply(connection, *, publisher, principal):
+    """Use the verified shared TEST and the complete 2.4 package without connecting an organization."""
+    from Api import m5_one_reply_catalog as bank, specialist_publication
+    from Api.assessment import one_reply
+
+    admission = one_reply.require_environment(connection)
+    if admission != "shared_test":
+        raise PermissionError("ONE_REPLY_SHARED_TEST_REQUIRED")
+    contract = preview(one_reply=True)
+    role_id = _role(connection, contract)
+    result = specialist_publication.publish(
+        connection, publisher=publisher, role_id=role_id, route=contract["route"],
+        reason=f"Specialist 2.4 · shared TEST · WORKING · CURRENT=False · operator={principal}",
+        package_version=bank.PACKAGE_VERSION,
+    )
+    # publish() verifies the full package, roles, configuration and saved definition before returning.
+    manifest = bank.trusted_manifest()
+    return {
+        "applied": True, "principal": principal, "publisher_user_id": publisher, "admission": admission,
+        "role_version_id": role_id, "package_version": bank.PACKAGE_VERSION,
+        "execution_contract": manifest["execution"]["contract"], "timing": manifest["program_timing"],
+        **contract, **result, "readback": "PASS",
+    }
+
+
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    parser.add_argument('--publish',action='store_true');parser.add_argument('--publisher-user-id',type=int)
-    args=parser.parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--publish", action="store_true", help="Опубликовать на общем TEST")
+    parser.add_argument("--one-reply", action="store_true", help="Подтвердить выбор письменной версии 2.4")
+    parser.add_argument("--publisher-user-id", type=int, help="ID издателя с правом configuration.publish")
+    args = parser.parse_args(argv)
     if args.publish:
-        if not args.publisher_user_id or args.publisher_user_id<1:parser.error('--publish requires positive --publisher-user-id')
-        principal=_require_test_environment()
-        from Api.specialist_publication import require_installable
-        require_installable()
+        if not args.publisher_user_id or args.publisher_user_id < 1:
+            parser.error("--publish requires positive --publisher-user-id")
+        principal = _require_test_environment()
+        if not args.one_reply:
+            from Api.assessment import retirement
+            raise ValueError(retirement.ERROR)
         from Api.database import get_connection
+
         with get_connection() as c:
             _require_test_connection(c)
-            result=publish(c,publisher=args.publisher_user_id,principal=principal)
+            result = publish_test_one_reply(c, publisher=args.publisher_user_id, principal=principal)
     else:
-        if args.publisher_user_id is not None:parser.error('--publisher-user-id requires --publish')
-        result={'applied':False,**preview(one_reply=True)}
-    print(json.dumps(result,ensure_ascii=False));return 0
+        if args.publisher_user_id is not None:
+            parser.error("--publisher-user-id requires --publish")
+        result = {"applied": False, **preview(one_reply=True)}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
 
 if __name__=='__main__':raise SystemExit(main())

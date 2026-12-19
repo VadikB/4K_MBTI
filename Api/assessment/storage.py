@@ -146,6 +146,8 @@ def assessment(c, identity, *, owner=None, lock=True):
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
     if row['plan_json'] is None or checksum(row['plan_json']) != row['plan_checksum']:
         raise ValueError('ASSESSMENT_PLAN_NOT_READY_OR_CHANGED')
+    from Api.assessment.one_reply import require_plan
+    require_plan(c, row['plan_json'])
     assignment=c.execute('SELECT organization_id FROM organization_assessment_assignments WHERE id=%s',
                          (row['assignment_id'],)).fetchone()
     if assignment is None:

@@ -1,4 +1,4 @@
-"""Изолированное исполнение Specialist 2.4. Методический допуск не предоставлен."""
+"""Два независимых контура Specialist 2.4 WORKING. Методический статус не меняется."""
 import os
 import re
 
@@ -39,6 +39,54 @@ def require_stand(connection):
             raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED") from exc
 
 
+def admission():
+    """Never infer TEST from a program version or a browser-supplied flag."""
+    if synthetic():
+        return "synthetic_only"
+    if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1" or os.getenv("AGENT4K_STAND_MARKER"):
+        return None
+    from Api.shared_test_target import _require_test_environment
+    try:
+        _require_test_environment()
+    except (ValueError, KeyError, OSError):
+        return None
+    return "shared_test"
+
+
+def require_environment(connection):
+    mode = admission()
+    if mode == "shared_test":
+        from Api.shared_test_target import _require_test_connection
+        try:
+            _require_test_connection(connection)
+        except (ValueError, OSError) as exc:
+            raise PermissionError("ONE_REPLY_TEST_DATABASE_REQUIRED") from exc
+    elif mode == "synthetic_only":
+        require_stand(connection)
+    else:
+        raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
+    return mode
+
+
+def permitted_sql(alias):
+    """Exclude incompatible assignments before claiming any work, including reports."""
+    if not alias.isidentifier():
+        raise ValueError("ASSESSMENT_SQL_ALIAS_INVALID")
+    mode = admission()
+    expected = {"shared_test": "'shared_test'", "synthetic_only": "'synthetic_only'"}.get(mode, "NULL")
+    return f"""NOT EXISTS (SELECT 1 FROM assessment_program_definitions restricted
+        WHERE restricted.id={alias}.program_definition_id AND restricted.code='specialist_pilot'
+          AND restricted.version='2.4'
+          AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}) IS NOT TRUE)"""
+
+
+def require_plan(connection, plan):
+    if selected(plan.get("program", {})):
+        # Plans created before shared TEST was available were synthetic by construction.
+        if plan.get("admission", "synthetic_only") != require_environment(connection):
+            raise PermissionError("ONE_REPLY_ENVIRONMENT_MISMATCH")
+
+
 def mechanism():
     from Api.assessment import m6_input, one_reply_templates
     from Api.m8_report_package import one_reply_scope
@@ -50,14 +98,14 @@ def mechanism():
     return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
 
 
-def execution(source, catalog_checksum):
+def execution(source, catalog_checksum, *, admission="synthetic_only"):
     manifest = source["manifest"]
     return {
         "schema_version": 1, "catalog_checksum": catalog_checksum,
         "package": {"id": manifest["id"], "version": manifest["version"],
                     "manifest_checksum": source["ref"]["checksum"]},
         "timing": manifest["program_timing"], "execution": manifest["execution"],
-        "admission": "synthetic_only", "source_status": manifest["source_status"], "CURRENT": manifest["CURRENT"],
+        "admission": admission, "source_status": manifest["source_status"], "CURRENT": manifest["CURRENT"],
         "mechanism": mechanism(),
         "route": [{"id": item["case_id"], "version": item["case_version"], "reply": item["reply"],
                    "checksum": checksum(source["cases"][item["case_id"], item["case_version"]])}
@@ -66,12 +114,13 @@ def execution(source, catalog_checksum):
 
 
 def validate(program, definition):
-    if not (selected(program) and synthetic() and program.get("assignment_ref") == "specialist-pilot"):
+    mode = admission()
+    if not (selected(program) and mode and program.get("assignment_ref") == "specialist-pilot"):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
     source = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
     if (program.get("program_name", program.get("name")) != source["manifest"]["program"]["name"]
             or program.get("mode") != "dialogue"
-            or definition != execution(source, definition["catalog_checksum"])):
+            or definition != execution(source, definition["catalog_checksum"], admission=mode)):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
 
 
