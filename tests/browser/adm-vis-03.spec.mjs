@@ -1,14 +1,15 @@
 import { browserStand } from './fixtures/run-evidence.mjs';
 import { dirname as standDirectory, join as standPath } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './fixtures/adm-vis-stand-cleanup.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-test('ADM-VIS-03 · Добавление, импорт, фильтр и пакетные действия в кабинете', async ({ page, context }, info) => {
+test('ADM-VIS-03 · Добавление, импорт, фильтр и пакетные действия в кабинете', async ({ page, context, deferStandCleanup }, info) => {
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
   const port = 18891;
@@ -40,9 +41,40 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     response.url() === base + '/users/admin/organizations/' + org + '/' + action);
 
   let server;
-  markPhase('stand-setup-started');
-  cli('create');
+  let created = false;
+  deferStandCleanup(async () => {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, 'exit').then(() => true);
+      const waitForExit = async () => {
+        const timeout = new AbortController();
+        try {
+          return await Promise.race([exited, delay(5000, false, { signal: timeout.signal })]);
+        } finally {
+          timeout.abort();
+        }
+      };
+      markAwait('stand-shutdown', 'start');
+      markPhase('server-stop-started');
+      server.kill('SIGTERM');
+      if (!await waitForExit()) {
+        markPhase('server-stop-escalated');
+        server.kill('SIGKILL');
+        if (!await waitForExit()) throw new Error('Временный сервер ADM-VIS-03 не завершился');
+      }
+      markAwait('stand-shutdown', 'end');
+      markPhase('server-stop-finished');
+    }
+    if (created || existsSync(statePath)) {
+      markPhase('database-cleanup-started');
+      cli('destroy');
+      markPhase('database-cleanup-finished');
+    }
+  });
+
   try {
+    markPhase('stand-setup-started');
+    cli('create');
+    created = true;
     cli('bootstrap');
     cli('seed');
     const fixture = JSON.parse(run(inputs, 'participants'));
@@ -507,23 +539,5 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
   } catch (error) {
     markPhase('scenario-threw');
     throw error;
-  } finally {
-    if (server && server.exitCode === null && server.signalCode === null) {
-      const exited = once(server, 'exit');
-      const waitForExit = () => Promise.race([exited.then(() => true), delay(5000, false, { ref: false })]);
-      markAwait('stand-shutdown', 'start');
-      markPhase('server-stop-started');
-      server.kill('SIGTERM');
-      if (!await waitForExit()) {
-        markPhase('server-stop-escalated');
-        server.kill('SIGKILL');
-        if (!await waitForExit()) throw new Error('Временный сервер ADM-VIS-03 не завершился');
-      }
-      markAwait('stand-shutdown', 'end');
-      markPhase('server-stop-finished');
-    }
-    markPhase('database-cleanup-started');
-    cli('destroy');
-    markPhase('database-cleanup-finished');
   }
 });

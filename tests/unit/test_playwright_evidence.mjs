@@ -437,3 +437,46 @@ test('Measured ADM scenario', ({}, info) => {
     }]);
   });
 });
+
+test('ADM-VIS-03 keeps its scenario deadline and runs stand cleanup separately', () => {
+  const cleanupModule = 'tests/browser/fixtures/adm-vis-stand-cleanup.mjs';
+  const proof = '.test-stand/adm-cleanup-proof';
+  receiptProbe({
+    [probeConfigName]: probeConfig('timeout: 1000'),
+    [cleanupModule]: fs.readFileSync(path.join(root, cleanupModule)),
+    [probeSpecName]: `import { test } from './fixtures/adm-vis-stand-cleanup.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+
+test('Inline cleanup reaches the scenario deadline', async () => {
+  try {
+    await delay(650);
+  } finally {
+    await delay(650);
+  }
+});
+
+test('Deferred cleanup has its own lifecycle', async ({ deferStandCleanup }) => {
+  deferStandCleanup(() => delay(650));
+  await delay(650);
+});
+
+test('Scenario timeout still triggers deferred cleanup', async ({ deferStandCleanup }) => {
+  deferStandCleanup(async () => {
+    await delay(50);
+    mkdirSync('.test-stand', { recursive: true });
+    writeFileSync('${proof}', 'done');
+  });
+  await new Promise(() => {});
+});`,
+  }, fixture => {
+    const report = publicReport(fixture, launchProbe(fixture));
+    assert.deepEqual(report.attempts, { passed: 1, failed: 0, timedOut: 2, skipped: 0, interrupted: 0 });
+    assert.deepEqual(report.failures.map(failure => failure.title), [
+      'Inline cleanup reaches the scenario deadline',
+      'Scenario timeout still triggers deferred cleanup',
+    ]);
+    assert.ok(report.failures.every(failure => failure.errors[0].reason === 'deadline-exceeded'));
+    assert.equal(fs.readFileSync(path.join(fixture.dir, proof), 'utf8'), 'done');
+  });
+});
