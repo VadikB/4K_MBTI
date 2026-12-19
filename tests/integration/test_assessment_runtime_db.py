@@ -29,6 +29,7 @@ def assigned(release_db,monkeypatch,request):
         assignment=c.execute('''INSERT INTO organization_assessment_assignments(organization_id,recipient_user_id,assignment_ref,
             operation_id,request_fingerprint) VALUES(%s,%s,'synthetic-runtime','synthetic','synthetic') RETURNING id''',(org,owner)).fetchone()['id']
         frozen=plan();frozen['timing']={'time_budget_seconds':7200,'calendar_window_seconds':259200}
+        frozen['program']={key:program[key] for key in ('code','version')}
         frozen['route']=[]
         for case_id,version,*_ in CASES:frozen['route'].extend(plan(case_id,version)['route'])
         selected = getattr(request,'param',None)

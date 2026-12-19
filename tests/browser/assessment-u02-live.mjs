@@ -60,11 +60,14 @@ async function fixture(ownerRole, program) {
       exited.then(() => clearTimeout(timer), () => clearTimeout(timer));
     });
     base = `http://127.0.0.1:${address.port}`;
+    expect(address.program).toMatchObject(program === 'student'
+      ? { code: 'student_pilot', version: '1.0' }
+      : { code: 'specialist_pilot', version: '0.0.902' });
     await expect.poll(async () => {
       try { return (await fetch(base + '/__u02/ready')).status; }
       catch { return 0; }
     }, { timeout: 8000 }).toBe(200);
-    return { base, stop };
+    return { base, stop, pinnedProgram: address.program };
   } catch (error) {
     await stop().catch(() => {});
     throw error;
@@ -633,11 +636,15 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
     const card = page.locator('#dashboard-panel [data-assessment-id="' + assessmentId + '"]');
     const panel = page.locator('#assessment-run-panel');
     const requests = [];
+    const pendingRuntimeReads = new Set();
     page.on('request', request => {
+      if (request.method() === 'GET' && request.url() === url) pendingRuntimeReads.add(request);
       if (request.method() === 'POST' && request.url().startsWith(url)) {
         requests.push(request.url() === url + '/prepare' ? 'prepare' : request.postDataJSON().kind);
       }
     });
+    page.on('requestfinished', request => pendingRuntimeReads.delete(request));
+    page.on('requestfailed', request => pendingRuntimeReads.delete(request));
     const signIn = async () => {
       await page.goto(base, { waitUntil: 'domcontentloaded' });
       await page.locator('#email-input').fill(target.email);
@@ -836,6 +843,8 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
     expect(requests).not.toContain('finish');
     const countNext = requests.filter(kind => kind === 'next').length;
     await send('next');
+    await expect(panel.locator('textarea')).toBeVisible();
+    await expect(panel.locator('[data-command="submit"]')).toBeEnabled();
     const after = await read();
     expect(after.current_situation).toMatchObject({
       position: completed, situation_id: between.current_situation.situation_id, state: 'active',
@@ -851,6 +860,11 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
     expect(opened.positions.slice(0, completed)).toEqual(submittedBefore);
     await panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
     await expect(card).toBeVisible();
+    // The editor reads runtime after each command and periodically. A late GET
+    // can legitimately close collection, which would mask the cabinet-only check.
+    await expect.poll(() => pendingRuntimeReads.size).toBe(0);
+    await expect(panel).not.toBeVisible();
+    expect(await facts()).toEqual(opened);
     await control('expire');
     // By itself the cabinet reader cannot close a collection after its deadline.
     await checkAfterExpiry(bootstrap, journey, facts, opened);
@@ -1013,7 +1027,9 @@ async function completedCabinets({ base, context, management, page, panel, card,
 }
 
 async function checkAfterExpiry(bootstrap, journey, facts, opened) {
-  expect((await bootstrap()).dashboard.current_assessments[0].status).toBe('active');
+  const { dashboard } = await bootstrap();
+  expect(dashboard.current_assessments).toHaveLength(1);
+  expect(dashboard.current_assessments[0].status).toBe('active');
   expect((await journey()).assessment.status).toBe('active');
   expect(await facts()).toEqual(opened);
 }
@@ -1044,7 +1060,7 @@ try {
       }
       await server.stop();
       results.push({ name, started_utc: caseStarted, finished_utc: new Date().toISOString(), status: 'PASS',
-        frontend_sha256: ui?.frontendSha256, ...proof });
+        frontend_sha256: ui?.frontendSha256, pinned_program: server.pinnedProgram, ...proof });
       console.log(`${name}: PASS`);
     } catch (error) {
       await ui?.context.close().catch(() => {});
