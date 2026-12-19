@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from Api.assessment import one_reply, research, retirement
+from Api.assessment import one_reply, one_reply_presentation, research, retirement
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -344,6 +344,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         if audit["package_checksum"] != ref["checksum"] or audit["m2_checksum"] != plan["catalog"]["m2_checksum"]:
             raise ValueError("ASSESSMENT_PACKAGE_MISMATCH")
         preflight(content, plan["route"])
+        if one_reply_presentation.FIELD in execution:
+            plan[one_reply_presentation.FIELD] = execution[one_reply_presentation.FIELD]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
         WHERE assessment_id=%s""", (profile["id"], json.dumps(plan, ensure_ascii=False), checksum(plan),
                                     row["assessment_id"]))

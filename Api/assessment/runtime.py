@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from Api.assessment import clock, storage as db
-from Api.assessment import addressing, retirement, submission
+from Api.assessment import addressing, one_reply_presentation, retirement, submission
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
@@ -150,10 +150,19 @@ def _written_projection(c, row, situation, presented):
         return {'materials': [], 'reply_to': None}
     body = _written_body(row, situation)
     visible = visible_items(c, situation, 'participant')
-    require(visible == situation['generated_json']['items'], 'ASSESSMENT_UNKNOWN_MATERIAL')
-    return {'reply_to': body['reply']['label'],
-            'materials': [{'title': item['title'], 'text': visible[item['id']],
-                           'question': item['id'] == body['reply']['material_id']} for item in body['materials']]}
+    generated = situation['generated_json']
+    require(visible == generated['items'], 'ASSESSMENT_UNKNOWN_MATERIAL')
+    reply_material_id = body['reply']['material_id']
+    projection = {'reply_to': body['reply']['label'],
+                  'materials': [{'title': item['title'], 'text': visible[item['id']],
+                                 'question': item['id'] == reply_material_id} for item in body['materials']]}
+    source = situation['input_json']
+    field = one_reply_presentation.FIELD
+    if field in source:
+        projection['presentation'] = one_reply_presentation.project(
+            source[field], source['passport']['Сценарий'], generated['template']['values'],
+            body['materials'], visible, reply_material_id)
+    return projection
 
 
 def project(c,row,at):

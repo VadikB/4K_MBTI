@@ -69,10 +69,34 @@
 относится к происхождению разрешённого контекста и описанию отчёта.
 [Подготовка][templates] · [Выдача][runtime] · [Экран][run] · [P4K-S24-01][profile-state]
 
-Для будущей структурированной выдачи сохраняйте план, версию паспорта,
-порядок источника, различимость авторов и вложений, точное происхождение
-подстановок, одну первую реплику и отдельное финальное задание. Все восемь
-эталонов проходят один механизм выдачи и один редактор.
+### Структура для письменного экрана
+
+[Разметка 1.0.0][written-presentation] связывает вводную, обращения, документы
+и финальное задание с диапазонами конкретных материалов закреплённого паспорта.
+PM-03 проверяет ссылку в выбранном определении программы и фиксирует разметку
+в снимке AS. План без ссылки сохраняет прежнюю выдачу. Порядок фрагментов
+следует паспорту и переживает подстановки переменной длины.
+
+`GET /users/assessment/{assessment_id}/runtime` сохраняет `current_situation.materials`
+и `reply_to`. После открытия ситуации с разметкой PM-04 также возвращает
+`current_situation.presentation` с `version` и упорядоченным списком `fragments`.
+Каждый фрагмент содержит:
+
+- `id` — устойчивый внутри версии разметки ID, уникальный внутри ситуации.
+- `kind` — `intro`, `message`, `document` или `assignment`.
+- `material_id`, `material_index` — исходный ID и позиция в массиве
+  `materials` с нуля.
+- `range` — полуоткрытый диапазон UTF-16 в `materials[material_index].text`.
+  Для содержимого UI использует `text.slice(start, end)`.
+- Для обращения — `author`, `time` при наличии отметки в источнике и
+  `first_reply: true` у единственного обращения, на которое отвечает участник.
+  Адресат ответа остаётся в `reply_to`.
+- Для документа — `title` из исходного материала или его закреплённого
+  фрагмента. Содержимое находится по тому же `range`.
+
+UI-04 сможет показать вводную, обращения, сворачиваемые вложения и задание из
+этого списка с одним редактором. Для планов без разметки остаётся текущая
+выдача карточек. Сохраняются экранирование текста и ограничения копирования.
 Номер эталона и ID паспорта позволяют открыть каждый пример.
 [34 / SPEC.01][34], [35 / SPEC.02][35], [36 / SPEC.03][36],
 [37 / SPEC.04][37], [38 / SPEC.05][38], [39 / SPEC.06][39],
@@ -95,6 +119,7 @@
 [processing-test]: ../../tests/browser/task6-processing-status.spec.mjs
 [runtime-test]: ../../tests/integration/test_one_reply_runtime_db.py
 [passports]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/1.1.0/manifest.json
+[written-presentation]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/presentation/1.0.0/presentation.json
 [templates]: ../../Api/assessment/one_reply_templates.py
 [profile-state]: ../evc/tasks/p4k-s24-01/STATE.md
 [album]: https://p4k-specialist-24-ux-20261219.bvv-fructus.chatgpt.site/
