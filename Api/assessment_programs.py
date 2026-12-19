@@ -191,7 +191,7 @@ def publish_definition(connection, *, program: dict, role_ids: list[int], publis
     retirement.require_available(program)
     execution = program["source_refs_json"].get("assessment_execution") or {}
     if one_reply.selected(program) or (isinstance(execution, dict) and "execution" in execution):
-        one_reply.require_stand(connection)
+        one_reply.require_environment(connection)
         one_reply.validate(program, execution)
     definition = definition_checksum(
         code=program['code'], version=program['version'], name=program['name'],
@@ -261,9 +261,10 @@ def list_published(connection) -> list[dict]:
         LEFT JOIN assessment_role_profiles r ON r.id=rv.role_profile_id
         WHERE p.status='published'
         GROUP BY p.id ORDER BY p.code,p.version""").fetchall()
+    from Api.assessment import one_reply
     result = []
     for row in rows:
-        if retirement.retired(row):
+        if retirement.retired(row) or (one_reply.selected(row) and not assignable(row)):
             continue
         item = dict(row)
         available_ids = {int(role['version_id']) for role in item.get('roles') or []}
@@ -387,7 +388,7 @@ def connect(connection, *, organization_id: int, program_definition_id: int,
         raise ValueError('PROGRAM_NOT_AVAILABLE')
     from Api.assessment import one_reply
     if one_reply.selected(program):
-        one_reply.require_stand(connection)
+        one_reply.require_environment(connection)
     current = current_connection(connection, organization_id=organization_id)
     if current and int(current['program_definition_id']) == program_definition_id:
         return current
@@ -421,7 +422,7 @@ def public_program(value: dict | None) -> dict | None:
     execution = sources.get("assessment_execution")
     if isinstance(execution, dict) and isinstance(execution.get("route"), list):
         value = {**value, "planned_total": len(execution["route"])}
-        if execution.get("admission") == "synthetic_only":
+        if execution.get("admission") in ("synthetic_only", "shared_test"):
             sources.pop("assessment_execution")
             return {**value, "source_refs_json": sources, "execution_contract": execution["execution"]["contract"]}
     snapshot = sources.get('pilot_plan_admission')
@@ -445,7 +446,7 @@ def resolve(connection, *, organization_id: int, assignment_ref: str,
         raise ValueError('PROGRAM_ASSIGNMENT_REF_MISMATCH')
     from Api.assessment import one_reply
     if one_reply.selected(program):
-        one_reply.require_stand(connection)
+        one_reply.require_environment(connection)
         if program_definition_id is None:
             raise ValueError("PROGRAM_SOURCE_SELECTION_STALE")
     if program_definition_id is not None and program['program_definition_id'] != program_definition_id:

@@ -126,7 +126,7 @@ def record_assignment(connection, assignment: dict, program: dict | None) -> Non
     if not program or not assignable(program):
         raise ValueError("PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS")
     if one_reply.selected(program):
-        one_reply.require_stand(connection)
+        one_reply.require_environment(connection)
     connection.execute("""INSERT INTO assessments
         (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
         VALUES (%s,%s,%s,%s,%s,%s)""",
@@ -292,8 +292,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     execution = _execution(program)
     common_mechanism = program["code"] in _ORDINARY_PROGRAMS and supports_program(program)
     if one_reply.selected(program):
-        one_reply.require_stand(connection)
-        mechanism = {**execution["mechanism"], "execution": execution["execution"]}
+        one_reply.require_environment(connection)
+        mechanism = {**execution["mechanism"], "execution": execution["execution"], "admission": execution["admission"]}
     else:
         mechanism = _standard_mechanism() if common_mechanism else {}
     catalog = catalog_readback(connection, row["catalog_version_id"])
@@ -371,6 +371,11 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int,
               "program": {"code": row["code"], "version": row["version"], "checksum": row["program_checksum"]}}
     if one_reply.selected(row):
         definition = row["source_refs_json"]["assessment_execution"]
+        try:
+            if definition.get("admission") != one_reply.require_environment(connection):
+                return None
+        except PermissionError:
+            return None
         detail = plan if plan is not None else definition
         public.update(timing=detail["timing"], planned_total=len(detail["route"]),
                       execution_contract=detail["execution"]["contract"])

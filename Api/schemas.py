@@ -1454,9 +1454,17 @@ class OnboardingStateResponse(BaseModel):
     updated_at: datetime | None = None
 
 
+class OneReplyMandate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    assignment_id: int = Field(gt=0)
+    revision: str
+    confirmed_cases: list[str]
+
+
 class AcquaintanceAnswersRequest(BaseModel):
     answers: dict[str, str]
     confirm: bool = False
+    one_reply_mandate: OneReplyMandate | None = None
 
 
 class AcquaintanceConsentRequest(BaseModel):

@@ -133,6 +133,7 @@ const apiErrorMessages = {
   PROGRAM_SOURCE_SELECTION_STALE: 'Выбранная роль или версия программы устарела. Обновите карточку и повторите назначение.',
   SPECIALIST_DIALOGUE_RETIRED: retiredSpecialistMessage,
   ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED: 'Уточните с организатором вашу роль и полномочия для всех ситуаций. Затем повторите проверку.',
+  ONE_REPLY_MANDATE_STALE: 'Сведения об оценке изменились. Проверьте должность и заново отметьте подходящие пункты.',
   PROGRAM_CONNECTION_OPERATION_RETIRED: 'Прежняя операция подключения завершена. Текущее подключение сохранено.',
   PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT: 'Этот ключ уже использован для другого подключения. Изменения отклонены.',
   ASSIGNMENT_OPERATION_RETIRED: 'Прежняя операция назначения завершена. Новых назначений нет.',
