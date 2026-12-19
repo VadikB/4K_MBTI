@@ -1,4 +1,4 @@
-export const APP_RELEASE = "2.2.34";
+export const APP_RELEASE = "2.2.35";
 
 const resolvePrivacyPolicyUrl = (config) => {
     if (config == null || !Object.hasOwn(config, 'privacyPolicyUrl')) {
