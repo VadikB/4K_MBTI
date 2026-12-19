@@ -15,8 +15,12 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
   const base = 'http://127.0.0.1:' + port;
   const statePath = standPath(browserStand(info, 'adm-vis-03'), 'state.json');
   const inputs = 'tests/path_admin_browser_inputs.py';
+  const startedAt = performance.now();
   const markAwait = (operation, phase) =>
     info.annotations.push({ type: 'adm-vis-03-await', description: operation + ':' + phase });
+  const markPhase = (phase) => info.annotations.push({
+    type: 'adm-vis-03-phase', description: phase + ':' + Math.round(performance.now() - startedAt),
+  });
   mkdirSync(path.dirname(statePath), { recursive: true });
   const run = (file, action, options = []) => {
     const result = spawnSync(python, [file, action, '--state', statePath, ...options], { encoding: 'utf8', timeout: 45000 });
@@ -36,6 +40,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     response.url() === base + '/users/admin/organizations/' + org + '/' + action);
 
   let server;
+  markPhase('stand-setup-started');
   cli('create');
   try {
     cli('bootstrap');
@@ -60,6 +65,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     const action = (form) => list(id).locator('form[data-bulk-for="' + form + '"]');
     const geometry = [];
 
+    markPhase('scenario-started');
     await page.goto(base + '/?screen=admin-organizations');
     await choose(emptyId);
     await test.step('Пустой список, размеры, клавиатура и валидация', async () => {
@@ -139,6 +145,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await expect(unavailable.getByText('Программа оценки не подключена. Обратитесь к суперадминистратору.')).toBeVisible();
     });
 
+    markPhase('member-form-verified');
     await test.step('Выбор файла, скачивание, импорт шаблона и ошибка внутри блока', async () => {
       const disclosure = card(emptyId).locator('.admin-people-import');
       const summary = disclosure.locator('summary');
@@ -238,6 +245,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect(requests.filter((request) => request.url().endsWith('/members/import'))).toHaveLength(8);
     });
 
+    markPhase('csv-import-verified');
     await test.step('Параллельные импорт и ручное добавление обновляют список', async () => {
       const collectionUrl = base + '/users/admin/organizations';
       const membersUrl = collectionUrl + '/' + emptyId + '/members';
@@ -334,6 +342,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       }
     });
 
+    markPhase('parallel-updates-verified');
     await test.step('Серверный отказ без данных и переход к сведениям организации', async () => {
       await choose(id);
       const member = row(fixture.member_id);
@@ -360,6 +369,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect(await rejected.json()).toMatchObject({ detail: 'ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED' });
     });
 
+    markPhase('invalid-invitation-verified');
     await test.step('Смешанные строки, меню и открытие обращения с восстановлением фокуса', async () => {
       JSON.parse(run(inputs, 'prepare-participant-appeal'));
       const organizationUrl = base + '/users/admin/organizations/' + id;
@@ -439,6 +449,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       }
     });
 
+    markPhase('appeal-navigation-verified');
     await test.step('Разные получатели двух пакетных команд, смена организации и серверная проверка роли', async () => {
       await choose(emptyId);
       await expect(list(emptyId).locator('[data-bulk-actions]')).toHaveCount(0);
@@ -492,18 +503,27 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect(errors).toEqual([]);
     });
     writeFileSync(info.outputPath('layout.json'), JSON.stringify(geometry, null, 2) + '\n');
+    markPhase('scenario-finished');
+  } catch (error) {
+    markPhase('scenario-threw');
+    throw error;
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {
       const exited = once(server, 'exit');
       const waitForExit = () => Promise.race([exited.then(() => true), delay(5000, false, { ref: false })]);
       markAwait('stand-shutdown', 'start');
+      markPhase('server-stop-started');
       server.kill('SIGTERM');
       if (!await waitForExit()) {
+        markPhase('server-stop-escalated');
         server.kill('SIGKILL');
         if (!await waitForExit()) throw new Error('Временный сервер ADM-VIS-03 не завершился');
       }
       markAwait('stand-shutdown', 'end');
+      markPhase('server-stop-finished');
     }
+    markPhase('database-cleanup-started');
     cli('destroy');
+    markPhase('database-cleanup-finished');
   }
 });

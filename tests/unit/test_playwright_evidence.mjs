@@ -407,3 +407,33 @@ test('CI launcher publishes FAIL for config errors before the reporter starts', 
       [['startup', 'launcher', 'report-unavailable']]);
   });
 });
+
+test('ADM-VIS-03 receipt records only allowlisted timings and completed waits', () => {
+  receiptProbe({
+    [probeConfigName]: probeConfig("testMatch: 'adm-vis-03.spec.mjs'"),
+    'tests/browser/adm-vis-03.spec.mjs': `import { test } from '@playwright/test';
+test('Measured ADM scenario', ({}, info) => {
+  info.annotations.push(
+    { type: 'adm-vis-03-phase', description: 'scenario-started:100' },
+    { type: 'adm-vis-03-await', description: 'batch-assignment-response:end' },
+    { type: 'adm-vis-03-phase', description: 'scenario-threw:210' },
+    { type: 'adm-vis-03-phase', description: 'server-stop-started:212' },
+    { type: 'adm-vis-03-await', description: 'stand-shutdown:end' },
+    { type: 'adm-vis-03-phase', description: 'server-stop-finished:240' },
+    { type: 'adm-vis-03-phase', description: 'database-cleanup-started:241' },
+    { type: 'adm-vis-03-phase', description: 'database-cleanup-finished:280' },
+    { type: 'adm-vis-03-phase', description: 'database-cleanup-finished:CONTROL_SECRET' },
+    { type: 'adm-vis-03-phase', description: 'unknown:42' },
+  );
+  throw new Error('CONTROL_SECRET');
+});`,
+  }, fixture => {
+    const report = publicReport(fixture, launchProbe(fixture));
+    assert.deepEqual(report.adm_vis_03_timing, [{
+      status: 'failed',
+      last_completed_wait: 'batch-assignment-response',
+      phases_ms: { 'scenario-started': 100, 'scenario-threw': 210, 'server-stop-started': 212,
+        'server-stop-finished': 240, 'database-cleanup-started': 241, 'database-cleanup-finished': 280 },
+    }]);
+  });
+});
