@@ -1949,7 +1949,7 @@ test('OR-05 знакомство с назначенной программой 
   expect(writes.filter((path) => /resolve-profile|prepare/.test(path))).toEqual([]);
 });
 
-test('P4K-S24-02 confirms inline and preserves the written editor through cancellation and autosave', async ({ page }) => {
+test('P4K-S24-02 confirms inline and preserves the written editor through cancellation and autosave', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 660 });
   const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1',
     accepted_answers: 2, allowed_actions: ['submit', 'skip', 'finish'] });
@@ -1982,6 +1982,7 @@ test('P4K-S24-02 confirms inline and preserves the written editor through cancel
     await ui.button('finish').click();
     await expect(review).toContainText('Ответов с текстом принято: 2 из 8');
     await expect(cancel).toBeFocused();
+    await page.screenshot({ path: info.outputPath('p4k-s24-02-confirmation-390.png'), fullPage: true });
     expect(backend.requests.commands).toEqual([]);
     await cancel.click();
     await expect(ui.editor).toHaveAttribute('data-review-editor', 'original');
@@ -2052,4 +2053,35 @@ test('P4K-S24-02 cancellation of ordinary navigation keeps the draft in the same
     await expect(ui.editor).toHaveValue('Черновик для продолжения ситуации');
     expect(backend.requests.commands).toEqual([]);
   } finally { put.resolve(); }
+});
+
+test('P4K-S24-02 cancels inline navigation when the session expires', async ({ page }) => {
+  const view = await writtenView();
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 0 });
+  const pendingSave = Promise.withResolvers();
+  backend.draft = async (route) => { await pendingSave.promise; return route.abort('connectionreset'); };
+  const ui = await openControls(page, backend);
+  const email = 'synthetic@example.test';
+  await page.route('**/users/auth/email/request-link', (route) => json(route, { email, auth_mode: 'password' }));
+  await page.route('**/users/auth/email/password-login', (route) => json(route, {
+    exists: true, user: { id: 8, email, full_name: 'Synthetic participant' }, is_admin: false,
+    dashboard: {}, agent: { session_id: 'synthetic-profile', stage: 'profile' },
+  }));
+  try {
+    await ui.editor.fill('Черновик перед окончанием сессии');
+    await expect.poll(() => backend.requests.drafts.length).toBe(1);
+    await chooseAccountItem(page, 'Мои оценки');
+    await expect(ui.panel.locator('[data-action-confirmation]')).toContainText('Покинуть ситуацию?');
+    backend.read = (route) => json(route, { detail: 'Session not found' }, 401);
+    await expect(page.locator('#auth-panel')).toBeVisible({ timeout: 8000 });
+    await expect(ui.panel.locator('[data-action-confirmation]')).toHaveCount(0);
+    await page.locator('#email-input').fill(email);
+    await page.locator('#request-magic-link-button').click();
+    await page.locator('#magic-token-input').fill('Synthetic-password-42');
+    await page.locator('#verify-magic-link-button').click();
+    await expect(page.locator('#dashboard-panel')).toBeVisible();
+    await chooseAccountItem(page, 'Выйти');
+    await expect(page.getByRole('dialog', { name: 'Выйти из кабинета?' })).toBeVisible();
+    expect(backend.requests.commands).toEqual([]);
+  } finally { pendingSave.resolve(); }
 });

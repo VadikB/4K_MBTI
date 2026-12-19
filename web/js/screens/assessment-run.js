@@ -43,6 +43,7 @@ const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
 let leaveAssessment = () => true;
 let hasUnconfirmedInput = () => false;
 let confirmWrittenLogout = () => null;
+let discardRunConfirmation = () => {};
 export const confirmAssessmentNavigation = (trigger) => leaveAssessment(trigger);
 window.addEventListener('agent4k:before-logout', (event) => {
   if (hasUnconfirmedInput()) event.detail.unsynced = true;
@@ -50,6 +51,7 @@ window.addEventListener('agent4k:before-logout', (event) => {
 });
 
 window.addEventListener('agent4k:assessment-context-cleared', () => {
+  discardRunConfirmation();
   document.getElementById('assessment-run-panel')?.replaceChildren();
   try {
     for (const key of Object.keys(window.sessionStorage)) {
@@ -59,6 +61,7 @@ window.addEventListener('agent4k:assessment-context-cleared', () => {
 });
 
 const mountRunPanel = () => {
+  discardRunConfirmation();
   hideAllPanels(); state.currentScreen = 'assessment-run';
   let panel = document.getElementById('assessment-run-panel');
   if (!panel) {
@@ -94,6 +97,12 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   let saving = Promise.resolve();
   let pending = null;
   let confirmation = null;
+  const discardConfirmation = () => {
+    const choice = confirmation;
+    confirmation = null;
+    choice?.navigation?.resolve(false);
+  };
+  discardRunConfirmation = discardConfirmation;
   let busy = false;
   let notice = '';
   let draftNotice = '';
@@ -349,8 +358,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         syncControls();
         return;
       }
-      confirmation.navigation?.resolve(false);
-      confirmation = null;
+      discardConfirmation();
       notice = 'Состояние оценки изменилось. Проверьте текущий шаг.';
     }
     const as = model.current_situation;
@@ -883,8 +891,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!showUnavailable(error)) feedback(error.message);
   }
   const poll = window.setInterval(() => {
-    if (!current() || unavailable) window.clearInterval(poll);
-    else void refresh();
+    if (!current() || unavailable) {
+      discardConfirmation();
+      window.clearInterval(poll);
+    } else void refresh();
   }, 3000);
 }
 
