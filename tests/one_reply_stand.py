@@ -74,6 +74,7 @@ def or_db(test_database_url, tmp_path, monkeypatch):
         with pool.connection() as c:
             yield c
 
+    connect.fresh = lambda: psycopg.connect(dsn, row_factory=dict_row)
     try:
         for key, value in test_stand.environment(data).items():
             if key.startswith("AGENT4K_"):
