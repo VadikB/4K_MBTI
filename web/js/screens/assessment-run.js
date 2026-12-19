@@ -5,6 +5,7 @@ import { hideAllPanels } from '../router.js';
 import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
 import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
+import { formatWrittenTime, readWrittenEntries, resizeWrittenEditor, writtenProgress, writtenTimeline } from './assessment-written-view.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const answerKinds = ['turn', 'submit'];
@@ -68,8 +69,9 @@ const mountRunPanel = () => {
   let panel = document.getElementById('assessment-run-panel');
   if (!panel) {
     panel = document.createElement('section'); panel.id = 'assessment-run-panel'; panel.className = 'panel assessment-run-panel';
-    document.getElementById('onboarding-panel').parentElement.insertBefore(panel, document.querySelector('.app-footer'));
+    document.querySelector('.shell > .app-footer').before(panel);
   }
+  panel.classList.remove('assessment-run-written');
   installAssessmentClipboardPolicy(panel,{enabled:ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED,isActive:()=>state.currentScreen==='assessment-run' && !panel.classList.contains('hidden')});
   panel.classList.remove('hidden');
   return panel;
@@ -137,6 +139,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   let acceptedAnswer = null;
   let acceptedClosure = null;
   let recovery;
+  let timelineMarkup = null;
   const recoveryScope = JSON.stringify([String(owner), String(identity)]);
   const recoveryKey = draftKeyPrefix + recoveryScope;
   const receiptKey = receiptKeyPrefix + recoveryScope;
@@ -256,7 +259,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const syncControls = () => {
     if (!current()) return;
-    for (const button of panel.querySelectorAll('[data-command]')) button.disabled = Boolean(confirmation) || !canSend(button.dataset.command);
+    for (const button of panel.querySelectorAll('[data-command]')) {
+      button.disabled = Boolean(confirmation) || !canSend(button.dataset.command);
+      if (button.hasAttribute('data-written-optional')) button.hidden = !allowed(button.dataset.command);
+    }
     for (const kind of answerKinds) {
       panel.querySelector(`[data-audience="${kind}"] [data-audience-warning]`)?.classList.toggle('hidden', !invalidAudience(kind));
     }
@@ -291,8 +297,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     feedback([notice, model?.status_message, editor?.issue && draftNotice, draftStatus].filter(Boolean).join(' '));
   };
   const timer = () => {
-    panel.querySelector('[data-timer]').textContent = 'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' +
-      (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
+    const label = panel.querySelector('[data-timer]');
+    label.textContent = panel.classList.contains('assessment-run-written') ? formatWrittenTime(model.remaining_seconds) :
+      'Осталось ' + Math.ceil(model.remaining_seconds / 60) + ' мин.' +
+        (model.calendar_deadline ? ' Срок: ' + new Date(model.calendar_deadline).toLocaleString('ru-RU') : ' Время начнётся при открытии первой ситуации.');
   };
   const renderAudience = (as, kind, legend) => {
     const options = audienceOptions(as, kind).allowed;
@@ -418,6 +426,37 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     closeConfirmation({ acceptNavigation: true });
     if (!choice.navigation) void deliverCommand(choice.kind, choice.text);
   };
+  const updateWrittenView = (history, markup, as, structured) => {
+    if (markup !== timelineMarkup) {
+      const thread = structured ? history.querySelector('.assessment-written-thread') : history;
+      const disclosed = new Set([...thread.querySelectorAll('details[open]')].map((node) => node.dataset.writtenId));
+      const focused = document.activeElement?.closest('details')?.dataset.writtenId;
+      const scrollTop = history.scrollTop;
+      thread.innerHTML = markup;
+      for (const details of thread.querySelectorAll('details')) {
+        details.open = disclosed.has(details.dataset.writtenId);
+        if (details.dataset.writtenId === focused) details.querySelector('summary').focus({ preventScroll: true });
+      }
+      history.scrollTop = scrollTop;
+      timelineMarkup = markup;
+    }
+    const progress = panel.querySelector('.assessment-written-progress');
+    if (progress && progress.dataset.plannedTotal !== String(model.planned_total)) {
+      progress.outerHTML = writtenProgress(as.position, model.planned_total);
+    }
+    const planLabel = panel.querySelector('[data-written-plan]');
+    if (planLabel) planLabel.textContent = 'Ситуаций в плане: ' + model.planned_total;
+    const field = panel.querySelector('textarea');
+    if (field.value !== editor.text) {
+      const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
+      field.value = editor.text;
+      if (structured) resizeWrittenEditor(field);
+      field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+      field.scrollTop = scrollTop;
+    }
+    timer();
+    syncControls();
+  };
   const render = () => {
     if (!current()) return;
     if (confirmation) {
@@ -426,7 +465,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         syncControls();
         return;
       }
-      discardConfirmation();
+      closeConfirmation({ restoreFocus: true });
       notice = 'Состояние оценки изменилось. Проверьте текущий шаг.';
     }
     const as = model.current_situation;
@@ -438,6 +477,20 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const wasAtEnd = sameSituation && scrollTop > 0 &&
       previousHistory.scrollHeight - previousHistory.clientHeight - scrollTop <= 1;
     const written = writtenMode(model);
+    const writtenActive = active && written;
+    const entries = writtenActive ? readWrittenEntries(as) : null;
+    const structured = Boolean(entries);
+    const markup = structured ? writtenTimeline(entries) :
+      writtenActive ? situationContent(as, true, model.planned_total) : null;
+    const sameWritten = sameSituation && markup !== null && timelineMarkup !== null;
+    if (sameWritten && panel.classList.contains('assessment-run-written') === structured) {
+      updateWrittenView(previousHistory, markup, as, structured);
+      return;
+    }
+    const previousEditor = sameWritten ? panel.querySelector('textarea') : null;
+    const editorFocused = previousEditor && document.activeElement === previousEditor;
+    panel.classList.toggle('assessment-run-written', structured);
+    timelineMarkup = markup;
     const opening = model.position === 0 ? 'start' : 'next';
     const instructions = written && !acceptedClosure && !model.position && !active && !model.waiting_for_result
       ? '<p>На все ситуации отведено ' + Math.ceil(model.timing.time_budget_seconds / 60) +
@@ -452,31 +505,51 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     } else if (written && model.close_reason === 'route_completed') {
       completion = '<h2>Сдано ситуаций — ' + model.position + ' из ' + model.planned_total + '</h2>';
     }
-    panel.innerHTML = '<h1>Оценка 4К</h1><p>Ситуаций в плане: ' + model.planned_total + '</p><p data-timer></p><p role="status" aria-live="polite"></p>' +
+    const heading = structured ? writtenProgress(as.position, model.planned_total) :
+      '<h1>Оценка 4К</h1><p' + (writtenActive ? ' data-written-plan' : '') + '>Ситуаций в плане: ' +
+      model.planned_total + '</p><p data-timer></p>';
+    const submit = '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>';
+    const composer = structured ? '<div class="assessment-written-composer">' +
+      '<label class="assessment-written-input"><span class="assessment-written-input-label">Ваш ответ</span>' +
+      '<textarea rows="1" maxlength="100000" placeholder="Напишите ответ…"></textarea></label>' + submit + '</div>' + conflictMarkup() :
+      active ? '<label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
+        (written ? '' : renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога')) +
+        conflictMarkup() + (written ? '' : '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>') +
+        submit : '';
+    const optionalAction = writtenActive ? ' data-written-optional' : '';
+    const skip = writtenActive || allowed('skip')
+      ? '<button class="ghost-button" data-command="skip"' + optionalAction + '>Пропустить ситуацию</button>'
+      : '';
+    const controls = '<div data-answer-editor>' + composer + skip + '</div>';
+    const finish = structured
+      ? '<button type="button" class="assessment-written-finish" data-command="finish" data-written-optional>Завершить оценку досрочно</button>'
+      : writtenActive || allowed('finish')
+        ? '<button data-command="finish"' + optionalAction + '>Завершить оценку с сохранёнными ответами</button>'
+        : '';
+    const retry = writtenActive || allowed('retry')
+      ? '<button data-command="retry"' + optionalAction + '>Повторить обработку сохранённого шага</button>'
+      : '';
+    panel.innerHTML = heading + '<p role="status" aria-live="polite"></p>' +
       instructions +
       (model.waiting_for_result ? completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>' :
         active ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" tabindex="0" data-situation-id="' +
-          escape(as.situation_id) + '">' + situationContent(as, written, model.planned_total) + '</div><div class="assessment-run-controls">' +
-          '<div data-answer-editor><label>Ваш ответ<textarea rows="6" maxlength="100000"></textarea></label>' +
-          (written ? '' : renderAudience(as, 'turn', 'Адресаты хода') + renderAudience(as, 'submit', 'Получатели итога')) +
-          conflictMarkup() + (written ? '' : '<button class="ghost-button" data-command="turn" ' + (allowed('turn') ? '' : 'disabled') + '>Отправить</button>') +
-          '<button class="primary-button" data-command="submit" ' + (allowed('submit') ? '' : 'disabled') + '>Сдать итог ситуации</button>' +
-          (allowed('skip') ? '<button class="ghost-button" data-command="skip">Пропустить ситуацию</button>' : '') + '</div>' :
+          escape(as.situation_id) + '">' + (structured ? '<div class="assessment-written-thread">' + markup + '</div>' :
+            markup ?? situationContent(as, false, model.planned_total)) +
+          '</div><div class="assessment-run-controls">' + controls :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
           (model.state === 'planned' ? '<button data-prepare>Перейти к подготовке</button>' : '') +
           (allowed(opening) ? '<button data-command="' + opening + '">Открыть ситуацию</button>' : '')) +
       '<section data-action-confirmation hidden aria-labelledby="assessment-action-title">' +
       '<h2 id="assessment-action-title"></h2><p></p><button class="primary-button" data-confirm-action></button>' +
       '<button class="ghost-button" data-cancel-action>Отмена</button></section>' +
-      (allowed('finish') ? '<button data-command="finish">Завершить оценку с сохранёнными ответами</button>' : '') +
-      (allowed('retry') ? '<button data-command="retry">Повторить обработку сохранённого шага</button>' : '') +
+      finish + retry +
       '<section class="hidden assessment-pending-command" data-pending-command aria-label="Предыдущая отправка">' +
       '<div data-pending-preview><h3>Предыдущая отправка</h3><p data-pending-text></p>' +
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
       '<button class="hidden ghost-button" data-withdraw-delivery>Отменить неподтверждённое действие</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
-      '<button class="ghost-button" data-refresh>Проверить состояние</button>' +
+      '<button class="ghost-button" data-refresh' + (structured ? ' hidden' : '') + '>Проверить состояние</button>' +
       (displacedDraft ? '<details class="assessment-document"><summary>Несохранённый текст закрытой ситуации</summary><p>' +
         escape(displacedDraft) + '</p></details>' : '') + (active ? '</div>' : '');
     if (sameSituation) {
@@ -518,7 +591,16 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const textarea = panel.querySelector('textarea');
     if (textarea) {
       textarea.value = editor.text;
-      textarea.addEventListener('input', () => save());
+      if (structured) resizeWrittenEditor(textarea);
+      if (previousEditor) {
+        textarea.setSelectionRange(previousEditor.selectionStart, previousEditor.selectionEnd, previousEditor.selectionDirection);
+        textarea.scrollTop = previousEditor.scrollTop;
+        if (editorFocused) textarea.focus({ preventScroll: true });
+      }
+      textarea.addEventListener('input', () => {
+        if (structured) resizeWrittenEditor(textarea);
+        save();
+      });
     }
     for (const group of panel.querySelectorAll('[data-audience]')) {
       const kind = group.dataset.audience;
@@ -530,12 +612,12 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
   };
   const contentKey = (value) => JSON.stringify([
-    value.state, value.position, value.pending_action,
+    value.state, value.position, value.planned_total, value.pending_action,
     value.allowed_actions, value.status_message, value.retry_target,
     value.current_situation?.situation_id, value.current_situation?.state, value.current_situation?.revision,
     value.current_situation?.draft?.version, value.current_situation?.recipient_options,
     value.execution_contract, value.submission_contract, value.accepted_answers, value.current_situation?.reply_to,
-    value.current_situation?.history?.map((x) => x.id), value.current_situation?.materials,
+    value.current_situation?.history?.map((x) => x.id), value.current_situation?.materials, value.current_situation?.presentation,
   ]);
   const showUnavailable = (error) => {
     const retired = isRetiredSpecialistError(error);
@@ -609,8 +691,13 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const refresh = async () => {
     if (busy || !current() || unavailable) return;
-    try { await readModel(); }
+    try {
+      if (await readModel() && panel.classList.contains('assessment-run-written')) {
+        panel.querySelector('[data-refresh]').hidden = true;
+      }
+    }
     catch {
+      if (panel.classList.contains('assessment-run-written')) panel.querySelector('[data-refresh]').hidden = false;
       if (editor?.issue) {
         draftNotice = 'Не удалось прочитать состояние оценки.';
         syncControls();

@@ -146,6 +146,17 @@ test('UI03 prevents local six-digit hex colors outside the owner palette', () =>
       source = source.replace(/\.shell:has\(> #onboarding-panel:not\(\.hidden\)\),\s*\.shell:has\(> #auth-complete-panel\.w02-waiting:not\(\.hidden\)\)\s*\{[^}]+\}/, (block) =>
         block.replace(/#[0-9a-f]{6}\b/g, (color) => w02.has(color) ? '' : color));
     }
+    if (file === 'web/styles/screens/assessment-run.css') {
+      // UI-04, REFERENCE rev.2: only the written submit control owns these interaction colors.
+      const writtenSubmit = /\.assessment-run-written \.assessment-written-composer \.primary-button\[data-command="submit"\]\s*\{[^}]+\}/g;
+      const rules = [...source.matchAll(writtenSubmit)].map(([block]) => block)
+        .filter((block) => block.includes('--assessment-written-submit-'));
+      assert.equal(rules.length, 1);
+      const [rule] = rules;
+      assert.match(rule, /--assessment-written-submit-hover:\s*#12afbd;/);
+      assert.match(rule, /--assessment-written-submit-active:\s*#0da5b3;/);
+      source = source.replace(rule, rule.replace(/--assessment-written-submit-(?:hover:\s*#12afbd|active:\s*#0da5b3);/g, ''));
+    }
     const colors = source.match(/#[0-9a-f]{6}\b/g) ?? [];
     for (const color of colors) assert.ok(allowedHex.has(color), `${file}: ${color}`);
   }
