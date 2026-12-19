@@ -51,6 +51,7 @@ def _fresh_worker(s, expected):
     with s.connect() as c:
         one_reply.require_stand(c)
         env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "HOME", "TMPDIR", "STAND_ADMIN_URL",
+               "GITHUB_ACTIONS", "P4K_LEGACY04_CI_CLUSTER_TOKEN",
                "AGENT4K_ISOLATED_STAND", "AGENT4K_SYNTHETIC_ONLY", "AGENT4K_STAND_MARKER") if key in os.environ}
         env.update(DB_HOST=c.info.host, DB_PORT=str(c.info.port), DB_NAME=c.info.dbname, DB_USER=c.info.user,
                    DB_POOL_MIN_SIZE="0", LOG_TO_FILE="false", PYTHONPATH=str(ROOT))

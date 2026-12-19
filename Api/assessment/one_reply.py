@@ -20,15 +20,23 @@ def synthetic():
 def require_stand(connection):
     if not synthetic():
         raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
-    owned = connection.execute("""SELECT 1 FROM pg_database
+    owned = connection.execute("""SELECT inet_server_addr() AS server_address FROM pg_database
         WHERE datname=current_database() AND datname ~ '^product4k_pytest_[a-f0-9]{32}$'
           AND datdba=(SELECT oid FROM pg_roles WHERE rolname=current_user)
           AND shobj_description(oid, 'pg_database')=%s
-          AND inet_server_addr()='127.0.0.1' AND inet_server_port()<>55432
+          AND inet_server_port()<>55432
           AND current_setting('server_version_num')::integer / 10000=16""",
         (os.environ["AGENT4K_STAND_MARKER"],)).fetchone()
-    if not owned or connection.info.host not in ("localhost", "127.0.0.1") or connection.info.port == 55432:
+    if (not owned or connection.info.host not in ("localhost", "127.0.0.1")
+            or connection.info.hostaddr != "127.0.0.1" or connection.info.port == 55432):
         raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
+    if str(owned["server_address"]) != "127.0.0.1":
+        # Docker в CI видит адрес контейнера. Нужна независимая аттестация кластера.
+        from Api.assessment.legacy_cleanup_target import require_synthetic_cluster
+        try:
+            require_synthetic_cluster(connection)
+        except ValueError as exc:
+            raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED") from exc
 
 
 def mechanism():
