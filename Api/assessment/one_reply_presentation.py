@@ -5,15 +5,17 @@ from Api.assessment.validation import decode_json, require
 
 
 FIELD = "material_presentation"
-_BODY_RANGE_VERSION = "1.1.0"
+_MESSAGE_LABELS_VERSION = "1.2.0"
+_BODY_RANGE_VERSIONS = {"1.1.0", _MESSAGE_LABELS_VERSION}
 _CHECKSUMS = {
     "1.0.0": "aa4985649f9f4912094c372519d1f73ef74d8622f8eb69a49ce2b2f8a095965d",
-    _BODY_RANGE_VERSION: "dc2498768f41e9dd17e7f73784f662cacd9a4fb54cf13e299d17464771a74e5a",
+    "1.1.0": "dc2498768f41e9dd17e7f73784f662cacd9a4fb54cf13e299d17464771a74e5a",
+    _MESSAGE_LABELS_VERSION: "e4fc1dcbb609d75f4460bbda1fd512b871069e468d64541d11309f0d97360f69",
 }
 REF = {
     "id": "specialist-one-reply-presentation",
-    "version": _BODY_RANGE_VERSION,
-    "checksum": _CHECKSUMS[_BODY_RANGE_VERSION],
+    "version": _MESSAGE_LABELS_VERSION,
+    "checksum": _CHECKSUMS[_MESSAGE_LABELS_VERSION],
 }
 DIRECTORY = (catalog.ROOT / catalog.CATALOG_PATH).parent / "presentation"
 INVALID = "ONE_REPLY_PRESENTATION_INVALID"
@@ -35,17 +37,26 @@ def _read(ref):
     return decode_json(raw)
 
 
-def _validate_message_body(raw, part):
+def _heading_includes_author(part):
+    heading = part.get("heading")
+    author = part["author"]
+    return heading is not None and heading != author and heading[0] <= author[0] < author[1] <= heading[1]
+
+
+def _validate_message_body(raw, part, *, version):
     start, end = part["body"]
     header_end = raw.find("\n", part["start"], part["end"])
-    labels = sorted(part[key] for key in ("author", "time", "heading") if key in part)
+    includes_author = version == _MESSAGE_LABELS_VERSION and _heading_includes_author(part)
+    fields = ("time", "heading") if includes_author else ("author", "time", "heading")
+    labels = sorted(part[key] for key in fields if key in part)
     require(0 <= header_end < start and end == part["end"] and not raw[header_end + 1:start].strip()
             and labels[-1][1] <= header_end
             and all(left[1] <= right[0] for left, right in zip(labels, labels[1:])), INVALID)
 
 
-def _validate_fragments(raw, fragments, kinds, *, display_body):
+def _validate_fragments(raw, fragments, kinds, *, version):
     require(isinstance(fragments, list) and bool(fragments), INVALID)
+    display_body = version in _BODY_RANGE_VERSIONS
     ends_before = 0
     slots = list(catalog.SLOT.finditer(raw))
     for fragment in fragments:
@@ -67,12 +78,12 @@ def _validate_fragments(raw, fragments, kinds, *, display_body):
             boundaries.extend(span)
         require(not any(slot.start() < point < slot.end() for slot in slots for point in boundaries), INVALID)
         if "body" in metadata:
-            _validate_message_body(raw, fragment)
+            _validate_message_body(raw, fragment, version=version)
         ends_before = end
     require(ends_before == len(raw), INVALID)
 
 
-def _validate_case(case, descriptor, scenario, *, display_body):
+def _validate_case(case, descriptor, scenario, *, version):
     require(isinstance(case, dict) and case.keys() == {"id", "version", "passport_sha256", "materials"}, INVALID)
     require((case["id"], case["version"], case["passport_sha256"]) ==
             (descriptor["case_id"], descriptor["case_version"], descriptor["sha256"]), INVALID)
@@ -80,21 +91,28 @@ def _validate_case(case, descriptor, scenario, *, display_body):
     order = scenario["Старт"]["Последовательность предъявления"]
     materials = case["materials"]
     require(isinstance(materials, list) and len(materials) == len(order), INVALID)
+    required = {"id", "fragments"}
+    allowed = set(required)
+    if version in _BODY_RANGE_VERSIONS:
+        allowed.add("group_title")
+    if version == _MESSAGE_LABELS_VERSION:
+        allowed.add("message_title")
     for material, expected in zip(materials, order):
-        required = {"id", "fragments"}
-        allowed = required | {"group_title"} if display_body else required
         require(isinstance(material, dict) and required <= material.keys() <= allowed
                 and material["id"] == expected, INVALID)
         fragments = material["fragments"]
         raw = source[expected]
         kinds = {"intro", "assignment"} if expected == "P00" else {"message", "document"}
-        _validate_fragments(raw, fragments, kinds, display_body=display_body)
+        _validate_fragments(raw, fragments, kinds, version=version)
         if expected == "P00":
             require([item["kind"] for item in fragments] == ["intro", "assignment"]
                     and raw.startswith(scenario["Старт"]["Задание"], fragments[1]["start"]), INVALID)
         if "group_title" in material:
             require(material["group_title"] is True and len(fragments) > 1
                     and all(part["kind"] == "message" for part in fragments), INVALID)
+        if "message_title" in material:
+            require(material["message_title"] is True and len(fragments) == 1
+                    and fragments[0]["kind"] == "message", INVALID)
     require(materials[-1]["id"] == descriptor["reply"]["material_id"]
             and [part["kind"] for part in materials[-1]["fragments"]] == ["message"], INVALID)
 
@@ -109,8 +127,7 @@ def validate_package(package, bank):
     require(isinstance(cases, list) and len(cases) == len(entries), INVALID)
     for case, descriptor in zip(cases, entries):
         key = descriptor["case_id"], descriptor["case_version"]
-        _validate_case(case, descriptor, bank["cases"][key]["passport"]["Сценарий"],
-                       display_body=package["version"] == _BODY_RANGE_VERSION)
+        _validate_case(case, descriptor, bank["cases"][key]["passport"]["Сценарий"], version=package["version"])
 
 
 def validate_reference(ref, bank):
@@ -120,7 +137,7 @@ def validate_reference(ref, bank):
 def snapshot(ref, descriptor, source, position):
     case = _read(ref)["cases"][position]
     require(case["passport_sha256"] == source["ref"]["checksum"], INVALID)
-    _validate_case(case, descriptor, source["passport"]["Сценарий"], display_body=ref["version"] == _BODY_RANGE_VERSION)
+    _validate_case(case, descriptor, source["passport"]["Сценарий"], version=ref["version"])
     return {"ref": ref, "materials": case["materials"]}
 
 
@@ -146,6 +163,7 @@ def _utf16_range(text, start, end):
 def project(frozen, scenario, values, cards, visible, reply_material_id):
     """Only ranges into the authorized text plus explicit display metadata."""
     source = {material["ID"]: material["Содержание"] for material in scenario["Материалы"]}
+    version = frozen["ref"]["version"]
     fragments = []
     for index, (material, card) in enumerate(zip(frozen["materials"], cards, strict=True)):
         material_id = card["id"]
@@ -159,17 +177,19 @@ def project(frozen, scenario, values, cards, visible, reply_material_id):
             start, end = offsets[part["start"]], offsets[part["end"]]
             fragment = {"id": f"{material_id}.{ordinal}", "kind": kind, "material_index": index,
                         "material_id": material_id, "range": _utf16_range(rendered, start, end)}
-            if kind == "document":
+            if kind == "document" or material.get("message_title"):
                 fragment["title"] = card["title"]
             if ordinal == 1 and material.get("group_title"):
                 fragment["group_title"] = card["title"]
             if kind == "message" and material_id == reply_material_id:
                 fragment["first_reply"] = True
             for key in _METADATA[kind] & part.keys():
+                if key == "author" and version == _MESSAGE_LABELS_VERSION and _heading_includes_author(part):
+                    continue
                 lo, hi = part[key]
                 if key == "body":
                     fragment["body_range"] = _utf16_range(rendered, offsets[lo], offsets[hi])
                 else:
                     fragment[key] = rendered[offsets[lo]:offsets[hi]]
             fragments.append(fragment)
-    return {"version": frozen["ref"]["version"], "fragments": fragments}
+    return {"version": version, "fragments": fragments}

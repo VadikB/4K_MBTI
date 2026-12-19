@@ -18,6 +18,11 @@ OLD_REF = {
     "version": "1.0.0",
     "checksum": "aa4985649f9f4912094c372519d1f73ef74d8622f8eb69a49ce2b2f8a095965d",
 }
+BODY_RANGE_REF = {
+    **OLD_REF,
+    "version": "1.1.0",
+    "checksum": "dc2498768f41e9dd17e7f73784f662cacd9a4fb54cf13e299d17464771a74e5a",
+}
 
 
 @pytest.fixture(scope="module")
@@ -62,6 +67,25 @@ def test_package_rejects_broken_fragments(package, bank, mutate):
     assert third_material["id"] == "M03"
     mutate(third_material["fragments"])
     with pytest.raises(ValueError):
+        presentation.validate_package(package, bank)
+
+
+@pytest.mark.parametrize("heading", [[15, 42], [0, 49]], ids=["partial-author", "overlapping-time"])
+def test_combined_heading_must_contain_the_author_and_leave_time_separate(package, bank, heading):
+    message = package["cases"][3]["materials"][3]["fragments"][0]
+    message["heading"] = heading
+    with pytest.raises(ValueError, match=presentation.INVALID):
+        presentation.validate_package(package, bank)
+
+
+@pytest.mark.parametrize("case,material,value", [
+    pytest.param(4, 2, True, id="document"),
+    pytest.param(2, 3, True, id="multiple-messages"),
+    pytest.param(4, 1, 1, id="not-a-boolean"),
+])
+def test_message_title_requires_exactly_one_message_and_explicit_true(package, bank, case, material, value):
+    package["cases"][case]["materials"][material]["message_title"] = value
+    with pytest.raises(ValueError, match=presentation.INVALID):
         presentation.validate_package(package, bank)
 
 
@@ -134,6 +158,7 @@ def _assert_fragment_ranges(projection, scenario, generated):
 @pytest.mark.parametrize("context,respond", [(user_context, provider_response), (logistics_context, logistics_response)])
 def test_pinned_runtime_projection_preserves_legacy_text_and_reply(monkeypatch, context, respond):
     plain_plan = make_plan(context())
+    prior_plan = {**plain_plan, presentation.FIELD: BODY_RANGE_REF}
     pinned_plan = {**plain_plan, presentation.FIELD: presentation.REF}
     assert runtime._written_projection(None, {"plan_json": pinned_plan}, {}, False) == {
         "materials": [], "reply_to": None,
@@ -142,6 +167,7 @@ def test_pinned_runtime_projection_preserves_legacy_text_and_reply(monkeypatch, 
     for position in range(len(plain_plan["route"])):
         operation = f"test-presentation/{position}"
         old_source = passport.prepare_input(plain_plan, position, operation)
+        prior_source = passport.prepare_input(prior_plan, position, operation)
         new_source = passport.prepare_input(pinned_plan, position, operation)
         assert new_source[presentation.FIELD]["ref"] == presentation.REF
         assert {key: value for key, value in new_source.items() if key != presentation.FIELD} == old_source
@@ -156,13 +182,33 @@ def test_pinned_runtime_projection_preserves_legacy_text_and_reply(monkeypatch, 
         assert generated == one_reply_templates.assemble(old_source, values)
         monkeypatch.setattr(runtime, "visible_items", lambda *_: generated["items"])
         legacy = runtime._written_projection(None, {"plan_json": plain_plan}, _situation(old_source, generated), True)
+        prior = runtime._written_projection(None, {"plan_json": prior_plan}, _situation(prior_source, generated), True)
         current = runtime._written_projection(None, {"plan_json": pinned_plan}, _situation(new_source, generated), True)
         assert set(legacy) == {"materials", "reply_to"}
         assert {key: value for key, value in current.items() if key != "presentation"} == legacy
         scenario = old_source["passport"]["Сценарий"]
-        assert current["presentation"]["version"] == "1.1.0"
+        assert prior["presentation"]["version"] == "1.1.0"
+        assert current["presentation"]["version"] == "1.2.0"
         fragments = _assert_fragment_ranges(current, scenario, generated)
-
+        expected = deepcopy(prior)
+        expected["presentation"]["version"] = "1.2.0"
+        previous = {item["id"]: item for item in expected["presentation"]["fragments"]}
+        if position == 3:
+            message, = fragments["M03"]
+            assert message["heading"] == "сообщение заказчику от руководства"
+            assert message["time"] == "Среда, 09:00" and "author" not in message
+            assert current["reply_to"] == values["заказчик"]
+            assert previous["M03.1"]["author"] == "руководства"
+            previous["M03.1"].pop("author")
+            previous["M03.1"]["heading"] = "сообщение заказчику от руководства"
+        if position == 4:
+            titles = {"M01.1": "Письмо заказчика", "M05.1": "Входящее письмо коллеги"}
+            for key, title in titles.items():
+                previous[key]["title"] = title
+            assert current["reply_to"] == values["коллега"]
+            assert fragments["M01"][0]["author"] == values["заказчик"]
+            assert fragments["M05"][0]["author"] == values["коллега"]
+        assert current == expected
         if position == 6:
             assert [item["author"] for item in fragments["M03"]] == [
                 "отправитель", "другой отправитель", "сотрудник принимающей группы"]
@@ -182,7 +228,7 @@ def test_pinned_runtime_projection_preserves_legacy_text_and_reply(monkeypatch, 
             assert "Задание кандидату" in generated["items"]["M02"]
 
 
-@pytest.mark.parametrize("ref", [OLD_REF, presentation.REF], ids=["1.0.0", "1.1.0"])
+@pytest.mark.parametrize("ref", [OLD_REF, BODY_RANGE_REF, presentation.REF], ids=["1.0.0", "1.1.0", "1.2.0"])
 def test_presentation_is_rejected_if_unavailable_for_new_input_but_kept_in_the_saved_input(monkeypatch, tmp_path, ref):
     plain_plan = make_plan(user_context())
     pinned_plan = {**plain_plan, presentation.FIELD: ref}
@@ -199,7 +245,7 @@ def test_presentation_is_rejected_if_unavailable_for_new_input_but_kept_in_the_s
     result = runtime._written_projection(None, {"plan_json": pinned_plan}, _situation(saved, generated), True)
     assert result["presentation"]["version"] == ref["version"]
     assert result["presentation"]["fragments"][-1]["first_reply"] is True
-    assert ("body_range" in result["presentation"]["fragments"][-1]) == (ref == presentation.REF)
+    assert ("body_range" in result["presentation"]["fragments"][-1]) == (ref != OLD_REF)
 
 
 def test_program_definition_selects_presentation_explicitly(bank, monkeypatch, tmp_path):
@@ -210,7 +256,8 @@ def test_program_definition_selects_presentation_explicitly(bank, monkeypatch, t
     legacy = one_reply.execution(bank, bank["ref"]["checksum"])
     pinned = one_reply.execution(bank, bank["ref"]["checksum"], material_presentation=presentation.REF)
     previous = one_reply.execution(bank, bank["ref"]["checksum"], material_presentation=OLD_REF)
-    for execution in (legacy, previous, pinned):
+    body_ranges = one_reply.execution(bank, bank["ref"]["checksum"], material_presentation=BODY_RANGE_REF)
+    for execution in (legacy, previous, body_ranges, pinned):
         program["source_refs_json"] = {"assessment_execution": execution}
         assert assignment._execution(program) == execution
         assert assignment.supports_program(program)

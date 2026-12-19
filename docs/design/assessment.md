@@ -71,12 +71,12 @@
 
 ### Структура для письменного экрана
 
-[Разметка 1.1.0][written-presentation] связывает вводную, обращения, документы
+[Разметка 1.2.0][written-presentation] связывает вводную, обращения, документы
 и финальное задание с диапазонами конкретных материалов закреплённого паспорта.
 В определении программы указывается `assessment_execution.material_presentation`.
 Ссылка проверяется до фиксации плана. PM-03 сохраняет проверенную разметку кейса
 в снимке AS. План без ссылки сохраняет прежнюю выдачу. Снимки
-[1.0.0][written-presentation-v1] читаются в своём формате.
+[1.0.0][written-presentation-v1] и [1.1.0][written-presentation-v11] читаются в своих форматах.
 
 `GET /users/assessment/{assessment_id}/runtime` сохраняет `current_situation.materials`
 и `reply_to`. После открытия ситуации с разметкой PM-04 также возвращает
@@ -89,11 +89,12 @@
   `materials` с нуля.
 - `range` — полный полуоткрытый диапазон UTF-16 в
   `materials[material_index].text`. Это границы фрагмента для сверки с источником.
-- Для обращения в 1.1.0 — `body_range` в том же тексте внутри `range`.
-  UI получает тело вызовом `text.slice(...body_range)`. Подпись собирается
-  отдельно из `author`, `time` и `heading`. Последние два поля приходят при
-  наличии в разметке источника. `heading` сохраняет смысловую метку,
-  например день недели в SPEC.07 или «уточнение» в SPEC.02.
+- Для обращения в 1.1.0 и 1.2.0 — `body_range` в том же тексте внутри `range`.
+  UI получает тело вызовом `text.slice(...body_range)`. Подпись собирается из
+  доступных `author`, `time` и `heading`. `heading` сохраняет смысловую метку,
+  например день недели в SPEC.07 или «уточнение» в SPEC.02. В 1.2.0, если
+  `heading` содержит автора, показываются `heading` и отдельное `time`.
+  Так SPEC.04 сохраняет полную подпись «сообщение заказчику от руководства».
 - `group_title` передаётся только с первым обращением группы. Это название
   исходного материала из `materials[material_index].title`. Его показывают
   один раз перед первым обращением группы.
@@ -101,6 +102,10 @@
   в ленте. Адресат ответа остаётся в `reply_to`.
 - Для документа — `title` из исходного материала или его закреплённого
   фрагмента. Содержимое берётся целиком по `range`, включая подзаголовки.
+- В 1.2.0 `title` может приходить и у обращения. Для единичного сообщения
+  разметка явно задаёт `message_title: true` и использует то же название из
+  `materials[material_index].title`. UI показывает его один раз. В SPEC.05
+  это «Письмо заказчика» и «Входящее письмо коллеги».
 
 В ленте UI-04 сначала показывает единственный `intro`, затем `message` и
 `document` в порядке списка, затем единственный `assignment` перед редактором.
@@ -131,8 +136,9 @@
 [processing-test]: ../../tests/browser/task6-processing-status.spec.mjs
 [runtime-test]: ../../tests/integration/test_one_reply_runtime_db.py
 [passports]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/1.1.0/manifest.json
-[written-presentation]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/presentation/1.1.0/presentation.json
+[written-presentation]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/presentation/1.2.0/presentation.json
 [written-presentation-v1]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/presentation/1.0.0/presentation.json
+[written-presentation-v11]: ../../assessment_definitions/cases/competencies_4k/specialist-passports/presentation/1.1.0/presentation.json
 [templates]: ../../Api/assessment/one_reply_templates.py
 [profile-state]: ../evc/tasks/p4k-s24-01/STATE.md
 [album]: https://p4k-specialist-24-ux-20261219.bvv-fructus.chatgpt.site/
