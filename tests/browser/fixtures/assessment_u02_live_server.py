@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import socket
 import sys
+from types import SimpleNamespace
 from typing import Literal
 
 from fastapi import FastAPI, Response
@@ -16,18 +17,46 @@ from psycopg.conninfo import conninfo_to_dict
 import pytest
 import uvicorn
 
-from Api import auth_service, routes
+from Api import auth_service, routes, specialist_publication
 from Api.config import settings
 from Api.m5_case_runtime import checksum
-from Api.assessment import routes as assessment_routes, storage
+from Api.assessment import retirement, routes as assessment_routes, storage
 from tests.assessment_assignment_fixtures import isolated_release_db, publish_cabinet_program_successor
 from tests.assessment_report_fixture import publish_controlled_result
 from tests.integration.test_assessment_assignment_db import _controlled_as
-from tests.integration.test_assessment_recovery_db import _fail, _work, recovery_scenario
+from tests.integration.test_assessment_recovery_db import _fail, _publish, _work, recovery_scenario
 from tests.integration.test_assessment_runtime_db import drain
 
 
 ROOT = Path(__file__).resolve().parents[3]
+SYNTHETIC_DIALOGUE = '0.0.902'
+
+
+def publish_browser_dialogue(connection, program, publisher, participant):
+    """Keep the original passport checks, but publish only a synthetic test edition."""
+    if (program != 'specialist' or not re.fullmatch(r'specialist_release_pytest_[0-9a-f]{32}', connection.info.dbname)
+            or connection.info.hostaddr != '127.0.0.1' or connection.info.port == 55432):
+        raise RuntimeError('Expected the disposable browser fixture')
+    archived = specialist_publication.m5_specialist_passport_catalog
+    build_definition = specialist_publication._program
+
+    def definition(*args):
+        value = build_definition(*args)
+        assert retirement.retired(value)
+        return {**value, 'version': SYNTHETIC_DIALOGUE}
+
+    # The file reader still checks the exact archived manifest and all its checksums.
+    # Bind the publisher's lookup and the new definition to the same test version.
+    # No retirement guards are changed, even temporarily.
+    bank = SimpleNamespace(**{**vars(archived), 'PROGRAM_VERSION': SYNTHETIC_DIALOGUE})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(specialist_publication, 'm5_specialist_passport_catalog', bank)
+        patch.setattr(specialist_publication, '_program', definition)
+        published = _publish(connection, program, publisher, participant)
+    assert published['program_version'] == SYNTHETIC_DIALOGUE
+    assert not connection.execute("""SELECT 1 FROM assessment_program_definitions
+        WHERE code='specialist_pilot' AND version='2.3'""").fetchone()
+    return published
 
 
 def build(scenario, *, versions=None):
@@ -165,7 +194,12 @@ def main():
         with isolated_release_db(dsn, monkeypatch) as connect, recovery_scenario(
             connect, monkeypatch, owner_role=actor, program=program or 'specialist',
             open_first=program is None, prepare_first=program is None,
+            specialist_publisher=publish_browser_dialogue,
         ) as scenario:
+            with connect() as connection:
+                pinned = storage.assessment(connection, scenario.identity, lock=False)['plan_json']['program']
+            assert retirement.retired({'code': 'specialist_pilot', 'version': '2.3'})
+            assert not retirement.retired(pinned)
             if program:
                 monkeypatch.setattr(settings, 'auth_magic_link_dev_mode', False)
                 monkeypatch.setattr(routes.interviewer_agent, 'backfill_user_profile', lambda _user_id: None)
@@ -177,7 +211,7 @@ def main():
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.bind(('127.0.0.1', 0))
                 port = listener.getsockname()[1]
-                print(f'U02_READY {json.dumps({"port": port})}', flush=True)
+                print('U02_READY ' + json.dumps({'port': port, 'program': pinned}), flush=True)
                 server.run(sockets=[listener])
 
 

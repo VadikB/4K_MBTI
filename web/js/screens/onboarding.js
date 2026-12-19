@@ -1,7 +1,8 @@
 import { state, persistAssessmentContext, setCurrentScreen } from '../state.js';
 import { stepBadgeLabel, onboardingTitle, onboardingDescription, featureList, onboardingVisual, onboardingNext, onboardingSkip, onboardingStepBackButton, onboardingPanel } from '../dom.js';
 import { hideAllPanels, syncUrlState, openAcquaintanceWaiting } from '../router.js';
-import { readApiResponse, createOperationId, fetchWithDeadline as fetch } from '../api.js';
+import { ApiResponseError, readApiResponse, createOperationId, fetchWithDeadline as fetch } from '../api.js';
+import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
 import { participantReportAudience, readinessIcon, waitingPresentation } from '../readiness-presentation.js';
 import { acquaintanceErrorMessage } from '../acquaintance-errors.js';
 import { hasOptionalAnswers, hasAssignedPlan, resumeOnboardingIndex, onboardingScopeKey } from '../onboarding-flow.js';
@@ -107,16 +108,25 @@ const competenciesHtml = () => {
 };
 
 const processHtml = () => {
-  const effective = model?.assigned_timing?.status === 'resolved' ? model.assigned_timing : null;
+  const assigned = model?.assigned_assessment;
+  const written = assigned?.execution_contract === 'one_reply_v1';
+  const effective = written ? assigned.timing : model?.assigned_timing?.status === 'resolved' ? model.assigned_timing : null;
   const hours = Number(effective?.calendar_window_seconds || 0) / 3600;
   const actions = [
-    'Прочитайте ситуацию и опишите, как будете действовать. Поясните своё решение.',
-    'В некоторых ситуациях есть виртуальный собеседник. Если не хватает информации, можно задать ему вопрос.',
+    ...(written ? [
+      'В каждой ситуации прочитайте материалы и напишите одно сообщение.',
+      'До сдачи его можно менять. Ответов от собеседника не будет.',
+    ] : [
+      'Прочитайте ситуацию и опишите, как будете действовать. Поясните своё решение.',
+      'В некоторых ситуациях есть виртуальный собеседник. Если не хватает информации, можно задать ему вопрос.',
+    ]),
     'После завершения ситуации переходите к следующей. Между завершёнными ситуациями можно сделать перерыв.',
     'После оценки вы получите личный отчёт: результаты, объяснения и ограничения выводов.',
   ];
   return '<ol class="onboarding-process">' + actions.map((text) => '<li>' + escape(text) + '</li>').join('') + '</ol>' +
-    '<p class="onboarding-summary-note">Перед началом вы увидите число ситуаций и доступное время на выполнение. Сейчас время оценки ещё не идёт.</p>' +
+    '<p class="onboarding-summary-note">' + (written
+      ? 'Ситуаций в плане — ' + Number(assigned.planned_total) + '. На ответы отведено ' + Math.ceil(effective.time_budget_seconds / 60) + ' мин.'
+      : 'Перед началом вы увидите число ситуаций и доступное время на выполнение.') + ' Сейчас время оценки ещё не идёт.</p>' +
     paragraph('Во время перерыва между завершёнными ситуациями время выполнения не расходуется, а общий срок завершения продолжает идти. ' +
       'При возвращении в открытую ситуацию сохраняются её материалы и ответы. Время отсутствия внутри открытой ситуации расходует бюджет.') +
     (hours > 0 ? paragraph(`Завершить оценку нужно в течение ${hours} ч. после её начала.`) : '');
@@ -129,6 +139,8 @@ const readinessStep = () => {
   if (hasAssignedPlan(model)) return {title:'Оценка назначена',
     description:'Ситуаций в плане: '+assigned.route.length+'. '+Math.ceil(assigned.timing.time_budget_seconds/60)+' мин на ответы. План и профиль закреплены.',
     button:'Перейти к оценке',action:'assessment_run'};
+  if (preparationError?.kind === 'mandate') return {title:'Требуется уточнение профиля',
+    description:preparationError.message,button:'Проверить ещё раз',action:'refresh'};
   if (preparationError?.kind === 'assigned_profile') return {title:'Готовность к оценке',
     description:'Ответы для профиля сохранены. Не удалось закрепить профиль и план оценки.',
     button:'Повторить подготовку профиля',action:'refresh'};
@@ -169,12 +181,25 @@ const steps = () => {
 
 const identity = () => String(state.pendingUser?.id || '');
 const isCurrent = (owner, epoch, run) => identity() === owner && state.identityEpoch === epoch && generation === run;
+const leaveRetiredAssignment = async (owner, epoch, run) => {
+  const { openRetiredAssessment } = await import('./assessment-run.js');
+  if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
+  preparationTask?.controller.abort();
+  generation += 1;
+  openRetiredAssessment();
+};
+const checkAssignedProgram = (assigned) => {
+  if (isRetiredSpecialist(assigned?.program)) {
+    throw new ApiResponseError(retiredSpecialistMessage, 409, { code: 'SPECIALIST_DIALOGUE_RETIRED' });
+  }
+};
 const api = async (suffix, options = {}) => {
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   const result = await readApiResponse(await fetch('/users/' + encodeURIComponent(owner) + suffix,
     { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...options.headers } },
   ), 'Не удалось сохранить или загрузить состояние. Ваш текст оставлен для повтора.');
   if (!isCurrent(owner, epoch, run)) throw Object.assign(new Error('Сессия изменилась.'), { name: 'PreparationWaitStopped' });
+  checkAssignedProgram(result?.assigned_assessment);
   return result;
 };
 
@@ -497,11 +522,13 @@ const beginPreparation = () => {
         });
         const assigned = await readApiResponse(response, 'Не удалось прочитать план оценки.');
         if (!current() || assigned.assignment_id !== assignmentId) return;
+        checkAssignedProgram(assigned);
         model.assigned_assessment = assigned;
       }
       renderOnboarding();
     } catch (error) {
       if (!current() || ['PreparationWaitStopped', 'StaleApiResponseError'].includes(error.name)) return;
+      if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       if (error.status === 409) {
         try {
           await loadAcquaintance();
@@ -509,7 +536,8 @@ const beginPreparation = () => {
         } catch { /* The original conflict remains distinct from a job failure. */ }
         if (!current()) return;
       }
-      preparationError = error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
+      preparationError = error.code === 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' ? { kind: 'mandate', message: error.message }
+        : error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
         : error.status === 403 ? { kind: 'access' } : error.status === 409 ? { kind: 'conflict' }
           : error.status >= 500 ? { kind: 'service' } : { kind: 'network' };
       renderOnboarding();
@@ -545,6 +573,7 @@ export const openOnboarding = async ({
     if (!passiveDashboardEntry && !reviewMode && model.onboarding?.status === 'not_started') await saveProgress('in_progress');
   } catch (error) {
     if (!isCurrent(owner, epoch, run)) return;
+    if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
     loadFailed = true; errorMessage = acquaintanceErrorMessage(error);
   }
   if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
@@ -633,6 +662,7 @@ const advance = async (override = null) => {
     persistAssessmentContext();
   } catch (error) {
     if (isCurrent(owner, epoch, run)) {
+      if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       errorMessage = acquaintanceErrorMessage(error);
       const refusalStatus = error.status || error.cause?.status;
       if (step.action === 'refresh') {

@@ -2,6 +2,18 @@
 
 CODE = 'AS_MATERIAL_RECIPIENT_FORBIDDEN'
 COMMAND_CODE = 'ASSESSMENT_AUDIENCE_INVALID'
+ONE_REPLY = 'one_reply_v1'
+
+
+def one_reply(snapshot):
+    return snapshot.get('execution', {}).get('contract') == ONE_REPLY
+
+
+def fixed_recipient(body):
+    author = body.get('reply', {}).get('author')
+    if body.get('contract') != ONE_REPLY or not isinstance(author, str) or not author.strip() or author == 'participant':
+        raise ValueError(COMMAND_CODE)
+    return [author]
 
 
 class AddressingError(ValueError):
@@ -39,6 +51,13 @@ def recipient_options(source, body):
 
 
 def command_recipients(source, body, request):
+    if one_reply(source):
+        if request['kind'] != 'submit':
+            raise ValueError('ASSESSMENT_TURN_UNAVAILABLE')
+        fixed = fixed_recipient(body)
+        if request.get('recipients', fixed) != fixed:
+            raise ValueError(COMMAND_CODE)
+        return fixed
     allowed, default = _participant_addressing(source, body)
     recipients = request.get('recipients', default)
     if not _within(recipients, allowed) or len(recipients) != len(set(recipients)):
@@ -47,6 +66,11 @@ def command_recipients(source, body, request):
 
 
 def accepted_recipients(source, body, request, recipients):
+    if one_reply(source):
+        try:
+            return command_recipients(source, body, request) == recipients
+        except ValueError:
+            return False
     allowed, default = _participant_addressing(source, body)
     if not _within(recipients, allowed):
         return False

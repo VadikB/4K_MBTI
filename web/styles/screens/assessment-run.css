@@ -12,6 +12,12 @@
 .assessment-run-panel p { margin: 12px 0; }
 .assessment-run-panel [role="status"]:empty { display: none; }
 .assessment-run-panel [data-timer] { color: var(--text-muted); }
+.assessment-document { margin-block: 16px; padding: 18px; border-radius: var(--radius-lg); background: var(--bg-soft); }
+.assessment-document h3 { margin: 0; font-size: 1.05rem; }
+.assessment-document p { white-space: pre-wrap; line-height: 1.55; margin-bottom: 0; }
+.assessment-question { border-left: 4px solid var(--accent); background: var(--accent-soft); }
+.assessment-reply-to { color: var(--text-muted); }
+.assessment-reply-to strong { color: var(--text); }
 .assessment-run-panel details { padding: 16px; margin: 12px 0; background: var(--bg-soft); border-radius: var(--radius-lg); }
 .assessment-run-panel summary { cursor: pointer; font-weight: var(--fw-semibold); }
 .assessment-run-panel > label { display: grid; gap: 8px; margin: 24px 0 16px; font-weight: var(--fw-semibold); }

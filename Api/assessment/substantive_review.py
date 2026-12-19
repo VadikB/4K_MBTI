@@ -3,6 +3,7 @@ from collections import defaultdict
 from copy import deepcopy
 
 from Api.assessment.as_review import ReviewIssue
+from Api.assessment import one_reply_templates
 from Api.assessment.validation import nonempty
 from Api.m5_case_runtime import checksum
 
@@ -12,11 +13,18 @@ VERSION = '2.7.1'
 
 
 def enabled(source):
-    return source.get('prompts', {}).get('ref', {}).get('version') in {PREVIOUS_VERSION, VERSION}
+    return _strict(source) or source.get('prompts', {}).get('ref', {}).get('version') == PREVIOUS_VERSION
+
+
+def _strict(source):
+    return (one_reply_templates.enabled(source)
+            or source.get('prompts', {}).get('ref', {}).get('version') == VERSION)
 
 
 def packet(source, candidate):
     """Паспортные требования и тексты, без машинных полей кандидата."""
+    if one_reply_templates.enabled(source):
+        return one_reply_templates.review_packet(source, candidate)
     spec = source['spec']['body']
     profile = source['allowed_context']
     card = profile.get('role_profile', {})
@@ -77,7 +85,7 @@ def request(source, candidate, retry=None):
     ]
     allowed = {ref for question in public for ref in question['allowed_refs']}
     schema = source['prompts']['texts']['review.schema.json']
-    if source['prompts']['ref']['version'] == VERSION:
+    if _strict(source):
         schema = deepcopy(schema)
         schema['additionalProperties'] = False
         answers = schema['properties']['answers']
@@ -201,7 +209,7 @@ def _group_answers(value, expected, *, strict):
 
 def evaluate(source, candidate, value, repair=None):
     identity, questions, nodes = packet(source, candidate)
-    strict = source['prompts']['ref']['version'] == VERSION
+    strict = _strict(source)
     retry = repair is not None
     retained = {}
     expected = questions
@@ -284,12 +292,17 @@ def evaluate(source, candidate, value, repair=None):
 def feedback(exc, content, *, source, candidate):
     from Api.assessment.as_review import feedback as catalog_feedback
 
+    if one_reply_templates.enabled(source) and str(exc) in {
+        one_reply_templates.PROFILE_REQUIRED, one_reply_templates.FIXED_TEXT_REVIEW,
+    }:
+        # Повтор того же запроса не меняет ни подтверждённые права, ни исходник.
+        return {'class': 'permanent', 'code': str(exc)}
     if isinstance(exc, IncompleteReview):
         return exc.details
     details = catalog_feedback(exc, content)
     if isinstance(exc, SnapshotMismatch):
         return {**details, 'class': 'snapshot'}
-    if details and source['prompts']['ref']['version'] == VERSION:
+    if details and _strict(source):
         identity, questions, _ = packet(source, candidate)
         details.update(snapshot=identity, question_ids=list(questions), accepted={})
     return details
@@ -297,6 +310,8 @@ def feedback(exc, content, *, source, candidate):
 
 def repair_content(candidate, result):
     """Первый источник кандидата локализует правку; прочие — её основания."""
+    if candidate['body'].get('contract') == 'one_reply_v1':
+        return one_reply_templates.repair_content(candidate, result)
     retained = {**{key: candidate['body'][key] for key in ('scene', 'assignment')},
                 'materials': deepcopy(candidate['items'])}
     for finding in result['issues']:

@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from Api.assessment import clock, storage as db
-from Api.assessment import addressing
+from Api.assessment import addressing, retirement
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
@@ -82,7 +82,9 @@ def _participant_actions(c, row, situation, at, timing):
         else:
             message = 'Ответ сохранён. Ожидаем обработки.'
     elif row['status'] == 'active' and situation and situation['state'] == 'active':
-        allowed.extend(('turn', 'submit'))
+        if not addressing.one_reply(row['plan_json']):
+            allowed.append('turn')
+        allowed.append('submit')
     elif not _transition_error(row, situation):
         allowed.append('start' if row['position'] == 0 else 'next')
 
@@ -126,27 +128,61 @@ def _draft_after_answer(situation, request, text, recipients):
     return {**updated, 'version': version + 1}
 
 
+def _written_body(row, situation):
+    source = situation['input_json']
+    generated = situation['generated_json']
+    body = generated['body']
+    require(addressing.one_reply(row['plan_json']) and addressing.one_reply(source)
+            and checksum(source) == situation['input_checksum']
+            and checksum(generated) == situation['generated_checksum']
+            and body.get('contract') == addressing.ONE_REPLY, 'ASSESSMENT_CASE_CHECKSUM_MISMATCH')
+    addressing.fixed_recipient(body)
+    materials = [card['id'] for card in body['materials']]
+    require(materials and len(materials) == len(set(materials)) and set(materials) == set(generated['items'])
+            and materials[-1] == body['reply']['material_id'], 'ASSESSMENT_UNKNOWN_MATERIAL')
+    return body
+
+
+def _written_projection(c, row, situation, presented):
+    if not presented:
+        return {'materials': [], 'reply_to': None}
+    body = _written_body(row, situation)
+    visible = visible_items(c, situation, 'participant')
+    require(visible == situation['generated_json']['items'], 'ASSESSMENT_UNKNOWN_MATERIAL')
+    return {'reply_to': body['reply']['label'],
+            'materials': [{'title': item['title'], 'text': visible[item['id']],
+                           'question': item['id'] == body['reply']['material_id']} for item in body['materials']]}
+
+
 def project(c,row,at):
+    if retirement.unavailable(row):
+        raise ValueError(retirement.ERROR)
     timing=clock_state(c,row,at)
-    situation=db.current(c,row)
+    # A closed historical report still has a processing screen, never a dialogue.
+    situation = None if retirement.retired(row["plan_json"].get("program")) else db.current(c,row)
+    written = addressing.one_reply(row['plan_json'])
     current=None
     if situation:
         presented=situation['presented_at'] is not None
-        body=(situation['generated_json'] or {}).get('body',{}) if presented else {}
-        options = addressing.recipient_options(situation['input_json'], body)
         current={'situation_id':str(situation['situation_id']),'position':situation['position'],
                  'case_id':situation['case_id'],'case_version':situation['case_version'],
                  'state':situation['state'],'revision':situation['revision'],
                  'close_reason':situation['close_reason'],'admission_status':(situation['admission_json'] or {}).get('status'),
-                 'scene':body.get('scene'),'assignment':body.get('assignment'),
-                 'actors':addressing.participant_actors(situation['input_json'], body) if body else [],
-                 'default_recipients':options['turn']['default'], 'recipient_options':options,
-                 'materials':visible_items(c,situation,'participant') if presented else {},
-                 'history':visible_history(c,situation,'participant') if presented else [],
                  'draft':_draft_view(situation) if presented else {}}
+        if written:
+            current.update(_written_projection(c, row, situation, presented))
+        else:
+            body=(situation['generated_json'] or {}).get('body',{}) if presented else {}
+            options = addressing.recipient_options(situation['input_json'], body)
+            current.update(scene=body.get('scene'),assignment=body.get('assignment'),
+                actors=addressing.participant_actors(situation['input_json'], body) if body else [],
+                default_recipients=options['turn']['default'],recipient_options=options,
+                materials=visible_items(c,situation,'participant') if presented else {},
+                history=visible_history(c,situation,'participant') if presented else [])
     allowed,message,target,pending=_participant_actions(c,row,situation,at,timing)
     from Api.assessment import incidents
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
+        **({'execution_contract': addressing.ONE_REPLY, 'timing': row['plan_json']['timing']} if written else {}),
         'problems':incidents.list_active(c,assessment_id=row['assessment_id']),
         'state':row['status'],'position':row['position'],'planned_total':len(row['plan_json']['route']),
         'elapsed_seconds':timing['elapsed_seconds'],'remaining_seconds':timing['remaining_seconds'],
@@ -202,6 +238,7 @@ def prepare_position(c,row,position,at):
 
 def prepare(c,identity,owner,*,at=None):
     row=db.assessment(c,identity,owner=owner)
+    retirement.require_available(row["plan_json"].get("program"))
     at=at or db.now(c)
     expire(c,row,at)
     if row['status']=='planned':
@@ -228,7 +265,11 @@ def open_case(c,row,situation,at):
     db.event(c,situation['situation_id'],'opened',at,payload={'position':situation['position']})
     source = situation['input_json']
     structure = source.get('as_structure')
-    if structure is None:
+    if addressing.one_reply(row['plan_json']):
+        written = _written_body(row, situation)
+        opening = {'items': [item['id'] for item in written['materials']], 'recipients': ['participant']}
+        holdings, opening_turns = [], []
+    elif structure is None:
         opening = body['opening']
         holdings = [(actor['id'], actor['initial_items']) for actor in body['actors']]
         opening_turns = body['initial_turns']
@@ -249,10 +290,15 @@ def open_case(c,row,situation,at):
         prepare_position(c,row,next_position,at)
 
 
-def close_case(c,row,situation,at,reason):
+def close_case(c,row,situation,at,reason,*,submitted_text=None):
     if situation['state']=='closed':return situation['final_json']
     require(situation['presented_at'] is not None,'ASSESSMENT_UNPRESENTED_CASE_CANNOT_CLOSE')
-    db.event(c,situation['situation_id'],'closed',at,payload={'reason':reason})
+    closing = {'reason': reason}
+    if addressing.one_reply(row['plan_json']):
+        body = _written_body(row, situation)
+        closing.update(event_id=body['end_event'], submission=reason == 'explicit_submission',
+                       has_text=bool(submitted_text))
+    db.event(c,situation['situation_id'],'closed',at,payload=closing)
     c.execute('''UPDATE assessment_clock_intervals SET ended_at=%s
         WHERE assessment_id=%s AND situation_id=%s AND ended_at IS NULL''',
         (at,row['assessment_id'],situation['situation_id']))
@@ -304,7 +350,7 @@ def close_collection(c,row,at,reason):
 
 
 def expire(c,row,at):
-    if row['status']=='collection_closed':return
+    if row['status']=='collection_closed' or retirement.unavailable(row):return
     state=clock_state(c,row,at)
     if state['expired_at'] is not None:
         close_collection(c,row,state['expired_at'],state['reason'])
@@ -336,7 +382,9 @@ def _lock_participant_assessment(c, identity, owner):
     assignment = recovery.assignment_scope(c, identity, owner=owner, lock=True)
     if not recovery.active_assignment(assignment):
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
-    return db.assessment(c, identity, owner=owner)
+    row = db.assessment(c, identity, owner=owner)
+    retirement.require_available(row["plan_json"].get("program"))
+    return row
 
 
 def command(c,identity,owner,request_id,request,*,at=None):
@@ -357,15 +405,21 @@ def command(c,identity,owner,request_id,request,*,at=None):
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
     require(request.get('expected_position')==row['position'],'ASSESSMENT_POSITION_CONFLICT')
     situation=db.current(c,row)
+    written = addressing.one_reply(row['plan_json'])
+    if written and kind not in {'turn', 'submit'}:
+        require('recipients' not in request, addressing.COMMAND_CODE)
     if kind != 'finish':
         require(not pending_turn(c,row,situation),'ASSESSMENT_ACTION_PENDING')
     if kind in {'turn','submit'}:
         require(row['status']=='active' and situation is not None and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
         require(str(request.get('situation_id'))==str(situation['situation_id']),'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
         require(request.get('expected_revision')==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
-        recipients = addressing.command_recipients(situation['input_json'], situation['generated_json']['body'], request)
+        body = _written_body(row, situation) if written else situation['generated_json']['body']
+        recipients = addressing.command_recipients(situation['input_json'], body, request)
         text=request.get('text','')
         require(isinstance(text,str) and (bool(text.strip()) or kind=='submit'),'ASSESSMENT_TEXT_REQUIRED')
+        if written and not text.strip():
+            text = ''
     action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:
         error = _transition_error(row,situation)
@@ -385,13 +439,16 @@ def command(c,identity,owner,request_id,request,*,at=None):
             turn_id=request.get('turn_id') or str(uuid4())
             db.event(c,situation['situation_id'],'turn',at,author='participant',recipients=recipients,
                      text=text,payload={'request_id':request_id,'submission':kind=='submit'},identity=UUID(turn_id))
-        updated_draft = _draft_after_answer(situation, request, text, recipients)
+        updated_draft = _draft_after_answer(situation, request, text, [] if written else recipients)
         c.execute('UPDATE assessment_situations SET revision=revision+1,draft_json=%s::jsonb WHERE situation_id=%s',
                   (db.dump(updated_draft),situation['situation_id']))
         situation['revision']+=1
         situation['draft_json']=updated_draft
         from Api.assessment.compiled_dialogue import submission_needs_dialogue
-        if kind=='submit' and not (text.strip() and submission_needs_dialogue(c,situation,recipients)):
+        if written:
+            close_case(c, row, situation, at, 'explicit_submission', submitted_text=text)
+            advance(c, row, situation, at)
+        elif kind=='submit' and not (text.strip() and submission_needs_dialogue(c,situation,recipients)):
             close_case(c,row,situation,at,'explicit_submission')
             advance(c,row,situation,at)
         else:
@@ -423,7 +480,9 @@ def draft(c,identity,owner,situation_id,*,value=None,at=None):
         require(expected_revision is None or expected_revision==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
         version=previous.get('version',0)
         require(value['expected_version']==version,'DRAFT_VERSION_CONFLICT')
-        saved={'version':version+1,'text':value['text'],'recipients':value['recipients']}
+        if addressing.one_reply(row['plan_json']):
+            require(not value.get('recipients') and not value.get('recipient_choices'), addressing.COMMAND_CODE)
+        saved={'version':version+1,'text':value['text'],'recipients':value.get('recipients', [])}
         if 'recipient_choices' in value:
             saved['recipient_choices'] = value['recipient_choices']
         if value.get('edit_id') is not None:

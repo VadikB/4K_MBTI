@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from Api import database
-from Api.assessment import runtime, storage as db, incidents, problems, recovery
+from Api.assessment import runtime, storage as db, incidents, problems, recovery, retirement
 from Api.org_access import has_superadmin_access
 from Api.assessment.validation import require
 
@@ -75,6 +75,8 @@ def invoke(request,identity,operation,*args,**kwargs):
             scope = incidents.assessment_scope(c,identity,owner=int(user.id))
             if not scope:
                 raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
+            if scope.get("is_withdrawn") and (operation is not runtime.read or scope["status"] != "collection_closed"):
+                raise ValueError(retirement.ERROR)
             command = args[1].get('kind') if operation is runtime.command else None
             stage = ('transition' if command in {'start','next'} else 'closure' if command in {'submit','finish'}
                      else 'prepare' if operation is runtime.prepare else 'clock' if operation is runtime.read else None)

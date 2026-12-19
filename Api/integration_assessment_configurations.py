@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from Api.assessment import retirement
 from Api.assessment_configuration import definition_checksum
 
 
@@ -15,7 +16,11 @@ def list_published_configurations(connection) -> list[dict]:
                configuration.prompt_bundle_checksum,
                configuration.is_default,
                methodology.code AS methodology_code,
-               methodology_version.version AS methodology_version
+               methodology_version.version AS methodology_version,
+               (SELECT jsonb_agg(jsonb_build_object('code', p.code, 'version', p.version))
+                FROM assessment_program_definitions p
+                WHERE p.assessment_configuration_id = configuration.id
+                  AND p.status IN ('published', 'retired')) AS linked_programs
         FROM assessment_configurations configuration
         JOIN assessment_methodology_versions methodology_version
           ON methodology_version.id = configuration.methodology_version_id
@@ -31,6 +36,9 @@ def list_published_configurations(connection) -> list[dict]:
     ).fetchall()
     options = []
     for row in rows:
+        programs = row.get("linked_programs")
+        if programs and all(retirement.retired(program) for program in programs):
+            continue
         reference = {
             "schema_version": 1,
             "id": int(row["id"]),

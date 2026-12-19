@@ -6,6 +6,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from Api.assessment import retirement
 from scripts.build_m3_base_roles import validate_package
 
 
@@ -186,6 +187,12 @@ def definition_checksum(*, code: str, version: str, name: str, assignment_ref: s
 
 def publish_definition(connection, *, program: dict, role_ids: list[int], publisher_user_id: int) -> dict:
     """Publish the definition and its allowed roles in the caller's transaction."""
+    from Api.assessment import one_reply
+    retirement.require_available(program)
+    execution = program["source_refs_json"].get("assessment_execution") or {}
+    if one_reply.selected(program) or (isinstance(execution, dict) and "execution" in execution):
+        one_reply.require_stand(connection)
+        one_reply.validate(program, execution)
     definition = definition_checksum(
         code=program['code'], version=program['version'], name=program['name'],
         assignment_ref=program['assignment_ref'], mode=program['mode'],
@@ -256,6 +263,8 @@ def list_published(connection) -> list[dict]:
         GROUP BY p.id ORDER BY p.code,p.version""").fetchall()
     result = []
     for row in rows:
+        if retirement.retired(row):
+            continue
         item = dict(row)
         available_ids = {int(role['version_id']) for role in item.get('roles') or []}
         item['role_capabilities'] = _base_role_capabilities(
@@ -266,14 +275,19 @@ def list_published(connection) -> list[dict]:
 
 
 def allows_new_assignment(program: dict) -> bool:
-    """Use the same execution contract for selection, connection and issuance."""
+    """Historical format check retained for AC8 ownership classification."""
     from Api.assessment.assignment import supports_program
 
     return supports_program(program)
 
 
+def assignable(program: dict) -> bool:
+    """Check current admission without reclassifying historical connections as legacy data."""
+    return not retirement.retired(program) and allows_new_assignment(program)
+
+
 def list_assignable(connection) -> list[dict]:
-    return [program for program in list_published(connection) if allows_new_assignment(program)]
+    return [program for program in list_published(connection) if assignable(program)]
 
 
 def current_connection(connection, *, organization_id: int) -> dict | None:
@@ -307,7 +321,7 @@ def current_connection(connection, *, organization_id: int) -> dict | None:
 
 def assignment_options(connection, *, organization_id: int) -> dict:
     program = current_connection(connection, organization_id=organization_id)
-    if not program or program['program_status'] != 'published' or not allows_new_assignment(program):
+    if not program or program['program_status'] != 'published' or not assignable(program):
         return {'configurations': [], 'roles': []}
     configuration = connection.execute("""SELECT c.id,c.name,c.catalog_version_id
         FROM assessment_configurations c JOIN m5_catalogs catalog ON catalog.id=c.catalog_version_id
@@ -332,7 +346,7 @@ def validate_questionnaire_assignment(connection, *, organization_id: int,
     program = current_connection(connection, organization_id=organization_id)
     if not program:
         return None
-    if program['program_status'] != 'published':
+    if program['program_status'] != 'published' or retirement.retired(program):
         raise ValueError('PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS')
     if str(program['assignment_ref']) != str(assignment_ref or '').strip():
         raise ValueError('PROGRAM_ASSIGNMENT_REF_MISMATCH')
@@ -351,10 +365,6 @@ def connect(connection, *, organization_id: int, program_definition_id: int,
         if retired['request_fingerprint'] != fingerprint:
             raise ValueError('PROGRAM_CONNECTION_IDEMPOTENCY_CONFLICT')
         raise ValueError('PROGRAM_CONNECTION_OPERATION_RETIRED')
-    program = connection.execute("""SELECT * FROM assessment_program_definitions
-        WHERE id=%s""", (program_definition_id,)).fetchone()
-    if not program or program['status'] != 'published':
-        raise ValueError('PROGRAM_NOT_AVAILABLE')
     prior = connection.execute("""SELECT request_fingerprint FROM organization_assessment_program_connections
         WHERE organization_id=%s AND operation_id=%s""", (organization_id, operation_id)).fetchone()
     if prior:
@@ -369,8 +379,15 @@ def connect(connection, *, organization_id: int, program_definition_id: int,
             WHERE c.organization_id=%s AND c.operation_id=%s""",
             (organization_id,operation_id)).fetchone()
         return dict(row)
-    if not allows_new_assignment(program):
+    program = connection.execute("""SELECT * FROM assessment_program_definitions
+        WHERE id=%s""", (program_definition_id,)).fetchone()
+    if not program or program['status'] != 'published':
         raise ValueError('PROGRAM_NOT_AVAILABLE')
+    if not assignable(program):
+        raise ValueError('PROGRAM_NOT_AVAILABLE')
+    from Api.assessment import one_reply
+    if one_reply.selected(program):
+        one_reply.require_stand(connection)
     current = current_connection(connection, organization_id=organization_id)
     if current and int(current['program_definition_id']) == program_definition_id:
         return current
@@ -392,12 +409,21 @@ def public_program(value: dict | None) -> dict | None:
     """Program choice/connection APIs expose a ref, not hidden plan conditions."""
     if value is None:
         return None
-    available = allows_new_assignment(value)
+    available = assignable(value)
     if not available or value.get('program_status') == 'retired':
         value = {**value, 'available_for_new_assignments': False}
     if available:
         value = {**value, 'runtime_kind': 'assessment'}
     sources = dict(value.get('source_refs_json') or {})
+    if retirement.retired(value):
+        sources.pop('assessment_execution', None)
+        value = {**value, 'source_refs_json': sources}
+    execution = sources.get("assessment_execution")
+    if isinstance(execution, dict) and isinstance(execution.get("route"), list):
+        value = {**value, "planned_total": len(execution["route"])}
+        if execution.get("admission") == "synthetic_only":
+            sources.pop("assessment_execution")
+            return {**value, "source_refs_json": sources, "execution_contract": execution["execution"]["contract"]}
     snapshot = sources.get('pilot_plan_admission')
     if not isinstance(snapshot, dict):
         return dict(value)
@@ -413,10 +439,15 @@ def resolve(connection, *, organization_id: int, assignment_ref: str,
     program = current_connection(connection, organization_id=organization_id)
     if not program:
         raise ValueError('PROGRAM_NOT_CONNECTED')
-    if program['program_status'] != 'published' or not allows_new_assignment(program):
+    if program['program_status'] != 'published' or not assignable(program):
         raise ValueError('PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS')
     if program['assignment_ref'] != assignment_ref:
         raise ValueError('PROGRAM_ASSIGNMENT_REF_MISMATCH')
+    from Api.assessment import one_reply
+    if one_reply.selected(program):
+        one_reply.require_stand(connection)
+        if program_definition_id is None:
+            raise ValueError("PROGRAM_SOURCE_SELECTION_STALE")
     if program_definition_id is not None and program['program_definition_id'] != program_definition_id:
         raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     roles = connection.execute("""SELECT ar.role_profile_version_id,r.code AS role_code,

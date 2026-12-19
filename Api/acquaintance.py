@@ -96,15 +96,21 @@ def early_readiness(connection, *, user_id: int) -> dict:
         from Api.assessment.assignment import schema_available as assessment_schema
 
         if assessment_schema(connection):
-            active = connection.execute("""SELECT oa.assignment_ref, a.assessment_id
+            from Api.assessment import retirement
+
+            active = connection.execute(f"""SELECT oa.assignment_ref, a.assessment_id,
+                    {retirement.retired_sql('a')} AS withdrawn
                 FROM organization_assessment_assignments oa
                 LEFT JOIN assessments a ON a.assignment_id=oa.id AND a.owner_user_id=oa.recipient_user_id
                 WHERE oa.recipient_user_id=%s AND oa.organization_id=%s
                   AND oa.status='active' AND oa.revoked_at IS NULL
                   AND oa.assignment_ref<>'specialist-23-research-06'""", (user_id, organization["id"])).fetchall()
-            current_refs = {row["assignment_ref"] for row in active if row["assessment_id"] is not None}
+            current_refs = {row["assignment_ref"] for row in active
+                            if row["assessment_id"] is not None and not row.get("withdrawn")}
             if current_refs:
                 assignment_rows = [row for row in assignment_rows if row["assignment_ref"] in current_refs]
+            elif active and all(row.get("withdrawn") for row in active):
+                return _waiting_assignment(organization)
             elif active:
                 return _waiting('assessment_execution_unavailable', university=False, organization=organization)
     if managed and len(assignment_rows) > 1:
@@ -554,6 +560,9 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     user_context_version_id = None
     profile_id = None
     if binding is not None and str(user.get("full_name") or "").strip():
+        if not student:
+            from Api.assessment.one_reply import confirmed_context
+            professional = confirmed_context(connection, binding["assignment_id"], user_id, professional)
         previous = connection.execute('''SELECT conflicts_json FROM assessment_personalized_profiles
             WHERE user_id=%s AND organization_id=%s AND assessment_configuration_id=%s
             ORDER BY frozen_at DESC,id DESC LIMIT 1''',

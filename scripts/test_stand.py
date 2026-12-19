@@ -56,6 +56,9 @@ def environment(state):
         if state.get('browser_silent_turn') is True:
             env['AGENT4K_BROWSER_SILENT_TURN']='1'
     env['AGENT4K_SYNTHETIC_ONLY'] = '0' if state.get('provider_mode') == 'real' else '1'
+    if (env['AGENT4K_SYNTHETIC_ONLY'] == '1' and os.getenv('GITHUB_ACTIONS') == 'true'
+            and 'P4K_LEGACY04_CI_CLUSTER_TOKEN' in os.environ):
+        env.update(GITHUB_ACTIONS='true', P4K_LEGACY04_CI_CLUSTER_TOKEN=os.environ['P4K_LEGACY04_CI_CLUSTER_TOKEN'])
     if state.get('provider_mode') == 'real':
         # Explicit opt-in only. Values stay in the process environment and are
         # never copied to state.json, logs or evidence.

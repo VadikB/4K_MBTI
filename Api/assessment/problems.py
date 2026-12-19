@@ -2,7 +2,7 @@
 from datetime import datetime
 import re
 from uuid import UUID, uuid4
-from Api.assessment import incidents, storage as db
+from Api.assessment import incidents, retirement, storage as db
 from Api import preparation_observation as observations
 
 _M6_CAUSE_KEY = 'assessment:m6-terminal'
@@ -117,9 +117,11 @@ def _is_resolved(scope):
 
 
 def discover_failed_m6_without_problem(c):
-    historical = c.execute("""SELECT DISTINCT w.assessment_id
+    historical = c.execute(f"""SELECT DISTINCT w.assessment_id
         FROM assessment_work w JOIN assessment_situations s ON s.situation_id=w.situation_id
+        JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE w.state='failed' AND w.kind IN ('m6','m6_indicator') AND s.state='closed'
+          AND ({retirement.active_sql('a')})
           AND NOT EXISTS (SELECT 1 FROM assessment_situations prior
               JOIN assessment_problem_outbox o ON o.situation_id=prior.situation_id
               WHERE prior.assessment_id=w.assessment_id AND o.cause_key=%s)

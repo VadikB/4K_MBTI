@@ -129,8 +129,17 @@ def resolve_basis(c, result):
     require(saved['results']==result['results'] and saved['assessment_id']==result['assessment_id'],
             'ASSESSMENT_REPORT_RESULT_MISMATCH')
     payload=saved['results']; projections=[]
+    from Api.assessment import addressing, m6_binding
+    written = addressing.one_reply(payload['plan'])
+    if written:
+        frozen = db.assessment(c, result['assessment_id'], lock=False)
+        expected = {(item['situation_id'], target['indicator_id'])
+                    for item in m6_binding.presented(frozen)
+                    for target in frozen['plan_json']['route'][item['position']]['targets']}
+        actual = [(item['assessment_situation_id'], item['indicator_id']) for item in payload['observations']]
+        require(len(actual) == len(expected) and set(actual) == expected, 'ASSESSMENT_REPORT_M6_UNRESOLVED')
     for observation in payload['observations']:
-        pair=c.execute('''SELECT p.input_json,p.input_checksum,r.result_json,r.result_checksum
+        pair=c.execute('''SELECT p.*,r.result_json,r.result_checksum
             FROM assessment_m6_pairs p JOIN assessment_m6_results r ON r.pair_id=p.id
             WHERE p.id=%s AND p.assessment_id=%s''',
             (UUID(observation['revision_id']),UUID(result['assessment_id']))).fetchone()
@@ -139,6 +148,16 @@ def resolve_basis(c, result):
         require(checksum(source)==pair['input_checksum'] and checksum(value)==pair['result_checksum'] and
                 value==observation['m6_result'] and pair['input_checksum']==observation['input_checksum'],
                 'ASSESSMENT_REPORT_M6_CHANGED')
+        if written:
+            require(observation['assessment_situation_id'] == str(pair['situation_id'])
+                    and observation['indicator_id'] == pair['indicator_id']
+                    and observation['source_checksum'] == pair['source_checksum']
+                    and observation['result_checksum'] == pair['result_checksum']
+                    and observation['level'] == value['result']['level']
+                    and observation['outcome'] == value['result']['outcome']
+                    and observation['opportunity'] == value['result']['opportunity']['status'],
+                    'ASSESSMENT_REPORT_M6_CHANGED')
+            m6_binding.verify_pair(c, frozen, pair, criterion=observation['criterion'], accepted=pair)
         from Api.assessment.m6_result import validate
         validate(value['result'],source)
         criterion=source['criterion']; target=deepcopy(value['result'])

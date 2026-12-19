@@ -15,6 +15,9 @@ pytestmark=pytest.mark.integration
 
 @pytest.fixture
 def assessed(release_db,monkeypatch,request):
+    from tests.historical_specialist import before_retirement
+
+    before_retirement(monkeypatch)
     worker.dispatcher.stop()  # предыдущий owned DB может оставить только ожидающие test tickets
     monkeypatch.setattr(db,'now',lambda c:T)
     with release_db() as c:

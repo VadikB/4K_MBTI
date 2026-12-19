@@ -51,6 +51,8 @@ def build_specialist_passport_input(snapshot: dict, *, position: int, operation_
                 "assignment": start["Задание"],
                 "opening": opening,
                 "material_requirements": {material["ID"]: material for material in materials},
+                **({"parameters": scenario["Параметры персонализации"]}
+                   if "Параметры персонализации" in scenario else {}),
                 "action_links": [
                     {field: event[field] for field in ACTION_LINK_FIELDS if field in event}
                     for event in events if "Передаваемые материалы" in event or "Условия подготовки" in event

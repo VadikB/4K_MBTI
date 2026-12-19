@@ -1,0 +1,1 @@
+Оцени индикатор по записи до границы наблюдения, включая итоговое сообщение, если оно сдано. Проверь полноту выдачи по observation и opening_delivery. Используй исходные идентификаторы событий из allowed_refs и цитируй только участника по participant_fragments. Верни ровно один объект с полями decision, opportunity, fragments, rationale и action_proof по схеме ниже.

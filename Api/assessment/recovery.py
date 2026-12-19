@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from Api.assessment import addressing, incidents, passport, storage as db
+from Api.assessment import addressing, incidents, passport, retirement, storage as db
 from Api.m5_case_runtime import checksum
 
 
@@ -22,6 +22,7 @@ _STATUSES = {
     'unavailable': 'Повтор недоступен',
 }
 _REASONS = {
+    retirement.ERROR: 'Диалоговая версия программы «Специалист» снята с использования.',
     'ASSESSMENT_NOT_RETRYABLE': 'Для этой ситуации нет однозначной незавершённой работы.',
     'ASSESSMENT_COLLECTION_CLOSED': 'Сбор материала завершён или истекло его время.',
     'ASSESSMENT_ASSIGNMENT_INACTIVE': 'Назначение отозвано или не действует.',
@@ -74,6 +75,8 @@ def _active_scope(c, row, assignment, at):
 
     if not active_assignment(assignment):
         return 'ASSESSMENT_ASSIGNMENT_INACTIVE'
+    if retirement.retired(row['plan_json'].get('program', {})):
+        return retirement.ERROR
     if row['status'] == 'collection_closed' or runtime.clock_state(c, row, at)['expired_at'] is not None:
         return 'ASSESSMENT_COLLECTION_CLOSED'
     return None
@@ -93,6 +96,9 @@ def _snapshot_valid(row, situation):
         entry = plan['route'][position]
         package = source['prompts']
         ref = package['ref']
+        if addressing.one_reply(plan):
+            original = passport.prepare_input(plan, position, situation['situation_id'])
+            return all(source.get(key) == value for key, value in original.items())
         frozen = plan.get('as_prompt_package')
         return (source['operation_id'] == str(situation['situation_id'])
                 and source['position'] == position
@@ -333,6 +339,8 @@ def retry(c, identity, actor_id, request_id, request, *, problem_reference=None,
     if assignment is None:
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
     row = db.assessment(c, identity, owner=None if operator else actor_id)
+    if retirement.retired(row['plan_json'].get('program', {})):
+        raise Conflict(retirement.ERROR, recovery=_status('obsolete', _REASONS[retirement.ERROR]))
     at = at or db.now(c)
 
     def conflict(code, card=None):

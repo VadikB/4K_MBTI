@@ -250,6 +250,11 @@ def publication_plan(
     selected = sorted(set(int(value) for value in case_version_ids))
     if package["package_id"] == "m5-specialist-passports":
         from Api.specialist_publication import publication_plan as passport_plan
+        from Api import m5_one_reply_catalog
+        if package["package_version"] == m5_one_reply_catalog.PACKAGE_VERSION and (
+                len(selected) != len(case_version_ids) or organization_id is not None
+                or runtime_rule_version_id is not None or release_case_checksums is not None):
+            raise ValueError("SPECIALIST_PUBLICATION_SOURCE_MISMATCH")
         return passport_plan(connection, package, selected, usage_scope)
     diagnostic = package["manifest_json"].get("diagnostic_only") is True
     if diagnostic and (usage_scope != "qa" or organization_id is None or not selected):
@@ -337,6 +342,15 @@ def publication_plan(
     }
 
 
+def _require_installable_package(plan):
+    from Api import m5_specialist_passport_catalog
+
+    if plan["package_id"] == m5_specialist_passport_catalog.PACKAGE_ID:
+        from Api.specialist_publication import require_installable
+
+        require_installable(plan["package_version"])
+
+
 def publish_catalog(
     connection, *, catalog_id: str, catalog_version: str, package_db_id: int,
     case_version_ids: list[int], usage_scope: str, published_by: int, decision_basis: str,
@@ -361,6 +375,11 @@ def publish_catalog(
                             runtime_rule_version_id=runtime_rule_version_id,
                             release_case_checksums=(publisher_release["case_checksums"]
                                                     if publisher_release is not None else None))
+    from Api import m5_one_reply_catalog as written
+    candidate_package = (plan["package_id"], plan["package_version"]) == (written.PACKAGE_ID, written.PACKAGE_VERSION)
+    candidate_catalog = (catalog_id, catalog_version) == (written.CATALOG_ID, written.CATALOG_VERSION)
+    if candidate_package != candidate_catalog:
+        raise ValueError("SPECIALIST_PUBLICATION_CATALOG_MISMATCH")
     if publisher_release is not None:
         if not scenario_ref or not review_package:
             raise ValueError("M5_PUBLISHER_RELEASE_SOURCES_REQUIRED")
@@ -420,6 +439,7 @@ def publish_catalog(
                "published_by": published_by, "decision_basis": decision_basis.strip()}
     request_hash = checksum(request)
     if dry_run:
+        _require_installable_package(plan)
         return {"dry_run": True, "request_hash": request_hash, **plan}
     if not plan["publishable"]:
         raise ValueError("M5_CATALOG_CASE_NOT_ADMITTED")
@@ -436,6 +456,7 @@ def publish_catalog(
             raise ValueError("IDEMPOTENCY_CONFLICT")
         return {"dry_run": False, "idempotent": True, "catalog_db_id": int(existing["id"]),
                 "manifest_checksum": existing["manifest_checksum"]}
+    _require_installable_package(plan)
     manifest = {"schema_version": 1, "catalog_id": catalog_id, "catalog_version": catalog_version,
                 "package_ref": {"id": plan["package_id"], "version": plan["package_version"],
                                 "checksum": plan["package_checksum"]},
