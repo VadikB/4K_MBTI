@@ -30,6 +30,7 @@ import {
   PROFILE_NO_CHANGES_LABEL,
   PROFILE_NO_CHANGES_MESSAGE,
   DUTIES_DETAIL_EXAMPLE,
+  PERSONAL_DATA_CONSENT_URL,
 } from '../config.js';
 import { readApiResponse, createOperationId } from '../api.js';
 import {
@@ -49,8 +50,6 @@ import { destroyReportCompetencyBarChart } from './report.js';
 import { beginAssessmentPreparation } from './assessment.js';
 import { openDashboard } from './dashboard.js';
 import { openOnboardingScreen } from '../screen-loaders.js';
-
-const PERSONAL_DATA_CONSENT_URL = '/web/assets/docs/personal-data-consent.pdf';
 
 const getChatSubmitButton = () => chatForm.querySelector('button[type="submit"]');
 

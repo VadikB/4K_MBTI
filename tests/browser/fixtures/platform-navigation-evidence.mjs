@@ -39,7 +39,7 @@ export async function observePlatformNavigation(page) {
     const state = await record(label);
     expect(state.url).toBe(address);
     expect(state.section).toBe(section);
-    await expect(page.locator('#admin-organizations-panel .org-admin-product-header')).toBeVisible();
+    await expect(page.locator('[data-app-header]')).toBeVisible();
     expect(state.documents).toEqual(start.documents);
     expect(state.sessionReads).toEqual(start.sessionReads);
     expect(state.documentId).toBe(start.documentId);

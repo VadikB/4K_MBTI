@@ -1,3 +1,4 @@
+import { accountMenuButton } from './helpers/account-menu.mjs';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { startAdminProgramPreview } from '../../scripts/adm-program-ui-preview.mjs';
@@ -336,8 +337,7 @@ for (const width of [1440, 390, 320]) {
       expect(footer.bottom).toBe(footer.height);
       await target.screenshot({ path: info.outputPath(label + '-' + width + '.png'), fullPage: true, scale: 'css' });
     };
-    const account = page.locator('#admin-organizations-account-name');
-    if (width === 1440) await expect(account.getByText('Суперадминистратор', { exact: true })).toBeVisible();
+    const account = accountMenuButton(page);
     await account.focus();
     await page.keyboard.press('Tab');
     await expect(page.locator('#admin-open-organizations-button')).toBeFocused();
@@ -346,8 +346,8 @@ for (const width of [1440, 390, 320]) {
     await expect(page).toHaveURL(/org=4&view=admins/u);
     await expect(page.getByRole('heading', { name: 'Администраторы организации' })).toBeFocused();
     await account.click();
-    await expect(page.locator('#admin-organizations-menu-role')).toHaveText('Суперадминистратор платформы');
-    await expect(page.locator('#admin-organizations-menu-name')).toHaveText('Синтетический оператор');
+    await expect(page.locator('#app-account-menu button')).toHaveText(['Личный кабинет', 'Выйти']);
+    await expect(page.locator('[data-account-field="name"]')).toHaveText('Синтетический оператор');
     await account.click();
     await screenshot(page, 'product-admins-single');
     const more = page.locator('.admin-access-row summary');

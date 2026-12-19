@@ -20,7 +20,6 @@
 }
 
 .processing-panel {
-    min-height: 100vh;
     padding: 0 0 var(--space-5);
     background: var(--palette-outcome-canvas);
 }

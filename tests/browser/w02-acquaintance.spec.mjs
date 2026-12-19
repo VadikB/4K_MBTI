@@ -1,3 +1,4 @@
+import { accountMenuButton, chooseAccountItem } from './helpers/account-menu.mjs';
 import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -228,7 +229,7 @@ for (const width of [1440, 390, 320]) {
     await screenshot(`summary-${width}`);
     if (process.env.W02_SUMMARY_ONLY) {
       const styles = await page.evaluate(() => {
-        const selectors = ['#onboarding-report-issue', '.onboarding-composer', '.onboarding-composer-inner',
+        const selectors = ['.app-header-brand', '#onboarding-report-issue', '.onboarding-composer', '.onboarding-composer-inner',
           '.onboarding-send-placeholder', '.onboarding-answer', '#feature-list .onboarding-summary-label',
           '#feature-list .onboarding-summary-answer', '.onboarding-question-hint', '#feature-list .onboarding-summary-note',
           '.onboarding-section-label', '#onboarding-step-back', '#onboarding-next', '#onboarding-edit-answers'];
@@ -239,7 +240,7 @@ for (const width of [1440, 390, 320]) {
           const node = document.querySelector(selector), css = getComputedStyle(node), rect = node.getBoundingClientRect();
           return [selector, { ...Object.fromEntries(properties.map((key) => [key, css[key]])),
             rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, text: node.textContent, placeholder: node.placeholder }];
-        }).concat([['brandDot', { background: getComputedStyle(document.getElementById('onboarding-home'), '::after').backgroundColor }]]));
+        }));
       });
       await fs.writeFile(info.outputPath('add01-computed.json'), JSON.stringify(styles, null, 2));
     }
@@ -287,24 +288,23 @@ for (const width of [1440, 390, 320]) {
     await expect(page.locator('#onboarding-title')).toHaveText('Нужны сведения организации');
     await expect(page.locator('#onboarding-status-tail #onboarding-view-history')).toBeVisible();
     // Return through the product dashboard and its existing read-only history entry.
-    await page.locator('#onboarding-home').click();
+    await chooseAccountItem(page, 'Мои оценки');
     await expect(page.locator('#dashboard-panel')).toBeVisible();
-    await page.locator('#dashboard-panel .user-chip').click();
-    await page.locator('#dashboard-onboarding-button').click();
+    await chooseAccountItem(page, 'Как это работает');
     await expect(page.locator('#onboarding-title')).toHaveText('Знакомство завершено');
-    await expect(page.locator('.onboarding-answer')).toBeDisabled();
-    await expect(page.locator('#onboarding-home')).toBeEnabled();
+    await expect(page.locator('.onboarding-answer')).toBeHidden();
+    await expect(accountMenuButton(page)).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Изменить мои ответы', exact: true })).toHaveCount(0);
     await expect(page.locator('#onboarding-messages')).toContainText(edited);
     const geometry = await page.evaluate(() => {
       const panel = document.getElementById('onboarding-panel');
       const style = (selector) => getComputedStyle(panel.querySelector(selector));
-      const label = panel.querySelector('.onboarding-section-label').getBoundingClientRect();
+      const brand = document.querySelector('.app-header-brand').getBoundingClientRect();
       return { bodyWidth: document.documentElement.scrollWidth, panel: getComputedStyle(panel).backgroundColor,
         assistant: style('.onboarding-bubble').backgroundColor, user: style('.onboarding-message--user .onboarding-bubble').backgroundColor,
         focus: style('#onboarding-next').outlineColor, buttonHeight: panel.querySelector('#onboarding-next').getBoundingClientRect().height,
         composer: panel.querySelector('.onboarding-composer').getBoundingClientRect().bottom,
-        labelCenter: (label.left + label.right) / 2, labelRight: label.right, font: style('.onboarding-bubble').fontFamily };
+        brandLeft: brand.left, font: style('.onboarding-bubble').fontFamily };
     });
     expect(geometry.bodyWidth).toBeLessThanOrEqual(width);
     expect(geometry.panel).toBe('rgb(247, 247, 247)');
@@ -312,14 +312,18 @@ for (const width of [1440, 390, 320]) {
     expect(geometry.user).toBe('rgb(179, 235, 239)');
     expect(geometry.font).toContain('Onest');
     expect(geometry.composer).toBeLessThanOrEqual(width === 1440 ? 1024 : 844);
-    expect(geometry.buttonHeight).toBe(48);
-    if (width === 1440) expect(geometry.labelCenter).toBeCloseTo(width / 2, 0);
-    else expect(geometry.labelRight).toBeCloseTo(width - 16, 0);
+    expect(geometry.buttonHeight).toBe(0);
+    expect(geometry.brandLeft).toBe(width === 1440 ? 48 : 16);
     await fs.writeFile(info.outputPath('computed-styles.json'), JSON.stringify(geometry, null, 2));
     await screenshot(`history-${width}`);
     expect(errors).toEqual([]); expect(run.unexpected).toEqual([]);
     expect(run.writes.filter((w) => /prepare|\/start$/.test(w.path))).toEqual([]);
     expect(run.writes.filter((w) => w.body?.confirm === true)).toHaveLength(1);
+    // The local history link still returns to readiness, independently of the read-only menu entry.
+    await page.goto(base + '/?screen=onboarding');
+    await expect(page.locator('#onboarding-title')).toHaveText('Нужны сведения организации');
+    await page.locator('#onboarding-view-history').click();
+    await expect(page.locator('#onboarding-title')).toHaveText('Знакомство завершено');
     await next(page).click();
     await expect(page.locator('#onboarding-title')).toHaveText('Нужны сведения организации');
     expect(run.writes.filter((w) => /prepare|\/start$/.test(w.path))).toEqual([]);

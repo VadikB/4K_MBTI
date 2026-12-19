@@ -1,6 +1,6 @@
 
 import { state, persistAssessmentContext, clearAssessmentContext, safeStorage, STORAGE_KEYS, setCurrentScreen, applyJourneyAssessmentContext } from './state.js';
-import { authEmailForm, emailInput, authTokenForm, authCredentialEmailInput, authCredentialLabel, magicTokenInput, authPasswordConfirmField, authPasswordRequirements, authPasswordGenerateRow, authPasswordGenerateButton, authPasswordToggleButton, authPasswordConfirmInput, authPasswordConfirmToggleButton, requestMagicLinkButton, forgotPasswordButton, forgotPasswordCredentialButton, authTitle, authSubtitle, authEmailSent, authEmailSentAddress, authResendEmailButton, authResendCountdown, authChangeEmailButton, verifyMagicLinkButton, authStatus, authError, organizationInvitationContext, organizationInvitationName, organizationInvitationIntro, authChangeCredentialEmailButton, authCompleteContinueButton, authCompleteLogoutButton, adminAssessmentEmptyLogoutButton, chatForm, chatInput, restartButton, dashboardRestartButton, dashboardMobileExitButton, participantReturnManagementButton, dashboardProfileButton, dashboardOnboardingButton, adminLogoutButton, adminProfileButton, adminOpenReportsButton, adminOpenPromptLabButton, adminOpenMethodologyButton, adminSummaryOrganizationsButton, adminOpenRegressionTestsButton, adminRegressionTestsBackButton, adminRegressionTestsRunTechnicalButton, adminOrganizationsLogoutButton, adminOrganizationCreateForm, adminOrganizationSelect, adminOrganizationsList, adminReportsBackButton, adminReportsPrevButton, adminReportsNextButton, adminPromptLabBackButton, adminMethodologyBackButton, adminMethodologySearch, adminMethodologyPrevButton, adminMethodologyNextButton, adminMethodologyDetailClose, adminMethodologyDetailEdit, adminMethodologyDetailCancel, adminMethodologyDetailSave, adminMethodologyDrawerBackdrop, adminMethodologyTabLibrary, adminMethodologyTabBranches, adminMethodologyTabPassports, processingBackButton, reportBackButton, reportHomeButton, reportDownloadButton, reportInfoModal, reportInfoModalClose, reportsBackButton, profileBackButton, profileAvatarInput, profileEmail, profileTelegram, newUserExitButton, prechatExitButton, prechatStartButton, assessmentActionButton, startFirstAssessmentButton, libraryStartButton, welcomeProfileButton } from "./dom.js";
+import { authEmailForm, emailInput, authTokenForm, authCredentialEmailInput, authCredentialLabel, magicTokenInput, authPasswordConfirmField, authPasswordRequirements, authPasswordGenerateRow, authPasswordGenerateButton, authPasswordToggleButton, authPasswordConfirmInput, authPasswordConfirmToggleButton, requestMagicLinkButton, forgotPasswordButton, forgotPasswordCredentialButton, authTitle, authSubtitle, authEmailSent, authEmailSentAddress, authResendEmailButton, authResendCountdown, authChangeEmailButton, verifyMagicLinkButton, authStatus, authError, organizationInvitationContext, organizationInvitationName, organizationInvitationIntro, authChangeCredentialEmailButton, authCompleteContinueButton,  chatForm, chatInput,      adminOpenReportsButton, adminOpenPromptLabButton, adminOpenMethodologyButton, adminSummaryOrganizationsButton, adminOpenRegressionTestsButton, adminRegressionTestsBackButton, adminRegressionTestsRunTechnicalButton,  adminOrganizationCreateForm, adminOrganizationSelect, adminOrganizationsList, adminReportsBackButton, adminReportsPrevButton, adminReportsNextButton, adminPromptLabBackButton, adminMethodologyBackButton, adminMethodologySearch, adminMethodologyPrevButton, adminMethodologyNextButton, adminMethodologyDetailClose, adminMethodologyDetailEdit, adminMethodologyDetailCancel, adminMethodologyDetailSave, adminMethodologyDrawerBackdrop, adminMethodologyTabLibrary, adminMethodologyTabBranches, adminMethodologyTabPassports, processingBackButton, reportBackButton,  reportDownloadButton, reportInfoModal, reportInfoModalClose, reportsBackButton, profileBackButton, profileAvatarInput, profileEmail, profileTelegram,  prechatStartButton, assessmentActionButton, startFirstAssessmentButton, libraryStartButton } from "./dom.js";
 
 let organizationInvitationToken = '';
 
@@ -68,11 +68,11 @@ document.getElementById('organization-invitation-keep-session-button')?.addEvent
   window.location.assign('/');
 });
 import { advanceSessionGeneration, authenticatedJourneyErrorMessage, readApiResponse, createOperationId, accountPurgeErrorMessage } from './api.js';
-import { buildExistingUserAgentMessage, shouldOfferNoChangesQuickReply, hasRequiredProfileFields, isAdminUserPayload } from './utils/format.js';
+import { buildExistingUserAgentMessage, shouldOfferNoChangesQuickReply, hasRequiredProfileFields } from './utils/format.js';
 import { showError } from './components/errors.js';
 
 import { hideLoader } from './utils/loader.js';
-import { logoutAndReturnToStart } from './session.js';
+import { applyAuthenticatedAccount } from './session.js';
 import { setProfileStatus } from './components/profile-avatar.js';
 import { loadChat, loadProfile, loadAiWelcome, loadAssessmentRun, loadProcessing, loadReport, loadDashboard, loadAdminDashboard, loadAdminOrganizations, loadAdminRegressionTests, loadAdminPromptLab, loadAdminReports, loadAdminMethodology, openOnboardingScreen } from './screen-loaders.js';
 
@@ -609,10 +609,8 @@ const applyAuthResponse = async (data) => {
   state.authenticatedSessionGeneration = advanceSessionGeneration();
 
   state.sessionId = agent?.session_id || null;
-  state.pendingUser = data.user || null;
+  applyAuthenticatedAccount(data);
   state.dashboard = data.dashboard || null;
-  state.isAdmin = isAdminUserPayload(data.user, Boolean(data.is_admin));
-  state.adminDashboard = data.admin_dashboard || null;
   state.pendingRoleOptions = Array.isArray(agent?.role_options) ? agent.role_options : [];
   state.pendingActionOptions = Array.isArray(agent?.action_options) ? agent.action_options : [];
   state.pendingConsentTitle = agent?.consent_title || null;
@@ -624,7 +622,6 @@ const applyAuthResponse = async (data) => {
   state.pendingNoChangesQuickReply = data.exists && shouldOfferNoChangesQuickReply(state.pendingAgentMessage) && hasRequiredProfileFields(data.user);
 
   if (state.isAdmin) {
-    state.canAdmin = true;
     state.activeArea = 'management';
     state.sessionId = null;
     state.pendingAgentMessage = null;
@@ -1160,35 +1157,6 @@ if (authChangeCredentialEmailButton) {
   });
 }
 
-if (authCompleteLogoutButton) {
-  authCompleteLogoutButton.addEventListener('click', () => void logoutAndReturnToStart(authCompleteLogoutButton));
-}
-
-if (adminAssessmentEmptyLogoutButton) {
-  adminAssessmentEmptyLogoutButton.addEventListener('click', (event) =>
-    void logoutAndReturnToStart(event.currentTarget));
-}
-
-if (adminOrganizationsLogoutButton) {
-  adminOrganizationsLogoutButton.addEventListener('click', (event) =>
-    void logoutAndReturnToStart(event.currentTarget));
-}
-const adminAccountMenu = document.querySelector('.org-admin-account-menu');
-if (adminAccountMenu) {
-  adminAccountMenu.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !adminAccountMenu.open) return;
-    event.preventDefault();
-    adminAccountMenu.open = false;
-    adminAccountMenu.querySelector('summary')?.focus();
-  });
-  adminAccountMenu.addEventListener('focusout', (event) => {
-    if (!adminAccountMenu.contains(event.relatedTarget)) adminAccountMenu.open = false;
-  });
-  document.addEventListener('click', (event) => {
-    if (!adminAccountMenu.contains(event.target)) adminAccountMenu.open = false;
-  });
-}
-
 if (authCompleteContinueButton) {
   authCompleteContinueButton.addEventListener('click', async () => {
     if (authCompleteContinueButton.dataset.action === 'return-to-management' && state.canAdmin) {
@@ -1258,45 +1226,11 @@ chatForm.addEventListener('submit', async (event) => {
   withScreen(loadChat, (module) => module.sendChatMessage(text));
 });
 
-restartButton.addEventListener('click', (event) => {
-  void logoutAndReturnToStart(event.currentTarget);
-});
-
-dashboardRestartButton.addEventListener('click', (event) => {
-  void logoutAndReturnToStart(event.currentTarget);
-});
-
-if (dashboardMobileExitButton) {
-  dashboardMobileExitButton.addEventListener('click', (event) => {
-    void logoutAndReturnToStart(event.currentTarget);
-  });
-}
-
-if (participantReturnManagementButton) {
-  participantReturnManagementButton.addEventListener('click', () => {
-    withScreen(loadAdminOrganizations, (module) => module.openAdminOrganizations());
-  });
-}
-
-adminLogoutButton.addEventListener('click', (event) => {
-  void logoutAndReturnToStart(event.currentTarget);
-});
-
 if (adminOpenReportsButton) {
   adminOpenReportsButton.addEventListener('click', () => {
     withScreen(loadAdminReports, (module) => module.openAdminReports({ returnToManagement: false }));
   });
 }
-
-document.querySelectorAll('[data-admin-area]').forEach((button) => {
-  button.addEventListener('click', () => {
-    if (button.dataset.adminArea === 'assessment') {
-      withScreen(loadAdminDashboard, (module) => module.openAdminAssessmentDashboard());
-      return;
-    }
-    withScreen(loadAdminOrganizations, (module) => module.openAdminOrganizations());
-  });
-});
 
 const openOrganizationsFromNavigation = (event) => {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2307,39 +2241,8 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-dashboardProfileButton.addEventListener('click', () => {
-  withScreen(loadProfile, (module) => module.openProfile());
-});
-
-if (dashboardOnboardingButton) {
-  dashboardOnboardingButton.addEventListener('click', () => {
-    void openOnboardingScreen({ currentStep: 0, reviewMode: true });
-  });
-}
-
-if (adminProfileButton) {
-  adminProfileButton.addEventListener('click', () => {
-    withScreen(loadProfile, (module) => module.openProfile());
-  });
-}
-
-welcomeProfileButton.addEventListener('click', () => {
-  withScreen(loadProfile, (module) => module.openProfile());
-});
-
-
 for (const button of [assessmentActionButton,startFirstAssessmentButton,libraryStartButton,prechatStartButton]) {
   button?.addEventListener('click',()=>withScreen(loadAssessmentRun,(module)=>module.openAssignedAssessment()));
-}
-
-newUserExitButton.addEventListener('click', () => {
-  void logoutAndReturnToStart(newUserExitButton);
-});
-
-if (prechatExitButton) {
-  prechatExitButton.addEventListener('click', () => {
-    void logoutAndReturnToStart(prechatExitButton);
-  });
 }
 
 if (processingBackButton) {
@@ -2348,10 +2251,6 @@ if (processingBackButton) {
     withScreen(loadAiWelcome, (module) => module.openWelcomeScreen());
   });
 }
-
-reportHomeButton.addEventListener('click', () => {
-  withScreen(loadAiWelcome, (module) => module.openHomePage());
-});
 
 if (reportBackButton) {
   reportBackButton.addEventListener('click', () => {

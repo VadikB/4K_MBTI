@@ -1,3 +1,4 @@
+import { accountMenuButton, accountMenuItem, chooseAccountItem } from './helpers/account-menu.mjs';
 import { browserEvidence, isolatedLog } from './fixtures/run-evidence.mjs';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
@@ -356,8 +357,7 @@ test('ADM28 late confirmation after account change cannot populate the new accou
     await delayed; return fulfillJson(route, saved);
   });
   await preview.getByRole('button', { name: 'Подтвердить сведения' }).click();
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   const nextUser = { ...adminUser, id: 28, email: 'next@example.test', full_name: 'Account B' };
   await page.route('**/users/admin/organizations', (route) => fulfillJson(route, {
@@ -371,9 +371,10 @@ test('ADM28 late confirmation after account change cannot populate the new accou
   await page.locator('#request-magic-link-button').click();
   await page.locator('#magic-token-input').fill('synthetic-existing-password');
   await page.locator('#verify-magic-link-button').click();
-  await expect(page.locator('#admin-organizations-account-name')).toHaveText('Account B');
-  await expect(page.locator('#admin-organizations-logout-button')).toBeEnabled();
-  await expect(page.locator('#admin-organizations-logout-button')).toHaveText('Выйти');
+  await accountMenuButton(page).click();
+  await expect(page.locator('[data-account-field="name"]')).toHaveText('Account B');
+  await expect(accountMenuItem(page, 'Выйти')).toBeEnabled();
+  await page.keyboard.press('Escape');
   release();
   await page.locator('[data-organization-id="3"]').getByRole('button', { name: 'Данные организации', exact: true }).click();
   await expect(page.locator('.admin-questionnaire-preview')).toHaveCount(0);
@@ -413,18 +414,19 @@ test('ADM28 temporary restore failure offers retry and does not show login crede
   await expect(page.locator('#session-restore-title')).toHaveText('Не удалось восстановить сессию');
   await expect(page.locator('#session-restore-retry')).toBeVisible();
   await expect(page.locator('#email-input')).toBeHidden();
-  await expect(page.locator('.auth-release-badge')).toHaveText(`Релиз ${appRelease}`);
-  await expect(page.locator('.app-footer-release')).toBeHidden();
+  await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
+  await expect(page.locator('[data-app-footer-release]')).toBeHidden();
 });
 
-test('ADM28 initial HTML has a complete frontend version before JavaScript', async ({ browser }) => {
+test('ADM28 initial HTML contains an empty runtime release slot before JavaScript', async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   try {
     const page = await context.newPage();
     await page.goto(base);
     await expect(page.locator('#session-restore-panel')).toBeVisible();
-    await expect(page.locator('.auth-release-badge')).toHaveText(`Релиз ${appRelease}`);
-    await expect(page.locator('.app-footer-release')).toBeHidden();
+    await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
+    await expect(page.locator('[data-app-footer-release]')).toBeHidden();
+    await expect(page.locator('[data-app-release-number]')).toHaveText('');
     await expect(page.locator('#email-input')).toBeHidden();
   } finally { await context.close(); }
 });
@@ -553,8 +555,7 @@ test('P4K-SUP-UX-01 superadmin restores the platform organizations cabinet', asy
   await expect(page.locator('#platform-problems')).toContainText('Неразрешённых сбоев');
   await page.goBack();
   await expect(page.locator('.platform-navigation [aria-current="page"]')).toHaveText('Организации');
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   await expect(page.locator('.platform-navigation')).toBeHidden();
   await page.setViewportSize({ width: 390, height: 900 });
@@ -608,7 +609,7 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
     await expect(link(section)).toHaveAttribute('aria-current', 'page');
     await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
     expect(new URL(page.url()).searchParams.get('screen')).toBe(screen);
-    await expect(panel.locator('.org-admin-product-header')).toBeVisible();
+    await expect(page.locator('[data-app-header]')).toBeVisible();
   };
   const waitForRead = async (path, start) => expect.poll(() => requests.slice(start)).toContain(path);
   const registryUrl = base + '/?screen=admin-organizations';
@@ -777,14 +778,15 @@ test('P4K-SUP-UX-NAV-01 keeps the platform cabinet through navigation and histor
     try {
       await link('checks').click();
       await waitForRead(checksApi, checkStart);
-      await panel.locator('#admin-organizations-account-name').click();
-      await panel.locator('#admin-organizations-logout-button').click();
+      await chooseAccountItem(page, 'Выйти');
       await expect(page.locator('#auth-panel')).toBeVisible();
       await page.locator('#email-input').fill(nextUser.email);
       await page.locator('#request-magic-link-button').click();
       await page.locator('#magic-token-input').fill('synthetic-existing-password');
       await page.locator('#verify-magic-link-button').click();
-      await expect(panel.locator('#admin-organizations-account-name')).toHaveText(/Другой аккаунт/);
+      await accountMenuButton(page).click();
+      await expect(page.locator('[data-account-field="name"]')).toHaveText(/Другой аккаунт/);
+      await page.keyboard.press('Escape');
       const oldResponse = page.waitForResponse((response) => new URL(response.url()).pathname === checksApi);
       oldChecks({ items: [{ run_id: 'previous-account-run', profile: 'assessment' }], next_before: null });
       await (await oldResponse).finished();
@@ -1239,8 +1241,7 @@ test('PROGRAM01 R10 does not render the old connection result after logout', asy
   const form = page.locator('[data-action="connect-assessment-program"]');
   await form.locator('[name="program_definition_id"]').selectOption('11');
   await form.getByRole('button', { name: 'Подключить' }).click();
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   releaseReadback();
   await expect(page.locator('#auth-panel')).toBeVisible();
@@ -1292,7 +1293,8 @@ async function openAdminOrganizations(page, invitationHandler, organization = ad
     if (pathname === '/users/auth/email/password-login') return fulfillJson(route, {
       exists: true, user: adminUser, is_admin: true,
       agent: { session_id: 'admin', message: '', stage: 'admin', completed: true },
-      admin_dashboard: { metrics: [], insights: [], activity_series: [], competency_average: [] },
+      admin_dashboard: { metrics: [], insights: [], activity_series: [], competency_average: [], is_superadmin: isSuperadmin },
+      organization: { organization_id: organization.id, organization_name: organization.name },
     });
     if (pathname === '/users/admin/organizations' && route.request().method() === 'GET') {
       return fulfillJson(route, { is_superadmin: isSuperadmin, purge_preview_available: true, items: [organization] });
@@ -1667,8 +1669,7 @@ test('PROGRAM01 R06 does not render an old cancellation result after identity ch
   await page.getByRole('menuitem', { name: 'Отменить назначение оценки' }).click();
   await page.getByRole('dialog', { name: 'Отменить назначение?' })
     .getByRole('button', { name: 'Отменить назначение', exact: true }).click();
-  await page.locator('#admin-organizations-account-name').click();
-  await page.locator('#admin-organizations-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   release();
   await expect(page.locator('#admin-organizations-panel')).toBeHidden();
@@ -1751,15 +1752,14 @@ test('ADM-UI-01 keeps the sent menu to two items and moves deletion and incident
         operation_id: 'prep-known-11', description: 'Последний подтверждённый этап: подготовка кейсов.' } } },
   ] };
   await openAdminOrganizations(page, (route) => fulfillJson(route, { items: [] }), organization);
-  const account = page.locator('.org-admin-account-menu');
-  await expect(account.locator('#admin-organizations-account-name')).toHaveText('Admin');
-  await account.locator('summary').click();
-  await expect(account.locator('#admin-organizations-menu-name')).toHaveText('Admin');
-  await expect(account.locator('#admin-organizations-menu-role')).toHaveText('Администратор R03 Organization');
-  await expect(account.getByRole('button', { name: 'К сводке', exact: true })).toHaveCount(0);
-  await expect(account.getByRole('button', { name: 'Выйти' })).toBeVisible();
+  await expect(accountMenuButton(page)).toHaveText('A');
+  await accountMenuButton(page).click();
+  await expect(page.locator('[data-account-field="name"]')).toHaveText('Admin');
+  await expect(page.locator('[data-account-field="organization"]')).toHaveText('R03 Organization');
+  await expect(accountMenuItem(page, 'К сводке')).toHaveCount(0);
+  await expect(accountMenuItem(page, 'Выйти')).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(account).not.toHaveAttribute('open');
+  await expect(accountMenuButton(page)).toHaveAttribute('aria-expanded', 'false');
   const rows = page.locator('.admin-organization-member');
   await expect(rows.nth(0).getByRole('button', { name: 'Пригласить' })).toBeVisible();
   await expect(rows.nth(0).locator('.admin-organization-member-menu')).toHaveCount(0);
@@ -2224,7 +2224,7 @@ test('UX-FIX20-02 clears account A drafts and ignores its late preview after acc
   }
   await formA.getByRole('button', { name: 'Подтвердить сведения' }).click();
 
-  await page.evaluate(() => document.getElementById('admin-logout-button').click());
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   await page.unroute('**/users/**');
   const userB = { id: 29, email: 'admin-b@example.test', full_name: 'Admin B' };
@@ -2235,7 +2235,7 @@ test('UX-FIX20-02 clears account A drafts and ignores its late preview after acc
     if (pathname === '/users/auth/email/password-login') return fulfillJson(route, {
       exists: true, user: userB, is_admin: true,
       agent: { session_id: 'admin-b', message: '', stage: 'admin', completed: true },
-      admin_dashboard: { metrics: [], insights: [], activity_series: [], competency_average: [] },
+      admin_dashboard: { metrics: [], insights: [], activity_series: [], competency_average: [], is_superadmin: false },
     });
     if (pathname === '/users/admin/organizations' && route.request().method() === 'GET') {
       return fulfillJson(route, { is_superadmin: false, items: [{ ...adminOrganization, name: 'Organization B' }] });
@@ -2300,7 +2300,7 @@ test('UX-FIX20-02 keeps newer input when an older preview response arrives', asy
   await expect(stalePreview.locator('[data-action="confirm-questionnaire"]')).toBeHidden();
 });
 
-test('ADM19-02 routes org-admin own assessment by server journey and preserves management capability', async ({ page }) => {
+test('ADM19-02 opens the unassigned own assessment and preserves management capability', async ({ page }) => {
   const ownAdmin = { user_id: adminUser.id, email: adminUser.email, full_name: adminUser.full_name };
   const organization = {
     ...adminOrganization,
@@ -2313,7 +2313,7 @@ test('ADM19-02 routes org-admin own assessment by server journey and preserves m
   await page.route('**/users/18/session-bootstrap', (route) => fulfillJson(route, {
     user: adminUser, is_admin: true,
     dashboard: { current_assessments: [], completed_assessments: [] },
-    admin_dashboard: { metrics: [], insights: [], activity_series: [], competency_average: [] },
+    admin_dashboard: { metrics: [], insights: [], activity_series: [], competency_average: [], is_superadmin: false },
   }));
   await page.route('**/users/18/journey-state', (route) => fulfillJson(route, {
     next_action: 'wait_for_acquaintance_data', profile: { status: 'incomplete' },
@@ -2325,11 +2325,13 @@ test('ADM19-02 routes org-admin own assessment by server journey and preserves m
   const card = page.locator('[data-organization-id="3"]');
   await card.getByRole('button', { name: 'Данные организации' }).click();
   await card.locator('[data-action="preview-early-data"] [name="purpose"]').fill('Черновик цели оценки');
-  await page.getByRole('button', { name: 'Моя оценка' }).click();
+  await chooseAccountItem(page, 'Моя оценка');
   await expect(page.getByRole('heading', { name: 'Оценка пока не назначена' })).toBeVisible();
   await expect(page.locator('#admin-assessment-empty-panel')).toBeVisible();
   await expect(page.locator('#participant-area-navigation')).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Моя оценка', exact: true }).filter({ visible: true })).toHaveCount(1);
+  await accountMenuButton(page).click();
+  await expect(accountMenuItem(page, 'Моя оценка')).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('Escape');
   await expect(page.locator('#admin-assessment-empty-panel [data-self-participation-description]'))
     .toContainText('Вы можете назначить себе оценку');
   await expect(page.locator('#auth-complete-panel')).toBeHidden();
@@ -2342,7 +2344,7 @@ test('ADM19-02 routes org-admin own assessment by server journey and preserves m
   await expect(card.locator('[data-admin-view="people"]')).toBeVisible();
   await card.getByRole('button', { name: 'Данные организации' }).click();
   await expect(card.locator('[data-action="preview-early-data"] [name="purpose"]')).toHaveValue('Черновик цели оценки');
-  await page.getByRole('button', { name: 'Моя оценка' }).click();
+  await chooseAccountItem(page, 'Моя оценка');
   await expect(page.getByRole('heading', { name: 'Оценка пока не назначена' })).toBeVisible();
 
   await page.reload();
@@ -2392,11 +2394,11 @@ test('ADM19-02 opens the own saved M8 report and returns to management', async (
   await page.route('**/users/assessment/m8/history', (route) => fulfillJson(route, { assessments: [] }));
   await page.route('**/users/assessment/m8/reports/report-own/comparison', (route) => fulfillJson(route, { mode: 'none', skills: [] }));
 
-  await page.getByRole('button', { name: 'Моя оценка' }).click();
+  await chooseAccountItem(page, 'Моя оценка');
   await expect(page.getByRole('heading', { name: 'Мои оценки' })).toBeVisible();
   await page.locator('#completed-assessments').getByRole('button', { name: 'Открыть отчёт', exact: true }).click();
   await expect(page.locator('#m8-report-chart svg')).toBeVisible();
-  await page.locator('#participant-return-management-button').click();
+  await chooseAccountItem(page, 'Управление');
   await expect(page.locator('#admin-organizations-panel')).toBeVisible();
 });
 
@@ -3071,11 +3073,12 @@ test('R03 AUTH 01 and password creation keep canonical R01 metrics', async ({ pa
 });
 
 test('R04 shared footer stays in document flow and stacks on mobile', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-19T12:00:00Z'));
   await baseRoutes(page);
   await page.goto(base);
   const footer = page.locator('.app-footer');
   await expect(footer).toBeVisible();
-  await expect(footer).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(footer).toHaveCSS('background-color', 'rgb(246, 249, 249)');
   await expect(footer.getByText('Политика конфиденциальности')).toBeVisible();
   await expect(footer.getByText('Согласие на обработку персональных данных')).toBeVisible();
   await expect(footer.getByText('© 2026 LIDUM')).toBeVisible();
@@ -3084,7 +3087,9 @@ test('R04 shared footer stays in document flow and stacks on mobile', async ({ p
   await expect(footer).toHaveCSS('position', 'static');
   await page.setViewportSize({ width: 360, height: 760 });
   await expect(page.locator('#email-input')).toHaveCSS('font-size', '16px');
-  await expect(page.locator('.app-footer-documents')).toHaveCSS('flex-direction', 'column');
+  const [privacy, consent] = await footer.locator('[data-footer-document]').all();
+  const first = await privacy.boundingBox();
+  expect((await consent.boundingBox()).y).toBe(first.y + first.height + 8);
   const layout = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
@@ -3092,7 +3097,7 @@ test('R04 shared footer stays in document flow and stacks on mobile', async ({ p
   expect(layout.scrollWidth).toBe(layout.clientWidth);
 });
 
-test('REL-VERSION-01 shows one build number on auth and common areas, with a safe fallback', async ({ page }) => {
+test('REL-VERSION-01 shows the runtime version only in the common footer across panels', async ({ page }) => {
   await page.route('**/users/**', (route) => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname === '/users/session/restore') return fulfillJson(route, { authenticated: false });
@@ -3100,19 +3105,19 @@ test('REL-VERSION-01 shows one build number on auth and common areas, with a saf
     return fulfillJson(route, {}, 404);
   });
   await page.goto(base);
-  await expect(page.locator('.auth-header-brand')).toHaveText('4К Ассистент');
-  await expect(page.locator('.auth-header-brand')).toBeVisible();
-  await expect(page.locator('.auth-release-badge')).toHaveText(`Релиз ${appRelease}`);
-  await expect(page.locator('.app-footer-release')).toBeHidden();
+  await expect(page.locator('.app-header-brand')).toHaveText('4К Ассистент');
+  await expect(page.locator('.app-header-brand')).toBeVisible();
+  await expect(page.locator('[data-app-release-badge]')).toHaveCount(0);
+  await expect(page.locator('[data-app-footer-release]')).toHaveText('· Релиз 2.0.7');
   await page.setViewportSize({ width: 360, height: 760 });
-  await expect(page.locator('.auth-release-badge')).toBeInViewport();
+  await expect(page.locator('.app-header-brand')).toBeInViewport();
   await page.locator('#auth-panel').evaluate((panel) => panel.classList.add('hidden'));
   await page.locator('#auth-complete-panel').evaluate((panel) => panel.classList.remove('hidden'));
-  await expect(page.locator('.app-footer-release')).toHaveText(`Версия ${appRelease}`);
-  await expect(page.locator('.app-footer-release')).toBeVisible();
+  await expect(page.locator('.app-footer-meta')).toContainText('LIDUM · Релиз 2.0.7');
   await page.locator('#auth-complete-panel').evaluate((panel) => panel.classList.add('hidden'));
   await page.locator('#chat-panel').evaluate((panel) => panel.classList.remove('hidden'));
-  await expect(page.locator('.app-footer')).toBeHidden();
+  await expect(page.locator('.app-footer')).toBeVisible();
+  await expect(page.locator('[data-app-release-number]:visible')).toHaveCount(1);
 });
 
 test('R03 refresh obeys server journey and fails closed on journey outage', async ({ page }) => {
@@ -3138,7 +3143,7 @@ test('R03 refresh obeys server journey and fails closed on journey outage', asyn
   });
   await page.goto(base);
   await expect(page.locator('#dashboard-panel')).toBeVisible();
-  await expect(page.locator('.app-footer--participant')).toHaveCSS('background-color', 'rgb(247, 247, 247)');
+  await expect(page.locator('.app-footer')).toHaveCSS('background-color', 'rgb(246, 249, 249)');
 
   journeyStatus = 503;
   await page.reload();
@@ -3999,7 +4004,7 @@ test('PARTICIPANT-LAYOUT-01 keeps early W02 waiting text and actions readable', 
       const copy = node.querySelector('.auth-complete-copy'), description = node.querySelector('#auth-complete-description');
       const card = node.querySelector('.auth-complete-card'), actions = node.querySelector('.auth-complete-actions');
       const rect = (n) => { const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom }; };
-      return { card: rect(card), main: rect(node), header: rect(document.querySelector('.auth-header')), footer: rect(document.querySelector('.app-footer')),
+      return { card: rect(card), main: rect(node), header: rect(document.querySelector('.app-header')), footer: rect(document.querySelector('.app-footer')),
         copyWidth: copy.getBoundingClientRect().width, textWidth: description.getBoundingClientRect().width,
         cardWidth: card.getBoundingClientRect().width, scrollWidth: document.documentElement.scrollWidth,
         buttons: [...actions.querySelectorAll('button')].map((b) => ({ height: b.getBoundingClientRect().height, width: b.getBoundingClientRect().width })),
@@ -4007,7 +4012,7 @@ test('PARTICIPANT-LAYOUT-01 keeps early W02 waiting text and actions readable', 
     });
     expect(geometry.scrollWidth).toBeLessThanOrEqual(width);
     expect(geometry.textWidth).toBeGreaterThan(width === 1440 ? 600 : 250);
-    await expect(page.locator('.auth-header')).toBeVisible();
+    await expect(page.locator('.app-header')).toBeVisible();
     expect(geometry.copyWidth).toBe(geometry.textWidth);
     expect(geometry.cardWidth).toBe(width === 1440 ? 760 : 358);
     for (const button of geometry.buttons) expect(button.height).toBe(48);
@@ -4019,7 +4024,9 @@ test('PARTICIPANT-LAYOUT-01 keeps early W02 waiting text and actions readable', 
     await fs.writeFile(target.replace('.png', '.json'), JSON.stringify(geometry, null, 2));
     const before = checks; await panel.getByRole('button', { name: 'Проверить готовность' }).click();
     await expect.poll(() => checks).toBeGreaterThan(before);
-    await expect(panel.getByRole('button', { name: 'Выйти' })).toBeVisible();
+    await accountMenuButton(page).click();
+    await expect(accountMenuItem(page, 'Выйти')).toBeVisible();
+    await page.keyboard.press('Escape');
     await page.locator('#auth-complete-description').evaluate((node) => { node.textContent = 'ОченьДлинноеСообщение'.repeat(40); });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }

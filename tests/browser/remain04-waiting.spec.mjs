@@ -1,3 +1,4 @@
+import { accountMenuButton, accountMenuItem, chooseAccountItem } from './helpers/account-menu.mjs';
 import { test, expect } from '@playwright/test';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -92,8 +93,7 @@ test('REMAIN04 waiting login/direct/reload/check, viewports/text200/focus, then 
   for (const width of [1440,1366,768,390,320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(check).toBeInViewport();
-    await page.locator('#auth-complete-logout-button').scrollIntoViewIfNeeded();
-    await expect(page.locator('#auth-complete-logout-button')).toBeInViewport();
+    await expect(accountMenuButton(page)).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: info.outputPath(`waiting-${width}.png`), fullPage: true });
   }
@@ -111,8 +111,11 @@ test('REMAIN04 waiting login/direct/reload/check, viewports/text200/focus, then 
   await page.keyboard.press('Escape');
   await expect(replies).toBeHidden();
   await expect(appeals).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(page.locator('#auth-complete-logout-button')).toBeFocused();
+  await accountMenuButton(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(accountMenuItem(page, 'Выйти')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(accountMenuButton(page)).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.screenshot({ path: info.outputPath('waiting-text200.png'), fullPage: true });
   expect(run.writes).toEqual(permittedAuth);
@@ -156,12 +159,12 @@ test('REMAIN04 closing replies keeps focus advanced past the dialog trigger', as
   await dialog.evaluate((node) => {
     // Simulate Tab moving focus after native close and before the queued cleanup handler.
     node.addEventListener('close', () => {
-      document.getElementById('auth-complete-logout-button').focus();
+      document.querySelector('.app-header-avatar').focus();
     }, { capture: true, once: true });
   });
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator('#auth-complete-logout-button')).toBeFocused();
+  await expect(accountMenuButton(page)).toBeFocused();
 });
 
 test('REMAIN04 late waiting response after logout cannot restore participant', async ({ page }) => {
@@ -174,7 +177,7 @@ test('REMAIN04 late waiting response after logout cannot restore participant', a
   const request = page.waitForRequest('**/users/8/journey-state');
   await check.click();
   await request;
-  await page.locator('#auth-complete-logout-button').click();
+  await chooseAccountItem(page, 'Выйти');
   await expect(page.locator('#auth-panel')).toBeVisible();
   release();
   await expect(page.locator('#auth-complete-panel')).toBeHidden();

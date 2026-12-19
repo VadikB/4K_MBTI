@@ -1,9 +1,6 @@
-import { state, persistAssessmentContext, setCurrentScreen, applyJourneyAssessmentContext } from '../../state.js';
+import { state, persistAssessmentContext, setCurrentScreen } from '../../state.js';
 import {
   adminPanel,
-  adminUserName,
-  adminUserRole,
-  adminAvatar,
   adminTitle,
   adminOpenMethodologyButton,
   adminSummaryOrganizationsButton,
@@ -11,10 +8,8 @@ import {
   adminOpenPromptLabButton,
   adminMetricsGrid,
 } from '../../dom.js';
-import { sanitizeDisplayRole, buildInitials } from '../../utils/format.js';
-import { hideAllPanels, syncUrlState } from '../../router.js';
+import { hideAllPanels, openAdminAssessmentEmpty, syncUrlState } from '../../router.js';
 import { readApiResponse } from '../../api.js';
-import { loadUserJourneyState } from '../../session.js';
 
 export const renderAdminDashboard = () => {
   const adminDashboard = state.adminDashboard;
@@ -22,11 +17,6 @@ export const renderAdminDashboard = () => {
   if (!adminDashboard || !user) {
     return;
   }
-  const adminPosition = sanitizeDisplayRole(user.job_description || '') || 'Администратор';
-
-  adminUserName.textContent = user.full_name || 'Администратор системы';
-  adminUserRole.textContent = adminPosition;
-  adminAvatar.textContent = buildInitials(user.full_name || 'Администратор системы');
   adminTitle.textContent = adminDashboard.title || 'Сводный отчет';
   const isSuperadmin = Boolean(adminDashboard.is_superadmin);
   if (adminSummaryOrganizationsButton) {
@@ -79,66 +69,41 @@ export const openAdminDashboard = () => {
   renderAdminDashboard();
 };
 
-export const openAdminAssessmentDashboard = async () => {
-  if (!state.pendingUser?.id) {
-    return;
-  }
+export const openAdminAssessmentDashboard = async ({ restore = false } = {}) => {
+  if (!state.pendingUser?.id || !state.canAdmin || state.adminDashboard?.is_superadmin) return;
+
   const ownerId = state.pendingUser.id;
   const epoch = state.identityEpoch;
   const screen = state.currentScreen;
-  const current = () => state.pendingUser?.id === ownerId && state.identityEpoch === epoch && state.currentScreen === screen;
+  const address = window.location.href;
+  const current = () => state.pendingUser?.id === ownerId && state.identityEpoch === epoch &&
+    state.currentScreen === screen && window.location.href === address;
   const { saveAdminOrganizationsNavigation } = await import('./organizations.js');
+  const { loadDashboard } = await import('../../screen-loaders.js');
   if (!current()) return;
-  saveAdminOrganizationsNavigation();
-  const response = await fetch('/users/' + ownerId + '/session-bootstrap', { credentials: 'same-origin' });
-  const bootstrap = await readApiResponse(response, 'Не удалось открыть собственную оценку.');
-  if (!current()) return;
-  if (!bootstrap.is_admin || bootstrap.admin_dashboard?.is_superadmin) {
-    throw new Error('Личная оценка доступна только администратору организации.');
+  const { organizationId } = saveAdminOrganizationsNavigation();
+  let user = state.pendingUser;
+  let dashboard = state.dashboard;
+
+  if (!restore || !dashboard) {
+    const response = await fetch('/users/' + ownerId + '/session-bootstrap', { credentials: 'same-origin' });
+    const bootstrap = await readApiResponse(response, 'Не удалось открыть собственную оценку.');
+    if (!current()) return;
+    if (bootstrap.is_admin !== true || bootstrap.admin_dashboard?.is_superadmin) {
+      throw new Error('Личная оценка доступна только администратору организации.');
+    }
+    user = bootstrap.user;
+    dashboard = bootstrap.dashboard;
   }
-  const journey = await loadUserJourneyState({ allowAdmin: true });
+
+  const hasAssessments = dashboard?.completed_assessments?.length ||
+    dashboard?.current_assessments?.some((card) => card.status !== 'unassigned');
+  const participant = hasAssessments ? await loadDashboard() : null;
   if (!current()) return;
-  state.pendingUser = bootstrap.user;
-  state.dashboard = bootstrap.dashboard;
-  state.adminDashboard = bootstrap.admin_dashboard || state.adminDashboard;
-  applyJourneyAssessmentContext(journey);
-  state.canAdmin = true;
+  state.pendingUser = user;
+  state.dashboard = dashboard;
   state.activeArea = 'assessment';
   state.isAdmin = false;
-  state.preparedAssessmentStartResponse = null;
-  state.assessmentPreparationStatus = 'idle';
-  state.assessmentPreparationProgressPercent = 0;
-  persistAssessmentContext();
-  if (journey?.next_action === 'wait_for_acquaintance_data') {
-    const { openAcquaintanceWaiting } = await import('../../router.js');
-    const { organizationId } = saveAdminOrganizationsNavigation();
-    openAcquaintanceWaiting(journey.acquaintance?.readiness, { organizationId });
-    return;
-  }
-  if (journey?.next_action === 'show_onboarding') {
-    const { openOnboardingScreen } = await import('../../screen-loaders.js');
-    await openOnboardingScreen({ currentStep: Number(journey.onboarding?.current_step || 0) });
-    return;
-  }
-  if (journey?.next_action === 'complete_profile') {
-    const { recoverProfileCompletionForAssessment } = await import('../profile-recovery.js');
-    await recoverProfileCompletionForAssessment({ resumeAssessment: false });
-    return;
-  }
-  if (journey?.next_action === 'show_dashboard') {
-    const { loadDashboard } = await import('../../screen-loaders.js');
-    (await loadDashboard()).openDashboard();
-    return;
-  }
-  if (journey?.next_action === 'resume_assessment') {
-    const { loadAssessmentRun } = await import('../../screen-loaders.js');
-    await (await loadAssessmentRun()).openAssignedAssessment();
-    return;
-  }
-  if (['show_processing', 'show_assessment_error'].includes(journey?.next_action)) {
-    const { loadProcessing } = await import('../../screen-loaders.js');
-    (await loadProcessing()).openProcessing();
-    return;
-  }
-  throw new Error('Не удалось определить актуальный этап собственной оценки.');
+  if (participant) participant.openDashboard({ replaceUrl: restore });
+  else openAdminAssessmentEmpty({ organizationId, replace: restore });
 };

@@ -1,3 +1,4 @@
+import { chooseAccountItem, returnToAssessments } from './helpers/account-menu.mjs';
 /** U02 browser + actual FastAPI + an owned PostgreSQL database. The provider is controlled. */
 import { chromium, expect, request } from '@playwright/test';
 import { spawn } from 'node:child_process';
@@ -659,9 +660,7 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
     const myCabinet = async () => {
       if (role === 'admin') {
         await expect(page.locator('#admin-organizations-panel')).toBeVisible();
-        const account = page.locator('.org-admin-account-menu summary');
-        await account.click();
-        await page.getByRole('button', { name: 'Моя оценка', exact: true }).click();
+        await chooseAccountItem(page, 'Моя оценка');
       }
       await expect(card).toBeVisible();
     };
@@ -724,13 +723,13 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
       });
       expect(Date.parse(snapshot.dashboard.current_assessments[0].calendar_deadline)).toBe(Date.parse(between.calendar_deadline));
     });
-    await panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+    await returnToAssessments(page, role);
     await control('tick');
     await expect(card).toContainText(completed + ' из ' + planned);
     await expect(card).toContainText('Между ситуациями');
     await check();
     if (role === 'admin') {
-      await page.locator('#participant-return-management-button').click();
+      await chooseAccountItem(page, 'Управление');
       const organization = page.locator('[data-organization-id="' + target.organization_id + '"]');
       await organization.getByRole('button', { name: 'Участники оценки', exact: true }).click();
       const row = organization.locator('[data-member-user-id="' + ownerId + '"]');
@@ -823,8 +822,7 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
       expect(situation.submission_count).toBeGreaterThan(0);
     }
     const loggedOut = page.waitForResponse(response => response.url().endsWith('/users/session/logout'));
-    await page.locator('#dashboard-panel [data-header-user-menu]').hover();
-    await page.locator('#dashboard-restart-button').click();
+    await chooseAccountItem(page, 'Выйти');
     await page.getByRole('dialog', { name: 'Выйти из кабинета?' }).getByRole('button', { name: 'Выйти' }).click();
     await loggedOut;
     await expect(page.locator('#email-input')).toBeVisible();
@@ -858,7 +856,7 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
     expect(opened.legacy).toEqual({ cycles: 0, sessions: 0 });
     expect(opened.program_definition_id).toBe(initial.id);
     expect(opened.positions.slice(0, completed)).toEqual(submittedBefore);
-    await panel.getByRole('button', { name: 'Мои оценки', exact: true }).click();
+    await returnToAssessments(page, role);
     await expect(card).toBeVisible();
     // The editor reads runtime after each command and periodically. A late GET
     // can legitimately close collection, which would mask the cabinet-only check.

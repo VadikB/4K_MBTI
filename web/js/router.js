@@ -2,6 +2,7 @@ import { waitingPresentation, readinessIcon } from './readiness-presentation.js'
 import { state, persistAssessmentContext, clearAssessmentContext } from './state.js';
 import { mountAdminSelfParticipation } from './components/admin-self-participation.js';
 import { openParticipantReplies } from './components/participant-appeals.js';
+import { refreshAppHeader } from './components/app-header.js';
 import {
   authPanel,
   authCompletePanel,
@@ -33,7 +34,6 @@ import {
   processingPanel,
   reportPanel,
   chatPanel,
-  participantAreaNavigation,
 } from './dom.js';
 
 const acquaintanceReplies = authCompletePanel?.querySelector('#auth-complete-appeals');
@@ -43,7 +43,7 @@ export const hideAllPanels = () => {
   document.getElementById('assessment-run-panel')?.classList.add('hidden');
   document.querySelector('dialog[open] .participant-replies')?.closest('dialog').close();
   document.getElementById('session-restore-panel')?.classList.add('hidden');
-  participantAreaNavigation?.classList.toggle('hidden', !state.canAdmin || state.activeArea !== 'assessment');
+  refreshAppHeader({ close: true });
   authPanel.classList.add('hidden');
   authCompletePanel?.classList.add('hidden');
   onboardingPanel.classList.add('hidden');
@@ -81,19 +81,23 @@ export const openAuthComplete = () => {
   window.history.replaceState({ screen: 'auth-complete' }, '', '/?screen=auth-complete');
 };
 
-export const openAcquaintanceWaiting = (readiness = {}, { organizationId } = {}) => {
+export const openAdminAssessmentEmpty = ({ organizationId, replace = false } = {}) => {
   hideAllPanels();
-  const assignmentMissing = readiness.status === 'waiting_for_assignment';
-  if (assignmentMissing && state.canAdmin && !state.adminDashboard?.is_superadmin) {
-    participantAreaNavigation?.classList.add('hidden');
-    state.currentScreen = 'admin-assessment-empty';
-    state.activeArea = 'assessment';
-    persistAssessmentContext();
-    adminAssessmentEmptyPanel?.classList.remove('hidden');
-    if (adminAssessmentEmptyPanel) void mountAdminSelfParticipation(adminAssessmentEmptyPanel, { organizationId });
-    window.history.replaceState({ screen: 'admin-assessment-empty' }, '', '/?screen=admin-assessment-empty');
+  state.currentScreen = 'admin-assessment-empty';
+  state.activeArea = 'assessment';
+  state.isAdmin = false;
+  persistAssessmentContext();
+  adminAssessmentEmptyPanel.classList.remove('hidden');
+  void mountAdminSelfParticipation(adminAssessmentEmptyPanel, { organizationId });
+  syncUrlState('admin-assessment-empty', { replace });
+};
+
+export const openAcquaintanceWaiting = (readiness = {}) => {
+  if (readiness.status === 'waiting_for_assignment' && state.canAdmin && !state.adminDashboard?.is_superadmin) {
+    openAdminAssessmentEmpty({ organizationId: readiness.organization_id, replace: true });
     return;
   }
+  hideAllPanels();
   state.currentScreen = 'auth-complete';
   persistAssessmentContext();
   const presentation = waitingPresentation(readiness);
@@ -141,9 +145,10 @@ export const navigateToScreen = (screen) => {
 };
 
 export const syncUrlState = (screen, options = {}) => {
-  const { replace = false, organizationId, organizationView, organizationAnchor, assessmentId } = options;
+  const { replace = false, organizationId, organizationView, organizationAnchor, assessmentId, fromAccountMenu } = options;
   const params = new URLSearchParams();
   params.set('screen', screen);
+  if (fromAccountMenu) params.set('source', 'account-menu');
   if (screen === 'processing' && assessmentId) params.set('assessment_id', assessmentId);
   if (screen === 'admin-organizations' && organizationId) params.set('org', organizationId);
   if (screen === 'admin-organizations' && organizationView === 'create') params.set('view', 'create');

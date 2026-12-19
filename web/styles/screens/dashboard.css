@@ -6,16 +6,6 @@
     background: var(--bg-soft);
 }
 
-.participant-area-navigation {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--space-3);
-    padding: var(--space-2) var(--space-4);
-    border-bottom: 1px solid var(--palette-graphite-200);
-    background: var(--bg-soft);
-    color: var(--text-main);
-}
 
 .dashboard-topbar,
 .section-row {
@@ -374,12 +364,7 @@
 }
 
 /* Participant cabinet */
-.shell:has(> #dashboard-panel:not(.hidden)) {
-    justify-content: flex-start;
-    background: var(--participant-canvas);
-}
 #dashboard-panel {
-    flex: 0 0 auto;
     min-height: 0;
     gap: 0;
     padding-bottom: 28px;
@@ -430,7 +415,6 @@
 #dashboard-panel .participant-assessment-history-details { margin: 6px 0 0; font-size: 14px; line-height: 22px; color: var(--participant-caption); overflow-wrap: anywhere; }
 #dashboard-panel .participant-assessment-empty { padding: 28px; }
 #dashboard-panel .participant-assessment-empty p { margin: 8px 0 0; color: var(--participant-caption); }
-.shell:has(> #dashboard-panel:not(.hidden)) > .app-footer { padding: 32px 20px; font-size: 12px; line-height: 16px; }
 @media (max-width: 1050px) {
     #dashboard-panel .dashboard-hero { padding: 24px 24px 0; }
     #dashboard-panel .dashboard-content { padding: 24px 24px 0; }
@@ -448,7 +432,6 @@
     #dashboard-panel .dashboard-content { padding: 18px 12px 0; }
     #dashboard-panel .dashboard-current .participant-assessment-card,
     #dashboard-panel .dashboard-info-card, #dashboard-panel .participant-assessment-empty { padding: 16px; }
-    .shell:has(> #dashboard-panel:not(.hidden)) > .app-footer .app-footer-documents { flex-direction: column; gap: 12px; }
 }
 @media (max-width: 560px) {
     #dashboard-panel .participant-assessment-card--history { padding: 18px 16px; }
