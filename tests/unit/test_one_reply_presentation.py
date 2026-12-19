@@ -13,6 +13,12 @@ from Api.m5_case_runtime import checksum
 from tests.one_reply_support import logistics_context, logistics_response, provider_response, user_context
 from tests.unit.test_one_reply_templates import make_plan
 
+OLD_REF = {
+    "id": "specialist-one-reply-presentation",
+    "version": "1.0.0",
+    "checksum": "aa4985649f9f4912094c372519d1f73ef74d8622f8eb69a49ce2b2f8a095965d",
+}
+
 
 @pytest.fixture(scope="module")
 def bank():
@@ -21,7 +27,7 @@ def bank():
 
 @pytest.fixture
 def package():
-    return json.loads(presentation.PATH.read_bytes())
+    return json.loads((presentation.DIRECTORY / presentation.REF["version"] / "presentation.json").read_bytes())
 
 
 def test_package_matches_the_eight_passports_and_all_materials(package, bank):
@@ -46,6 +52,10 @@ def test_package_matches_the_eight_passports_and_all_materials(package, bank):
     pytest.param(lambda fragments: fragments.insert(1, deepcopy(fragments[0])), id="duplicate-fragment"),
     pytest.param(lambda fragments: fragments[0].update(author=fragments[1]["author"]), id="author-from-next-message"),
     pytest.param(lambda fragments: fragments[0].pop("author"), id="missing-author"),
+    pytest.param(lambda fragments: fragments[0].pop("body"), id="missing-body"),
+    pytest.param(lambda parts: parts[0].update(body=[parts[0]["start"], parts[0]["end"]]), id="repeated-header"),
+    pytest.param(lambda parts: parts[0].update(body=[parts[0]["body"][0] + 1, parts[0]["end"]]), id="lost-body"),
+    pytest.param(lambda fragments: fragments[0].update(heading=fragments[0]["author"]), id="overlapping-labels"),
 ])
 def test_package_rejects_broken_fragments(package, bank, mutate):
     third_material = package["cases"][6]["materials"][3]
@@ -70,10 +80,11 @@ def test_package_rejects_a_different_passport_and_material(package, bank):
 
 def test_presentation_reference_rejects_a_modified_author(package, bank, monkeypatch, tmp_path):
     message = package["cases"][6]["materials"][3]["fragments"][0]
-    message["author"] = [0, len("Понедельник")]
-    changed = tmp_path / "presentation.json"
+    message["author"], message["heading"] = message["heading"], message["author"]
+    changed = tmp_path / presentation.REF["version"] / "presentation.json"
+    changed.parent.mkdir()
     changed.write_text(json.dumps(package, ensure_ascii=False), encoding="utf-8")
-    monkeypatch.setattr(presentation, "PATH", changed)
+    monkeypatch.setattr(presentation, "DIRECTORY", tmp_path)
 
     with pytest.raises(ValueError, match="ONE_REPLY_PRESENTATION_CHECKSUM_MISMATCH"):
         presentation.validate_reference(presentation.REF, bank)
@@ -89,7 +100,7 @@ def _assert_fragment_ranges(projection, scenario, generated):
     by_material = {}
     for fragment in fragments:
         assert fragment.keys() <= {"id", "kind", "material_index", "material_id", "range",
-                                   "title", "author", "time", "first_reply"}
+                                   "title", "author", "time", "first_reply", "heading", "body_range", "group_title"}
         key = fragment["material_id"]
         assert generated["body"]["materials"][fragment["material_index"]]["id"] == key
         by_material.setdefault(key, []).append(fragment)
@@ -106,9 +117,15 @@ def _assert_fragment_ranges(projection, scenario, generated):
             text = encoded[2 * start:2 * next_end].decode("utf-16-le")
             if part["kind"] == "assignment":
                 assert text.startswith(scenario["Старт"]["Задание"])
-            for name in ("author", "time"):
+            for name in ("author", "time", "heading"):
                 if name in part:
-                    assert part[name] in text
+                    assert part[name] in text.split("\n", 1)[0]
+            if part["kind"] == "message":
+                body_start, body_end = part["body_range"]
+                assert start < body_start < body_end == next_end
+                assert encoded[2 * body_start:2 * body_end].decode("utf-16-le") == text.split("\n", 1)[1].lstrip("\n")
+            else:
+                assert "body_range" not in part
             end = next_end
         assert 2 * end == len(encoded)
     return by_material
@@ -143,13 +160,16 @@ def test_pinned_runtime_projection_preserves_legacy_text_and_reply(monkeypatch, 
         assert set(legacy) == {"materials", "reply_to"}
         assert {key: value for key, value in current.items() if key != "presentation"} == legacy
         scenario = old_source["passport"]["Сценарий"]
-        assert current["presentation"]["version"] == "1.0.0"
+        assert current["presentation"]["version"] == "1.1.0"
         fragments = _assert_fragment_ranges(current, scenario, generated)
 
         if position == 6:
             assert [item["author"] for item in fragments["M03"]] == [
                 "отправитель", "другой отправитель", "сотрудник принимающей группы"]
             assert all("time" not in item for item in fragments["M03"])
+            assert [item["heading"] for item in fragments["M03"]] == ["Понедельник", "Среда", "Пятница"]
+            assert [item["group_title"] for item in fragments["M03"] if "group_title" in item] == [
+                "Три случая за ту же неделю"]
         if position == 7:
             document, message = fragments["M01"]
             assert document["kind"] == "document" and document["title"] == "Условия работы и срок ответа"
@@ -159,23 +179,27 @@ def test_pinned_runtime_projection_preserves_legacy_text_and_reply(monkeypatch, 
             start = message["range"][0]
             assert encoded[:2 * start].decode("utf-16-le").endswith("\n\n")
             assert encoded[2 * start:].decode("utf-16-le").startswith("Координатор подбора · четверг, 13:30\n")
+            assert "Задание кандидату" in generated["items"]["M02"]
 
 
-def test_presentation_is_rejected_if_unavailable_for_new_input_but_kept_in_the_saved_input(monkeypatch, tmp_path):
+@pytest.mark.parametrize("ref", [OLD_REF, presentation.REF], ids=["1.0.0", "1.1.0"])
+def test_presentation_is_rejected_if_unavailable_for_new_input_but_kept_in_the_saved_input(monkeypatch, tmp_path, ref):
     plain_plan = make_plan(user_context())
-    pinned_plan = {**plain_plan, presentation.FIELD: presentation.REF}
+    pinned_plan = {**plain_plan, presentation.FIELD: ref}
     operation = "test-frozen-presentation"
     saved = json.loads(json.dumps(passport.prepare_input(pinned_plan, 7, operation)))
     values = provider_response(passport.messages(saved, "generation"))
     generated = one_reply_templates.assemble(saved, values)
     monkeypatch.setattr(runtime, "visible_items", lambda *_: generated["items"])
-    monkeypatch.setattr(presentation, "PATH", tmp_path / "unavailable.json")
+    monkeypatch.setattr(presentation, "DIRECTORY", tmp_path)
 
     assert presentation.FIELD not in passport.prepare_input(plain_plan, 7, operation)
     with pytest.raises(ValueError, match="ONE_REPLY_PRESENTATION_UNAVAILABLE"):
         passport.prepare_input(pinned_plan, 7, operation)
     result = runtime._written_projection(None, {"plan_json": pinned_plan}, _situation(saved, generated), True)
+    assert result["presentation"]["version"] == ref["version"]
     assert result["presentation"]["fragments"][-1]["first_reply"] is True
+    assert ("body_range" in result["presentation"]["fragments"][-1]) == (ref == presentation.REF)
 
 
 def test_program_definition_selects_presentation_explicitly(bank, monkeypatch, tmp_path):
@@ -185,7 +209,8 @@ def test_program_definition_selects_presentation_explicitly(bank, monkeypatch, t
                "assignment_ref": "specialist-pilot", "mode": "dialogue"}
     legacy = one_reply.execution(bank, bank["ref"]["checksum"])
     pinned = one_reply.execution(bank, bank["ref"]["checksum"], material_presentation=presentation.REF)
-    for execution in (legacy, pinned):
+    previous = one_reply.execution(bank, bank["ref"]["checksum"], material_presentation=OLD_REF)
+    for execution in (legacy, previous, pinned):
         program["source_refs_json"] = {"assessment_execution": execution}
         assert assignment._execution(program) == execution
         assert assignment.supports_program(program)
@@ -194,6 +219,6 @@ def test_program_definition_selects_presentation_explicitly(bank, monkeypatch, t
     program["source_refs_json"]["assessment_execution"] = {**legacy, presentation.FIELD: None}
     assert not assignment.supports_program(program)
 
-    monkeypatch.setattr(presentation, "PATH", tmp_path / "unavailable.json")
+    monkeypatch.setattr(presentation, "DIRECTORY", tmp_path)
     assert not assignment.supports_program({**program, "source_refs_json": {"assessment_execution": pinned}})
     assert assignment.supports_program({**program, "source_refs_json": {"assessment_execution": legacy}})

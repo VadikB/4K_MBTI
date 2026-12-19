@@ -5,27 +5,46 @@ from Api.assessment.validation import decode_json, require
 
 
 FIELD = "material_presentation"
+_BODY_RANGE_VERSION = "1.1.0"
+_CHECKSUMS = {
+    "1.0.0": "aa4985649f9f4912094c372519d1f73ef74d8622f8eb69a49ce2b2f8a095965d",
+    _BODY_RANGE_VERSION: "dc2498768f41e9dd17e7f73784f662cacd9a4fb54cf13e299d17464771a74e5a",
+}
 REF = {
     "id": "specialist-one-reply-presentation",
-    "version": "1.0.0",
-    "checksum": "aa4985649f9f4912094c372519d1f73ef74d8622f8eb69a49ce2b2f8a095965d",
+    "version": _BODY_RANGE_VERSION,
+    "checksum": _CHECKSUMS[_BODY_RANGE_VERSION],
 }
-PATH = (catalog.ROOT / catalog.CATALOG_PATH).parent / "presentation" / REF["version"] / "presentation.json"
+DIRECTORY = (catalog.ROOT / catalog.CATALOG_PATH).parent / "presentation"
 INVALID = "ONE_REPLY_PRESENTATION_INVALID"
-_METADATA = {"intro": set(), "assignment": set(), "document": {"title"}, "message": {"author", "time"}}
+_METADATA = {
+    "intro": set(), "assignment": set(), "document": {"title"},
+    "message": {"author", "time", "heading", "body"},
+}
 
 
 def _read(ref):
-    require(ref == REF, "ONE_REPLY_PRESENTATION_REFERENCE_INVALID")
+    require(isinstance(ref, dict) and ref.keys() == REF.keys() and ref["id"] == REF["id"]
+            and isinstance(ref["version"], str) and ref["version"] in _CHECKSUMS
+            and ref["checksum"] == _CHECKSUMS[ref["version"]], "ONE_REPLY_PRESENTATION_REFERENCE_INVALID")
     try:
-        raw = PATH.read_bytes()
+        raw = (DIRECTORY / ref["version"] / "presentation.json").read_bytes()
     except OSError as exc:
         raise ValueError("ONE_REPLY_PRESENTATION_UNAVAILABLE") from exc
     require(catalog.digest(raw) == ref["checksum"], "ONE_REPLY_PRESENTATION_CHECKSUM_MISMATCH")
     return decode_json(raw)
 
 
-def _validate_fragments(raw, fragments, kinds):
+def _validate_message_body(raw, part):
+    start, end = part["body"]
+    header_end = raw.find("\n", part["start"], part["end"])
+    labels = sorted(part[key] for key in ("author", "time", "heading") if key in part)
+    require(0 <= header_end < start and end == part["end"] and not raw[header_end + 1:start].strip()
+            and labels[-1][1] <= header_end
+            and all(left[1] <= right[0] for left, right in zip(labels, labels[1:])), INVALID)
+
+
+def _validate_fragments(raw, fragments, kinds, *, display_body):
     require(isinstance(fragments, list) and bool(fragments), INVALID)
     ends_before = 0
     slots = list(catalog.SLOT.finditer(raw))
@@ -36,6 +55,8 @@ def _validate_fragments(raw, fragments, kinds):
         require(start == ends_before and bool(extract(raw, start, end)), INVALID)
         metadata = fragment.keys() - {"kind", "start", "end"}
         require(metadata <= _METADATA[kind] and (kind != "message" or "author" in metadata), INVALID)
+        if kind == "message":
+            require(("body" in metadata) == display_body and (display_body or "heading" not in metadata), INVALID)
         boundaries = [start, end]
         for field in metadata:
             span = fragment[field]
@@ -45,11 +66,13 @@ def _validate_fragments(raw, fragments, kinds):
             require(bool(text and text.strip()) and start <= lo < hi <= end, INVALID)
             boundaries.extend(span)
         require(not any(slot.start() < point < slot.end() for slot in slots for point in boundaries), INVALID)
+        if "body" in metadata:
+            _validate_message_body(raw, fragment)
         ends_before = end
     require(ends_before == len(raw), INVALID)
 
 
-def _validate_case(case, descriptor, scenario):
+def _validate_case(case, descriptor, scenario, *, display_body):
     require(isinstance(case, dict) and case.keys() == {"id", "version", "passport_sha256", "materials"}, INVALID)
     require((case["id"], case["version"], case["passport_sha256"]) ==
             (descriptor["case_id"], descriptor["case_version"], descriptor["sha256"]), INVALID)
@@ -58,16 +81,20 @@ def _validate_case(case, descriptor, scenario):
     materials = case["materials"]
     require(isinstance(materials, list) and len(materials) == len(order), INVALID)
     for material, expected in zip(materials, order):
-        require(isinstance(material, dict) and material.keys() == {"id", "fragments"}
+        required = {"id", "fragments"}
+        allowed = required | {"group_title"} if display_body else required
+        require(isinstance(material, dict) and required <= material.keys() <= allowed
                 and material["id"] == expected, INVALID)
         fragments = material["fragments"]
         raw = source[expected]
+        kinds = {"intro", "assignment"} if expected == "P00" else {"message", "document"}
+        _validate_fragments(raw, fragments, kinds, display_body=display_body)
         if expected == "P00":
-            _validate_fragments(raw, fragments, {"intro", "assignment"})
             require([item["kind"] for item in fragments] == ["intro", "assignment"]
                     and raw.startswith(scenario["Старт"]["Задание"], fragments[1]["start"]), INVALID)
-        else:
-            _validate_fragments(raw, fragments, {"message", "document"})
+        if "group_title" in material:
+            require(material["group_title"] is True and len(fragments) > 1
+                    and all(part["kind"] == "message" for part in fragments), INVALID)
     require(materials[-1]["id"] == descriptor["reply"]["material_id"]
             and [part["kind"] for part in materials[-1]["fragments"]] == ["message"], INVALID)
 
@@ -75,13 +102,15 @@ def _validate_case(case, descriptor, scenario):
 def validate_package(package, bank):
     """Verify coverage and the exact trusted passport for every position."""
     require(isinstance(package, dict) and package.keys() == {"id", "version", "cases"}
-            and (package["id"], package["version"]) == (REF["id"], REF["version"]), INVALID)
+            and package["id"] == REF["id"] and isinstance(package["version"], str)
+            and package["version"] in _CHECKSUMS, INVALID)
     cases = package["cases"]
     entries = bank["manifest"]["cases"]
     require(isinstance(cases, list) and len(cases) == len(entries), INVALID)
     for case, descriptor in zip(cases, entries):
         key = descriptor["case_id"], descriptor["case_version"]
-        _validate_case(case, descriptor, bank["cases"][key]["passport"]["Сценарий"])
+        _validate_case(case, descriptor, bank["cases"][key]["passport"]["Сценарий"],
+                       display_body=package["version"] == _BODY_RANGE_VERSION)
 
 
 def validate_reference(ref, bank):
@@ -91,7 +120,7 @@ def validate_reference(ref, bank):
 def snapshot(ref, descriptor, source, position):
     case = _read(ref)["cases"][position]
     require(case["passport_sha256"] == source["ref"]["checksum"], INVALID)
-    _validate_case(case, descriptor, source["passport"]["Сценарий"])
+    _validate_case(case, descriptor, source["passport"]["Сценарий"], display_body=ref["version"] == _BODY_RANGE_VERSION)
     return {"ref": ref, "materials": case["materials"]}
 
 
@@ -110,8 +139,8 @@ def _rendered_offsets(raw, values, fragments):
     return offsets
 
 
-def _utf16_length(text):
-    return len(text.encode("utf-16-le")) // 2
+def _utf16_range(text, start, end):
+    return [len(text[:point].encode("utf-16-le")) // 2 for point in (start, end)]
 
 
 def project(frozen, scenario, values, cards, visible, reply_material_id):
@@ -129,14 +158,18 @@ def project(frozen, scenario, values, cards, visible, reply_material_id):
             kind = part["kind"]
             start, end = offsets[part["start"]], offsets[part["end"]]
             fragment = {"id": f"{material_id}.{ordinal}", "kind": kind, "material_index": index,
-                        "material_id": material_id, "range": [_utf16_length(rendered[:start]),
-                                                               _utf16_length(rendered[:end])]}
+                        "material_id": material_id, "range": _utf16_range(rendered, start, end)}
             if kind == "document":
                 fragment["title"] = card["title"]
+            if ordinal == 1 and material.get("group_title"):
+                fragment["group_title"] = card["title"]
             if kind == "message" and material_id == reply_material_id:
                 fragment["first_reply"] = True
             for key in _METADATA[kind] & part.keys():
                 lo, hi = part[key]
-                fragment[key] = rendered[offsets[lo]:offsets[hi]]
+                if key == "body":
+                    fragment["body_range"] = _utf16_range(rendered, offsets[lo], offsets[hi])
+                else:
+                    fragment[key] = rendered[offsets[lo]:offsets[hi]]
             fragments.append(fragment)
     return {"version": frozen["ref"]["version"], "fragments": fragments}
