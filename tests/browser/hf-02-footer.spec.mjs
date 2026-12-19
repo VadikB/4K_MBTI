@@ -327,7 +327,9 @@ test.describe('HF-02 малая высота при касании', () => {
     await page.setViewportSize({ width: 360, height: 350 });
     await assertReachable(page.locator('#onboarding-title'));
     await assertReachable(editor);
-    await assertReachable(page.locator('.onboarding-composer').getByRole('button', { name: 'Отправить' }));
+    const send = page.locator('.onboarding-composer').getByRole('button', { name: 'Отправить' });
+    await expect(send).toBeEnabled();
+    await assertReachable(send);
     await assertReachable(footer(page).getByRole('link', { name: consentName }));
     await expect(footer(page)).toBeInViewport({ ratio: 1 });
     await expect(editor).toHaveValue(answer);
@@ -350,8 +352,14 @@ test.describe('HF-02 малая высота при касании', () => {
       await assertReachable(page.locator('[data-timer]'));
       await assertReachable(page.locator(last).last());
       await assertReachable(editor);
-      await assertReachable(page.getByRole('button', { name: 'Сдать итог ситуации' }));
-      if (data.history) await assertReachable(page.getByRole('button', { name: 'Отправить', exact: true }));
+      const finish = page.getByRole('button', { name: 'Сдать итог ситуации' });
+      await expect(finish).toBeEnabled();
+      await assertReachable(finish);
+      if (data.history) {
+        const send = page.getByRole('button', { name: 'Отправить', exact: true });
+        await expect(send).toBeEnabled();
+        await assertReachable(send);
+      }
       await assertReachable(footer(page).getByRole('link', { name: consentName }));
       await expect(footer(page)).toBeInViewport({ ratio: 1 });
       await expect(editor).toHaveValue(answer);

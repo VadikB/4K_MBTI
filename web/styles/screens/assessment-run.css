@@ -43,6 +43,7 @@
   .assessment-run-panel { margin-block: 16px; }
   .assessment-run-panel button { display: block; width: 100%; margin: 8px 0; }
   .assessment-run-panel:has(> .assessment-run-history) { margin-block: 12px; }
+  .assessment-run-controls > label { margin-block: 8px; }
   .assessment-run-controls textarea { height: 112px; }
   .assessment-run-controls > button { margin: 4px 0; }
 }
