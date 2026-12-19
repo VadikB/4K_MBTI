@@ -37,7 +37,8 @@ def test_submission_requires_confirmation_and_explicit_text(one_reply_ready):
         ({"text": "  ", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
     ):
         assert payload(s.owner.post(endpoint, json={**command, **extra}), 409)["detail"] == code
-    local_text = "Я не буду выполнять это поручение."
+    local_text = "Я не буду выполнять это поручение. " + "Мне нужно объяснить основания отказа. " * 120
+    assert len(local_text) > 4000
     previous_edit = "45ad28cf-b010-4f20-bc39-335b294a428c"
     draft_path = f'{s.url}/runtime/{as_["situation_id"]}/draft'
     payload(s.owner.put(draft_path, json={"expected_version": 0, "expected_revision": 0, "edit_id": previous_edit,

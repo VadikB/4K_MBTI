@@ -1961,7 +1961,8 @@ test('P4K-S24-02 confirms inline and preserves the written editor through cancel
   const review = ui.panel.locator('[data-action-confirmation]');
   const cancel = review.getByRole('button', { name: 'Отмена', exact: true });
   const confirm = review.locator('[data-confirm-action]');
-  const before = 'Последний текст ответа\n'.repeat(16);
+  const before = 'Последний текст ответа\n'.repeat(180);
+  expect(before.length).toBeGreaterThan(4000);
   try {
     await ui.editor.fill(before);
     await expect.poll(() => backend.requests.drafts.at(0)?.text).toBe(before);
