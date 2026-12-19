@@ -105,7 +105,8 @@ def test_old_tab_cannot_overwrite_saved_w02(w02):
     (1, CONTACT, CONTACT.upper()),
     (80, CONTACT, CONTACT.upper()),
     (80, "+7 (000) 555-01-99", "+70005550199"),
-], ids=["email-short", "email-after-1000", "phone-after-1000"])
+    (80, "8 (000) 555-01-99", "80005550199"),
+], ids=["email-short", "email-after-1000", "phone-after-1000", "phone-compact-in-report"])
 def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, source_contact, report_contact,
                                                             monkeypatch, caplog):
     caplog.set_level("INFO", logger="Api.m8_descriptive_report")

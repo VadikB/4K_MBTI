@@ -354,7 +354,13 @@ def test_saved_descriptive_contact_projection_keeps_exact_as_quote_and_private_s
     ("Для связи {phone}. 2 задачи.", "Для связи {phone}. Две задачи.", "Для связи {mask}. Две задачи."),
     ("Созвон 10.12.2026 10:00.", "Созвон 10.12.2026 10:00.", "Созвон 10.12.2026 10:00."),
     ("Бюджет 1 200 000 000 рублей.", "Бюджет 1 200 000 000 рублей.", "Бюджет 1 200 000 000 рублей."),
-], ids=["number-in-report", "number-in-w02", "date-and-time", "budget"])
+    ("Для связи {phone}.", "Для связи 70005550199. 2 задачи.", "Для связи {mask}. 2 задачи."),
+    ("Для связи {phone}.", "Для связи 7 (000) 5550199.", "Для связи {mask}."),
+    ("Заказ 12345678901.", "Заказ 12345678901.", "Заказ 12345678901."),
+    ("Для связи {phone}. Заказ 12345678901.", "Заказ 12345678901.", "Заказ 12345678901."),
+    ("Для связи {phone}.", "Заказ 170005550199.", "Заказ 170005550199."),
+], ids=["number-in-report", "number-in-w02", "date-and-time", "budget", "compact-known",
+        "short-grouping", "order-only", "order-as-well-as-phone", "longer-number"])
 def test_w02_phone_projection_keeps_adjacent_numbers_and_plain_quantities(source, generated, expected):
     constants = {"phone": "+7 (000) 555-01-99", "mask": "[контакт скрыт]"}
     text = generated.format(**constants)

@@ -129,7 +129,7 @@ _PHONE_SEPARATOR = r"[ .\u00a0-]"
 _GROUPED_PHONE = (
     r"(?:\+?[0-9]{1,3}[ \u00a0-]?)?"
     rf"(?:\([0-9]{{3}}\)[ \u00a0-]?|[0-9]{{3}}{_PHONE_SEPARATOR})[0-9]{{3}}"
-    rf"{_PHONE_SEPARATOR}(?:[0-9]{{2}}{_PHONE_SEPARATOR}[0-9]{{2}}|[0-9]{{4}})"
+    rf"(?:{_PHONE_SEPARATOR}[0-9]{{2}}{_PHONE_SEPARATOR}[0-9]{{2}}|{_PHONE_SEPARATOR}?[0-9]{{4}})"
 )
 # Dots may separate digit groups. A dot followed by whitespace ends the number.
 _INTERNATIONAL_PHONE = r"\+[0-9](?:(?:[ ()\u00a0-]*|\.)[0-9]){9,14}"
@@ -137,6 +137,9 @@ _CONTACT = re.compile(
     rf"(?<![\w.+%-])(?P<email>[\w%+~-]+(?:\.[\w%+~-]+)*@(?:{_EMAIL_DOMAIN_LABEL}\.)+{_EMAIL_DOMAIN_LABEL})(?!\w)"
     rf"|(?<![\w+])(?P<phone>{_GROUPED_PHONE}|{_INTERNATIONAL_PHONE})(?!\w)"
 )
+# Only compare a compact number against contacts already identified in W02.
+# A bare sequence of digits in W02 alone does not establish a phone number.
+_REPORT_CONTACT = re.compile(_CONTACT.pattern + r"|(?<![\w+])(?P<compact>[0-9]{10,15})(?!\w)")
 
 
 def _contact_key(match: re.Match) -> str:
@@ -160,8 +163,9 @@ def public_descriptive(source: dict) -> dict:
     def mask(value: str) -> str:
         if not contacts:
             return value
-        return _CONTACT.sub(lambda match: "[контакт скрыт]" if _contact_key(match) in contacts else match.group(),
-                            value)
+        return _REPORT_CONTACT.sub(
+            lambda match: "[контакт скрыт]" if _contact_key(match) in contacts else match.group(), value
+        )
 
     result = _select(source, ("status",))
     result["summary"] = [mask(text) for text in _strings(source.get("summary"))]
