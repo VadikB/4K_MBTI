@@ -431,6 +431,7 @@ test('HF-01 active situation retains draft and time, and uses the navigation gua
   await select(page, 'Мои оценки');
   await dialog.getByRole('button', { name: 'Покинуть ситуацию' }).click();
   await expect(panel(page, 'dashboard')).toBeVisible();
+  await expect(run).toBeHidden();
   await page.goBack();
   await expect(answer).toHaveValue('Черновик для проверки перехода');
   expect(account.state.unexpected).toEqual([]);
