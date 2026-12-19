@@ -22,7 +22,7 @@ def test_confirmed_profile_lifecycle_and_boundaries(test_database_url):
         c.execute(psycopg.sql.SQL('SET LOCAL search_path TO {}').format(psycopg.sql.Identifier(schema)))
         c.execute('CREATE TABLE users(id BIGINT PRIMARY KEY,full_name TEXT,selected_role_profile_version_id BIGINT,role_id BIGINT,active_profile_id BIGINT,email TEXT,job_description TEXT)')
         c.execute("CREATE TABLE roles(id BIGINT PRIMARY KEY,code TEXT)")
-        c.execute("CREATE TABLE user_role_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,raw_position TEXT)")
+        c.execute("CREATE TABLE user_role_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,raw_position TEXT,raw_duties TEXT)")
         c.execute('CREATE TABLE organizations(id BIGINT PRIMARY KEY,is_active BOOLEAN NOT NULL)')
         c.execute('CREATE TABLE organization_memberships(organization_id BIGINT REFERENCES organizations(id),user_id BIGINT REFERENCES users(id),UNIQUE(organization_id,user_id))')
         c.execute('CREATE TABLE user_sessions(id BIGINT PRIMARY KEY,user_id BIGINT REFERENCES users(id),execution_snapshot_json JSONB,execution_checksum TEXT)')

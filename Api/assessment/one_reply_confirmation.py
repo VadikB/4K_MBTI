@@ -5,6 +5,7 @@ from Api.assessment import one_reply
 from Api.assessment.one_reply_templates import PROFILE_REQUIRED, valid_value
 from Api.assessment.validation import decode_json, require
 from Api.m5_case_runtime import checksum
+from Api.one_reply_profile import MANDATE_SCHEMA_VERSION, read_mandate
 
 
 STALE = "ONE_REPLY_MANDATE_STALE"
@@ -39,7 +40,7 @@ def scope(connection, user_id, readiness, *, lock=False):
         return None
     row = connection.execute("""SELECT a.assignment_id, a.owner_user_id, a.program_checksum,
             a.profile_id, p.code, p.version, p.definition_checksum,
-            a.plan_json #>> '{profile,content,user_context,decision_situations,revision}' AS confirmed_revision,
+            a.plan_json #> '{profile,content,user_context}' AS confirmed_profile,
             p.source_refs_json->'assessment_execution'->>'admission' AS admission
         FROM organization_assessment_assignments oa
         JOIN assessments a ON a.assignment_id=oa.id AND a.owner_user_id=oa.recipient_user_id
@@ -61,7 +62,8 @@ def scope(connection, user_id, readiness, *, lock=False):
         assignment_ref=readiness["assignment_ref"], questionnaire_revision_id=readiness["questionnaire_revision_id"])
     if not binding or binding["assignment_id"] != assignment_id:
         raise ValueError(STALE)
-    return {**row, "binding_id": binding["id"]}
+    mandate, _ = read_mandate(row.pop("confirmed_profile") or {})
+    return {**row, "binding_id": binding["id"], "confirmed_mandate": mandate}
 
 
 def public(scope, position):
@@ -77,15 +79,20 @@ def confirmed(scope, position, supplied):
     """Только сервер переводит отмеченные ID в ссылки на закреплённые версии паспортов."""
     if supplied is None:
         raise ValueError(PROFILE_REQUIRED)
-    expected = public(scope, position)
+    frozen = scope["profile_id"] is not None
+    saved = scope.get("confirmed_mandate") or {}
+    expected = public(scope, saved.get("function") if frozen else position)
     if supplied["assignment_id"] != expected["assignment_id"] or supplied["revision"] != expected["revision"]:
         raise ValueError(STALE)
-    if scope["profile_id"] is not None and scope["confirmed_revision"] != expected["revision"]:
+    if frozen and saved.get("revision") != expected["revision"]:
         raise ValueError(STALE)
     selected = supplied["confirmed_cases"]
     cases = expected["cases"]
     if not expected["position"] or len(selected) != len(cases) or set(selected) != {item["id"] for item in cases}:
         raise ValueError(PROFILE_REQUIRED)
-    return {"function": position, "assignment_id": expected["assignment_id"], "revision": expected["revision"],
+    if frozen:
+        return saved
+    return {"schema_version": MANDATE_SCHEMA_VERSION, "function": position,
+            "assignment_id": expected["assignment_id"], "revision": expected["revision"],
             "conditions_checksum": CONDITIONS_SHA256,
             "confirmed_cases": [item["sha256"] for item in catalog.trusted_manifest()["cases"]], "facts": {}}

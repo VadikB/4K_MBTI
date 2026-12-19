@@ -407,3 +407,76 @@ test('CI launcher publishes FAIL for config errors before the reporter starts', 
       [['startup', 'launcher', 'report-unavailable']]);
   });
 });
+
+test('ADM-VIS-03 receipt records only allowlisted timings and completed waits', () => {
+  receiptProbe({
+    [probeConfigName]: probeConfig("testMatch: 'adm-vis-03.spec.mjs'"),
+    'tests/browser/adm-vis-03.spec.mjs': `import { test } from '@playwright/test';
+test('Measured ADM scenario', ({}, info) => {
+  info.annotations.push(
+    { type: 'adm-vis-03-phase', description: 'scenario-started:100' },
+    { type: 'adm-vis-03-await', description: 'batch-assignment-response:end' },
+    { type: 'adm-vis-03-phase', description: 'scenario-threw:210' },
+    { type: 'adm-vis-03-phase', description: 'server-stop-started:212' },
+    { type: 'adm-vis-03-await', description: 'stand-shutdown:end' },
+    { type: 'adm-vis-03-phase', description: 'server-stop-finished:240' },
+    { type: 'adm-vis-03-phase', description: 'database-cleanup-started:241' },
+    { type: 'adm-vis-03-phase', description: 'database-cleanup-finished:280' },
+    { type: 'adm-vis-03-phase', description: 'database-cleanup-finished:CONTROL_SECRET' },
+    { type: 'adm-vis-03-phase', description: 'unknown:42' },
+  );
+  throw new Error('CONTROL_SECRET');
+});`,
+  }, fixture => {
+    const report = publicReport(fixture, launchProbe(fixture));
+    assert.deepEqual(report.adm_vis_03_timing, [{
+      status: 'failed',
+      last_completed_wait: 'batch-assignment-response',
+      phases_ms: { 'scenario-started': 100, 'scenario-threw': 210, 'server-stop-started': 212,
+        'server-stop-finished': 240, 'database-cleanup-started': 241, 'database-cleanup-finished': 280 },
+    }]);
+  });
+});
+
+test('ADM-VIS-03 keeps its scenario deadline and runs stand cleanup separately', () => {
+  const cleanupModule = 'tests/browser/fixtures/adm-vis-stand-cleanup.mjs';
+  const proof = '.test-stand/adm-cleanup-proof';
+  receiptProbe({
+    [probeConfigName]: probeConfig('timeout: 1000'),
+    [cleanupModule]: fs.readFileSync(path.join(root, cleanupModule)),
+    [probeSpecName]: `import { test } from './fixtures/adm-vis-stand-cleanup.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+
+test('Inline cleanup reaches the scenario deadline', async () => {
+  try {
+    await delay(650);
+  } finally {
+    await delay(650);
+  }
+});
+
+test('Deferred cleanup has its own lifecycle', async ({ deferStandCleanup }) => {
+  deferStandCleanup(() => delay(650));
+  await delay(650);
+});
+
+test('Scenario timeout still triggers deferred cleanup', async ({ deferStandCleanup }) => {
+  deferStandCleanup(async () => {
+    await delay(50);
+    mkdirSync('.test-stand', { recursive: true });
+    writeFileSync('${proof}', 'done');
+  });
+  await new Promise(() => {});
+});`,
+  }, fixture => {
+    const report = publicReport(fixture, launchProbe(fixture));
+    assert.deepEqual(report.attempts, { passed: 1, failed: 0, timedOut: 2, skipped: 0, interrupted: 0 });
+    assert.deepEqual(report.failures.map(failure => failure.title), [
+      'Inline cleanup reaches the scenario deadline',
+      'Scenario timeout still triggers deferred cleanup',
+    ]);
+    assert.ok(report.failures.every(failure => failure.errors[0].reason === 'deadline-exceeded'));
+    assert.equal(fs.readFileSync(path.join(fixture.dir, proof), 'utf8'), 'done');
+  });
+});

@@ -59,12 +59,12 @@ def test_eight_conditions_only_and_server_owned_passports():
     decision = mandate.confirmed(SCOPE, POSITION, reply)
     assert decision["function"] == POSITION
     assert decision["confirmed_cases"] == [e["sha256"] for e in entries] and not decision["facts"]
-    saved = {**SCOPE, "profile_id": 33, "confirmed_revision": form["revision"]}
+    saved = {**SCOPE, "profile_id": 33, "confirmed_mandate": decision}
     assert mandate.confirmed(saved, POSITION, reply) == decision
     with pytest.raises(ValueError, match=mandate.PROFILE_REQUIRED):
         mandate.confirmed(saved, POSITION, None)
     with pytest.raises(ValueError, match=mandate.STALE):
-        mandate.confirmed({**saved, "confirmed_revision": "changed"}, POSITION, reply)
+        mandate.confirmed({**saved, "confirmed_mandate": {**decision, "revision": "changed"}}, POSITION, reply)
 
 
 @pytest.mark.parametrize("change", [{"owner_user_id": 21}, {"assignment_id": 42}, {"binding_id": 63},
@@ -120,3 +120,22 @@ def test_description_uses_only_original_decision_answer():
     assert _profile_context(profile) == expected
     user["decision_situations"] = answer
     assert _profile_context(profile) == expected
+
+
+def test_legacy_position_and_duties_are_separate():
+    from Api.participant_profile import professional_position
+
+    duties = "Рассказ об обязанностях и порядке согласования."
+    assert professional_position({"job_description": POSITION, "raw_duties": duties}) == POSITION
+    assert professional_position({"job_description": duties, "raw_duties": duties}) is None
+    assert professional_position({"raw_position": POSITION, "job_description": duties, "raw_duties": duties}) == POSITION
+
+
+def test_separated_mandate_does_not_read_legacy_answer():
+    from Api.one_reply_profile import read_mandate
+
+    legacy = mandate.confirmed(SCOPE, POSITION, _reply())
+    user = {"decision_situations": legacy, "one_reply_mandate": {"schema_version": 2},
+            "acquaintance_answers": {"items": [{"key": "decision_situations", "raw_answer": "Устаревший текст"}]}}
+    assert read_mandate(user) == (None, None)
+    assert _profile_context({"content": {"user_context": user}}) == []

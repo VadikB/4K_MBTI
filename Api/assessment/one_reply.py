@@ -4,6 +4,7 @@ import re
 
 from Api import m5_one_reply_catalog as bank
 from Api.m5_case_runtime import checksum
+from Api.one_reply_profile import MANDATE_FIELD, MANDATE_SCHEMA_VERSION, read_mandate
 
 
 def selected(program):
@@ -149,6 +150,9 @@ def confirmed_context(connection, assignment_id, user_id, professional):
     data = record["professional_context_json"]
     if context_checksum({"identity": record["identity_json"], "professional": data}) != record["checksum"]:
         raise ValueError("ASSESSMENT_PROFILE_CHECKSUM_MISMATCH")
+    mandate, _ = read_mandate(data)
+    if mandate is None:
+        raise ValueError("ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED")
     return {**professional, "position_or_status": data["position_or_status"],
-            "decision_situations": data["decision_situations"],
+            MANDATE_FIELD: {**mandate, "schema_version": MANDATE_SCHEMA_VERSION, "assignment_id": assignment_id},
             "mandate_source": {"id": record["id"], "checksum": record["checksum"]}}

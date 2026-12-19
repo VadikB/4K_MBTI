@@ -1,22 +1,27 @@
 import { browserStand } from './fixtures/run-evidence.mjs';
 import { dirname as standDirectory, join as standPath } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './fixtures/adm-vis-stand-cleanup.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-test('ADM-VIS-03 · Добавление, импорт, фильтр и пакетные действия в кабинете', async ({ page, context }, info) => {
+test('ADM-VIS-03 · Добавление, импорт, фильтр и пакетные действия в кабинете', async ({ page, context, deferStandCleanup }, info) => {
   if (!process.env.STAND_ADMIN_URL) throw new Error('Explicit isolated STAND_ADMIN_URL required');
   const python = process.env.BROWSER_PYTHON || path.join(process.cwd(), '.venv/bin/python');
   const port = 18891;
   const base = 'http://127.0.0.1:' + port;
   const statePath = standPath(browserStand(info, 'adm-vis-03'), 'state.json');
   const inputs = 'tests/path_admin_browser_inputs.py';
+  const startedAt = performance.now();
   const markAwait = (operation, phase) =>
     info.annotations.push({ type: 'adm-vis-03-await', description: operation + ':' + phase });
+  const markPhase = (phase) => info.annotations.push({
+    type: 'adm-vis-03-phase', description: phase + ':' + Math.round(performance.now() - startedAt),
+  });
   mkdirSync(path.dirname(statePath), { recursive: true });
   const run = (file, action, options = []) => {
     const result = spawnSync(python, [file, action, '--state', statePath, ...options], { encoding: 'utf8', timeout: 45000 });
@@ -36,8 +41,40 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     response.url() === base + '/users/admin/organizations/' + org + '/' + action);
 
   let server;
-  cli('create');
+  let created = false;
+  deferStandCleanup(async () => {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, 'exit').then(() => true);
+      const waitForExit = async () => {
+        const timeout = new AbortController();
+        try {
+          return await Promise.race([exited, delay(5000, false, { signal: timeout.signal })]);
+        } finally {
+          timeout.abort();
+        }
+      };
+      markAwait('stand-shutdown', 'start');
+      markPhase('server-stop-started');
+      server.kill('SIGTERM');
+      if (!await waitForExit()) {
+        markPhase('server-stop-escalated');
+        server.kill('SIGKILL');
+        if (!await waitForExit()) throw new Error('Временный сервер ADM-VIS-03 не завершился');
+      }
+      markAwait('stand-shutdown', 'end');
+      markPhase('server-stop-finished');
+    }
+    if (created || existsSync(statePath)) {
+      markPhase('database-cleanup-started');
+      cli('destroy');
+      markPhase('database-cleanup-finished');
+    }
+  });
+
   try {
+    markPhase('stand-setup-started');
+    cli('create');
+    created = true;
     cli('bootstrap');
     cli('seed');
     const fixture = JSON.parse(run(inputs, 'participants'));
@@ -60,6 +97,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
     const action = (form) => list(id).locator('form[data-bulk-for="' + form + '"]');
     const geometry = [];
 
+    markPhase('scenario-started');
     await page.goto(base + '/?screen=admin-organizations');
     await choose(emptyId);
     await test.step('Пустой список, размеры, клавиатура и валидация', async () => {
@@ -139,6 +177,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       await expect(unavailable.getByText('Программа оценки не подключена. Обратитесь к суперадминистратору.')).toBeVisible();
     });
 
+    markPhase('member-form-verified');
     await test.step('Выбор файла, скачивание, импорт шаблона и ошибка внутри блока', async () => {
       const disclosure = card(emptyId).locator('.admin-people-import');
       const summary = disclosure.locator('summary');
@@ -238,6 +277,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect(requests.filter((request) => request.url().endsWith('/members/import'))).toHaveLength(8);
     });
 
+    markPhase('csv-import-verified');
     await test.step('Параллельные импорт и ручное добавление обновляют список', async () => {
       const collectionUrl = base + '/users/admin/organizations';
       const membersUrl = collectionUrl + '/' + emptyId + '/members';
@@ -334,6 +374,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       }
     });
 
+    markPhase('parallel-updates-verified');
     await test.step('Серверный отказ без данных и переход к сведениям организации', async () => {
       await choose(id);
       const member = row(fixture.member_id);
@@ -350,8 +391,14 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect((await (await invited).json()).items[0]).toMatchObject({ reason_code: 'questionnaire_unconfirmed', outcome: 'failed' });
       markAwait('invitation-refusal-response', 'end');
       await expect(member).toContainText('не подтверждены сведения организации');
-      await member.locator('.admin-organization-member-menu summary').press('Enter');
-      await member.getByRole('menuitem', { name: 'Проверить сведения организации' }).press('Enter');
+      // Invitation readback rerenders the row and moves focus to the final operation status.
+      await expect(page.locator('#admin-organizations-status')).toContainText('Приняты сервисом: 0. Не отправлены: 1. Исход уточняется: 0');
+      const menu = member.locator('.admin-organization-member-menu summary');
+      await menu.press('Enter');
+      await expect(menu).toHaveAttribute('aria-expanded', 'true');
+      const reviewOrganization = member.getByRole('menuitem', { name: 'Проверить сведения организации' });
+      await expect(reviewOrganization).toBeVisible();
+      await reviewOrganization.press('Enter');
       await expect(card(id).locator('[data-admin-view="organization-data"]')).toBeVisible();
       const rejected = await page.request.post(base + '/users/admin/organizations/' + id + '/assessment-assignments', { data: {
         assignment_ref: fixture.ref, role_profile_version_id: fixture.role, user_ids: [fixture.member_id], operation_id: randomUUID(),
@@ -360,6 +407,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect(await rejected.json()).toMatchObject({ detail: 'ASSIGNMENT_QUESTIONNAIRE_NOT_CONFIRMED' });
     });
 
+    markPhase('invalid-invitation-verified');
     await test.step('Смешанные строки, меню и открытие обращения с восстановлением фокуса', async () => {
       JSON.parse(run(inputs, 'prepare-participant-appeal'));
       const organizationUrl = base + '/users/admin/organizations/' + id;
@@ -439,6 +487,7 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       }
     });
 
+    markPhase('appeal-navigation-verified');
     await test.step('Разные получатели двух пакетных команд, смена организации и серверная проверка роли', async () => {
       await choose(emptyId);
       await expect(list(emptyId).locator('[data-bulk-actions]')).toHaveCount(0);
@@ -492,18 +541,9 @@ test('ADM-VIS-03 · Добавление, импорт, фильтр и паке
       expect(errors).toEqual([]);
     });
     writeFileSync(info.outputPath('layout.json'), JSON.stringify(geometry, null, 2) + '\n');
-  } finally {
-    if (server && server.exitCode === null && server.signalCode === null) {
-      const exited = once(server, 'exit');
-      const waitForExit = () => Promise.race([exited.then(() => true), delay(5000, false, { ref: false })]);
-      markAwait('stand-shutdown', 'start');
-      server.kill('SIGTERM');
-      if (!await waitForExit()) {
-        server.kill('SIGKILL');
-        if (!await waitForExit()) throw new Error('Временный сервер ADM-VIS-03 не завершился');
-      }
-      markAwait('stand-shutdown', 'end');
-    }
-    cli('destroy');
+    markPhase('scenario-finished');
+  } catch (error) {
+    markPhase('scenario-threw');
+    throw error;
   }
 });

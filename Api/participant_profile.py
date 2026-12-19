@@ -6,6 +6,17 @@ from Api.assessment_role_profiles import list_available_role_profiles, get_selec
 
 LEGACY_ADMIN_ROLE_CODE = "admin"
 LEGACY_ADMIN_ROLE_NAME = "Администратор"
+CORPORATE_ANSWER_FIELDS = {
+    "work_situations": "regular_tasks",
+    "decision_situations": "decision_situations",
+    "constraints_interactions": "constraints_and_interactions",
+}
+
+
+def corporate_answers(items: list[dict]) -> dict[str, str]:
+    return {CORPORATE_ANSWER_FIELDS[item["key"]]: item["raw_answer"] for item in items
+            if isinstance(item, dict) and item.get("key") in CORPORATE_ANSWER_FIELDS
+            and isinstance(item.get("raw_answer"), str)}
 
 
 def professional_position(account: dict) -> str | None:
@@ -13,14 +24,15 @@ def professional_position(account: dict) -> str | None:
     if position:
         return position
     previous = str(account.get("job_description") or "").strip()
-    if (account.get("role_code"), previous) == (LEGACY_ADMIN_ROLE_CODE, LEGACY_ADMIN_ROLE_NAME):
+    if ((account.get("role_code"), previous) == (LEGACY_ADMIN_ROLE_CODE, LEGACY_ADMIN_ROLE_NAME)
+            or previous == str(account.get("raw_duties") or "").strip()):
         return None
     return previous or None
 
 
 def read_participant_record(connection, user_id: int) -> dict:
     return connection.execute("""
-        SELECT u.full_name, u.email, u.job_description, role.code AS role_code, profile.raw_position
+        SELECT u.full_name, u.email, u.job_description, role.code AS role_code, profile.raw_position, profile.raw_duties
         FROM users u
         LEFT JOIN roles role ON role.id=u.role_id
         LEFT JOIN user_role_profiles profile ON profile.id=u.active_profile_id AND profile.user_id=u.id
@@ -59,16 +71,11 @@ def _confirmed_acquaintance_professional(connection, *, user_id: int, organizati
     answer_set = dict(row['answers_json'] or {})
     if answer_set.get('schema_variant') != 'corporate':
         return {}, None
-    items = {item.get('key'): item for item in answer_set.get('items', []) if isinstance(item, dict)}
-    required = ('work_situations', 'decision_situations', 'constraints_interactions')
-    if any(not str((items.get(key) or {}).get('raw_answer') or '').strip() for key in required):
+    answers = corporate_answers(answer_set.get('items', []))
+    if any(not answers.get(field, '').strip() for field in CORPORATE_ANSWER_FIELDS.values()):
         return {}, None
-    return {
-        'regular_tasks': str(items['work_situations']['raw_answer']).strip(),
-        'decision_situations': str(items['decision_situations']['raw_answer']).strip(),
-        'constraints_and_interactions': str(items['constraints_interactions']['raw_answer']).strip(),
-        'acquaintance_answers': answer_set,
-    }, int(row['id'])
+    return {**{field: answer.strip() for field, answer in answers.items()},
+            'acquaintance_answers': answer_set}, int(row['id'])
 
 
 def _link_acquaintance_confirmation(connection, *, confirmation_id: int | None,

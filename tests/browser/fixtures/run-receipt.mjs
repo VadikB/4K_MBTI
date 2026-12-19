@@ -94,6 +94,32 @@ const admWaits = new Set([
   'invitation-refusal-response', 'batch-invitation-response', 'batch-assignment-response', 'stand-shutdown',
 ]);
 
+const admPhases = new Set([
+  'stand-setup-started', 'scenario-started', 'member-form-verified', 'csv-import-verified',
+  'parallel-updates-verified', 'invalid-invitation-verified', 'appeal-navigation-verified',
+  'scenario-finished', 'scenario-threw',
+  'server-stop-started', 'server-stop-escalated', 'server-stop-finished',
+  'database-cleanup-started', 'database-cleanup-finished',
+]);
+
+function admTiming(result, location) {
+  if (location?.file !== 'tests/browser/adm-vis-03.spec.mjs') return null;
+  const phases = {};
+  let lastCompletedWait = null;
+  for (const { type, description } of result.annotations || []) {
+    if (typeof description !== 'string') continue;
+    if (type === 'adm-vis-03-phase') {
+      const match = /^([a-z-]+):(\d{1,7})$/.exec(description);
+      if (match && admPhases.has(match[1])) phases[match[1]] = Number(match[2]);
+    }
+    if (type === 'adm-vis-03-await') {
+      const match = /^([a-z-]+):end$/.exec(description);
+      if (match && admWaits.has(match[1]) && match[1] !== 'stand-shutdown') lastCompletedWait = match[1];
+    }
+  }
+  return { status: result.status, last_completed_wait: lastCompletedWait, phases_ms: phases };
+}
+
 function unfinishedAdmWaits(result, location) {
   if (result.status !== 'timedOut' || location?.file !== 'tests/browser/adm-vis-03.spec.mjs') return [];
   const pending = new Set();
@@ -113,6 +139,7 @@ export default class RunReceipt {
     this.attempts = Object.fromEntries(statuses.map(status => [status, 0]));
     this.failures = [];
     this.runErrors = [];
+    this.admTimings = [];
     this.count = 0;
     this.started = performance.now();
     this.sources = this.publication ? sourceIndex() : new Set();
@@ -136,9 +163,11 @@ export default class RunReceipt {
 
   onTestEnd(test, result) {
     if (Object.hasOwn(this.attempts, result.status)) this.attempts[result.status] += 1;
-    if (!this.publication || !statuses.includes(result.status) || result.status === 'skipped'
-        || result.status === test.expectedStatus) return;
+    if (!this.publication || !statuses.includes(result.status) || result.status === 'skipped') return;
     const location = safeLocation(this.sources, test.location);
+    const timing = admTiming(result, location);
+    if (timing) this.admTimings.push(timing);
+    if (result.status === test.expectedStatus) return;
     // Playwright's opaque ID is stable across retries and distinguishes parameterized titles.
     const id = /^[\da-f]{20}-[\da-f]{20}$/.test(test.id) ? test.id : null;
     const errors = result.errors.length ? result.errors.map(error => {
@@ -177,7 +206,8 @@ export default class RunReceipt {
     writeFileSync(evidencePath(path.join(output, 'run-status.json')), status, { flag: 'wx' });
     if (this.publication) {
       const report = `${JSON.stringify({ tests: this.count, status: result.status, attempts: this.attempts,
-        failures: this.failures, run_errors: this.runErrors })}\n`;
+        failures: this.failures, run_errors: this.runErrors,
+        ...(this.admTimings.length ? { adm_vis_03_timing: this.admTimings } : {}) })}\n`;
       writeFileSync(evidencePath(path.join(output, 'browser-results.json')), report, { flag: 'wx' });
       files.push({ path: 'browser-results.json', sha256: createHash('sha256').update(report).digest('hex') });
     }
