@@ -32,7 +32,7 @@ def _bank(connection, package_version):
     if package_version == PACKAGE_VERSION:
         return m5_specialist_passport_catalog
     if package_version == m5_one_reply_catalog.PACKAGE_VERSION:
-        one_reply.require_stand(connection)
+        one_reply.require_environment(connection)
         return m5_one_reply_catalog
     raise ValueError("SPECIALIST_PACKAGE_VERSION_UNSUPPORTED")
 
@@ -152,7 +152,7 @@ def _configuration_source(connection, baseline_configuration_id):
     return baseline
 
 
-def _program(source, keys, baseline, config, catalog):
+def _program(connection, source, keys, baseline, config, catalog):
     execution = {
         "schema_version": 1,
         "route": [{"id": case_id, "version": version, "checksum": checksum(source["cases"][case_id, version])}
@@ -161,7 +161,8 @@ def _program(source, keys, baseline, config, catalog):
         "catalog_checksum": catalog["manifest_checksum"],
     }
     if source["manifest"]["version"] == m5_one_reply_catalog.PACKAGE_VERSION:
-        execution = one_reply.execution(source, catalog["manifest_checksum"])
+        execution = one_reply.execution(source, catalog["manifest_checksum"],
+                                        admission=one_reply.require_environment(connection))
     return {
         **source["manifest"]["program"], "name": baseline["name"],
         "assignment_ref": "specialist-pilot", "mode": "dialogue",
@@ -205,7 +206,7 @@ def _read_existing(connection, existing, source, keys, baseline, role_id, bank):
     if manifest != expected_manifest:
         raise ValueError("PROGRAM_VERSION_CONFLICT")
 
-    expected = _program(source, keys, baseline, config, catalog)
+    expected = _program(connection, source, keys, baseline, config, catalog)
     roles = connection.execute("""SELECT role_profile_version_id FROM assessment_program_allowed_roles
         WHERE program_definition_id=%s ORDER BY display_order""", (existing["id"],)).fetchall()
     digest = assessment_programs.definition_checksum(
@@ -248,9 +249,7 @@ def publish(connection, *, publisher, role_id, route, reason, baseline_configura
 
         program = connection.execute("""SELECT * FROM assessment_program_definitions
             WHERE code=%s AND version=%s""", (bank.PROGRAM_CODE, bank.PROGRAM_VERSION)).fetchone()
-        if program is not None:
-            config, catalog, package_id = _read_existing(connection, program, source, keys, baseline, role_id, bank)
-        else:
+        if program is None:
             package_id = import_passports(connection, package_version=package_version)
             cases = connection.execute("SELECT id FROM m5_case_versions WHERE package_id=%s ORDER BY id",
                                        (package_id,)).fetchall()
@@ -263,7 +262,14 @@ def publish(connection, *, publisher, role_id, route, reason, baseline_configura
             if baseline_configuration_id is None and config["name"] != baseline["name"]:
                 raise ValueError("PROGRAM_VERSION_CONFLICT")
             program = assessment_programs.publish_definition(connection,
-                program=_program(source, keys, baseline, config, catalog), role_ids=[role_id], publisher_user_id=publisher)
+                program=_program(connection, source, keys, baseline, config, catalog),
+                role_ids=[role_id], publisher_user_id=publisher)
+            program = connection.execute("SELECT * FROM assessment_program_definitions WHERE id=%s",
+                                         (program["id"],)).fetchone()
+            if program is None:
+                raise ValueError("SPECIALIST_TEST_READBACK_MISMATCH")
+        # Verify the same immutable data on first publication and on read-only replay.
+        config, catalog, package_id = _read_existing(connection, program, source, keys, baseline, role_id, bank)
     return {
         "program_id": program["id"], "program_version": program["version"],
         "program_checksum": program["definition_checksum"], "configuration_id": config["id"],

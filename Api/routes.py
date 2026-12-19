@@ -1265,7 +1265,8 @@ def _build_admin_organizations(connection, scope: AdminScope | None = None, *, a
         is_superadmin=bool(scope is None or scope.is_superadmin),
         physical_purge_available=_physical_organization_purge_available(),
         purge_preview_available=bool(scope is None or scope.can_admin),
-        assessment_programs=assessment_programs.list_assignable(connection)
+        assessment_programs=[assessment_programs.public_program(item)
+                             for item in assessment_programs.list_assignable(connection)]
             if scope is None or scope.is_superadmin else [],
         items=[
             AdminOrganizationItem(
@@ -3097,6 +3098,7 @@ def save_participant_acquaintance_answers(
         with get_connection() as connection:
             result = acquaintance.save_answers(
                 connection, user_id=user_id, answers=payload.answers, confirm=payload.confirm,
+                one_reply_mandate=payload.one_reply_mandate.model_dump() if payload.one_reply_mandate else None,
             )
             connection.commit()
             return result

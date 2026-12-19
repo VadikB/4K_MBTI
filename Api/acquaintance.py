@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from Api import participant_profile
 from Api import assessment_assignment_sources as assignment_sources
 from Api import acquaintance_state_store as state_store
+from Api.assessment import one_reply_confirmation
 from Api.m7_parameter_resolution import resolve as resolve_parameters
 from Api.questionnaire_sources import (
     PARTICIPANT_QUESTION_SCHEMA, STUDENT_QUESTIONNAIRE_REF, assignment_readiness,
@@ -332,6 +333,17 @@ def read_state(connection, *, user_id: int) -> dict:
     from Api.assessment.assignment import read_assignment
 
     assigned = read_assignment(connection, assignment_id=assignment_id, owner_user_id=user_id) if assignment_id else None
+    mandate = None
+    if assigned and assigned.get("status") == "awaiting_profile":
+        scope = one_reply_confirmation.scope(connection, user_id, readiness)
+        if scope and scope["profile_id"] is None:
+            fields = readiness["briefing"]["provided_participant_fields"]
+            position = next((field["value"] for field in fields if field["key"] == "position"), None)
+            mandate = one_reply_confirmation.public(scope, position)
+            # Ранее подтверждённые ответы могут быть черновиком, но полномочия
+            # для нового назначения участник всегда подтверждает отдельно.
+            if state.get("answers_confirmed_at"):
+                state.update(status="in_progress", answers_confirmed_at=None)
     assignment_id = int(binding["assignment_id"]) if binding else assignment_id if assigned else None
     assessment = connection.execute('SELECT name FROM assessment_configurations WHERE id=%s',
         (binding['assessment_configuration_id'],)).fetchone() if binding else None
@@ -344,6 +356,7 @@ def read_state(connection, *, user_id: int) -> dict:
         "assignment_id": assignment_id,
         "assessment_name": assessment["name"] if assessment else None,
         **({"assigned_assessment": assigned} if assigned else {}),
+        **({"one_reply_mandate": mandate} if mandate else {}),
         "state": state,
         "mandatory_complete": mandatory_complete(readiness, state),
         "late_readiness": late,
@@ -409,8 +422,12 @@ def resolve_display_timing(connection, *, personalized_profile_id: int | None) -
     }
 
 
-def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = False) -> dict:
+def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = False,
+                 one_reply_mandate: dict | None = None) -> dict:
     readiness = early_readiness(connection, user_id=user_id)
+    if one_reply_mandate is not None and (
+            not confirm or one_reply_mandate["assignment_id"] != readiness.get("assignment_id")):
+        raise ValueError(one_reply_confirmation.STALE)
     if readiness["status"] != "ready":
         raise ValueError("W02_ACQUAINTANCE_NOT_READY")
     optional = _optional_answers(readiness)
@@ -419,6 +436,9 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
     normalized = {key: str(value) for key, value in answers.items() if key in allowed}
     if (not normalized and not (optional and confirm)) or (not optional and any(not value.strip() for value in normalized.values())):
         raise ValueError("W02_ANSWER_REQUIRED")
+    scope = one_reply_confirmation.scope(connection, user_id, readiness, lock=True)
+    if not scope and one_reply_mandate is not None:
+        raise ValueError(one_reply_confirmation.STALE)
     existing = state_store.activate(connection, user_id=user_id, readiness=readiness)
     if existing and (existing['organization_id'] != readiness['organization_id']
             or str(existing.get("assignment_ref") or "") not in {"", str(readiness["assignment_ref"])}
@@ -427,6 +447,11 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
     if (not existing or not existing.get('consent_accepted_at')
             or existing.get('consent_version') != readiness['briefing']['consent_version']):
         raise ValueError('W02_CONSENT_REQUIRED')
+    decision = None
+    if scope and confirm:
+        user = participant_profile.read_participant_record(connection, user_id)
+        decision = one_reply_confirmation.confirmed(
+            scope, participant_profile.professional_position(user), one_reply_mandate)
     merged = dict(existing["answers_json"] or {}) if existing else {}
     merged.update(normalized)
     scope_sql, scope_params = _confirmation_scope(connection, readiness)
@@ -437,9 +462,11 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         (' ORDER BY confirmed_at DESC,id DESC' if scope_sql else '') + ' LIMIT 1',
         (user_id, readiness['organization_id'], readiness['assignment_ref'],
          readiness.get('questionnaire_revision_id'), *scope_params)).fetchone()
-    frozen = confirmation and confirmation.get('personalized_profile_id') is not None
-    if frozen or (existing.get('answers_confirmed_at') and
-                  (confirmation is not None or readiness.get('assignment_id') is None)):
+    frozen = (confirmation and confirmation.get('personalized_profile_id') is not None) or (
+        existing.get('answers_confirmed_at') and (confirmation is not None or readiness.get('assignment_id') is None))
+    if scope:
+        frozen = scope["profile_id"] is not None
+    if frozen:
         if merged != existing['answers_json']:
             raise ValueError('W02_ANSWERS_FROZEN: Ответы уже подтверждены; для изменения нужно новое назначение.')
         return dict(existing)  # Transport replay must not unconfirm an already frozen profile.
@@ -451,8 +478,10 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
         'answers_confirmed_at': datetime.now(timezone.utc).replace(tzinfo=None) if confirm else None,
     })
     if confirm:
-        _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness,
-                                answers=merged, bind_profile=False)
+        result = _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness,
+                                         answers=merged, bind_profile=decision is not None, decision=decision)
+        if decision and not result.get("personalized_profile_id"):
+            raise ValueError(one_reply_confirmation.PROFILE_REQUIRED)
     return dict(row)
 
 
@@ -474,7 +503,7 @@ def _optional_answers(readiness: dict) -> bool:
 
 
 def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answers: dict,
-                            bind_profile: bool = True) -> dict:
+                            bind_profile: bool = True, decision: dict | None = None) -> dict:
     """Persist provenance and, when M3/M4 inputs are unambiguous, freeze a profile."""
     schema = _question_schema(readiness)
     student = _optional_answers(readiness)
@@ -521,8 +550,12 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
         WHERE user_id=%s AND organization_id=%s AND assignment_ref=%s AND answers_checksum=%s''',
         (user_id, readiness['organization_id'], readiness['assignment_ref'], checksum)).fetchone()
     if prior and prior.get('personalized_profile_id'):
+        if decision:
+            # A matching replay for a frozen assessment returned in save_answers.
+            # A different profile on this confirmation cannot replace the binding.
+            raise ValueError(one_reply_confirmation.STALE)
         return dict(prior)
-    if binding:
+    if binding and not decision:
         # Preserve a pre-upgrade frozen profile only when its full source scope
         # and chronology or an exact Assessment link prove this assignment. A later
         # generation must form its own profile instead of reusing that receipt.
@@ -560,7 +593,11 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     user_context_version_id = None
     profile_id = None
     if binding is not None and str(user.get("full_name") or "").strip():
-        if not student:
+        if decision:
+            if student or decision["assignment_id"] != binding["assignment_id"] or decision["function"] != position:
+                raise ValueError(one_reply_confirmation.STALE)
+            professional["decision_situations"] = decision
+        elif not student:
             from Api.assessment.one_reply import confirmed_context
             professional = confirmed_context(connection, binding["assignment_id"], user_id, professional)
         previous = connection.execute('''SELECT conflicts_json FROM assessment_personalized_profiles
@@ -623,6 +660,9 @@ def resolve_confirmed_profile(connection, *, user_id: int) -> dict:
     readiness = early_readiness(connection, user_id=user_id)
     if readiness['status'] != 'ready':
         raise ValueError('W02_ACQUAINTANCE_NOT_READY')
+    scope = one_reply_confirmation.scope(connection, user_id, readiness)
+    if scope and scope["profile_id"] is None:
+        raise ValueError(one_reply_confirmation.PROFILE_REQUIRED)
     state = state_store.read(connection, user_id=user_id, readiness=readiness)
     if (not state or state['organization_id'] != readiness['organization_id']
             or state.get('assignment_ref') != readiness['assignment_ref']

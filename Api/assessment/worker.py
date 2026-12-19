@@ -23,9 +23,11 @@ MAX_ATTEMPTS=3
 
 
 def _eligible_work_sql():
+    from Api.assessment.one_reply import permitted_sql
     # Приостановленные работы остаются в БД. Для закрытых оценок продолжается
     # только обработка уже собранного материала и выпуск отчёта.
     return f"""EXISTS (SELECT 1 FROM assessments a WHERE a.assessment_id=w.assessment_id
+        AND {permitted_sql('a')}
         AND (NOT ({retirement.retired_sql('a')})
              OR (a.status='collection_closed' AND w.kind IN ('m6','m6_indicator','report'))))"""
 

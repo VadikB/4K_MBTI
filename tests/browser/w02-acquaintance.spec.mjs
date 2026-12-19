@@ -78,6 +78,96 @@ async function fixture(page) {
 }
 const next = (page) => page.locator('#onboarding-next');
 const dialog = (page) => page.locator('#onboarding-dialog');
+async function mandateFixture(page, position) {
+  const run = await fixture(page);
+  const { model } = run;
+  const cases = ['01', '02', '03', '04', '05', '06', '07', '09'].map(id =>
+    ({ id: 'CASE.SPEC.' + id, condition: 'Я могу подготовить рекомендации по задаче ' + id + '.' }));
+  model.readiness.assignment_id = model.assignment_id;
+  model.readiness.assignment_ref = 'specialist-pilot';
+  model.state = { consent_accepted_at: 'synthetic', consent_version: 7,
+    answers_json: { answer_1: 'Подготовка заявок', answer_2: 'Сверяю сроки', answer_3: 'Согласую с командой' } };
+  model.assigned_assessment = { assessment_id: 'written', assignment_id: model.assignment_id, status: 'awaiting_profile',
+    program: { code: 'specialist_pilot', version: '2.4' }, execution_contract: 'one_reply_v1',
+    timing: { time_budget_seconds: 7200, calendar_window_seconds: 259200 }, planned_total: cases.length };
+  model.one_reply_mandate = { assignment_id: model.assignment_id, position, cases, revision: 'v1' };
+  await page.route('**/users/8/acquaintance/resolve-profile', route => {
+    model.assigned_assessment.status = 'planned';
+    model.assigned_assessment.route = cases.map(({ id }) => ({ id, version: '1' }));
+    delete model.one_reply_mandate;
+    return json(route, model);
+  });
+  await page.goto(base);
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  return run;
+}
+
+test('W02 OneReply requires individual checks, clears stale consent and retries unchanged answers', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  const run = await mandateFixture(page, 'Специалист <учебная роль>');
+  const mandate = run.model.one_reply_mandate;
+  const original = { ...run.model.state.answers_json };
+  const group = page.getByRole('group', { name: 'Какие действия входят в ваши полномочия?' });
+  const boxes = group.getByRole('checkbox');
+  await expect(group).toContainText(mandate.position);
+  await expect(boxes).toHaveCount(8);
+  await expect(group.locator(':checked')).toHaveCount(0);
+  await expect(next(page)).toBeDisabled();
+  expect(await group.evaluate(node => node.getBoundingClientRect().right <= innerWidth && node.scrollWidth <= node.clientWidth)).toBe(true);
+  for (let i = 0; i < 7; i++) await boxes.nth(i).check();
+  await expect(group.locator('output')).toHaveText('Отмечено 7 из 8');
+  await expect(next(page)).toBeDisabled();
+  expect(run.writes.filter(w => w.path.endsWith('/answers'))).toHaveLength(0);
+  await boxes.last().check();
+  await expect(next(page)).toBeEnabled();
+  await boxes.first().uncheck();
+  await expect(next(page)).toBeDisabled();
+  await boxes.first().check();
+  const expected = { answers: original, confirm: true, one_reply_mandate: {
+    assignment_id: 91, revision: 'v1', confirmed_cases: mandate.cases.map(item => item.id) } };
+  await page.route('**/users/8/acquaintance/answers', async route => {
+    expect(route.request().postDataJSON()).toEqual(expected);
+    mandate.revision = 'v2';
+    mandate.position = 'Ведущий специалист';
+    return json(route, { detail: 'ONE_REPLY_MANDATE_STALE' }, 409);
+  }, { times: 1 });
+  await next(page).click();
+  await expect(page.locator('#onboarding-error')).toContainText('Сведения об оценке изменились');
+  await expect(page.locator('#onboarding-error')).toBeInViewport();
+  await expect(group).toContainText('Ведущий специалист');
+  await expect(group.locator(':checked')).toHaveCount(0);
+  await expect(next(page)).toBeDisabled();
+  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(original));
+  for (let i = 0; i < 8; i++) await boxes.nth(i).check();
+  run.failSave();
+  await next(page).click();
+  await expect(page.locator('#onboarding-error')).toContainText('Не удалось подтвердить действие');
+  await expect(page.locator('#onboarding-error')).toBeInViewport();
+  await expect(group.locator(':checked')).toHaveCount(8);
+  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(original));
+  await next(page).click();
+  await expect(page.locator('#onboarding-title')).toHaveText('Что такое 4К');
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  expected.one_reply_mandate.revision = 'v2';
+  expect(run.writes.filter(w => w.path.endsWith('/answers')).map(w => w.body)).toEqual([expected, expected]);
+  expect(run.unexpected).toEqual([]);
+});
+
+test('W02 OneReply missing position offers a correction and a new check without accepting on behalf of the user', async ({ page }) => {
+  const run = await mandateFixture(page, '');
+  await expect(page.locator('#feature-list')).toContainText('Должность не указана');
+  await expect(next(page)).toBeDisabled();
+  await page.locator('#onboarding-report-issue').click();
+  await expect(dialog(page).getByLabel('Какие сведения нужно проверить?')).toHaveValue('Должность');
+  await dialog(page).getByRole('button', { name: 'Отмена' }).click();
+  Object.assign(run.model.one_reply_mandate, { position: 'Координатор', revision: 'v2' });
+  await page.getByRole('button', { name: 'Обновить сведения' }).click();
+  await expect(page.getByRole('checkbox')).toHaveCount(8);
+  await expect(page.locator('#feature-list :checked')).toHaveCount(0);
+  await expect(next(page)).toBeDisabled();
+  expect(run.writes.filter(w => w.path.endsWith('/answers'))).toHaveLength(0);
+});
+
 async function checkIssue(page, run, fail = false, screenshot = null) {
   const before = JSON.stringify(run.model);
   await page.getByRole('button', { name: 'Сообщить о неточности', exact: true }).click();

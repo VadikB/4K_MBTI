@@ -1,4 +1,4 @@
-export const APP_RELEASE = "2.2.32";
+export const APP_RELEASE = "2.2.33";
 export const PRIVACY_POLICY_URL = window.__APP_CONFIG__?.privacyPolicyUrl || '';
 export const PERSONAL_DATA_CONSENT_URL = '/web/assets/docs/personal-data-consent.pdf';
 export const ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED =

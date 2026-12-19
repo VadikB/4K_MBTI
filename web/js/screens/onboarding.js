@@ -28,6 +28,7 @@ let generation = 0;
 let dialogState = null;
 let dialogReturnFocus = null;
 const issueDrafts = new Map();
+const confirmedCases = new Set();
 let progressTail = Promise.resolve();
 const draftKeys = new Set();
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -89,6 +90,30 @@ const summaryHtml = () => answerLabels().map((label, index) =>
   '<div class="onboarding-summary-answer">' + escape(answers[`answer_${index + 1}`] || (optionalAnswers() ? 'Пропущено' : '')) + '</div></div>').join('') +
   '<p class="onboarding-summary-note">' + escape(model?.mandatory_complete ? 'Сведения подтверждены. Здесь сохранены ваши ответы.' :
     'После подтверждения эти сведения будут использованы для подготовки вашей оценки.') + '</p>';
+
+// Keep explicit checks only for the current review. A fresh server projection always starts unchecked.
+const currentMandate = () => model?.mandatory_complete ? null : model?.one_reply_mandate;
+const validMandate = (mandate) => mandate.assignment_id === model.assignment_id && mandate.revision &&
+  mandate.position?.trim() && Array.isArray(mandate.cases) && mandate.cases.length > 0 &&
+  (!model.assigned_assessment?.planned_total || mandate.cases.length === model.assigned_assessment.planned_total) &&
+  mandate.cases.every((item) => item.id && item.condition?.trim()) &&
+  new Set(mandate.cases.map((item) => item.id)).size === mandate.cases.length;
+const mandateComplete = (mandate) => validMandate(mandate) && mandate.cases.every(({ id }) => confirmedCases.has(id));
+const mandateHtml = (mandate) => {
+  if (!validMandate(mandate)) {
+    return '<p class="onboarding-warning">' + (mandate.position?.trim()
+      ? 'Не удалось проверить список ситуаций. Обновите сведения или сообщите о неточности организатору.'
+      : 'Должность не указана. Нажмите «Сообщить о неточности» и укажите вашу должность. Когда организатор её уточнит, обновите сведения.') + '</p>';
+  }
+  return '<fieldset class="onboarding-mandate"' + (busy ? ' disabled' : '') + '><legend>Какие действия входят в ваши полномочия?</legend>' +
+    '<p>Ваша должность — <strong>' + escape(mandate.position) + '</strong>.</p>' +
+    paragraph('Отметьте только те действия, которые вы вправе выполнять в этой должности. Для начала оценки нужно подтвердить каждый пункт.') +
+    mandate.cases.map(({ id, condition }) => '<label><input type="checkbox" autocomplete="off" value="' + escape(id) + '"' +
+      (confirmedCases.has(id) ? ' checked' : '') + '><span>' + escape(condition) + '</span></label>').join('') +
+    '<output aria-live="polite"></output>' +
+    paragraph('Если какой-то пункт не подходит или вы сомневаетесь, оставьте его без отметки и нажмите «Сообщить о неточности». Организатор сможет уточнить вашу роль.') +
+    '</fieldset>';
+};
 
 // Approved W02 presentation copy; this does not change the assigned methodology or assessment rules.
 const competencyCopy = {
@@ -214,6 +239,7 @@ const loadAcquaintance = async () => {
     throw new Error('Назначение изменилось. Откройте актуальную карточку в «Моих оценках».');
   }
   const nextScope = onboardingScopeKey(owner, next);
+  if (next.one_reply_mandate || model?.one_reply_mandate) confirmedCases.clear();
   const dirty = nextScope === scopeKey && !next.mandatory_complete
     ? Object.fromEntries(Object.entries(answers).filter(([key, value]) => value !== savedAnswers[key])) : {};
   scopeKey = nextScope;
@@ -306,7 +332,8 @@ const openDialog = (kind, trigger) => {
   if (!issueDraft) {
     try { issueDraft = JSON.parse(window.sessionStorage.getItem(issueKey) || 'null'); } catch { /* Memory fallback. */ }
   }
-  if (field) field.value = issueFields.includes(issueDraft?.field) ? issueDraft.field : 'ФИО';
+  if (field) field.value = issueFields.includes(issueDraft?.field) ? issueDraft.field
+    : currentMandate() && state.onboardingIndex === summaryIndex() ? (currentMandate().position ? 'Роль' : 'Должность') : 'ФИО';
   const saveIssueDraft = () => {
     const prior = issueDrafts.get(scope) || issueDraft;
     const draft = { field: field.value, text: inputs[0].value,
@@ -422,7 +449,8 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   const bubble = onboardingPanel.querySelector('.onboarding-copy > .onboarding-bubble');
   const readinessActions = document.getElementById('onboarding-actions');
   if (featureList.contains(readinessActions)) bubble.append(readinessActions);
-  featureList.innerHTML = step.body || '';
+  const mandate = step.action === 'confirm' && currentMandate();
+  featureList.innerHTML = (step.body || '') + (mandate ? mandateHtml(mandate) : '');
   const input = onboardingPanel.querySelector('.onboarding-answer');
   input.value = step.answerKey ? answers[step.answerKey] || '' : '';
   input.disabled = !step.answerKey || busy || reviewMode || Boolean(model?.mandatory_complete);
@@ -464,6 +492,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     }
     if (step.action === 'confirm' && !model?.mandatory_complete) secondary('onboarding-edit-answers', 'Изменить мои ответы', 'answers');
     if (step.action === 'consent' || step.action === 'confirm') secondary('onboarding-report-issue', 'Сообщить о неточности', 'issue');
+    if (mandate) secondary('onboarding-refresh-mandate', 'Обновить сведения', 'refresh');
   }
   document.getElementById('onboarding-messages').innerHTML = standalone ? '' : all.slice(0, reviewMode ? readinessIndex() : index).map((prior, priorIndex) => {
     const historical = priorIndex === summaryIndex() ? { ...prior, body: summaryHtml() } : prior;
@@ -478,6 +507,19 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     : step.button || 'Далее';
   onboardingNext.hidden = historyOnly;
   onboardingNext.disabled = loading || busy || (!loadFailed && step.action === 'consent' && !model?.readiness?.briefing?.consent_text);
+  if (mandate) {
+    const group = featureList.querySelector('.onboarding-mandate');
+    const update = () => {
+      onboardingNext.disabled = busy || !mandateComplete(mandate);
+      if (group) group.querySelector('output').textContent = 'Отмечено ' + confirmedCases.size + ' из ' + mandate.cases.length;
+    };
+    group?.addEventListener('change', ({ target }) => {
+      if (target.checked) confirmedCases.add(target.value);
+      else confirmedCases.delete(target.value);
+      update();
+    });
+    update();
+  }
   onboardingSkip.hidden = true;
   onboardingNext.classList.toggle('primary-button', !standalone || ['start', 'retry'].includes(step.action));
   onboardingNext.classList.toggle('ghost-button', standalone && !['start', 'retry'].includes(step.action));
@@ -488,12 +530,15 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   }
   showMessages();
   if (focus) window.requestAnimationFrame(() => {
+    if (onboardingPanel.classList.contains('hidden')) return;
     const current = onboardingPanel.querySelector('.onboarding-copy');
-    if (!standalone && !onboardingPanel.classList.contains('hidden')) {
+    const error = document.getElementById('onboarding-error');
+    if (mandate && errorMessage) error.scrollIntoView({ block: 'center' });
+    else if (!standalone) {
       const history = document.getElementById('onboarding-history');
       history.scrollTop += current.getBoundingClientRect().top - history.getBoundingClientRect().top;
     }
-    if (errorMessage) document.getElementById('onboarding-error').focus({ preventScroll: true });
+    if (errorMessage) error.focus({ preventScroll: true });
     else if (step.answerKey && !busy) onboardingPanel.querySelector('.onboarding-answer')?.focus({ preventScroll: true });
     else { onboardingTitle.tabIndex = -1; onboardingTitle.focus({ preventScroll: true }); }
   });
@@ -630,7 +675,15 @@ const advance = async (override = null) => {
       state.onboardingIndex += 1; persistProgress();
     } else if (step.action === 'confirm') {
       if (!model.mandatory_complete) {
-        model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify({ answers, confirm: true }) });
+        const mandate = currentMandate();
+        if (mandate && !mandateComplete(mandate)) return;
+        const payload = { answers, confirm: true };
+        if (mandate) payload.one_reply_mandate = {
+          assignment_id: mandate.assignment_id, revision: mandate.revision,
+          confirmed_cases: mandate.cases.map(({ id }) => id),
+        };
+        model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(payload) });
+        confirmedCases.clear();
         savedAnswers = { ...model.state.answers_json }; model.mandatory_complete = true;
         writeDraft();
       }
@@ -664,6 +717,18 @@ const advance = async (override = null) => {
     if (isCurrent(owner, epoch, run)) {
       if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       errorMessage = acquaintanceErrorMessage(error);
+      if (step.action === 'confirm' && ['ONE_REPLY_MANDATE_STALE', 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED'].includes(error.code)) {
+        confirmedCases.clear();
+        try {
+          await loadAcquaintance();
+          if (!isCurrent(owner, epoch, run)) return;
+          if (model.readiness.status !== 'ready') return openAcquaintanceWaiting(model.readiness);
+          state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
+          errorMessage = model.mandatory_complete ? '' : error.message;
+        } catch {
+          if (isCurrent(owner, epoch, run)) loadFailed = true;
+        }
+      }
       const refusalStatus = error.status || error.cause?.status;
       if (step.action === 'refresh') {
         preparationError = { kind: refusalStatus === 403 ? 'access' : refusalStatus === 409 ? 'conflict' : refusalStatus >= 500 ? 'service' : 'network' };
@@ -700,7 +765,7 @@ export const initOnboarding = () => {
   });
   onboardingStepBackButton.addEventListener('click', goBackInOnboarding);
   window.addEventListener('agent4k:assessment-context-cleared', () => {
-    closeDialog(); issueDrafts.clear();
+    closeDialog(); issueDrafts.clear(); confirmedCases.clear();
     generation += 1; preparationTask?.controller.abort(); preparationTask = null;
     progressTail = Promise.resolve();
     for (const key of draftKeys) { try { window.sessionStorage.removeItem(key); } catch { /* No storage access. */ } }
