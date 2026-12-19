@@ -39,7 +39,7 @@ def stand(test_database_url, monkeypatch):
         with factory() as c:
             c.execute('CREATE TABLE users(id BIGINT PRIMARY KEY,full_name TEXT,email TEXT,job_description TEXT,active_profile_id BIGINT,role_id BIGINT)')
             c.execute("CREATE TABLE roles(id BIGINT PRIMARY KEY,code TEXT)")
-            c.execute("CREATE TABLE user_role_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,raw_position TEXT)")
+            c.execute("CREATE TABLE user_role_profiles(id BIGINT PRIMARY KEY,user_id BIGINT,raw_position TEXT,raw_duties TEXT)")
             c.execute("INSERT INTO users(id,full_name,email,job_description,active_profile_id) VALUES(1,'Иван Синтетический','p@example.test',NULL,NULL),(2,'Петр Синтетический','b@example.test',NULL,NULL),(3,'Админ Синтетический','admin@example.test',NULL,NULL),(4,'Второй Синтетический','second@example.test',NULL,NULL)")
             c.execute('CREATE TABLE organizations(id BIGINT PRIMARY KEY,name TEXT,is_active BOOLEAN)')
             c.execute("INSERT INTO organizations VALUES(10,'Org A',TRUE),(20,'Org B',TRUE)")

@@ -10,8 +10,8 @@ from Api import m5_one_reply_catalog as catalog
 from Api.assessment.compiled_as import MissingContent
 from Api.assessment.validation import decode_json, nonempty, require
 from Api.m5_case_runtime import checksum
-from Api.m5_passport import allowed_profile
 from Api.m5_specialist_passport_preparation import build_specialist_passport_input
+from Api.one_reply_profile import read_mandate
 
 
 VERSION = "2.8.0"
@@ -57,9 +57,9 @@ def valid_value(value):
 
 def _context(profile_content, source):
     """Только подтверждённая функция и адресные факты, привязанные к байтам паспорта."""
-    allowed = allowed_profile(profile_content, include_confirmed_work=True)["user_context"]
-    authority = allowed.get("decision_situations")
-    function = allowed.get("position_or_status")
+    user = profile_content.get("user_context") or {}
+    authority, authority_field = read_mandate(user)
+    function = user.get("position_or_status")
     key = source["ref"]["checksum"]
     require(isinstance(authority, dict) and valid_value(function)
             and authority.get("function") == function, PROFILE_REQUIRED)
@@ -80,7 +80,7 @@ def _context(profile_content, source):
             path = "user_context/position_or_status"
         elif declared == catalog.MIXED and name in facts:
             locked[name] = facts[name]
-            path = f"user_context/decision_situations/facts/{key}/{name}"
+            path = f"user_context/{authority_field}/facts/{key}/{name}"
         else:
             path = None
         provenance[name] = {"declared": declared, "origin": catalog.M4 if path else catalog.TRAINING,

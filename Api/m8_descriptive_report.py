@@ -9,6 +9,7 @@ from pathlib import Path
 
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_case_runtime import checksum
+from Api.one_reply_profile import decision_answer
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "assessment_definitions/prompts/m8_descriptive_report/v2"
@@ -103,17 +104,10 @@ def _load_generation_execution(contract_version: str) -> dict:
 def _profile_context(snapshot: dict | None) -> list[dict]:
     content = (snapshot or {}).get("content") or {}
     user = content.get("user_context") or {}
-    decisions = user.get("decision_situations")
-    if isinstance(decisions, dict) and "confirmed_cases" in decisions:
-        # У OneReply в этом поле хранятся ссылки на паспорта. В описание
-        # результата может попасть только ответ участника на вопрос о решениях.
-        items = (user.get("acquaintance_answers") or {}).get("items", [])
-        decisions = next((item["raw_answer"] for item in items if isinstance(item, dict)
-                          and item.get("key") == "decision_situations" and isinstance(item.get("raw_answer"), str)), None)
     values = []
     paths = {
         "user_context.regular_tasks": user.get("regular_tasks"),
-        "user_context.decision_situations": decisions,
+        "user_context.decision_situations": decision_answer(user),
         "user_context.constraints_and_interactions": user.get("constraints_and_interactions"),
         "role_profile.card.typical_tasks": ((content.get("role_profile") or {}).get("card") or {}).get("typical_tasks"),
         "organization_context.activity_description": (content.get("organization_context") or {}).get("activity_description"),

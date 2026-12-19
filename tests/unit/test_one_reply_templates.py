@@ -208,3 +208,39 @@ def test_reassess_same_candidate_and_repair_only_dependent_slots(plan):
         substantive_review.repair_content(candidate, result)
     assert substantive_review.feedback(error.value, "", source=source, candidate=candidate) == {
         "class": "permanent", "code": "ONE_REPLY_FIXED_TEXT_REVIEW_REQUIRED"}
+
+
+@pytest.mark.parametrize("index", [1, 3])
+def test_preparation_reads_addressed_facts_from_separate_mandate(index):
+    professional = user_context("Руководитель направления персонала")
+    mandate = professional.pop("decision_situations")
+    mandate["schema_version"] = 1
+    wider_authority = "Самостоятельно утверждаю расходы, новые требования и приём после срока."
+    professional.update(
+        one_reply_mandate=mandate,
+        regular_tasks="PRIVATE_TASKS",
+        decision_situations=wider_authority,
+        constraints_and_interactions="PRIVATE_CONSTRAINTS",
+        admin_duties="PRIVATE_DUTIES",
+    )
+    frozen = make_plan(professional)
+    entry = frozen["route"][index]
+    fields = bank.validate_templates(entry["source"]["passport"]["Сценарий"])
+    mixed, training, *_ = [name for name, item in fields.items() if item["Источник"] == bank.MIXED]
+    key = entry["source"]["ref"]["checksum"]
+    mandate["facts"][key] = {mixed: "Синтетический адресный факт"}
+    frozen = make_plan(professional)
+    templates.preflight(frozen["profile"]["content"], frozen["route"])
+    source = passport.prepare_input(frozen, index, "check-separated-profile")
+    request = passport.messages(source, "generation")[0]["content"]
+
+    body = json.loads(request)
+    context = body["allowed_context"]
+    assert fields["функция"] in body["parameters"]
+    assert context["function"] == professional["position_or_status"]
+    assert context["locked"][mixed] == "Синтетический адресный факт"
+    assert context["locked"]["функция"] == professional["position_or_status"]
+    assert source["provenance"][mixed]["profile_path"] == f"user_context/one_reply_mandate/facts/{key}/{mixed}"
+    assert source["provenance"][training]["origin"] == bank.TRAINING
+    assert training not in context["locked"]
+    assert all(term not in request for term in ("PRIVATE_", "confirmed_cases", "one_reply_mandate", wider_authority))

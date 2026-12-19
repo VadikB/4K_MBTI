@@ -11,6 +11,7 @@ from Api import assessment_assignment_sources as assignment_sources
 from Api import acquaintance_state_store as state_store
 from Api.assessment import one_reply_confirmation
 from Api.m7_parameter_resolution import resolve as resolve_parameters
+from Api.one_reply_profile import MANDATE_FIELD
 from Api.questionnaire_sources import (
     PARTICIPANT_QUESTION_SCHEMA, STUDENT_QUESTIONNAIRE_REF, assignment_readiness,
     student_context_fields, student_organization_kind, student_participant_context_ref,
@@ -447,10 +448,10 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
     if (not existing or not existing.get('consent_accepted_at')
             or existing.get('consent_version') != readiness['briefing']['consent_version']):
         raise ValueError('W02_CONSENT_REQUIRED')
-    decision = None
+    mandate = None
     if scope and confirm:
         user = participant_profile.read_participant_record(connection, user_id)
-        decision = one_reply_confirmation.confirmed(
+        mandate = one_reply_confirmation.confirmed(
             scope, participant_profile.professional_position(user), one_reply_mandate)
     merged = dict(existing["answers_json"] or {}) if existing else {}
     merged.update(normalized)
@@ -479,8 +480,8 @@ def save_answers(connection, *, user_id: int, answers: dict, confirm: bool = Fal
     })
     if confirm:
         result = _bind_confirmed_answers(connection, user_id=user_id, readiness=readiness,
-                                         answers=merged, bind_profile=decision is not None, decision=decision)
-        if decision and not result.get("personalized_profile_id"):
+                                         answers=merged, bind_profile=mandate is not None, mandate=mandate)
+        if mandate and not result.get("personalized_profile_id"):
             raise ValueError(one_reply_confirmation.PROFILE_REQUIRED)
     return dict(row)
 
@@ -503,7 +504,7 @@ def _optional_answers(readiness: dict) -> bool:
 
 
 def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answers: dict,
-                            bind_profile: bool = True, decision: dict | None = None) -> dict:
+                            bind_profile: bool = True, mandate: dict | None = None) -> dict:
     """Persist provenance and, when M3/M4 inputs are unambiguous, freeze a profile."""
     schema = _question_schema(readiness)
     student = _optional_answers(readiness)
@@ -550,12 +551,12 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
         WHERE user_id=%s AND organization_id=%s AND assignment_ref=%s AND answers_checksum=%s''',
         (user_id, readiness['organization_id'], readiness['assignment_ref'], checksum)).fetchone()
     if prior and prior.get('personalized_profile_id'):
-        if decision:
+        if mandate:
             # A matching replay for a frozen assessment returned in save_answers.
             # A different profile on this confirmation cannot replace the binding.
             raise ValueError(one_reply_confirmation.STALE)
         return dict(prior)
-    if binding and not decision:
+    if binding and not mandate:
         # Preserve a pre-upgrade frozen profile only when its full source scope
         # and chronology or an exact Assessment link prove this assignment. A later
         # generation must form its own profile instead of reusing that receipt.
@@ -585,18 +586,23 @@ def _bind_confirmed_answers(connection, *, user_id: int, readiness: dict, answer
     position = None if student else participant_profile.professional_position(user)
     professional = {"acquaintance_answers": answer_set, **student_context_fields(items)} if student else {
         "position_or_status": position or "",
-        "regular_tasks": items[0]["raw_answer"],
-        "decision_situations": items[1]["raw_answer"],
-        "constraints_and_interactions": items[2]["raw_answer"],
+        **participant_profile.corporate_answers(items),
         "acquaintance_answers": answer_set,
     }
     user_context_version_id = None
     profile_id = None
     if binding is not None and str(user.get("full_name") or "").strip():
-        if decision:
-            if student or decision["assignment_id"] != binding["assignment_id"] or decision["function"] != position:
+        if mandate:
+            if student or mandate["assignment_id"] != binding["assignment_id"] or mandate["function"] != position:
                 raise ValueError(one_reply_confirmation.STALE)
-            professional["decision_situations"] = decision
+            professional[MANDATE_FIELD] = mandate
+            position_source = ("user_role_profiles.raw_position" if str(user.get("raw_position") or "").strip()
+                               else "users.job_description")
+            sources = {"position_or_status": position_source}
+            if user.get("raw_duties"):
+                professional["admin_duties"] = user["raw_duties"]
+                sources["admin_duties"] = "user_role_profiles.raw_duties"
+            professional["participant_record_sources"] = sources
         elif not student:
             from Api.assessment.one_reply import confirmed_context
             professional = confirmed_context(connection, binding["assignment_id"], user_id, professional)
