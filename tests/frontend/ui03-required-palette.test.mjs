@@ -156,6 +156,11 @@ test('UI03 prevents local six-digit hex colors outside the owner palette', () =>
       assert.match(rule, /--assessment-written-submit-hover:\s*#12afbd;/);
       assert.match(rule, /--assessment-written-submit-active:\s*#0da5b3;/);
       source = source.replace(rule, rule.replace(/--assessment-written-submit-(?:hover:\s*#12afbd|active:\s*#0da5b3);/g, ''));
+
+      // UI-04 review: ordinary finish text only in the structured written screen.
+      const finish = /\.assessment-run-written button\[data-command="finish"\]\s*\{[^}]*color:\s*#53656a;[^}]*\}/g;
+      assert.equal([...source.matchAll(finish)].length, 1);
+      source = source.replace(finish, (block) => block.replace('#53656a', ''));
     }
     const colors = source.match(/#[0-9a-f]{6}\b/g) ?? [];
     for (const color of colors) assert.ok(allowedHex.has(color), `${file}: ${color}`);

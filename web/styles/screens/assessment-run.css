@@ -156,6 +156,23 @@
   padding: 4px 0 8px;
 }
 
+.assessment-run-written .assessment-written-assignment-nav {
+  display: flex;
+  justify-content: flex-end;
+  flex: 0 0 28px;
+  padding-inline-end: 2px;
+}
+
+.assessment-run-written [data-written-assignment-link]:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 8px;
+  color: var(--assessment-written-focus);
+  font: 500 14px/20px var(--font-body);
+  text-underline-offset: 3px;
+}
+
 .assessment-run-written .assessment-written-thread {
   display: flex;
   flex-direction: column;
@@ -401,9 +418,14 @@
   background: var(--assessment-written-submit-active);
 }
 
-.assessment-run-written :is(summary, button):focus-visible {
+.assessment-run-written :is(summary, button, [data-written-assignment-link]):focus-visible {
   outline: 2px solid var(--assessment-written-focus);
   outline-offset: 2px;
+}
+
+.assessment-run-written [data-written-kind="assignment"]:focus-visible .assessment-written-bubble {
+  outline: 2px solid var(--assessment-written-focus);
+  outline-offset: -2px;
 }
 
 .assessment-run-written summary:focus-visible {
@@ -417,7 +439,7 @@
   margin: 12px 0 0 auto;
   padding: 0;
   border: 0;
-  color: var(--text-muted);
+  color: #53656a;
   background: transparent;
   font: 400 14px/20px var(--font-body);
   text-decoration: underline;

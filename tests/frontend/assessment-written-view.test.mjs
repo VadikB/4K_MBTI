@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 globalThis.window = {};
-const { formatWrittenTime, readWrittenEntries, writtenProgress, writtenTimeline } =
+const { formatWrittenTime, readWrittenEntries, writtenAssignmentNavigation, writtenProgress, writtenTimeline } =
   await import('../../web/js/screens/assessment-written-view.js');
 delete globalThis.window;
 
@@ -74,4 +74,22 @@ test('progress segments follow situation position and timer formats the existing
   assert.equal(formatWrittenTime(3599), '59:59');
   assert.equal(formatWrittenTime(7200), '120:00');
   assert.equal(formatWrittenTime(-2), '00:00');
+});
+
+test('assignment link points to the one real focusable task', () => {
+  const markup = writtenTimeline(readWrittenEntries(situation()));
+  const target = writtenAssignmentNavigation.match(/href="#([^"]+)"/)[1];
+  assert.equal(markup.split(`id="${target}"`).length, 2);
+  assert.match(markup, /data-written-kind="assignment"[^>]+tabindex="-1"/);
+  assert.match(writtenAssignmentNavigation, /data-written-assignment-link hidden>К заданию/);
+});
+
+test('only the redundant of two line breaks at a shared document boundary is hidden', () => {
+  const original = 'Первый абзац.\n\nВторой абзац. \n\n';
+  const part = { id: 'm.1', kind: 'document', material_index: 0, range: [0, original.length], text: original };
+  const next = { id: 'm.2', kind: 'message', material_index: 0, range: [original.length, original.length + 10],
+    text: 'Обращение.', author: 'Коллега' };
+  assert.match(writtenTimeline([part, next]), /Первый абзац\.\n\nВторой абзац\. \n<span hidden>\n<\/span>/);
+  assert.ok(writtenTimeline([part, { ...next, material_index: 1 }]).includes(original + '</p>'));
+  assert.ok(writtenTimeline([{ ...part, text: original + '\n' }, next]).includes(original + '\n</p>'));
 });

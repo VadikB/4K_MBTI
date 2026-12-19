@@ -3,6 +3,11 @@ import { buildInitials, escapeHtml } from '../utils/format.js';
 const versions = new Set(['1.1.0', '1.2.0']);
 const kinds = new Set(['intro', 'message', 'document', 'assignment']);
 const displayLabels = ['author', 'time', 'heading', 'title', 'group_title'];
+const assignmentId = 'assessment-written-assignment';
+
+export const writtenAssignmentNavigation = `<div class="assessment-written-assignment-nav">
+  <a href="#${assignmentId}" data-written-assignment-link hidden>К заданию <span aria-hidden="true">↓</span></a>
+</div>`;
 
 const validRange = (range, minimum, maximum) => Array.isArray(range) && range.length === 2 &&
   range.every(Number.isSafeInteger) && minimum <= range[0] && range[0] < range[1] && range[1] <= maximum;
@@ -66,14 +71,23 @@ export function formatWrittenTime(remaining) {
 
 const label = (name, value) => value ? `<span data-written-${name}>${escapeHtml(value)}</span>` : '';
 
+function documentText(entry, next) {
+  const text = escapeHtml(entry.text);
+  const continuesInNext = next && next.material_index === entry.material_index && next.range[0] === entry.range[1];
+  if (continuesInNext && text.endsWith('\n\n') && !text.endsWith('\n\n\n')) {
+    return text.slice(0, -1) + '<span hidden>\n</span>';
+  }
+  return text;
+}
+
 export function writtenTimeline(entries) {
-  return entries.map((entry) => {
+  return entries.map((entry, index) => {
     const { kind, id } = entry;
     if (kind === 'document') {
       return `<details class="assessment-written-document" data-assessment-material data-written-kind="document" data-written-id="${escapeHtml(id)}">
         <summary><span class="assessment-written-document-icon" aria-hidden="true"></span>
           <span>${escapeHtml(entry.title)}</span><span class="assessment-written-document-chevron" aria-hidden="true"></span>
-        </summary><p class="assessment-written-text">${escapeHtml(entry.text)}</p>
+        </summary><p class="assessment-written-text">${documentText(entry, entries[index + 1])}</p>
       </details>`;
     }
     const assistant = kind !== 'message';
@@ -81,9 +95,10 @@ export function writtenTimeline(entries) {
     const text = entry.text.trimEnd();
     const separator = entry.text.slice(text.length);
     const body = escapeHtml(text) + (separator ? `<span hidden>${escapeHtml(separator)}</span>` : '');
+    const navigationTarget = kind === 'assignment' ? ` id="${assignmentId}" tabindex="-1"` : '';
     return `${entry.group_title ? `<p class="assessment-written-caption" data-written-group>${escapeHtml(entry.group_title)}</p>` : ''}
       ${entry.title ? `<p class="assessment-written-caption" data-written-title>${escapeHtml(entry.title)}</p>` : ''}
-      <article class="assessment-written-entry" data-assessment-material data-written-kind="${kind}" data-written-id="${escapeHtml(id)}"${entry.first_reply ? ' data-written-first-reply' : ''}>
+      <article class="assessment-written-entry" data-assessment-material data-written-kind="${kind}" data-written-id="${escapeHtml(id)}"${navigationTarget}${entry.first_reply ? ' data-written-first-reply' : ''}>
         <span class="assessment-written-avatar" aria-hidden="true">${escapeHtml(assistant ? '4К' : author ? buildInitials(author) : '•')}</span>
         <div class="assessment-written-bubble">
           <div class="assessment-written-byline">${label('author', author)}${label('heading', entry.heading)}${label('time', entry.time)}</div>
@@ -91,6 +106,41 @@ export function writtenTimeline(entries) {
         </div>
       </article>`;
   }).join('');
+}
+
+export function attachWrittenAssignmentLink(history, link) {
+  const events = new AbortController();
+  const target = () => history.querySelector(`#${assignmentId}`);
+  const viewportTop = () => history.getBoundingClientRect().top + history.clientTop;
+  const update = () => {
+    const assignment = target();
+    const bounds = assignment?.getBoundingClientRect();
+    const top = viewportTop();
+    const hidden = !bounds || !history.clientHeight || bounds.top < top + history.clientHeight;
+    if (link.hidden === hidden) return;
+    if (hidden && document.activeElement === link && history.clientHeight) {
+      (bounds?.bottom > top ? assignment : history).focus({ preventScroll: true });
+    }
+    link.hidden = hidden;
+  };
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    const assignment = target();
+    if (!assignment || link.hidden) return;
+    const bounds = assignment.getBoundingClientRect();
+    const top = viewportTop();
+    const targetEdge = bounds.height <= history.clientHeight ? bounds.bottom - history.clientHeight : bounds.top;
+    // Align a fitting assignment at the bottom to keep earlier material in view.
+    history.scrollTop += targetEdge - top;
+    assignment.focus({ preventScroll: true });
+    update();
+  }, { signal: events.signal });
+  history.addEventListener('scroll', update, { passive: true, signal: events.signal });
+  const observer = new ResizeObserver(update);
+  observer.observe(history);
+  observer.observe(history.firstElementChild);
+  update();
+  return { update, disconnect() { observer.disconnect(); events.abort(); } };
 }
 
 export function resizeWrittenEditor(field) {

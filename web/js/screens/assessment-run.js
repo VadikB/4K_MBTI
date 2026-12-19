@@ -5,7 +5,10 @@ import { hideAllPanels } from '../router.js';
 import { readApiResponse, StaleApiResponseError, fetchWithDeadline as fetch } from '../api.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
 import { isRetiredSpecialist, isRetiredSpecialistError, retiredSpecialistMessage } from '../assessment-program.js';
-import { formatWrittenTime, readWrittenEntries, resizeWrittenEditor, writtenProgress, writtenTimeline } from './assessment-written-view.js';
+import {
+  attachWrittenAssignmentLink, formatWrittenTime, readWrittenEntries, resizeWrittenEditor,
+  writtenAssignmentNavigation, writtenProgress, writtenTimeline,
+} from './assessment-written-view.js';
 
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const answerKinds = ['turn', 'submit'];
@@ -35,6 +38,11 @@ const situationContent = (as, written, plannedTotal) => {
     '</p><div>' + materials + '</div><ol>' + turns + '</ol>';
 };
 let generation = 0;
+let writtenAssignmentLink;
+const detachWrittenAssignmentLink = () => {
+  writtenAssignmentLink?.disconnect();
+  writtenAssignmentLink = null;
+};
 
 const sameEdition = (a, b) => a.revision === b.revision && a.version === b.version;
 const sameChoices = (a, b) => answerKinds.every((kind) =>
@@ -55,6 +63,7 @@ window.addEventListener('agent4k:before-logout', (event) => {
 
 window.addEventListener('agent4k:assessment-context-cleared', () => {
   discardRunConfirmation();
+  detachWrittenAssignmentLink();
   document.getElementById('assessment-run-panel')?.replaceChildren();
   try {
     for (const key of Object.keys(window.sessionStorage)) {
@@ -65,6 +74,7 @@ window.addEventListener('agent4k:assessment-context-cleared', () => {
 
 const mountRunPanel = () => {
   discardRunConfirmation();
+  detachWrittenAssignmentLink();
   hideAllPanels(); state.currentScreen = 'assessment-run';
   let panel = document.getElementById('assessment-run-panel');
   if (!panel) {
@@ -359,6 +369,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         const accepted = model.accepted_answers;
         if (!Number.isSafeInteger(accepted) || accepted < 0 ||
             !Number.isSafeInteger(model.planned_total) || accepted > model.planned_total) {
+          panel.querySelector('[data-refresh]').hidden = false;
           feedback('Число принятых ответов пока недоступно. Проверьте состояние оценки.');
           return;
         }
@@ -431,12 +442,15 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       const thread = structured ? history.querySelector('.assessment-written-thread') : history;
       const disclosed = new Set([...thread.querySelectorAll('details[open]')].map((node) => node.dataset.writtenId));
       const focused = document.activeElement?.closest('details')?.dataset.writtenId;
+      const focusedAssignment = thread.contains(document.activeElement) &&
+        document.activeElement.matches('[data-written-kind="assignment"]');
       const scrollTop = history.scrollTop;
       thread.innerHTML = markup;
       for (const details of thread.querySelectorAll('details')) {
         details.open = disclosed.has(details.dataset.writtenId);
         if (details.dataset.writtenId === focused) details.querySelector('summary').focus({ preventScroll: true });
       }
+      if (focusedAssignment) thread.querySelector('[data-written-kind="assignment"]')?.focus({ preventScroll: true });
       history.scrollTop = scrollTop;
       timelineMarkup = markup;
     }
@@ -456,6 +470,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
     timer();
     syncControls();
+    if (structured) writtenAssignmentLink?.update();
   };
   const render = () => {
     if (!current()) return;
@@ -489,6 +504,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
     const previousEditor = sameWritten ? panel.querySelector('textarea') : null;
     const editorFocused = previousEditor && document.activeElement === previousEditor;
+    detachWrittenAssignmentLink();
     panel.classList.toggle('assessment-run-written', structured);
     timelineMarkup = markup;
     const opening = model.position === 0 ? 'start' : 'next';
@@ -535,7 +551,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         active ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" tabindex="0" data-situation-id="' +
           escape(as.situation_id) + '">' + (structured ? '<div class="assessment-written-thread">' + markup + '</div>' :
             markup ?? situationContent(as, false, model.planned_total)) +
-          '</div><div class="assessment-run-controls">' + controls :
+          '</div>' + (structured ? writtenAssignmentNavigation : '') + '<div class="assessment-run-controls">' + controls :
           (model.state === 'between' && !model.status_message ? '<p>Перерыв. Таймер ответов остановлен.</p>' : '') +
           (model.state === 'planned' ? '<button data-prepare>Перейти к подготовке</button>' : '') +
           (allowed(opening) ? '<button data-command="' + opening + '">Открыть ситуацию</button>' : '')) +
@@ -601,6 +617,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         if (structured) resizeWrittenEditor(textarea);
         save();
       });
+    }
+    if (structured) {
+      writtenAssignmentLink = attachWrittenAssignmentLink(
+        panel.querySelector('.assessment-run-history'), panel.querySelector('[data-written-assignment-link]'),
+      );
     }
     for (const group of panel.querySelectorAll('[data-audience]')) {
       const kind = group.dataset.audience;
