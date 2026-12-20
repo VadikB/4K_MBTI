@@ -1,1 +1,1 @@
-export { openProcessing } from '../screens/processing.js';
+export { mountAssessmentOutcome, openProcessing } from '../screens/processing.js';

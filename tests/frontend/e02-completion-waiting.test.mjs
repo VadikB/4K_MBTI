@@ -51,7 +51,16 @@ test('E02 waits for a published Assessment report after calculation', () => {
     result_summary: { limited: false },
   };
   assert.equal(outcome(programResult), 'ready');
-  assert.equal(outcome({ ...programResult, result_summary: { limited: true } }), 'limited');
+  const limitedWithoutCoverage = { ...programResult, result_summary: { limited: true } };
+  assert.equal(outcome(limitedWithoutCoverage), 'limited');
+
+  const writtenCollection = { accepted_answers: 8 };
+  assert.equal(outcome(limitedWithoutCoverage, writtenCollection), 'ready');
+  assert.equal(outcome({
+    ...limitedWithoutCoverage,
+    result_summary: { limited: true, program_coverage: 'partial' },
+  }, writtenCollection), 'limited');
+  assert.equal(outcome({ ...limitedWithoutCoverage, report_id: null }, writtenCollection), 'waiting');
 });
 
 test('E02 restores an explicit M8 report after URL identifiers become strings', () => {

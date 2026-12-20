@@ -25,7 +25,18 @@ def check_live_between_browser(s, *, previous, next_case, draft_text, remaining)
                         opening=opening, previous=previous, draft_text=draft_text, remaining=remaining)
 
 
-def _run_browser(s, *, script, opening=None, **data):
+def check_live_final_browser(s, *, owner, final, hidden, publication=None):
+    """Сверить закрытую оценку и разрешённую редакцию через настоящий GET владельца."""
+    status_path = f"/users/assessment/m8/assessments/{s.identity}/status"
+    final_reads = {status_path: "outcome"}
+    if publication is not None:
+        final_reads[f"/users/assessment/m8/reports/{publication['id']}"] = "report"
+    return _run_browser(s, script=Path(__file__).with_name("ui07_final_live_browser.mjs"),
+                        additional_reads=final_reads, read_owner=owner,
+                        final=final, hidden=hidden, publication=publication)
+
+
+def _run_browser(s, *, script, opening=None, additional_reads=None, read_owner=None, **data):
     web_root = Path(__file__).resolve().parents[1] / "web"
     person = f"/users/{s.participant}"
     runtime = s.url + "/runtime"
@@ -39,6 +50,9 @@ def _run_browser(s, *, script, opening=None, **data):
         f"{person}/acquaintance/issues": "acquaintance_issues",
         runtime: "runtime",
     }
+    if additional_reads:
+        owner_reads.update(additional_reads)
+    reader = s.owner if read_owner is None else read_owner
     access = token_urlsafe()
     reads = []
     writes = []
@@ -58,7 +72,7 @@ def _run_browser(s, *, script, opening=None, **data):
                 self.send_error(400)
                 return
             if label := owner_reads.get(url.path):
-                response = s.owner.get(self.path, follow_redirects=False)
+                response = reader.get(self.path, follow_redirects=False)
                 reads.append((label, response.status_code))
                 self.reply(response.status_code, response.headers["Content-Type"], response.content)
                 return
@@ -166,6 +180,8 @@ def _run_browser(s, *, script, opening=None, **data):
             thread.join()
     assert ("restore", 200) in reads and ("cabinet", 200) in reads
     assert reads.count(("runtime", 200)) >= 2
+    if additional_reads:
+        assert all((label, 200) in reads for label in additional_reads.values())
     receipt = json.loads(completed.stdout)
     assert all(receipt.get(key) is True for key in ("chromium", "same_assessment", "same_assignment"))
     if opening:

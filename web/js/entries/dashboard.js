@@ -1,1 +1,1 @@
-export { hasIncompleteAssessment, openDashboard } from '../screens/dashboard.js';
+export { hasIncompleteAssessment, openCompletedAssessment, openDashboard } from '../screens/dashboard.js';
