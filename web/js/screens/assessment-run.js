@@ -215,7 +215,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
   };
   const verifyIdentity = (next) => {
-    if (next.assessment_id !== identity || (assignmentId != null && next.assignment_id !== assignmentId)) {
+    const expectedAssignment = assignmentId ?? model?.assignment_id;
+    if (next.assessment_id !== identity || (expectedAssignment != null && next.assignment_id !== expectedAssignment)) {
       throw new Error('Получено состояние другого назначения.');
     }
     return next;
@@ -229,7 +230,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const conflictBlocks = (kind) => editor?.issue && [...answerKinds, 'skip', 'finish'].includes(kind);
   const canSend = (kind) => allowed(kind) && !busy && !pending && !conflictBlocks(kind) &&
     (!answerKinds.includes(kind) || Boolean(editor && !invalidAudience(kind)));
-  const canResolve = () => editor?.issue === 'conflict' && !busy && !editor.inFlight;
+  const canResolve = () => editor?.issue === 'conflict' && !busy && !editor.inFlight && !pending?.request.expected_state;
   const audienceName = (as, kind, id) => id === 'participant'
     ? (kind === 'turn' ? 'Себе' : 'Письменный итог')
     : as?.actors.find((item) => item.id === id)?.name || id;
@@ -266,7 +267,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     withdrawDelivery.classList.toggle('hidden', !pending?.request.expected_state);
     withdrawDelivery.disabled = busy;
     const input = panel.querySelector('[data-answer-editor] textarea');
-    if (input) input.readOnly = Boolean(pending?.request.expected_state && !pending.body);
+    if (input) input.readOnly = Boolean(pending?.request.expected_state);
     const retryDelivery = previous.querySelector('[data-retry-delivery]');
     retryDelivery.classList.toggle('hidden', !pending?.body);
     retryDelivery.disabled = busy || Boolean(pending && conflictBlocks(pending.request.kind));
@@ -580,9 +581,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const localDraft = editor?.dirty ? editor : recovery?.editor;
     const request = pending?.request;
     const shownWithReceipt = request?.situation_id === localDraft?.situationId && request?.text === localDraft?.text;
-    if (!afterAcceptedAction && submissionMode(next) && localDraft?.text && !shownWithReceipt &&
+    if (!afterAcceptedAction && submissionMode(next) && localDraft?.text &&
         (next.state !== 'active' || after?.state !== 'active' || after.situation_id !== localDraft.situationId)) {
-      displacedDraft = localDraft.text;
+      // The pending request already holds this text. Show it as unsaved only after rejection.
+      if (shownWithReceipt) pending.holdLocalText = true;
+      else displacedDraft = localDraft.text;
       if (recovery?.editor === localDraft) recovery.editor = null;
     }
     const changed = !model || acceptedClosure || contentKey(next) !== contentKey(model);
@@ -756,7 +759,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     });
   };
   const save = (kind) => {
-    if (!active() || !editor) return;
+    if (!active() || !editor || pending?.request.expected_state) return;
     const text = readText();
     const choices = kind ? { ...editor.choices, [kind]: readRecipients(kind) } : editor.choices;
     if (text === editor.text && sameChoices(choices, editor.choices)) return;
@@ -833,23 +836,26 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     return 'Команда отклонена. Проверьте текущее состояние.';
   };
   const preserveUnacceptedAnswer = (sent) => {
-    if (!sent.request.text || !matchesSentAnswer(sent)) return;
-    editor.dirty = true;
-    editor.editId ??= crypto.randomUUID();
+    if (sent.holdLocalText && sent.request.text) {
+      displacedDraft = sent.request.text;
+      return true;
+    }
+    if (sent.request.text && matchesSentAnswer(sent)) {
+      editor.dirty = true;
+      editor.editId ??= crypto.randomUUID();
+    }
+    return false;
   };
   const rejected = async (sent, error) => {
     if (!active() || pending !== sent) return;
     pending = null;
     if (showUnavailable(error)) return;
     clearPendingReceipt(sent.request);
-    preserveUnacceptedAnswer(sent);
+    const restoredFragment = preserveUnacceptedAnswer(sent);
     persist();
-    if (error.status === 409) {
-      notice = conflictMessage(sent.request.kind, error.code ?? error.message);
-      await readModel();
-    } else {
-      notice = 'Не удалось выполнить команду.';
-    }
+    notice = error.status === 409 ? conflictMessage(sent.request.kind, error.code ?? error.message) : 'Не удалось выполнить команду.';
+    if (restoredFragment) render();
+    if (error.status === 409) await readModel();
   };
   const deliver = async (sent, checkAfterUncertain) => {
     let projection;
@@ -892,9 +898,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     pending = null;
     clearPendingReceipt(sent.request);
     notice = 'Предыдущая команда не принята. Доступны текущие действия.';
-    preserveUnacceptedAnswer(sent);
+    const restoreFragment = preserveUnacceptedAnswer(sent);
     persist();
-    if (syncEditor()) render();
+    if (syncEditor() || restoreFragment) render();
     if (editor?.dirty && !editor.issue && submissionMode(model)) queueDraft(editor);
   };
   const reconcileReceipt = async (sent, receipt, { stateRead = false } = {}) => {

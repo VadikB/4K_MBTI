@@ -2479,3 +2479,149 @@ test('P4K-S24-02 withdraws an unrecorded submission after reauthentication', asy
   expect(backend.requests.commands).toHaveLength(1);
   expect(backend.requests.receipts).toEqual(Array(4).fill(command.request_id));
 });
+
+for (const mode of ['POST', 'receipt']) {
+  test('P4K-S24-02 R2 · сохранность текста при ожидании ' + mode, async ({ page }) => {
+    const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1', accepted_answers: 0 });
+    const hold = Promise.withResolvers();
+    const text = 'Проверю условия и сроки.';
+    backend.submit = async (route) => {
+      if (mode === 'receipt') return route.abort('connectionreset');
+      await hold.promise;
+      backend.view = { ...backend.view, state: 'between', position: 1, current_situation: null,
+        allowed_actions: ['next', 'finish'], accepted_answers: 1 };
+      return json(route, backend.view);
+    };
+    const ui = await openControls(page, backend);
+    await page.route('**/runtime/receipt/withdraw', (route) => {
+      const { request_id } = route.request().postDataJSON();
+      expect(request_id).toBe(backend.requests.commands[0].command.request_id);
+      return json(route, { request_id, accepted: false, withdrawn: true });
+    });
+    try {
+      await ui.editor.fill(text);
+      await expect.poll(() => backend.view.current_situation.draft.text).toBe(text);
+      await ui.button('submit').click();
+      await expect.poll(() => backend.requests.commands.length).toBe(1);
+      if (mode === 'receipt') await expect(ui.verify).toBeEnabled();
+      await expect(ui.editor).toBeVisible();
+      expect.soft(await ui.editor.isEditable(), 'Идёт отправка, правки нельзя потерять').toBe(false);
+      if (mode === 'POST') {
+        hold.resolve();
+        await expect(ui.button('next')).toBeEnabled();
+        await expect(ui.editor).toHaveCount(0);
+        const unsaved = ui.panel.getByText('Несохранённый текст закрытой ситуации', { exact: true });
+        await expect(unsaved).toHaveCount(0);
+        await page.reload();
+        await expect(ui.button('next')).toBeEnabled();
+        await expect(unsaved).toHaveCount(0);
+      } else {
+        await ui.panel.locator('[data-withdraw-delivery]').click();
+        await expect(ui.button('submit')).toBeEnabled();
+        await expect(ui.editor).toBeEditable();
+        await expect(ui.editor).toHaveValue(text);
+      }
+      expect(backend.requests.commands.map(x => x.command.text)).toEqual([text]);
+    } finally { hold.resolve(); }
+  });
+}
+
+for (const mode of ['проверка', 'отмена', 'отмена с потерей ответа', 'получен поздний HTTP 409']) {
+  const action = mode === 'получен поздний HTTP 409' ? mode : 'выполнена ' + mode;
+  test('P4K-S24-02 R2 · вкладка Б сдала свой текст, в А ' + action, async ({ page, context }) => {
+    const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1', accepted_answers: 0 });
+    const aText = 'Моя несохранённая правка из первой вкладки.';
+    const bText = 'Сданная работа из второй вкладки.';
+    const hold = Promise.withResolvers();
+    const rejectSubmission = Promise.withResolvers();
+    const lateConflict = mode === 'получен поздний HTTP 409';
+    const loseWithdrawal = mode === 'отмена с потерей ответа';
+    const saveDraft = backend.draft;
+    let aId, bId;
+    let withdrawn = false;
+    const withdrawals = [];
+    backend.draft = async (route, value) => {
+      if (value.text !== aText) return saveDraft(route, value);
+      await hold.promise;
+      if (lateConflict) return json(route, { detail: 'ASSESSMENT_CASE_NOT_CURRENT' }, 409);
+      return route.abort('connectionreset').catch(() => {});
+    };
+    backend.submit = async (route, command) => {
+      if (command.text === aText) {
+        aId = command.request_id;
+        if (lateConflict) {
+          await rejectSubmission.promise;
+          return json(route, { detail: 'ASSESSMENT_POSITION_CONFLICT' }, 409);
+        }
+        return route.abort('connectionreset');
+      }
+      expect(command.text).toBe(bText);
+      bId = command.request_id;
+      backend.view = { ...backend.view, state: 'between', position: 1, current_situation: null,
+        allowed_actions: ['next', 'finish'], accepted_answers: 1 };
+      return json(route, backend.view);
+    };
+    backend.receipt = (route, id) => json(route, { request_id: id, accepted: id === bId,
+      ...(id === aId && withdrawn ? { withdrawn: true } : {}) });
+    const a = await openControls(page, backend);
+    const b = await openControls(await context.newPage(), backend);
+    await page.route('**/runtime/receipt/withdraw', (route) => {
+      expect(route.request().postDataJSON()).toEqual({ request_id: aId });
+      withdrawals.push(aId);
+      withdrawn = true;
+      if (loseWithdrawal) return route.abort('connectionreset');
+      return json(route, { request_id: aId, accepted: false, withdrawn: true });
+    });
+    try {
+      await a.editor.fill(aText);
+      await expect.poll(() => backend.requests.drafts.length).toBe(1);
+      await a.button('submit').click();
+      if (lateConflict) await expect(a.verify).toBeDisabled();
+      else await expect(a.verify).toBeEnabled();
+      await b.editor.fill(bText);
+      await expect.poll(() => backend.view.current_situation.draft.text).toBe(bText);
+      await b.button('submit').click();
+      await expect(b.button('next')).toBeEnabled();
+      if (lateConflict) {
+        hold.resolve();
+        await expect(a.editor).toHaveCount(0);
+        await expect(a.verify).toBeDisabled();
+        rejectSubmission.resolve();
+      } else if (mode === 'проверка') await a.verify.click();
+      else {
+        await a.panel.locator('[data-withdraw-delivery]').click();
+        if (loseWithdrawal) {
+          await expect(a.panel.getByRole('status')).toContainText('Не удалось проверить отправку');
+          expect(withdrawals).toEqual([aId]);
+          await page.reload();
+          await expect(a.verify).toBeEnabled();
+          const previousReads = backend.requests.receipts.length;
+          await a.verify.click();
+          await expect.poll(() => backend.requests.receipts.slice(previousReads)).toEqual([aId]);
+          expect(withdrawals).toEqual([aId]);
+        }
+      }
+      await expect(a.button('next')).toBeEnabled();
+      await expect(a.verify).toBeHidden();
+      hold.resolve();
+      for (const reload of [false, true]) {
+        if (reload) await page.reload();
+        await expect(a.button('next')).toBeEnabled();
+        await expect(a.editor).toHaveCount(0);
+        const fragment = a.panel.locator('details > p').filter({ hasText: aText });
+        expect.soft(await fragment.count(), 'Фрагмент для чтения, reload=' + reload).toBe(1);
+        if (await fragment.count() === 1) {
+          await a.panel.getByText('Несохранённый текст закрытой ситуации', { exact: true }).click();
+          await expect(fragment).toBeVisible();
+          expect(await fragment.textContent()).toBe(aText);
+        }
+      }
+      expect(backend.requests.commands.map(x => x.command.text)).toEqual([aText, bText]);
+      expect(backend.requests.drafts.map(x => x.text)).toEqual([aText, bText]);
+      expect(backend.view.accepted_answers).toBe(1);
+    } finally {
+      hold.resolve();
+      rejectSubmission.resolve();
+    }
+  });
+}
