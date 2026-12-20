@@ -1,4 +1,4 @@
-"""Два независимых контура Specialist 2.4 WORKING. Методический статус не меняется."""
+"""Закреплённые версии Specialist 2.4 WORKING и допуск контуров."""
 import os
 import re
 
@@ -84,7 +84,7 @@ def permitted_sql(alias):
         WHERE restricted.id={alias}.program_definition_id AND restricted.code='{bank.PROGRAM_CODE}'
           AND ((restricted.version='{bank.PROGRAM_VERSION}'
             AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}) IS NOT TRUE)
-          OR (restricted.version='{bank.BACKGROUND_PROGRAM_VERSION}'
+          OR (restricted.version IN ('{bank.BACKGROUND_PROGRAM_VERSION}', '{bank.OPPORTUNITY_PROGRAM_VERSION}')
             AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}
                  AND {expected} = 'synthetic_only') IS NOT TRUE)))"""
 
@@ -98,18 +98,26 @@ def require_plan(connection, plan):
 
 def require_program_environment(connection, version):
     mode = require_environment(connection)
-    if version == bank.BACKGROUND_PACKAGE_VERSION and mode != "synthetic_only":
+    if version != bank.PACKAGE_VERSION and mode != "synthetic_only":
         raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
     return mode
 
 
-def mechanism():
-    from Api.assessment import m6_input, one_reply_templates
+def mechanism(package_version=bank.PACKAGE_VERSION):
+    from Api.assessment import m6_input, m6_result, one_reply_templates
     from Api.m8_report_package import one_reply_scope
 
     as_ref = one_reply_templates.prompts()["ref"]
-    m6_ref = m6_input.prompt_package(m6_input.ONE_REPLY_VERSION)["ref"]
-    if m6_ref["checksum"] != "ea72fd59a2d4be372f0dda25cfa320e4e68bed0251801722d5f07c8f34806aa4":
+    current = (m6_result.ONE_REPLY_VERSION, "ea72fd59a2d4be372f0dda25cfa320e4e68bed0251801722d5f07c8f34806aa4")
+    version, expected = {
+        bank.PACKAGE_VERSION: current,
+        bank.BACKGROUND_PACKAGE_VERSION: current,
+        bank.OPPORTUNITY_PACKAGE_VERSION: (
+            m6_result.ONE_REPLY_OPPORTUNITY_VERSION, "37937a16d73ca48c7e132639227c56668299f82cc77db6b405f9fd5203d53577",
+        ),
+    }[package_version]
+    m6_ref = m6_input.prompt_package(version)["ref"]
+    if m6_ref["checksum"] != expected:
         raise ValueError("M6_PROMPT_CHECKSUM_MISMATCH")
     return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
 
@@ -123,7 +131,7 @@ def execution(source, catalog_checksum, *, admission="synthetic_only", material_
         "timing": manifest["program_timing"], "execution": manifest["execution"],
         "admission": admission, "source_status": manifest["source_status"], "CURRENT": manifest["CURRENT"],
         **({one_reply_presentation.FIELD: material_presentation} if material_presentation is not None else {}),
-        "mechanism": mechanism(),
+        "mechanism": mechanism(manifest["version"]),
         "route": [{"id": item["case_id"], "version": item["case_version"], "reply": item["reply"],
                    "checksum": checksum(source["cases"][item["case_id"], item["case_version"]])}
                   for item in manifest["cases"]],
@@ -135,7 +143,7 @@ def validate(program, definition):
     if not (selected(program) and mode and program.get("assignment_ref") == "specialist-pilot"):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
     version = package_version(program)
-    if version == bank.BACKGROUND_PACKAGE_VERSION and mode != "synthetic_only":
+    if version != bank.PACKAGE_VERSION and mode != "synthetic_only":
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
     source = bank.load_catalog(bank.ROOT / bank.package_path(version), package_version=version)
     field = one_reply_presentation.FIELD
