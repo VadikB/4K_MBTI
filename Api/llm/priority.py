@@ -80,6 +80,10 @@ class PrioritySlots:
             del self._external[key]
             return True
 
+    def has_capacity(self):
+        with self._condition:
+            return self._value > 0
+
     def release(self):
         with self._condition:
             if self._value == self.capacity:

@@ -308,7 +308,7 @@ def retry(c,identity,work_id,*,revalidate=False):
                 'M6_REVALIDATION_RESPONSE_UNAVAILABLE')
         decode_result(prior['response_json'],item['input_json'],previous)
         payload.update(revalidate_attempt_id=str(prior['id']),max_attempts=work['attempt']+1)
-    c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+    c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=clock_timestamp(),
         payload=(payload-ARRAY['revalidate_attempt_id','m6_repair','m6_repair_attempt_token','m6_transport_retried'])||%s::jsonb WHERE id=%s""",
               (db.dump(payload),work['id']))
     problems.update_m6(c, row)
@@ -333,7 +333,7 @@ def recover_missing_results(c, row):
             _, previous = replay_context(c, work['id'], prior, source)
             decode_result(prior['response_json'], source, previous)
             payload.update(revalidate_attempt_id=str(prior['id']), max_attempts=work['attempt'] + 1)
-        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=clock_timestamp(),
             payload=(payload-ARRAY['revalidate_attempt_id','m6_repair','m6_repair_attempt_token',
                                    'm6_transport_retried'])||%s::jsonb WHERE id=%s""",
             (db.dump(payload), work['id']))

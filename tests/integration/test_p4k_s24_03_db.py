@@ -317,11 +317,32 @@ def test_background_program_is_separate_and_old_plan_stays_deferred(background, 
             pair = c.execute("SELECT * FROM assessment_m6_pairs WHERE assessment_id=%s LIMIT 1", (s.identity,)).fetchone()
             with pytest.raises(ValueError, match="M6_PAIR_OWNER_MISMATCH"):
                 m6_binding.verify_pair(c, storage.assessment(c, old.identity), pair)
-        journey.step(old, "finish", 1)
+        for scenario in (s, old):
+            journey.submit(scenario, open_case(scenario, 1)["current_situation"])
+            open_case(scenario, 2)
+            journey.step(scenario, "finish", 2)
         with s.connect() as c:
             m6.fanout_pending(c)
+            reverse = c.execute("""SELECT p.work_id FROM assessment_m6_pairs p
+                JOIN assessment_situations sit ON sit.situation_id=p.situation_id
+                WHERE p.assessment_id=%s ORDER BY sit.position DESC,p.ordinal""", (old.identity,)).fetchall()
         old_inputs = inputs(old)
-        assert len(old_inputs) == 3 and all(row["input_json"]["collection_checksum"] for row in old_inputs)
+        assert len(old_inputs) == 12 and all(row["input_json"]["collection_checksum"] for row in old_inputs)
+        for record in reverse:
+            with s.connect() as c:
+                job = worker.claim(c, record["work_id"], at=s.clock.now)
+            assert job is not None
+            worker.process(s.connect, job, evaluate)
+        journey.drive(s, ["m6_indicator"], evaluate)
+        with s.connect() as c:
+            early_outcome = total.register(c, s.identity)["results"]
+            old_outcome = total.register(c, old.identity)["results"]
+        def contributions(result):
+            return [{key: value for key, value in item.items() if key != "included_revision_ids"}
+                    for item in result["indicator_contributions"]]
+
+        assert contributions(early_outcome) == contributions(old_outcome)
+        assert early_outcome["assessed_skill_profile"] == old_outcome["assessed_skill_profile"]
     monkeypatch.setattr(one_reply, "require_environment", lambda _c: "shared_test")
     with pytest.raises(PermissionError, match="ONE_REPLY_SYNTHETIC_STAND_REQUIRED"):
         one_reply.require_program_environment(None, bank.BACKGROUND_PACKAGE_VERSION)
@@ -378,3 +399,30 @@ def test_shared_priority_and_next_selection_with_two_assessments(background, mon
             dispatcher.slots.release()
         finally:
             dispatcher.stop()
+
+
+def test_watchdog_counts_m6_delay_only_while_pair_can_run(background, monkeypatch):
+    from Api.assessment import incidents
+
+    s = background
+    journey.submit(s, open_case(s, 0)["current_situation"])
+    journey.drive(s, ["prepare", "review"], controlled_as)
+    monkeypatch.setattr(incidents.observations, "delay_seconds", lambda: 60)
+    with s.connect() as c:
+        m6.fanout_pending(c)
+        c.execute("""UPDATE assessment_work SET created_at=clock_timestamp()-interval '10 minutes'
+            WHERE assessment_id=%s AND kind='m6_indicator'""", (s.identity,))
+        incidents.watchdog(c, m6_capacity_available=False)
+        problems.reconcile(c)
+        assert not incidents.list_active(c, assessment_id=s.identity)
+    first = first_job(s)
+    worker.process(s.connect, first, evaluate)
+    with s.connect() as c:
+        incidents.watchdog(c)
+        problems.reconcile(c)
+        assert not incidents.list_active(c, assessment_id=s.identity)
+        monkeypatch.setattr(incidents.observations, "delay_seconds", lambda: 0)
+        incidents.watchdog(c)
+        problems.reconcile(c)
+        issue, = incidents.list_active(c, assessment_id=s.identity)
+        assert issue["stage"] == "queue"

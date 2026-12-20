@@ -521,7 +521,7 @@ def report_delivery(c, report_id, stage, failed):
         transition(c,assessment_scope(c,bound['assessment_id']),stage,report_id,'failed' if failed else 'resolved')
 
 
-def watchdog(c):
+def watchdog(c, *, m6_capacity_available=True):
     """Project expired leases and delayed/missing jobs without changing business state."""
     from Api.assessment import m6_policy
 
@@ -535,13 +535,20 @@ def watchdog(c):
                OR NOT {deferred})
           AND ((w.state='running' AND w.lease_until<=clock_timestamp())
             OR (w.state='queued' AND COALESCE(w.lease_until,w.created_at)<=clock_timestamp()
-                AND GREATEST(w.created_at, COALESCE(w.finished_at,w.created_at),
+                AND (w.kind<>'m6_indicator' OR %s)
+                AND GREATEST(w.created_at, w.finished_at, w.lease_until,
                     CASE WHEN w.kind='m6' AND {deferred}
                          THEN a.closed_at ELSE w.created_at END,
                     COALESCE((SELECT max(t.created_at) FROM assessment_llm_attempts t WHERE t.work_id=w.id),
                              w.created_at),
-                    COALESCE((SELECT max(r.created_at) FROM assessment_recovery_receipts r WHERE r.work_id=w.id),
-                             w.created_at)) <= clock_timestamp() - %s * interval '1 second'
+                    (SELECT max(r.created_at) FROM assessment_recovery_receipts r WHERE r.work_id=w.id),
+                    (SELECT max(GREATEST(peer.finished_at, attempt.created_at))
+                        FROM assessment_m6_pairs p JOIN assessment_m6_pairs sibling
+                          ON sibling.situation_id=p.situation_id AND sibling.id<>p.id
+                        JOIN assessment_work peer ON peer.id=sibling.work_id
+                        LEFT JOIN assessment_llm_attempts attempt ON attempt.work_id=peer.id
+                        WHERE p.work_id=w.id)
+                ) <= clock_timestamp() - %s * interval '1 second'
                 AND NOT EXISTS (SELECT 1 FROM assessment_m6_pairs p
                     JOIN assessment_m6_pairs p0 ON p0.situation_id=p.situation_id AND p0.id<>p.id
                     JOIN assessment_work prior ON prior.id=p0.work_id
@@ -553,7 +560,7 @@ def watchdog(c):
                AND o.scope_json->'finding'->'evidence'->>'operation'=w.id::text
                AND o.scope_json->'finding'->'evidence'->>'error_code'=CASE WHEN w.state='running'
                    THEN 'ASSESSMENT_LEASE_EXPIRED' ELSE 'ASSESSMENT_WORK_DELAYED' END)
-        ORDER BY w.created_at,w.id LIMIT 50 FOR UPDATE OF w SKIP LOCKED""", (delay,)).fetchall()
+        ORDER BY w.created_at,w.id LIMIT 50 FOR UPDATE OF w SKIP LOCKED""", (m6_capacity_available, delay)).fetchall()
     for work in queued:
         transition(c,assessment_scope(c,work['assessment_id']),'queue',work['id'],'failed',
                    code='ASSESSMENT_LEASE_EXPIRED' if work['state']=='running' else 'ASSESSMENT_WORK_DELAYED',

@@ -555,7 +555,7 @@ test('M6 problem shows every failed situation and actual package', async ({ page
   await page.route('**' + endpoint + '**', route => {
     const path = new URL(route.request().url()).pathname;
     return route.fulfill({ json: path === endpoint ? { items: [issue], next_before: null }
-      : { ...issue, diagnosis: { reason: issue.summary, work }, history: [] } });
+      : { ...issue, diagnosis: { reason: issue.summary, work }, history: [], handoff_text: reference } });
   });
   const root = page.locator('#platform-problems');
   await page.goto(preview.base + '/demo/superadmin/confirmed/');

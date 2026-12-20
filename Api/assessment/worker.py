@@ -509,7 +509,7 @@ class Dispatcher:
             with database.get_connection() as c:
                 clock = monotonic()
                 if maintenance and (self.last_watchdog is None or clock-self.last_watchdog>=30):
-                    incidents.watchdog(c)
+                    incidents.watchdog(c, m6_capacity_available=self.slots.has_capacity())
                     self.last_watchdog = clock
                 c.execute(f"""UPDATE assessment_work w SET state='queued' WHERE state='running'
                     AND lease_until<clock_timestamp() AND kind=ANY(%s) AND {_eligible_work_sql()}""",(list(KINDS),))
