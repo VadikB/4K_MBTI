@@ -10,8 +10,8 @@ from Api.m5_case_runtime import checksum
 from tests.one_reply_support import user_context, provider_response, logistics_context, logistics_response
 
 
-def make_plan(context):
-    source = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
+def make_plan(context, *, package_version=bank.PACKAGE_VERSION):
+    source = bank.load_catalog(bank.ROOT / bank.package_path(package_version), package_version=package_version)
     manifest = source["manifest"]
     content = {"user_context": {**context, "full_name": "PRIVATE_NAME", "contacts": "PRIVATE_CONTACT",
                                 "acquaintance_answers": "PRIVATE_RESPONSES"},
@@ -244,3 +244,43 @@ def test_preparation_reads_addressed_facts_from_separate_mandate(index):
     assert source["provenance"][training]["origin"] == bank.TRAINING
     assert training not in context["locked"]
     assert all(term not in request for term in ("PRIVATE_", "confirmed_cases", "one_reply_mandate", wider_authority))
+
+
+def test_opportunity_draft_prepares_pinned_materials_and_rejects_mismatched_m6(monkeypatch):
+    from Api.assessment import m6_result, one_reply, one_reply_presentation
+
+    version = bank.OPPORTUNITY_PACKAGE_VERSION
+    source = bank.load_catalog(bank.ROOT / bank.package_path(version), package_version=version)
+    previous = bank.load_catalog(bank.ROOT / bank.package_path(bank.BACKGROUND_PACKAGE_VERSION),
+                                 package_version=bank.BACKGROUND_PACKAGE_VERSION)
+    assert source['cases'] == previous['cases']
+    assert source['manifest']['execution'] == previous['manifest']['execution']
+    for case in source['manifest']['cases']:
+        assert (bank.ROOT / bank.package_path(version) / case['name']).read_bytes() == (
+            bank.ROOT / bank.package_path(bank.BACKGROUND_PACKAGE_VERSION) / case['name']).read_bytes()
+
+    monkeypatch.setattr(one_reply, 'admission', lambda: 'synthetic_only')
+    program = {**source['manifest']['program'], 'assignment_ref': 'specialist-pilot', 'mode': 'dialogue'}
+    definition = one_reply.execution(source, source['ref']['checksum'], material_presentation=one_reply_presentation.REF)
+    one_reply.validate(program, definition)
+    assert definition['mechanism']['m6_mechanism']['version'] == m6_result.ONE_REPLY_OPPORTUNITY_VERSION
+    old_mechanism = one_reply.mechanism(bank.BACKGROUND_PACKAGE_VERSION)
+    assert old_mechanism['m6_mechanism']['version'] == m6_result.ONE_REPLY_VERSION
+    with pytest.raises(ValueError, match='ONE_REPLY_PROGRAM_BINDING_INVALID'):
+        one_reply.validate(program, {**definition, 'mechanism': old_mechanism})
+
+    frozen = make_plan(user_context(), package_version=version)
+    frozen.update(definition['mechanism'])
+    frozen[one_reply_presentation.FIELD] = definition[one_reply_presentation.FIELD]
+    prepared = passport.prepare_input(frozen, 0, 'synthetic-preparation')
+    generated = templates.assemble(prepared, provider_response(passport.messages(prepared, 'generation')))
+    rendered = one_reply_presentation.project(
+        prepared[one_reply_presentation.FIELD], prepared['passport']['Сценарий'],
+        generated['template']['values'], generated['body']['materials'], generated['items'],
+        generated['body']['reply']['material_id'])
+    assert rendered['version'] == '1.2.0'
+
+    monkeypatch.setattr(one_reply, 'admission', lambda: 'shared_test')
+    with pytest.raises(ValueError, match='ONE_REPLY_PROGRAM_BINDING_INVALID'):
+        one_reply.validate(program, {**definition, 'admission': 'shared_test'})
+    assert bank.OPPORTUNITY_PROGRAM_VERSION in one_reply.permitted_sql('a')

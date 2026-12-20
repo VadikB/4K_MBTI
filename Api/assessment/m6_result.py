@@ -33,7 +33,8 @@ def validate(value, source):
     result = Result.model_validate(value)
     target = source['target']
     require(result.indicator_id == target['indicator_id'] and result.m2_version == target['m2_version'], 'M6_TARGET_IDENTITY_MISMATCH')
-    history = {h['id']: h for h in source['as']['recording']['history']}
+    recording = source['as']['recording']
+    history = {h['id']: h for h in recording['history']}
     refs = result.opportunity.history_ids
     require(len(refs) == len(set(refs)) and all(ref in history for ref in refs), 'M6_OPPORTUNITY_REFERENCE_INVALID')
     conditional = source.get('observation', {}).get('conditional')
@@ -81,6 +82,19 @@ def validate(value, source):
             require(result.opportunity.status == 'absent', 'M6_NO_OPPORTUNITY_INCONSISTENT')
         else:
             require(bool(result.fragments) and result.opportunity.status != 'absent', 'M6_INSUFFICIENT_DATA_REQUIRES_FRAGMENTS')
+            if source.get('mechanism', {}).get('ref', {}).get('version') == ONE_REPLY_OPPORTUNITY_VERSION:
+                boundary = source['observation']['boundary_history_id']
+                require(recording['submission'] and recording['has_text']
+                        and not recording['opening_delivery']['unconfirmed_material_ids'],
+                        'M6_RECORDING_OR_PROCESSING_INCOMPLETE')
+                require(all(fragment.turn_id == boundary and fragment.quote.strip() for fragment in result.fragments),
+                        'M6_INSUFFICIENT_DATA_REQUIRES_FRAGMENTS')
+                materials = [item['history_id'] for item in source['observation']['receipts']
+                             if item['kind'] == 'material']
+                if result.opportunity.status != 'present' or not set(refs).intersection(materials):
+                    raise ResponseIssue('M6_INSUFFICIENT_DATA_OPPORTUNITY_UNPROVEN', ['opportunity'],
+                                        'establish present opportunity from delivered material and explain its relevance',
+                                        allowed_refs=materials)
     output = result.model_dump()
     output['fragments'].sort(key=lambda f:(history[f['turn_id']]['sequence_no'],f['start'],f['end']))
     return output
@@ -134,7 +148,9 @@ FRAGMENT_DECISION_VERSION = '3.8.1'
 FRAGMENT_RANGE_VERSION = '3.8.2'
 WIRE_RECOVERY_VERSION = '3.8.3'
 ONE_REPLY_VERSION = '3.9.0'
-RECOVERY_VERSIONS = {WIRE_RECOVERY_VERSION, ONE_REPLY_VERSION}
+ONE_REPLY_OPPORTUNITY_VERSION = '3.10.0'
+ONE_REPLY_VERSIONS = {ONE_REPLY_VERSION, ONE_REPLY_OPPORTUNITY_VERSION}
+RECOVERY_VERSIONS = {WIRE_RECOVERY_VERSION, *ONE_REPLY_VERSIONS}
 RANGE_VERSIONS = {FRAGMENT_RANGE_VERSION, *RECOVERY_VERSIONS}
 DECISION_VERSIONS = {FRAGMENT_DECISION_VERSION, *RANGE_VERSIONS}
 

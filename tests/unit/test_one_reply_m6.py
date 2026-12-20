@@ -1,12 +1,16 @@
 """OR-06/07. Замороженные цели, контроль авторства и отдельный запрос для каждой пары."""
+from contextlib import nullcontext
 from copy import deepcopy
+from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
-from Api.assessment import aggregation, m6, m6_binding, m6_input, m6_result, results, total
+from Api import m5_one_reply_catalog as bank
+from Api.assessment import aggregation, m6, m6_binding, m6_input, m6_result, results, submission, total
 from Api.m5_case_runtime import checksum
 from Api.m8_report_package import one_reply_scope
 from tests.one_reply_m6 import evaluate
@@ -48,11 +52,15 @@ PAIRS = [pytest.param(i, j, id=f"{case['case']['id'][-2:]}-{target['indicator_id
          for i, case in enumerate(ROUTE) for j, target in enumerate(case['targets'])]
 
 
-def _snapshot(index=0, *, text=ANSWER, reason='explicit_submission'):
-    mechanism = m6_input.prompt_package(m6_input.ONE_REPLY_VERSION)
-    plan = {'execution': MANIFEST['execution'], 'route': ROUTE, 'report_scope': one_reply_scope(),
+def _snapshot(index=0, *, text=ANSWER, reason='explicit_submission', mechanism_version=m6_result.ONE_REPLY_VERSION):
+    mechanism = m6_input.prompt_package(mechanism_version)
+    manifest = (bank.trusted_manifest(bank.OPPORTUNITY_PACKAGE_VERSION)
+                if mechanism_version == m6_result.ONE_REPLY_OPPORTUNITY_VERSION else MANIFEST)
+    plan = {'execution': manifest['execution'], 'route': ROUTE, 'report_scope': one_reply_scope(),
             'm6_mechanism': mechanism['ref'], 'role': {'code': 'expert', 'name': 'Эксперт'},
             'profile': {'content': 'Скрытый профиль'}}
+    if mechanism_version == m6_result.ONE_REPLY_OPPORTUNITY_VERSION:
+        plan.update(program=manifest['program'], **submission.freeze())
     case = ROUTE[index]
     scenario = case['source']['passport']['Сценарий']
     reply = {**case['reply'], 'label': 'Автор обращения'}
@@ -73,7 +81,7 @@ def _snapshot(index=0, *, text=ANSWER, reason='explicit_submission'):
         event('turn', author='participant', recipients=[reply['author']], value=text, submission=True)
     event('closed', event_id='E_END', submission=reason == 'explicit_submission', has_text=bool(text), reason=reason)
     final = {'position': index, 'assessment_id': 'assessment', 'situation_id': 'as-id', 'plan_checksum': checksum(plan),
-             'source': {'case': case['case'], 'targets': case['targets'], 'execution': MANIFEST['execution'],
+             'source': {'case': case['case'], 'targets': case['targets'], 'execution': manifest['execution'],
                         'provider': {}, 'request_parameters': {}, 'allowed_context': 'Скрытый профиль'},
              'generated': {'items': items, 'template': {'proof': 'Скрытая подстановка'},
                            'body': {'materials': cards, 'contract': 'one_reply_v1', 'reply': reply, 'end_event': 'E_END'}},
@@ -246,3 +254,212 @@ def test_no_numeric_evidence_preserves_scope_and_no_result():
     })
     assert outcome['result_summary']['kind'] == 'insufficient'
     assert outcome['state'] == 'report_ready'
+
+
+@pytest.fixture
+def opportunity_snapshot():
+    return _snapshot(mechanism_version=m6_result.ONE_REPLY_OPPORTUNITY_VERSION)
+
+
+def _ambiguity(source):
+    raw = evaluate(m6_input.messages(source), {'kind': 'm6_indicator'}, decision='insufficient_data')
+    reply = json.loads(raw['content'])
+    reply['opportunity']['history_ids'] = [source['observation']['receipts'][-1]['history_id']]
+    return reply
+
+
+@pytest.mark.parametrize('status', ['present', 'unknown', 'absent'])
+@pytest.mark.parametrize('version', [m6_result.ONE_REPLY_VERSION, m6_result.ONE_REPLY_OPPORTUNITY_VERSION])
+def test_insufficiency_requires_proven_opportunity_only_for_new_package(status, version):
+    source = _source(*_snapshot(mechanism_version=version))
+    wire = _ambiguity(source)
+    wire['opportunity']['status'] = status
+    if status == 'unknown':
+        wire['opportunity']['history_ids'] = []
+    response = {'content': json.dumps(wire)}
+    if status == 'present' or (status == 'unknown' and version == m6_result.ONE_REPLY_VERSION):
+        result, _ = m6.decode_result(response, source)
+        assert result['level'] is None and result['outcome'] == 'insufficient_data'
+        assert result['fragments'][0]['quote'] == 'Предлагаю сверить заявки.'
+        assert m6_result.validate(result, source) == result
+        return
+    with pytest.raises(ValueError, match='M6_INSUFFICIENT_DATA'):
+        m6.decode_result(response, source)
+
+
+@pytest.mark.parametrize(('defect', 'code'), [
+    ('no_material', 'M6_INSUFFICIENT_DATA_OPPORTUNITY_UNPROVEN'),
+    ('only_answer', 'M6_INSUFFICIENT_DATA_OPPORTUNITY_UNPROVEN'),
+    ('foreign_as', 'M6_OPPORTUNITY_REFERENCE_INVALID'),
+    ('no_quote', 'M6_INSUFFICIENT_DATA_REQUIRES_FRAGMENTS'),
+    ('other_author', 'M6_FRAGMENT_REFERENCE_INVALID'),
+    ('level', 'Extra inputs are not permitted'),
+    ('blank_basis', 'M6_RATIONALE_REQUIRED'),
+    ('blank_rationale', 'M6_RATIONALE_REQUIRED'),
+])
+def test_insufficiency_rejects_missing_or_inconsistent_evidence(opportunity_snapshot, defect, code):
+    source = _source(*opportunity_snapshot)
+    wire = _ambiguity(source)
+    if defect == 'no_material':
+        wire['opportunity']['history_ids'] = []
+    elif defect == 'only_answer':
+        wire['opportunity']['history_ids'] = [source['observation']['boundary_history_id']]
+    elif defect == 'foreign_as':
+        wire['opportunity']['history_ids'] = ['other-as-event']
+    elif defect == 'no_quote':
+        wire['fragments'] = []
+    elif defect == 'other_author':
+        source['as']['recording']['history'][-2]['author'] = 'character'
+    elif defect == 'level':
+        wire['level'] = 'L0'
+    elif defect == 'blank_basis':
+        wire['opportunity']['basis'] = ' '
+    elif defect == 'blank_rationale':
+        wire['rationale'] = ' '
+    with pytest.raises(ValueError, match=code):
+        m6.decode_result({'content': json.dumps(wire)}, source)
+
+
+def test_lost_delivery_and_old_package_are_rejected_before_provider(opportunity_snapshot):
+    row, final, package = opportunity_snapshot
+    with pytest.raises(ValueError, match='M6_FROZEN_ROUTE_MISMATCH'):
+        _source(row, final, m6_input.prompt_package(m6_result.ONE_REPLY_VERSION))
+    final['history'][2]['payload']['complete'] = False
+    with pytest.raises(ValueError, match='M6_OPENING_DELIVERY_UNCONFIRMED'):
+        _source(row, final, package)
+
+
+@pytest.mark.parametrize(('decision', 'outcome', 'level'), [
+    ('L0', 'level', 'L0'), ('no_opportunity', 'no_opportunity', None),
+])
+def test_new_mechanism_retains_other_outcomes(opportunity_snapshot, decision, outcome, level):
+    source = _source(*opportunity_snapshot)
+    wire = evaluate(m6_input.messages(source), {'kind': 'm6_indicator'}, decision=decision)
+    accepted, _ = m6.decode_result(wire, source)
+    assert (accepted['outcome'], accepted['level'], accepted['fragments']) == (outcome, level, [])
+
+
+def test_process_reassesses_invalid_proof_and_revalidates_saved_pair(opportunity_snapshot, monkeypatch):
+    row, final, package = opportunity_snapshot
+    source = _source(row, final, package)
+    accepted = []
+    attempts = {}
+    issues = []
+    pair = {'id': uuid4(), 'input_json': source, 'input_checksum': checksum(source),
+            'assessment_id': row['assessment_id'], 'situation_id': final['situation_id'],
+            'source_checksum': checksum(final), 'ordinal': 0, 'indicator_id': source['target']['indicator_id']}
+    situation = {**row['collection_json']['presented'][0], 'final_json': final}
+    for key in ('presented_at', 'closed_at'):
+        situation[key] = datetime.fromisoformat(final[key])
+    job = {'id': uuid4(), 'kind': 'm6_indicator', 'assessment_id': row['assessment_id'],
+           'situation_id': final['situation_id'], 'state': 'running', 'attempt': 1,
+           'attempt_token': uuid4(), 'payload': {'pair_id': str(pair['id'])}}
+
+    class Frozen:
+        def execute(self, query, params):
+            if 'pg_advisory_xact_lock' in query:
+                return None
+            if 'LEFT JOIN assessment_problem_outbox' in query:
+                return Rows({**situation, 'problem': None})
+            if 'LEFT JOIN assessment_m6_pairs' in query:
+                return Rows([{**job, **situation, 'indicator_id': pair['indicator_id'],
+                              'package': source['mechanism']['ref']}])
+            if 'FROM assessment_m6_pairs WHERE work_id' in query:
+                return Rows(pair)
+            if 'FROM assessment_situations' in query:
+                return Rows(situation)
+            if query.startswith('SELECT') and 'FROM assessment_work' in query:
+                return Rows(dict(job))
+            if query.startswith('SELECT') and 'FROM assessment_m6_results' in query:
+                return Rows(next((value for value in accepted if value['pair_id'] == params[0]), None))
+            if query.startswith('SELECT') and 'FROM assessment_llm_attempts' in query:
+                return Rows(attempts[params[1]])
+            if 'INSERT INTO assessment_m6_results' in query:
+                accepted.append({'pair_id': params[1], 'result_json': json.loads(params[2]), 'result_checksum': params[3]})
+            elif 'INSERT INTO assessment_llm_attempts' in query:
+                attempts[params[2]] = {'response_json': json.loads(params[4]), 'disposition': params[6]}
+            elif "SET state='completed'" in query:
+                job['state'] = 'completed'
+            elif 'UPDATE assessment_work SET state=%s' in query:
+                job.update(state=params[0], error_code=params[1], payload=json.loads(params[3]))
+            else:
+                pytest.fail(query)
+
+        def transaction(self):
+            return nullcontext()
+
+    class Rows:
+        def __init__(self, value):
+            self.value = value
+
+        def fetchone(self):
+            return self.value
+
+        def fetchall(self):
+            return self.value
+
+    c = Frozen()
+    monkeypatch.setattr(m6.db, 'assessment', lambda *_args, **_kwargs: row)
+    monkeypatch.setattr(m6_input, 'resolve_criteria', lambda *_: CRITERIA)
+    monkeypatch.setattr(m6.db, 'now', lambda *_: situation['closed_at'])
+    monkeypatch.setattr(m6.problems, 'record', lambda _c, _row, _anchor, cause, **_: issues.append(cause))
+
+    correct = _ambiguity(source)
+    wrong = deepcopy(correct)
+    wrong['opportunity']['status'] = 'unknown'
+    for attempt, wire in enumerate((wrong, correct), start=1):
+        job.update(state='running', attempt=attempt, attempt_token=uuid4())
+        m6.process(lambda: nullcontext(c), dict(job), lambda *_: {'content': json.dumps(wire)})
+        if attempt == 1:
+            assert job['state'] == 'queued' and not accepted
+            assert job['payload']['m6_repair']['class'] == 'reassessment'
+        else:
+            assert job['state'] == 'completed' and len(accepted) == 1
+
+    saved, = accepted
+    assert saved['result_json']['result']['level'] is None
+    assert saved['result_json']['result']['fragments'][0]['quote'] == 'Предлагаю сверить заявки.'
+    assert saved['result_json']['mechanism_ref'] == package['ref']
+    assert [item['disposition'] for item in attempts.values()] == ['rejected', 'applied']
+    assert not issues
+    m6_binding.verify_pair(c, row, pair, criterion=source['criterion'], accepted=saved)
+    tampered = deepcopy(saved['result_json'])
+    tampered['result']['opportunity']['status'] = 'unknown'
+    with pytest.raises(ValueError, match='M6_INSUFFICIENT_DATA_OPPORTUNITY_UNPROVEN'):
+        m6_binding.verify_pair(c, row, pair, criterion=source['criterion'],
+                               accepted={'result_json': tampered, 'result_checksum': checksum(tampered)})
+
+    criterion = source['criterion']
+    hierarchy = [{'skill_id': criterion['skill_id'], 'components': [
+        {'component_id': criterion['component_id'], 'indicator_ids': [pair['indicator_id']]}
+    ]}]
+    result = saved['result_json']['result']
+    observation = {'revision_id': str(pair['id']), 'assessment_situation_id': pair['situation_id'],
+                   'indicator_id': pair['indicator_id'], 'outcome': result['outcome'],
+                   'level': result['level'], 'opportunity': result['opportunity']['status'],
+                   'm6_result': saved['result_json']}
+    calculated = aggregation.calculate(hierarchy=hierarchy, observations=[observation],
+                                       planned_indicator_ids=[pair['indicator_id']], composition_version='fixture',
+                                       package=aggregation.load_package())
+    assert calculated['indicator_contributions'] == []
+    preserved, = calculated['non_numeric_observations']
+    assert preserved['outcome'] == 'insufficient_data'
+    assert preserved['m6_result']['result']['rationale'] == correct['rationale']
+    assert preserved['m6_result']['result']['fragments'] == result['fragments']
+
+    # The same rejected response exhausts an independently queued pair at the budget boundary.
+    other_source = _source(row, final, package, ordinal=1)
+    pair = {**pair, 'id': uuid4(), 'ordinal': 1, 'input_json': other_source,
+            'indicator_id': other_source['target']['indicator_id'], 'input_checksum': checksum(other_source)}
+    job.update(id=uuid4(), state='running', attempt=3, attempt_token=uuid4(), payload={'pair_id': str(pair['id'])})
+    invalid = _ambiguity(other_source)
+    invalid['opportunity']['status'] = 'unknown'
+    m6.process(lambda: nullcontext(c), dict(job), lambda *_: {'content': json.dumps(invalid)})
+    assert job['state'] == 'failed' and accepted == [saved]
+    assert job['error_code'] == 'M6_INSUFFICIENT_DATA_OPPORTUNITY_UNPROVEN'
+    issue, = issues
+    evidence, = issue['evidence']['work']
+    assert evidence['situation_id'] == final['situation_id']
+    assert evidence['indicator_id'] == pair['indicator_id']
+    assert evidence['package'] == package['ref']
+    assert evidence['error_code'] == job['error_code']

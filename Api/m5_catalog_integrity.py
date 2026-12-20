@@ -377,7 +377,8 @@ def publish_catalog(
                                                     if publisher_release is not None else None))
     from Api import m5_one_reply_catalog as written
     written_catalogs = {written.PACKAGE_VERSION: written.CATALOG_VERSION,
-                        written.BACKGROUND_PACKAGE_VERSION: written.BACKGROUND_CATALOG_VERSION}
+                        written.BACKGROUND_PACKAGE_VERSION: written.BACKGROUND_CATALOG_VERSION,
+                        written.OPPORTUNITY_PACKAGE_VERSION: written.OPPORTUNITY_CATALOG_VERSION}
     if plan["package_id"] == written.PACKAGE_ID and plan["package_version"] in written_catalogs:
         if (catalog_id, catalog_version) != (written.CATALOG_ID, written_catalogs[plan["package_version"]]):
             raise ValueError("SPECIALIST_PUBLICATION_CATALOG_MISMATCH")

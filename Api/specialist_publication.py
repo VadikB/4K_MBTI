@@ -48,6 +48,8 @@ def _configuration(bank, package_version):
         return CONFIGURATION
     if package_version == m5_one_reply_catalog.BACKGROUND_PACKAGE_VERSION:
         return "specialist_pilot_v2_4_s24_03_draft"
+    if package_version == m5_one_reply_catalog.OPPORTUNITY_PACKAGE_VERSION:
+        return "specialist_pilot_v2_4_s24_03a_draft"
     return "specialist_pilot_v2_4"
 
 
