@@ -147,15 +147,14 @@ test('UI03 prevents local six-digit hex colors outside the owner palette', () =>
         block.replace(/#[0-9a-f]{6}\b/g, (color) => w02.has(color) ? '' : color));
     }
     if (file === 'web/styles/screens/assessment-run.css') {
-      // UI-04, REFERENCE rev.2: only the written submit control owns these interaction colors.
-      const writtenSubmit = /\.assessment-run-written \.assessment-written-composer \.primary-button\[data-command="submit"\]\s*\{[^}]+\}/g;
-      const rules = [...source.matchAll(writtenSubmit)].map(([block]) => block)
-        .filter((block) => block.includes('--assessment-written-submit-'));
+      // REFERENCE rev.2: the written submit and inline primary actions use the same local interaction colors.
+      const writtenActions = /\.assessment-run-panel\.assessment-run-written,\s*#assessment-run-panel\.assessment-written-actions\s*\{[^}]+\}/g;
+      const rules = [...source.matchAll(writtenActions)].map(([block]) => block);
       assert.equal(rules.length, 1);
       const [rule] = rules;
-      assert.match(rule, /--assessment-written-submit-hover:\s*#12afbd;/);
-      assert.match(rule, /--assessment-written-submit-active:\s*#0da5b3;/);
-      source = source.replace(rule, rule.replace(/--assessment-written-submit-(?:hover:\s*#12afbd|active:\s*#0da5b3);/g, ''));
+      assert.match(rule, /--assessment-written-primary-hover:\s*#12afbd;/);
+      assert.match(rule, /--assessment-written-primary-active:\s*#0da5b3;/);
+      source = source.replace(rule, rule.replace(/--assessment-written-primary-(?:hover:\s*#12afbd|active:\s*#0da5b3);/g, ''));
 
       // UI-04 review: ordinary finish text only in the structured written screen.
       const finish = /\.assessment-run-written button\[data-command="finish"\]\s*\{[^}]*color:\s*#53656a;[^}]*\}/g;

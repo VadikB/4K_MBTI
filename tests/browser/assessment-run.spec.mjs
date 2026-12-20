@@ -1,6 +1,6 @@
 /** №04: synthetic HTTP projections. PostgreSQL execution is checked separately. */
 import { test, expect } from '@playwright/test';
-import { chooseAccountItem, returnToAssessments } from './helpers/account-menu.mjs';
+import { accountMenuButton, chooseAccountItem, returnToAssessments } from './helpers/account-menu.mjs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -648,7 +648,9 @@ async function openControls(page, backend, session) {
     audience: (kind) => panel.locator(`[data-audience="${kind}"]`),
     editor: panel.getByRole('textbox', { name: 'Ваш ответ' }),
     history: panel.locator('[data-assessment-role="own"] p'),
-    verify: panel.getByRole('button', { name: 'Проверить отправку', exact: true }),
+    verify: panel.getByRole('button', {
+      name: session?.structured ? 'Проверить статус' : 'Проверить отправку', exact: true,
+    }),
     retryDelivery: panel.getByRole('button', { name: 'Повторить предыдущую отправку', exact: true }),
   };
 }
@@ -1995,8 +1997,8 @@ test('P4K-S24-02 preserves unsaved text for reading after another tab advances t
   } finally { heldSave.resolve(); }
 });
 
-async function structuredWrittenView() {
-  const view = await writtenView(2);
+async function structuredWrittenView(position = 2) {
+  const view = await writtenView(position);
   const intro = 'Проверьте материалы перед отправкой ответа.\n';
   const assignment = 'Напишите одно сообщение коллеге.';
   const document = 'Уточните входные данные и срок согласования.\n'.repeat(48);
@@ -2099,12 +2101,673 @@ for (const { width, height, structured } of [
     expect(sent).toMatchObject({ kind: 'submit', text: latest, confirmation: 'answer', draft_version: 0,
       draft_predecessor_id: backend.requests.drafts[0].edit_id, expected_state: 'active' });
     await expect(ui.verify).toBeEnabled();
-    await expect(ui.editor).not.toBeEditable();
+    if (structured) await expect(ui.editor).toBeHidden();
+    else await expect(ui.editor).not.toBeEditable();
     await ui.verify.click();
     await expect.poll(() => backend.requests.receipts).toEqual([sent.request_id, sent.request_id]);
     expect(backend.requests.commands).toHaveLength(1);
     expect(backend.requests.drafts).toHaveLength(1);
   } finally { hold.resolve(); }
+});
+
+async function openStructuredSubmission(page, position, state = {}) {
+  const view = await structuredWrittenView(position);
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1',
+    accepted_answers: 0, allowed_actions: ['submit', 'skip', 'finish'], ...state });
+  const ui = await openControls(page, backend, { structured: true });
+  return { backend, ui };
+}
+
+const openingContract = { participant_opening: 'explicit-ready/1', submission_contract: 'written-submission/1' };
+const explicitSession = {
+  structured: true,
+  dashboard: { current_assessments: [{ title: 'Синтетическое назначение участника', status: 'active',
+    runtime_kind: 'assessment', assessment_id: identity, assignment_id: 1,
+    action: 'resume_assessment', button_label: 'Продолжить оценку' }] },
+};
+
+async function explicitOpeningViews() {
+  const first = await structuredWrittenView(0);
+  const second = await structuredWrittenView(1);
+  second.current_situation.situation_id = nextSituation;
+  second.current_situation.materials[0].text = second.current_situation.materials[0].text.replace(
+    'Проверьте материалы', 'Сопоставь документы',
+  );
+  const base = { ...first, ...openingContract, closed_situations: 0, accepted_answers: 0 };
+  const hiddenCase = (view, state) => ({
+    ...view.current_situation, state, materials: [], presentation: undefined, draft: {},
+  });
+  const { draft, revision, ...presented } = first.current_situation;
+  const previous = { ...presented, state: 'closed', close_reason: 'explicit_submission', accepted_reply: firstAnswer };
+  const paused = { ...base, position: 1, state: 'between', closed_situations: 1, accepted_answers: 1,
+    remaining_seconds: 6370, previous_situation: previous };
+  const waiting = (state) => ({ ...base, state: state === 'ready' ? 'ready' : 'preparing', remaining_seconds: 7200,
+    calendar_deadline: null, current_situation: hiddenCase(first, state),
+    allowed_actions: state === 'ready' ? ['start', 'finish'] : ['finish'] });
+  const between = (state) => ({ ...paused, previous_situation: { ...previous }, current_situation: hiddenCase(second, state),
+    allowed_actions: state === 'ready' ? ['next', 'finish'] : ['finish'] });
+  const activated = (view, rest = {}) => ({ ...view, ...openingContract, allowed_actions: ['submit', 'skip', 'finish'],
+    closed_situations: view.position, accepted_answers: view.position, ...rest });
+  return { waiting, between, activeFirst: activated(first, { remaining_seconds: 7200 }),
+    activeSecond: activated(second, { remaining_seconds: paused.remaining_seconds }) };
+}
+
+async function captureOpeningScreen(page, info, scene) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
+  await page.screenshot({ path: info.outputPath(`${scene}-${page.viewportSize().width}.png`), animations: 'disabled' });
+}
+
+for (const { width, height } of [{ width: 1440, height: 900 }, { width: 360, height: 800 }]) {
+  test(`UI-06 06.1, 06.5 явный старт и одна индикация ${width}`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await pauseDraftClock(page);
+    const views = await explicitOpeningViews();
+    const backend = controlsRuntime(views.waiting('preparing'));
+    backend.view.calendar_deadline = null;
+    const ui = await openControls(page, backend, { structured: true });
+    const timer = ui.panel.getByRole('timer');
+    await expect(ui.panel).toContainText('Скоро можно будет начать');
+    await expect(ui.button('start')).toHaveCount(0);
+    await expect(timer).toHaveCount(0);
+    await expect(ui.editor).toHaveCount(0);
+    await captureOpeningScreen(page, info, '02');
+
+    backend.view = views.waiting('failed');
+    await page.clock.runFor(3000);
+    await expect(ui.panel).toContainText('Первая ситуация пока недоступна');
+    await captureOpeningScreen(page, info, '03');
+    const checksBefore = backend.requests.reads.length;
+    await ui.panel.getByRole('button', { name: 'Проверить готовность' }).click();
+    await expect.poll(() => backend.requests.reads.length).toBe(checksBefore + 1);
+    expect(backend.requests.commands).toEqual([]);
+
+    backend.view = views.waiting('ready');
+    await expect.poll(async () => {
+      await page.clock.runFor(3000);
+      return ui.button('start').count();
+    }).toBe(1);
+    await expect(ui.panel).toContainText('Можно начинать оценку');
+    await expect(ui.button('start')).toHaveText('Открыть ситуацию 1');
+    expect(backend.requests.commands).toEqual([]);
+    await expect(ui.panel.locator('[data-written-kind]')).toHaveCount(0);
+    await captureOpeningScreen(page, info, '01');
+
+    const release = Promise.withResolvers();
+    backend.submit = async (route) => {
+      await release.promise;
+      backend.view = views.activeFirst;
+      return json(route, backend.view);
+    };
+    try {
+      await ui.button('start').evaluate(button => { button.click(); button.click(); });
+      await expect.poll(() => backend.requests.commands.length).toBe(1);
+      await expect(timer).toHaveCount(0);
+      await expect(ui.editor).toHaveCount(0);
+      expect(backend.requests.commands[0].command).toMatchObject({ kind: 'start', expected_position: 0,
+        expected_revision: 0, situation_id: situation });
+    } finally { release.resolve(); }
+    await expect(timer).toHaveText('120:00');
+    await expect(ui.editor).toHaveCount(1);
+    const initialReads = backend.requests.reads.length;
+    await page.clock.runFor(2000);
+    await expect(timer).toHaveText('119:58');
+    expect(backend.requests.reads).toHaveLength(initialReads);
+    await expect(ui.panel.getByRole('progressbar')).toHaveCount(1);
+    expect(backend.requests.commands).toHaveLength(1);
+  });
+
+  test(`UI-06 06.2, 06.3 перерыв после reload, повтор и открытие ${width}`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await pauseDraftClock(page);
+    const views = await explicitOpeningViews();
+    const backend = controlsRuntime(views.between('preparing'));
+    const ui = await openControls(page, backend, explicitSession);
+    const timer = ui.panel.getByRole('timer');
+    const previous = ui.panel.locator('[data-written-closed-context]');
+    const outgoing = previous.locator('[data-written-outgoing]');
+    await expect(previous.locator('[data-written-kind="assignment"]')).toBeVisible();
+    await expect(outgoing).toContainText(firstAnswer);
+    await expect(timer).toHaveText('106:10');
+    await expect(ui.editor).toHaveCount(0);
+    await expect(ui.button('next')).toHaveCount(0);
+    await captureOpeningScreen(page, info, '19');
+
+    Object.assign(backend.view, views.between('failed'), { allowed_actions: ['retry', 'finish'],
+      retry_target: failedPreparation });
+    await page.reload();
+    await expect(outgoing).toContainText(firstAnswer);
+    await expect(ui.button('retry')).toBeVisible();
+    await expect(ui.button('next')).toHaveCount(0);
+    await expect(timer).toHaveText('106:10');
+    await captureOpeningScreen(page, info, '22');
+    backend.submit = (route, command) => {
+      backend.view = command.kind === 'retry' ? views.between('preparing') : views.activeSecond;
+      return json(route, backend.view);
+    };
+    await ui.button('retry').click();
+    await expect.poll(() => backend.requests.commands.length).toBe(1);
+    expectRetry(backend.requests.commands[0].command, failedPreparation, 1);
+    await expect(timer).toHaveText('106:10');
+    await expect(ui.button('next')).toHaveCount(0);
+
+    backend.view = views.between('ready');
+    await page.clock.runFor(3000);
+    await expect(ui.button('next')).toHaveText('Открыть ситуацию 2');
+    await expect(timer).toHaveText('106:10');
+    await expect(outgoing).toBeInViewport({ ratio: 0.9 });
+    await expect(ui.panel.getByText('Сопоставь документы', { exact: false })).toHaveCount(0);
+    await captureOpeningScreen(page, info, '20');
+    await ui.button('finish').click();
+    const confirmation = ui.panel.locator('[data-action-confirmation]');
+    await expect(confirmation).toContainText('Ответов с текстом принято: 1 из 8');
+    await expect(outgoing).toContainText(firstAnswer);
+    await captureOpeningScreen(page, info, '23');
+    await confirmation.getByRole('button', { name: 'Продолжить оценку' }).click();
+    expect(backend.requests.commands).toHaveLength(1);
+
+    backend.view = views.between('ready');
+    Object.assign(backend.view, { position: 3, closed_situations: 3, accepted_answers: 2 });
+    backend.view.current_situation.position = 3;
+    Object.assign(backend.view.previous_situation, { position: 2, close_reason: 'empty_submission', accepted_reply: null });
+    await page.reload();
+    await expect(ui.panel).toContainText('Ситуация завершена без ответа');
+    await expect(outgoing).toHaveCount(0);
+    await expect(ui.button('next')).toHaveText('Открыть ситуацию 4');
+    await expect(ui.panel.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3');
+    await captureOpeningScreen(page, info, '21');
+
+    backend.view = views.between('ready');
+    await page.reload();
+    await expect(ui.button('next')).toHaveText('Открыть ситуацию 2');
+    await ui.button('next').click();
+    await expect(ui.editor).toBeVisible();
+    await expect(ui.panel.getByText('Сопоставь документы', { exact: false })).toBeVisible();
+    expect(backend.requests.commands.map(({ command }) => command.kind)).toEqual(['retry', 'next']);
+  });
+
+  test(`UI-06 06.2, 06.4, 06.5 возврат, таймер и причины закрытия ${width}`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await pauseDraftClock(page);
+    const views = await explicitOpeningViews();
+    const savedText = 'Сверю исходные данные и вернусь к ответу.';
+    const backend = controlsRuntime({ ...views.activeFirst, remaining_seconds: 301 });
+    backend.view.current_situation.draft = { ...emptyDraft, text: savedText, version: 1 };
+    const ui = await openControls(page, backend, explicitSession);
+    const timer = ui.panel.getByRole('timer');
+    await expect(timer).toHaveText('05:01');
+    await expect(ui.editor).toHaveValue(savedText);
+    const details = ui.panel.locator('details[data-written-kind="document"]');
+    await details.locator('summary').click();
+    await ui.editor.focus();
+    await ui.editor.evaluate(element => element.setSelectionRange(3, 10));
+    const initialReads = backend.requests.reads.length;
+    await page.clock.runFor(2000);
+    await expect(timer).toHaveText('04:59');
+    await expect(ui.panel.locator('[data-written-low-time]')).toHaveCount(1);
+    expect(backend.requests.reads).toHaveLength(initialReads);
+
+    backend.view.remaining_seconds = 292;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(timer).toHaveText('04:52');
+    expect(backend.requests.reads).toHaveLength(initialReads + 1);
+    await expect(ui.editor).toHaveValue(savedText);
+    await expect(ui.editor).toBeFocused();
+    await expect(details).toHaveAttribute('open', '');
+    expect(await ui.editor.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([3, 10]);
+
+    await returnToAssessments(page);
+    const cabinet = page.locator('#dashboard-panel');
+    await expect(cabinet).toBeVisible();
+    const readsOnExit = backend.requests.reads.length;
+    await page.clock.fastForward(10000);
+    expect(backend.requests.reads).toHaveLength(readsOnExit);
+    backend.view.remaining_seconds = 282;
+    await cabinet.getByRole('button', { name: 'Продолжить оценку', exact: true }).click();
+    await expect(timer).toHaveText('04:42');
+    await expect(ui.editor).toHaveValue(savedText);
+    await captureOpeningScreen(page, info, '18');
+
+    backend.view = { ...backend.view, state: 'collection_closed', close_reason: 'time_budget',
+      waiting_for_result: true, allowed_actions: [], remaining_seconds: 0, current_situation: null };
+    await page.clock.runFor(3000);
+    await expect(ui.panel.locator('[data-written-expiry="time_budget"]')).toContainText('Время вышло');
+    await expect(timer).toHaveCount(0);
+    await expect(ui.panel.getByRole('progressbar')).toHaveCount(0);
+    await expect(ui.panel.locator('[data-result]')).toHaveText('Далее');
+    await captureOpeningScreen(page, info, '26');
+    const readsOnClosed = backend.requests.reads.length;
+    await page.clock.runFor(10000);
+    expect(backend.requests.reads).toHaveLength(readsOnClosed);
+
+    backend.view = { ...backend.view, close_reason: 'calendar_deadline', remaining_seconds: 6400 };
+    await page.reload();
+    await expect(ui.panel.locator('[data-written-expiry="calendar_deadline"]').getByRole('heading', { name: 'Срок оценки истёк' })).toBeVisible();
+    await expect(timer).toHaveCount(0);
+    await expect(ui.panel.getByRole('progressbar')).toHaveCount(0);
+    await expect(ui.editor).toHaveCount(0);
+    expect(backend.requests.commands).toEqual([]);
+    expect(backend.requests.drafts).toEqual([]);
+    await captureOpeningScreen(page, info, '27');
+  });
+}
+
+test('UI-06 06.4 неизвестная сдача сохраняет индикацию и читает исходную квитанцию', async ({ page }) => {
+  await pauseDraftClock(page);
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime(views.activeFirst);
+  let accepted = false;
+  backend.submit = (route) => route.abort('connectionreset');
+  backend.receipt = (route, requestId) => json(route, { request_id: requestId, accepted,
+    ...(accepted ? { kind: 'submit' } : {}) });
+  const ui = await openControls(page, backend, { structured: true });
+  await ui.editor.fill(firstAnswer);
+  await ui.button('submit').click();
+  await expect(ui.verify).toBeEnabled();
+  const timer = ui.panel.getByRole('timer');
+  await expect(timer).toHaveText('120:00');
+  await expect(ui.panel).not.toHaveAttribute('data-written-paused', '');
+  const [{ command }] = backend.requests.commands;
+  expect(backend.requests.receipts).toEqual([command.request_id]);
+  const reads = backend.requests.reads.length;
+  await page.clock.runFor(6500);
+  expect(backend.requests.reads).toHaveLength(reads);
+  expect(backend.requests.receipts).toEqual([command.request_id]);
+  await expect(timer).toHaveText('120:00');
+
+  accepted = true;
+  backend.view = views.between('ready');
+  await ui.verify.click();
+  await expect(ui.panel.locator('[data-written-closed-context] [data-written-outgoing] p')).toHaveText(firstAnswer);
+  await expect(ui.panel).toHaveAttribute('data-written-paused', '');
+  expect(backend.requests.receipts).toEqual([command.request_id, command.request_id]);
+  expect(backend.requests.commands).toHaveLength(1);
+});
+
+async function pauseDraftClock(page) {
+  const start = Date.parse('2026-12-19T10:00:00Z');
+  await page.clock.install({ time: new Date(start) });
+  await page.clock.pauseAt(new Date(start + 1000));
+}
+
+test('UI-05 05.1 объединяет ввод, сохраняет при уходе из поля и повторяет только черновик', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await pauseDraftClock(page);
+  const { backend, ui } = await openStructuredSubmission(page);
+  const warning = ui.panel.locator('[data-written-save-warning]');
+  const retry = warning.locator('[data-save-retry]');
+  const originalDraft = backend.draft;
+
+  await ui.editor.fill('Первый вариант');
+  await page.clock.runFor(200);
+  const latest = '  Последний вариант.\nУточню дату.  ';
+  await ui.editor.fill(latest);
+  await page.clock.runFor(440);
+  expect(backend.requests.drafts).toEqual([]);
+  await expect(ui.panel).not.toContainText(/Сохраняем|Сохранено/);
+  await page.clock.runFor(20);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(latest);
+  expect(backend.requests.drafts).toHaveLength(1);
+  await expect(retry).toBeHidden();
+
+  backend.draft = (route) => json(route, { detail: 'SYNTHETIC_DRAFT_UNAVAILABLE' }, 503);
+  const unsaved = latest + '\nФинальная оговорка.';
+  await ui.editor.fill(unsaved);
+  await page.clock.runFor(50);
+  await ui.editor.press('Tab');
+  await expect(retry).toHaveAccessibleName('Сохранить снова');
+  await expect(retry).toBeVisible();
+  expect(backend.requests.drafts.map(({ text }) => text)).toEqual([latest, unsaved]);
+  await expect(warning).toContainText('Черновик сохранён только в этой вкладке');
+
+  backend.draft = originalDraft;
+  await retry.click();
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(unsaved);
+  await expect(retry).toBeHidden();
+  await expect(ui.editor).toHaveValue(unsaved);
+  await expect(warning).toBeHidden();
+  await expect(ui.panel).not.toContainText(/Сохраняем|Сохранено/);
+  await ui.editor.evaluate(element => element.dispatchEvent(new Event('input', { bubbles: true })));
+  await ui.editor.fill(unsaved + ' Временная правка.');
+  await ui.editor.fill(unsaved);
+  await page.clock.runFor(460);
+  expect(backend.requests.drafts.map(({ text }) => text)).toEqual([latest, unsaved, unsaved]);
+  expect(backend.requests.commands).toEqual([]);
+});
+
+test('UI-05 05.2 оставляет свой фрагмент при конфликте и обновляет ответ одним чтением', async ({ page, context }) => {
+  await pauseDraftClock(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async value => { window.copiedDraft = value; } },
+    });
+  });
+  const { backend, ui } = await openStructuredSubmission(page);
+  const another = await context.newPage();
+  const other = await openControls(another, backend, { structured: true });
+  const local = '  Моя несохранённая правка.\nОставлю эту оговорку.  ';
+  const saved = 'Правка, которую сохранила другая вкладка.';
+
+  await other.editor.fill(saved);
+  await other.editor.press('Tab');
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(saved);
+  await ui.editor.fill(local);
+  await ui.editor.press('Tab');
+
+  const conflict = ui.panel.locator('[data-draft-conflict]');
+  await expect(conflict).toBeVisible();
+  await expect(conflict).toContainText('Ответ изменён в другой вкладке');
+  const fragment = conflict.locator('[data-draft-text]');
+  await expect(fragment).toHaveCount(1);
+  await expect(fragment).toBeVisible();
+  expect(await fragment.textContent()).toBe(local);
+  await expect(conflict.locator('[data-draft-choice="local"]')).toHaveCount(0);
+  await expect(ui.panel.locator('textarea:visible:not([readonly]):not([disabled])')).toHaveCount(0);
+  await expect(ui.button('submit')).toBeDisabled();
+  await expect(ui.button('finish')).toBeDisabled();
+  const copy = conflict.locator('[data-copy-draft]');
+  await expect(copy).toHaveAccessibleName('Скопировать текст');
+  await copy.click();
+  expect(await page.evaluate(() => window.copiedDraft)).toBe(local);
+
+  const update = conflict.locator('[data-draft-choice="saved"]');
+  await expect(update).toHaveAccessibleName('Обновить ответ');
+  const draftsBefore = backend.requests.drafts.length;
+  const originalRead = backend.read;
+  const stateResponse = response => new URL(response.url()).pathname === `/users/assessment/${identity}/runtime`
+    && response.request().method() === 'GET';
+  backend.read = (route) => json(route, { detail: 'SYNTHETIC_RUNTIME_UNAVAILABLE' }, 503);
+  const [failed] = await Promise.all([page.waitForResponse(stateResponse), update.click()]);
+  expect(failed.status()).toBe(503);
+  await expect(update).toBeEnabled();
+  await expect(fragment).toBeVisible();
+  expect(await fragment.textContent()).toBe(local);
+  expect(backend.requests.drafts).toHaveLength(draftsBefore);
+
+  backend.read = originalRead;
+  const [updated] = await Promise.all([page.waitForResponse(stateResponse), update.click()]);
+  expect(updated.status()).toBe(200);
+  await expect(conflict).toBeHidden();
+  await expect(ui.panel.locator('textarea')).toHaveCount(1);
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.editor).toHaveValue(saved);
+  expect(backend.requests.drafts).toHaveLength(draftsBefore);
+  expect(backend.requests.commands).toEqual([]);
+  await another.close();
+});
+
+test('UI-05 05.3 завершает последнюю ситуацию без текста только по явному подтверждению', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const { backend, ui } = await openStructuredSubmission(page, 7);
+  backend.submit = (route) => {
+    backend.view = { ...backend.view, state: 'collection_closed', position: 8, close_reason: 'route_completed',
+      current_situation: null, waiting_for_result: true, allowed_actions: [] };
+    return json(route, backend.view);
+  };
+  const confirmation = ui.panel.locator('[data-action-confirmation]');
+  const cancel = confirmation.getByRole('button', { name: 'Вернуться к ответу', exact: true });
+  const confirm = confirmation.getByRole('button', { name: 'Завершить без ответа', exact: true });
+  const invisible = '\u200b\u2800';
+  await ui.editor.fill(invisible);
+  await ui.button('submit').click();
+  await expect(confirmation).toContainText('Завершить ситуацию без ответа?');
+  await expect(confirmation).toContainText('Это последняя ситуация. Сбор ответов закончится.');
+  await expect(cancel).toBeFocused();
+  await expect(ui.panel.locator('[data-written-kind="assignment"]')).toHaveCount(1);
+  expect(backend.requests.commands).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect(ui.editor).toBeFocused();
+  await expect(ui.editor).toHaveValue(invisible);
+
+  await ui.button('submit').click();
+  await confirm.click();
+  await expect(ui.panel.getByRole('heading', { name: 'Оценка завершена' })).toBeVisible();
+  await expect(ui.panel.locator('textarea')).toHaveCount(0);
+  await expect(ui.panel.locator('[data-written-outgoing]')).toBeHidden();
+  expect(backend.requests.commands.map(({ command }) => command)).toEqual([
+    expect.objectContaining({ kind: 'submit', confirmation: 'empty', text: invisible }),
+  ]);
+});
+
+test('UI-05 05.4 обновляет неизвестный счётчик без преждевременного завершения', async ({ page }) => {
+  const { backend, ui } = await openStructuredSubmission(page, 2, { accepted_answers: undefined });
+  const review = ui.panel.locator('[data-action-confirmation]');
+  const cancel = review.getByRole('button', { name: 'Продолжить оценку', exact: true });
+  const finish = review.getByRole('button', { name: 'Завершить досрочно', exact: true });
+  const update = review.getByRole('button', { name: 'Обновить сведения', exact: true });
+  await ui.button('finish').click();
+  await expect(review).toContainText('Число принятых ответов пока недоступно.');
+  await expect(review).not.toContainText('Баллов не будет');
+  await expect(cancel).toBeFocused();
+  await expect(finish).toBeDisabled();
+  await expect(update).toBeEnabled();
+  expect(backend.requests.commands).toEqual([]);
+
+  const reads = backend.requests.reads.length;
+  backend.view.accepted_answers = 2;
+  await update.click();
+  await expect.poll(() => backend.requests.reads.length).toBeGreaterThan(reads);
+  await expect(review).toBeHidden();
+  await ui.button('finish').click();
+  await expect(review).toContainText('Ответов с текстом принято: 2 из 8');
+  await expect(finish).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(ui.editor).toBeFocused();
+  expect(backend.requests.commands).toEqual([]);
+});
+
+test('UI-05 05.4 оставляет предыдущую ленту видимой при вопросе о завершении в перерыве', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const { backend, ui } = await openStructuredSubmission(page);
+  backend.submit = (route, command) => {
+    backend.view = { ...backend.view, state: 'between', position: command.expected_position + 1,
+      current_situation: null, allowed_actions: ['next', 'finish'], accepted_answers: 1, remaining_seconds: 6360 };
+    return json(route, backend.view);
+  };
+  const history = ui.panel.getByRole('region', { name: 'Материалы и история ситуации' });
+  const previousTask = history.locator('[data-written-kind="assignment"]');
+  const outgoing = history.locator('[data-written-outgoing]');
+  const timer = ui.panel.locator('[data-timer]');
+  const review = ui.panel.locator('[data-action-confirmation]');
+  const cancel = review.getByRole('button', { name: 'Продолжить оценку', exact: true });
+  const answer = 'Проверю условия и отвечу коллеге.';
+
+  await ui.editor.fill(answer);
+  await ui.button('submit').click();
+  await expect(ui.panel).toHaveAttribute('data-written-paused', '');
+  await expect(timer).toHaveAccessibleName('Оставшееся время, пауза');
+  await expect(timer).toHaveText('106:00');
+  await expect(ui.button('next')).toBeVisible();
+  expect(backend.requests.commands.map(({ command }) => command)).toEqual([
+    expect.objectContaining({ kind: 'submit', confirmation: 'answer', text: answer }),
+  ]);
+
+  await ui.button('finish').click();
+  await expect(review).toBeVisible();
+  await expect(cancel).toBeFocused();
+  await expect(review).toContainText('Ответов с текстом принято: 1 из 8');
+  await expect(review).not.toContainText('Черновик текущей ситуации');
+  await expect(timer).toHaveAccessibleName('Оставшееся время, пауза');
+  await expect(history).toHaveCount(1);
+  await expect(previousTask).toBeInViewport({ ratio: 0.9 });
+  await expect(outgoing).toHaveCount(1);
+  await expect(outgoing).toBeInViewport({ ratio: 0.9 });
+  await expect(outgoing.locator('p')).toHaveText(answer);
+  await expect(ui.panel.locator('textarea')).toHaveCount(0);
+  await expect(ui.panel.locator('[data-written-between]')).toBeHidden();
+  await expect(ui.refresh).toBeHidden();
+
+  await cancel.click();
+  await expect(review).toBeHidden();
+  await expect(ui.button('next')).toBeVisible();
+  await expect(ui.panel).toHaveAttribute('data-written-paused', '');
+  expect(backend.requests.commands).toHaveLength(1);
+});
+
+test('UI-05 05.5 показывает один отправленный текст и после перезагрузки только читает квитанцию', async ({ page }) => {
+  await pauseDraftClock(page);
+  const { backend, ui } = await openStructuredSubmission(page);
+  const held = Promise.withResolvers();
+  let accepted = false;
+  backend.submit = async (route) => { await held.promise; await route.abort('connectionreset'); };
+  backend.receipt = (route, requestId) => json(route, {
+    request_id: requestId, accepted, ...(accepted ? { kind: 'submit' } : {}),
+  });
+  const text = 'Сверю исходные данные и отправлю ответ.';
+  const outgoing = ui.panel.locator('[data-written-outgoing]');
+  const waiting = ui.panel.locator('[data-written-pending-status]');
+
+  try {
+    await ui.editor.fill(text);
+    await ui.button('submit').click();
+    await expect.poll(() => backend.requests.commands.length).toBe(1);
+    const [{ command }] = backend.requests.commands;
+    await expect(outgoing).toHaveCount(1);
+    await expect(outgoing).toContainText(text);
+    await expect(outgoing).not.toContainText('Ответ принят');
+    await expect(ui.panel.locator('textarea:visible:not([readonly]):not([disabled])')).toHaveCount(0);
+    await expect(ui.button('finish')).toBeDisabled();
+    await expect(waiting).toBeEmpty();
+    await page.clock.runFor(200);
+    await expect(waiting).toHaveText('Пожалуйста, подождите…');
+    await page.clock.runFor(3340);
+    await expect(waiting).toHaveText('Это занимает чуть больше времени, чем обычно');
+    await expect(outgoing).toBeVisible();
+
+    held.resolve();
+    await expect(ui.verify).toBeEnabled();
+    await expect(waiting).toHaveText('Нужно немного больше времени');
+    await expect(ui.panel.locator('[data-retry-delivery]')).toBeHidden();
+    await expect(outgoing).toBeVisible();
+    expect(backend.requests.receipts).toEqual([command.request_id]);
+    const readsBeforeWaiting = backend.requests.reads.length;
+    await page.clock.runFor(6010);
+    expect(backend.requests.reads).toHaveLength(readsBeforeWaiting);
+    expect(backend.requests.receipts).toEqual([command.request_id]);
+
+    await page.reload();
+    await expect(ui.verify).toBeEnabled();
+    await expect(outgoing).toHaveCount(1);
+    await expect(outgoing).toBeVisible();
+    await expect(ui.panel.locator('[data-retry-delivery]')).toBeHidden();
+    const receiptsAfterReload = backend.requests.receipts.length;
+    await ui.verify.click();
+    await expect.poll(() => backend.requests.receipts.length).toBe(receiptsAfterReload + 1);
+    await expect(ui.verify).toBeEnabled();
+    expect(backend.requests.commands).toHaveLength(1);
+
+    accepted = true;
+    backend.view = { ...backend.view, state: 'between', position: 3, current_situation: null,
+      allowed_actions: ['next', 'finish'], accepted_answers: 1 };
+    await ui.verify.click();
+    await expect(ui.panel.getByRole('status')).toContainText('Ответ принят');
+    await expect(ui.panel.locator('textarea')).toHaveCount(0);
+    await expect(outgoing).toHaveCount(1);
+    await expect(outgoing).toBeVisible();
+    await expect(outgoing.locator('p')).toHaveText(text);
+    await expect(ui.verify).toBeHidden();
+    expect(backend.requests.receipts).toEqual(Array(backend.requests.receipts.length).fill(command.request_id));
+    expect(backend.requests.commands).toHaveLength(1);
+  } finally { held.resolve(); }
+});
+
+test('UI-05 05.5 возвращает редактор после HTTP 422 и отправляет новый запрос только по кнопке', async ({ page }) => {
+  await pauseDraftClock(page);
+  const { backend, ui } = await openStructuredSubmission(page);
+  backend.submit = (route) => {
+    if (backend.requests.commands.length === 1) return json(route, { detail: 'SYNTHETIC_ANSWER_REJECTED' }, 422);
+    backend.view = { ...backend.view, state: 'between', position: 3, current_situation: null,
+      allowed_actions: ['next', 'finish'], accepted_answers: 1 };
+    return json(route, backend.view);
+  };
+  const initial = '  Уточню срок и перечень условий.\n';
+  const warning = ui.panel.locator('[data-written-submit-warning]');
+  const retry = ui.button('submit');
+  const outgoing = ui.panel.locator('[data-written-outgoing]');
+  await ui.editor.fill(initial);
+  await ui.editor.evaluate(element => { element.dataset.rejectionEditor = 'original'; });
+  await ui.button('submit').click();
+
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveText('Ответ не отправлен. Ваш текст остался здесь.');
+  await expect(ui.editor).toHaveAttribute('data-rejection-editor', 'original');
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.editor).toHaveValue(initial);
+  await expect(retry).toHaveAccessibleName('Повторить отправку');
+  await expect(ui.verify).toBeHidden();
+  await expect(outgoing).toBeHidden();
+  const [first] = backend.requests.commands;
+  expect(first.command.text).toBe(initial);
+  const finalText = initial + 'Сверю получение письма.';
+  await ui.editor.fill(finalText);
+  await page.clock.runFor(500);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(finalText);
+  expect(backend.requests.commands).toHaveLength(1);
+  expect(backend.requests.receipts).toEqual([]);
+
+  await retry.click();
+  await expect(ui.panel.getByRole('status')).toContainText('Ответ принят');
+  await expect(ui.panel.locator('textarea')).toHaveCount(0);
+  await expect(outgoing).toHaveCount(1);
+  await expect(outgoing.locator('p')).toHaveText(finalText);
+  expect(backend.requests.commands).toHaveLength(2);
+  const second = backend.requests.commands[1].command;
+  expect(second).toMatchObject({ kind: 'submit', confirmation: 'answer', text: finalText });
+  expect(second.request_id).not.toBe(first.command.request_id);
+  expect(backend.requests.receipts).toEqual([]);
+});
+
+test('UI-05 05.5 отмена выхода возвращает ту же ленту и не отправляет команды', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await pauseDraftClock(page);
+  const { backend, ui } = await openStructuredSubmission(page);
+  const text = 'Уточню условия и сохраню текст.\nПроверю ещё раз.';
+  const document = ui.panel.locator('details[data-written-kind="document"]');
+  const review = ui.panel.locator('[data-action-confirmation]');
+  const stay = review.getByRole('button', { name: 'Остаться', exact: true });
+  const timer = ui.panel.locator('[data-timer]');
+  const writes = [];
+  const nativeDialogs = [];
+  await document.locator('summary').click();
+  await ui.editor.fill(text);
+  await page.clock.runFor(460);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(text);
+  await ui.editor.evaluate((element) => { element.setSelectionRange(3, 12, 'backward'); });
+  const address = page.url();
+  page.on('request', request => {
+    if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith('/users/')) {
+      writes.push(request.method());
+    }
+  });
+  page.on('dialog', async dialog => { nativeDialogs.push(dialog.type()); await dialog.dismiss(); });
+
+  await chooseAccountItem(page, 'Выйти');
+  await expect(review).toHaveCount(1);
+  await expect(review).toContainText('Выйти из кабинета?');
+  await expect(review).toContainText('Время на ответ продолжит идти.');
+  await expect(stay).toBeFocused();
+  await expect(ui.panel.getByRole('dialog')).toHaveCount(0);
+  await expect(ui.panel.locator('textarea')).toHaveCount(1);
+  await expect(ui.editor).toBeHidden();
+  await expect(document).toHaveAttribute('open', '');
+  backend.view.remaining_seconds = 6360;
+  await page.clock.runFor(3050);
+  await expect(timer).toHaveText('106:00');
+  await expect(stay).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(review).toBeHidden();
+  await expect(accountMenuButton(page)).toBeFocused();
+  await expect(page).toHaveURL(address);
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.editor).toHaveValue(text);
+  expect(await ui.editor.evaluate(element => [element.selectionStart, element.selectionEnd, element.selectionDirection]))
+    .toEqual([3, 12, 'backward']);
+  await expect(document).toHaveAttribute('open', '');
+  await expect(timer).toHaveText('106:00');
+  expect(nativeDialogs).toEqual([]);
+  expect(writes).toEqual([]);
+  expect(backend.requests.commands).toEqual([]);
+  expect(backend.requests.drafts).toHaveLength(1);
 });
 
 for (const action of [
@@ -2675,3 +3338,580 @@ for (const mode of ['проверка', 'отмена', 'отмена с пот�
     }
   });
 }
+
+for (const pending of [false, true]) test('UI-05 R1 сохраняет отдельно текст из другой вкладки, ожидание=' + pending, async ({ page, context }, info) => {
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime(views.activeFirst);
+  const localText = 'Свой фрагмент, который сервер не сохранил.';
+  const acceptedText = 'Принятый ответ из другой вкладки.';
+  const saveDraft = backend.draft;
+  backend.draft = (route, value) => value.text === localText ? route.abort('connectionreset') : saveDraft(route, value);
+  backend.submit = (route, command) => {
+    if (command.text === localText) return route.abort('connectionreset');
+    if (command.kind === 'next') backend.view = views.activeSecond;
+    else {
+      expect(command.text).toBe(acceptedText);
+      backend.view = views.between('ready');
+      backend.view.previous_situation.accepted_reply = acceptedText;
+    }
+    return json(route, backend.view);
+  };
+  const width = pending ? 360 : 1440;
+  await page.setViewportSize({ width, height: pending ? 640 : 900 });
+  const a = await openControls(page, backend, explicitSession);
+  const b = await openControls(await context.newPage(), backend, explicitSession);
+  const fragment = a.panel.locator('[data-written-displaced]');
+  const outgoing = a.panel.locator('[data-written-closed-context] [data-written-outgoing]');
+  await a.editor.fill(localText);
+  await expect(a.panel.locator('[data-written-save-warning]')).toBeVisible();
+  if (pending) {
+    await a.button('submit').click();
+    await expect(a.verify).toBeEnabled();
+    await expect(fragment).toHaveCount(0);
+  }
+  await b.editor.fill(acceptedText);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(acceptedText);
+  await b.button('submit').click();
+  await expect(b.button('next')).toBeEnabled();
+  if (pending) await a.verify.click();
+  await expect(fragment).toHaveAttribute('data-situation-id', situation);
+  await expect(fragment.getByText('Не отправлено', { exact: true })).toBeVisible();
+  await expect(fragment.locator('[data-displaced-text]')).toHaveText(localText);
+  await expect(outgoing).toHaveCount(1);
+  await expect(outgoing.locator('p')).toHaveText(acceptedText);
+  await expect(a.editor).toHaveCount(0);
+
+  await page.reload();
+  await expect(fragment.locator('[data-displaced-text]')).toHaveText(localText);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await fragment.getByRole('button', { name: 'Скопировать текст' }).click();
+  await expect(fragment.getByRole('status')).toHaveText('Текст скопирован.');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(localText);
+  await page.screenshot({ path: info.outputPath(`R1-local-fragment-${width}.png`) });
+
+  await a.button('next').click();
+  await expect(a.editor).toHaveValue('');
+  await expect(fragment.locator('[data-displaced-text]')).toHaveText(localText);
+  expect(backend.requests.commands.filter(({ command }) => command.kind === 'submit')).toHaveLength(pending ? 2 : 1);
+  await page.route('**/users/session/logout', (route) => json(route, {}));
+  await chooseAccountItem(page, 'Выйти');
+  await a.panel.locator('[data-action-confirmation]').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(page.locator('#auth-panel')).toBeVisible();
+  await expect(fragment).toHaveCount(0);
+  expect(await page.evaluate(text => JSON.stringify(sessionStorage).includes(text), localText)).toBe(false);
+});
+
+test('UI-05 R1 совпавший текст не дублирует принятую реплику', async ({ page }) => {
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime(views.activeFirst);
+  backend.draft = route => route.abort('connectionreset');
+  const ui = await openControls(page, backend, explicitSession);
+  await ui.editor.fill(firstAnswer);
+  await expect(ui.panel.locator('[data-written-save-warning]')).toBeVisible();
+  backend.view = views.between('ready');
+  await expect(ui.button('next')).toBeEnabled({ timeout: 8000 });
+  await expect(ui.panel.locator('[data-written-outgoing]')).toHaveCount(1);
+  await expect(ui.panel.locator('[data-written-displaced]')).toHaveCount(0);
+  expect(await page.evaluate(text => JSON.stringify(sessionStorage).includes(text), firstAnswer)).toBe(false);
+});
+
+for (const savedText of ['', 'Предыдущая сохранённая редакция']) test('UI-05 R3 после входа проверяет доступный текст, черновик=' + Boolean(savedText), async ({ page }, info) => {
+  const views = await explicitOpeningViews();
+  const active = views.activeFirst;
+  if (savedText) active.current_situation.draft = { version: 3, text: savedText, edit_id: '035c63d8-df0f-4160-815f-695224ffdc78' };
+  const backend = controlsRuntime(active);
+  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
+  const account = { user, is_admin: false, dashboard: {} };
+  const unsaved = 'Текст редакции из потерянной сдачи.';
+  let signedIn = true;
+  backend.submit = backend.draft = (route) => route.abort('connectionreset');
+  const width = savedText ? 1440 : 360;
+  await page.setViewportSize({ width, height: savedText ? 900 : 640 });
+  const ui = await openControls(page, backend, explicitSession);
+  await page.route('**/users/session/restore', route => json(route, { authenticated: signedIn, ...account }));
+  await page.route('**/users/session/logout', (route) => { signedIn = false; return json(route, {}); });
+  await page.route('**/users/auth/email/request-link', route => json(route, { email: user.email, auth_mode: 'password' }));
+  await page.route('**/users/auth/email/password-login', (route) => {
+    signedIn = true;
+    return json(route, { exists: true, ...account });
+  });
+  const withdrawals = [];
+  await page.route('**/runtime/receipt/withdraw', (route) => {
+    const request = route.request().postDataJSON();
+    withdrawals.push(request.request_id);
+    return json(route, { request_id: request.request_id, accepted: false, withdrawn: true });
+  });
+  await ui.editor.fill(unsaved);
+  await expect(ui.panel.locator('[data-written-save-warning]')).toBeVisible();
+  await ui.button('submit').click();
+  await expect(ui.verify).toBeEnabled();
+  const [{ command }] = backend.requests.commands;
+  await chooseAccountItem(page, 'Выйти');
+  await ui.panel.locator('[data-action-confirmation]').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(page.locator('#auth-panel')).toBeVisible();
+  expect(await page.evaluate(text => JSON.stringify(sessionStorage).includes(text), unsaved)).toBe(false);
+  await page.locator('#email-input').fill(user.email);
+  await page.locator('#request-magic-link-button').click();
+  await page.locator('#magic-token-input').fill('Synthetic-password-42');
+  await page.locator('#verify-magic-link-button').click();
+  await expect(page.locator('#dashboard-panel')).toBeVisible();
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+  await ui.verify.click();
+  await expect(ui.verify).toBeEnabled();
+  expect(withdrawals).toEqual([]);
+  await ui.panel.getByRole('button', { name: 'Отменить неподтверждённое действие' }).click();
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.editor).toHaveValue(savedText);
+  await expect(ui.panel.locator(':scope > [role=status]')).toHaveText(savedText
+    ? 'Ответ не отправлен. Проверьте сохранённый черновик.' : 'Ответ не отправлен. Введите ответ заново.');
+  await expect(ui.button('submit')).toHaveText('Сдать итог ситуации');
+  expect(withdrawals).toEqual([command.request_id]);
+  expect(backend.requests.commands).toHaveLength(1);
+  await page.screenshot({ path: info.outputPath(`R3-after-withdrawal-${width}.png`) });
+});
+
+for (const width of [1440, 360]) test('UI-05 U2 различает действие и исход пропуска последней ситуации ' + width, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: width === 360 ? 640 : 900 });
+  const views = await explicitOpeningViews();
+  const active = { ...views.activeSecond, position: 7, planned_total: 8, closed_situations: 7, accepted_answers: 6 };
+  active.current_situation.position = 7;
+  const backend = controlsRuntime(active);
+  const ui = await openControls(page, backend, explicitSession);
+  await expect(ui.button('skip')).toBeEnabled();
+  await ui.button('skip').click();
+  const confirmation = ui.panel.locator('[data-action-confirmation]');
+  await expect(confirmation).toContainText('Это последняя ситуация. Сбор ответов закончится.');
+  const cancel = confirmation.getByRole('button', { name: 'Отмена', exact: true });
+  await expect(cancel).toBeFocused();
+  await page.screenshot({ path: info.outputPath(`U2-last-skip-${width}.png`) });
+  await cancel.click();
+  await expect(ui.editor).toBeEditable();
+  expect(backend.requests.commands).toEqual([]);
+  backend.submit = (route) => {
+    backend.view = { ...active, position: 8, current_situation: null, allowed_actions: [],
+      state: 'collection_closed', waiting_for_result: true, close_reason: 'route_completed' };
+    return json(route, backend.view);
+  };
+  await ui.button('skip').click();
+  await confirmation.getByRole('button', { name: 'Пропустить ситуацию', exact: true }).click();
+  await expect(ui.editor).toHaveCount(0);
+  expect(backend.requests.commands).toHaveLength(1);
+  expect(backend.requests.commands[0].command).toMatchObject({ kind: 'skip', confirmation: 'skip', expected_position: 7 });
+});
+
+for (const kind of ['start', 'next', 'retry']) test('UI-06 R2 снимает ожидание исходной команды ' + kind, async ({ page }, info) => {
+  const views = await explicitOpeningViews();
+  const before = kind === 'start' ? views.waiting('ready') : kind === 'next' ? views.between('ready') :
+    { ...views.between('failed'), allowed_actions: ['retry', 'finish'], retry_target: failedPreparation };
+  const backend = controlsRuntime(before);
+  backend.view.calendar_deadline = before.calendar_deadline;
+  let withdrawn = false;
+  backend.submit = route => route.abort('connectionreset');
+  const width = kind === 'next' ? 360 : 1440;
+  await page.setViewportSize({ width, height: width === 360 ? 640 : 900 });
+  const ui = await openControls(page, backend, explicitSession);
+  const withdrawCalls = [];
+  await page.route('**/runtime/receipt/withdraw', route => {
+    const body = route.request().postDataJSON();
+    withdrawCalls.push(body);
+    withdrawn = true;
+    return json(route, { request_id: body.request_id, accepted: false, withdrawn: true });
+  });
+
+  await ui.button(kind).click();
+  await expect(ui.verify).toBeEnabled();
+  const [{ command }] = backend.requests.commands;
+  expect(command).not.toHaveProperty('expected_state');
+  await page.reload();
+  await ui.verify.click();
+  await expect(ui.verify).toBeEnabled();
+  await expect(ui.button(kind)).toBeDisabled();
+  expect(withdrawCalls).toEqual([]);
+  expect(backend.requests.commands).toHaveLength(1);
+  expect(backend.requests.receipts.every(id => id === command.request_id)).toBe(true);
+  if (kind !== 'retry') await page.screenshot({ path: info.outputPath(`R2-withdraw-${width}.png`) });
+
+  await ui.panel.getByRole('button', { name: 'Отменить неподтверждённое действие' }).click();
+  await expect(ui.button(kind)).toBeEnabled();
+  await expect(ui.verify).toBeHidden();
+  expect(withdrawCalls).toEqual([{ request_id: command.request_id }]);
+  backend.submit = (route, fresh) => {
+    expect(withdrawn).toBe(true);
+    expect(fresh.request_id).not.toBe(command.request_id);
+    backend.view = kind === 'start' ? views.activeFirst : kind === 'next' ? views.activeSecond : views.between('preparing');
+    return json(route, backend.view);
+  };
+  await ui.button(kind).click();
+  if (kind === 'retry') {
+    await expect(ui.panel).toContainText('Скоро можно будет продолжить');
+    await expect(ui.editor).toHaveCount(0);
+  } else {
+    await expect(ui.editor).toBeEditable();
+  }
+  expect(backend.requests.commands).toHaveLength(2);
+});
+
+test('UI-06 R2 восстанавливает редактор и часы после открытия в другой вкладке', async ({ page, context }) => {
+  await pauseDraftClock(page);
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime(views.waiting('ready'));
+  backend.view.calendar_deadline = null;
+  backend.submit = route => route.abort('connectionreset');
+  const a = await openControls(page, backend, explicitSession);
+  const b = await openControls(await context.newPage(), backend, explicitSession);
+  await a.button('start').click();
+  await expect(a.verify).toBeEnabled();
+  const [{ command: lost }] = backend.requests.commands;
+  backend.submit = (route) => {
+    backend.view = { ...views.activeFirst, remaining_seconds: 7001 };
+    return json(route, backend.view);
+  };
+  await b.button('start').click();
+  await expect(b.editor).toBeEditable();
+  expect(backend.view.current_situation.revision).toBe(lost.expected_revision);
+  await a.verify.click();
+  await expect(a.editor).toBeEditable();
+  await expect(a.panel.getByRole('timer')).toHaveText('116:41');
+  await expect(a.verify).toBeHidden();
+  expect(backend.requests.commands).toHaveLength(2);
+  expect(backend.requests.receipts).toEqual([lost.request_id, lost.request_id, lost.request_id]);
+});
+
+test('UI-06 R2 подтверждённое открытие ждёт свежего чтения без повторного POST', async ({ page }) => {
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime(views.waiting('ready'));
+  backend.view.calendar_deadline = null;
+  backend.submit = route => route.abort('connectionreset');
+  let accepted = false;
+  let readFails = false;
+  backend.receipt = (route, requestId) => json(route, { request_id: requestId, accepted, ...(accepted ? { kind: 'start' } : {}) });
+  backend.read = route => readFails ? json(route, { detail: 'SYNTHETIC_OFFLINE' }, 503) : json(route, backend.view);
+  const ui = await openControls(page, backend, explicitSession);
+  await page.route('**/runtime/receipt/withdraw', route => {
+    accepted = true;
+    readFails = true;
+    backend.view = views.activeFirst;
+    return json(route, { request_id: route.request().postDataJSON().request_id, accepted: true, kind: 'start' });
+  });
+  await ui.button('start').click();
+  await expect(ui.verify).toBeEnabled();
+  await ui.panel.getByRole('button', { name: 'Отменить неподтверждённое действие' }).click();
+  await expect(ui.panel.locator('[data-written-pending-status]')).toHaveText('Действие принято. Нужно обновить состояние.');
+  await expect(ui.verify).toBeEnabled();
+  await expect(ui.button('start')).toBeDisabled();
+  await expect(ui.editor).toHaveCount(0);
+  readFails = false;
+  await ui.verify.click();
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.verify).toBeHidden();
+  expect(backend.requests.commands).toHaveLength(1);
+});
+
+const review56Runtime = identity => `/users/assessment/${identity}/runtime`;
+
+const review56Read = (page, runId = identity) => page.waitForResponse(response =>
+  response.request().method() === 'GET' && new URL(response.url()).pathname === review56Runtime(runId));
+
+for (const { nextState, cancellation } of [
+  { nextState: 'ready', cancellation: 'button' },
+  { nextState: 'failed', cancellation: 'Escape' },
+  { nextState: 'failed', cancellation: 'scope' },
+]) {
+  test(`UI-06 R4 восстанавливает актуальные действия после подтверждения: ${nextState}, ${cancellation}`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await pauseDraftClock(page);
+    const views = await explicitOpeningViews();
+    const backend = controlsRuntime(views.between('preparing'));
+    const ui = await openControls(page, backend, explicitSession);
+    const history = ui.panel.locator('[data-written-closed-context]');
+    const document = history.locator('details[data-written-kind="document"]');
+    await document.locator('summary').click();
+    const scroll = await history.evaluate(region => {
+      region.scrollTop = 90;
+      return region.scrollTop;
+    });
+    expect(scroll).toBeGreaterThan(0);
+    const timer = ui.panel.getByRole('timer');
+    const remaining = await timer.textContent();
+
+    await ui.button('finish').click();
+    const dialog = ui.panel.locator('[data-action-confirmation]');
+    await expect(dialog).toBeVisible();
+    backend.view = nextState === 'ready' ? views.between('ready') : {
+      ...views.between('failed'), allowed_actions: ['retry', 'finish'], retry_target: failedPreparation,
+    };
+    if (cancellation === 'scope') backend.view.current_situation.revision += 1;
+    const read = review56Read(page);
+    await page.clock.runFor(3010);
+    const response = await read;
+    await response.finished();
+    expect((await response.json()).current_situation.state).toBe(nextState);
+
+    if (cancellation !== 'scope') {
+      await expect(dialog).toBeVisible();
+      if (cancellation === 'button') await dialog.getByRole('button', { name: 'Продолжить оценку' }).click();
+      else await page.keyboard.press('Escape');
+    }
+    await expect(dialog).toBeHidden();
+    await expect(ui.button(nextState === 'ready' ? 'next' : 'retry')).toBeEnabled();
+    await expect(ui.button('finish')).toBeFocused();
+    await expect(document).toHaveAttribute('open', '');
+    expect(await history.evaluate(region => region.scrollTop)).toBe(scroll);
+    await expect(timer).toHaveText(remaining);
+    await expect(ui.editor).toHaveCount(0);
+    expect(backend.requests.commands).toEqual([]);
+  });
+}
+
+for (const delivered of [false, true]) {
+  test(`UI-06 R5 восстанавливает подготовку после потери ${delivered ? 'ответа' : 'запроса'}`, async ({ page }) => {
+    await pauseDraftClock(page);
+    const views = await explicitOpeningViews();
+    const backend = controlsRuntime({ ...views.waiting('preparing'), state: 'planned', current_situation: null });
+    const handle = backend.handle;
+    let prepares = 0;
+    backend.handle = (route, suffix, query) => {
+      if (suffix !== '/prepare') return handle(route, suffix, query);
+      prepares += 1;
+      if (prepares === 1) {
+        if (delivered) backend.view = views.waiting('preparing');
+        return route.abort('connectionreset');
+      }
+      backend.view = views.waiting('preparing');
+      return json(route, backend.view);
+    };
+    const ui = await openControls(page, backend, explicitSession);
+    await expect.poll(() => backend.requests.reads.length).toBeGreaterThanOrEqual(2);
+    expect(prepares).toBe(1);
+    const prepareAgain = ui.panel.getByRole('button', { name: 'Повторить подготовку' });
+    if (delivered) {
+      await expect(ui.panel).toContainText('Готовим первую ситуацию');
+      await expect(prepareAgain).toHaveCount(0);
+    } else {
+      await expect(ui.panel).toContainText('Подготовку пока не удалось подтвердить');
+      await expect(prepareAgain).toBeEnabled();
+      await prepareAgain.evaluate(button => { button.click(); button.click(); });
+      await expect.poll(() => prepares).toBe(2);
+      await expect(ui.panel).toContainText('Готовим первую ситуацию');
+      await expect(prepareAgain).toHaveCount(0);
+    }
+
+    expect(backend.requests.commands).toEqual([]);
+    await expect(ui.panel.getByRole('timer')).toHaveCount(0);
+    await expect(ui.editor).toHaveCount(0);
+    await expect(ui.button('start')).toHaveCount(0);
+    expect(prepares).toBe(delivered ? 1 : 2);
+    backend.view = views.waiting('ready');
+    await ui.panel.getByRole('button', { name: 'Проверить готовность' }).click();
+    await expect(ui.button('start')).toBeEnabled();
+    await expect(ui.panel.getByRole('timer')).toHaveCount(0);
+    expect(backend.requests.commands).toEqual([]);
+    backend.submit = route => {
+      backend.view = views.activeFirst;
+      return json(route, backend.view);
+    };
+    await ui.button('start').click();
+    await expect(ui.editor).toBeEditable();
+    await expect(ui.panel.getByRole('timer')).toHaveText('120:00');
+    expect(backend.requests.commands.map(({ command }) => command.kind)).toEqual(['start']);
+  });
+}
+
+for (const mode of ['waiting', 'between']) {
+  for (const stage of ['preparing', 'failed']) {
+    test(`UI-06 U1 проверяет готовность и выходит в кабинет: ${mode}, ${stage}`, async ({ page }) => {
+      await pauseDraftClock(page);
+      const views = await explicitOpeningViews();
+      const backend = controlsRuntime(views[mode](stage));
+      const ui = await openControls(page, backend, explicitSession);
+      const check = ui.panel.getByRole('button', { name: 'Проверить готовность' });
+      await expect(check).toBeVisible();
+      const initialReads = backend.requests.reads.length;
+      const response = review56Read(page);
+      await check.click();
+      await (await response).finished();
+      expect(backend.requests.reads).toHaveLength(initialReads + 1);
+      expect(backend.requests.commands).toEqual([]);
+      await expect(check).toBeVisible();
+      await ui.panel.getByRole('button', { name: 'К моим оценкам' }).click();
+      await expect(page.locator('#dashboard-panel')).toBeVisible();
+      expect(backend.requests.commands).toEqual([]);
+    });
+  }
+}
+
+for (const { reloadFirst, draftSaved } of [
+  { reloadFirst: true, draftSaved: false },
+  { reloadFirst: false, draftSaved: false },
+  { reloadFirst: true, draftSaved: true },
+]) test(`UI-05 R2 A возвращает ответ из предыдущей ситуации: reload=${reloadFirst}, сохранённый черновик=${draftSaved}`, async ({ page, context }) => {
+  const views = await explicitOpeningViews();
+  await page.setViewportSize({ width: reloadFirst ? 360 : 1440, height: reloadFirst ? 800 : 900 });
+  for (const active of [views.activeFirst, views.activeSecond]) {
+    active.current_situation.revision = 1;
+    active.current_situation.draft = { version: 1 };
+  }
+  const backend = controlsRuntime(views.activeFirst);
+  const local = 'Мой несохранённый ответ на первую ситуацию';
+  const accepted = 'Другой ответ на первую ситуацию';
+  const save = backend.draft;
+  backend.draft = (route, value) => !draftSaved && value.text === local ? route.abort('connectionreset') : save(route, value);
+  backend.submit = (route, command) => {
+    if (command.text === local) return route.abort('connectionreset');
+    if (command.kind === 'next') backend.view = views.activeSecond;
+    else {
+      expect(command.text).toBe(accepted);
+      backend.view = views.between('ready');
+      backend.view.current_situation.revision = 1;
+      backend.view.previous_situation.accepted_reply = accepted;
+    }
+    return json(route, backend.view);
+  };
+  const writesInNext = [];
+  page.on('request', request => {
+    if (request.method() === 'PUT' && request.url().endsWith('/runtime/' + nextSituation + '/draft')) {
+      writesInNext.push(request.postDataJSON().text);
+    }
+  });
+  const a = await openControls(page, backend, explicitSession);
+  await a.editor.fill(local);
+  if (draftSaved) await expect.poll(() => backend.view.current_situation.draft.text).toBe(local);
+  else await expect(a.panel.locator('[data-written-save-warning]')).toBeVisible();
+  await a.button('submit').click();
+  await expect(a.verify).toBeEnabled();
+  const b = await openControls(await context.newPage(), backend, explicitSession);
+  await b.editor.fill(accepted);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(accepted);
+  await b.button('submit').click();
+  await b.button('next').click();
+  await expect(b.editor).toBeEditable();
+  const history = a.panel.locator('.assessment-run-history[data-situation-id="' + nextSituation + '"]');
+  const fragment = a.panel.locator('[data-written-displaced]');
+  if (reloadFirst) {
+    await page.reload();
+    await expect(a.verify).toBeEnabled();
+    await expect(history).toBeVisible();
+    await expect(history).not.toContainText(local);
+  }
+  await a.verify.click();
+  await expect(a.editor).toBeEditable();
+  await expect(a.editor).toHaveValue('');
+  await expect(history).not.toContainText(local);
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(a.editor).toBeEditable();
+    await expect(fragment.locator('[data-displaced-text]')).toHaveText(local);
+    await expect(fragment).toContainText('Ситуация 1');
+    await expect(fragment).toContainText('Не отправлено');
+    await expect(fragment).toHaveAttribute('data-situation-id', situation);
+    if (!reload) {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await fragment.getByRole('button', { name: 'Скопировать текст' }).click();
+      await expect(fragment.getByRole('status')).toHaveText('Текст скопирован.');
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(local);
+    }
+    await expect(a.editor).toHaveValue('');
+  }
+  expect(backend.requests.commands.map(({ command }) => command.kind)).toEqual(['submit', 'submit', 'next']);
+  expect(writesInNext).toEqual([]);
+  expect(backend.requests.receipts.length).toBeGreaterThan(1);
+  expect([...new Set(backend.requests.receipts)]).toEqual([backend.requests.commands[0].command.request_id]);
+});
+
+for (const text of ['', 'Исправленная версия']) test('UI-05 R2 B снимает предупреждение после изменения отклонённого текста, пусто=' + !text, async ({ page }) => {
+  const backend = controlsRuntime((await explicitOpeningViews()).activeFirst);
+  backend.submit = route => json(route, { detail: 'SYNTHETIC_ANSWER_REJECTED' }, 422);
+  const ui = await openControls(page, backend, explicitSession);
+  const message = ui.panel.locator('[data-written-submit-warning]');
+  await ui.editor.fill('Первоначальный ответ');
+  await ui.button('submit').click();
+  await expect(message).toBeVisible();
+  await expect(ui.button('submit')).toHaveText('Повторить отправку');
+  await ui.editor.fill(text);
+  await expect(ui.editor).toHaveValue(text);
+  await expect(message).toBeHidden();
+  await expect(ui.button('submit')).toHaveText('Сдать итог ситуации');
+  await expect.poll(() => backend.view.current_situation.draft.text ?? '').toBe(text);
+  expect(backend.requests.commands).toHaveLength(1);
+});
+
+for (const reason of ['time_budget', 'calendar_deadline']) test('UI-06 R2 C скрывает черновик при завершении, ' + reason, async ({ page }) => {
+  await pauseDraftClock(page);
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime(views.activeFirst);
+  backend.draft = route => route.abort('connectionreset');
+  const ui = await openControls(page, backend, explicitSession);
+  const text = 'Локальная версия. Не является ответом.';
+  await ui.editor.fill(text);
+  await page.clock.runFor(495);
+  await expect(ui.panel.locator('[data-written-save-warning]')).toBeVisible();
+  backend.view = { ...views.activeFirst, state: 'collection_closed', waiting_for_result: true, close_reason: reason,
+    remaining_seconds: reason === 'time_budget' ? 0 : 155, allowed_actions: [], closed_situations: 1,
+    current_situation: { ...views.activeFirst.current_situation, state: 'closed', close_reason: reason } };
+  await page.clock.runFor(3010);
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(ui.panel.locator('[data-written-expiry]')).toBeVisible();
+    await expect(ui.panel).not.toContainText(text);
+    await expect(ui.panel.locator('[data-copy-displaced]')).toHaveCount(0);
+    await expect(ui.panel).not.toContainText('Исход локального фрагмента не подтверждён');
+    expect(await page.evaluate(text => JSON.stringify(sessionStorage).includes(text), text)).toBe(true);
+    await expect(ui.editor).toHaveCount(0);
+    await expect(ui.panel.getByRole('timer')).toHaveCount(0);
+    expect(backend.requests.commands).toHaveLength(0);
+  }
+  await chooseAccountItem(page, 'Мои оценки');
+  await expect(page.locator('#dashboard-panel')).toBeVisible();
+});
+
+test('UI-06 R2 D после потери первого чтения повторяет подготовку только по действию участника', async ({ page }) => {
+  await pauseDraftClock(page);
+  const views = await explicitOpeningViews();
+  const backend = controlsRuntime({ ...views.waiting('preparing'), state: 'planned', current_situation: null });
+  backend.view.calendar_deadline = null;
+  const handle = backend.handle;
+  let prepares = 0;
+  backend.handle = (route, suffix, query) => {
+    if (suffix !== '/prepare') return handle(route, suffix, query);
+    prepares += 1;
+    backend.view = views.waiting('preparing');
+    return json(route, backend.view);
+  };
+  backend.read = route => backend.requests.reads.length === 1 ? route.abort('connectionreset') : json(route, backend.view);
+  const opening = openControls(page, backend, explicitSession);
+  await expect(page.locator('#assessment-run-panel')).toContainText('Не удалось открыть оценку');
+
+  const recoveredRead = review56Read(page);
+  await page.clock.runFor(3010);
+  expect((await (await recoveredRead).json()).state).toBe('planned');
+  const ui = await opening;
+  const check = ui.panel.getByRole('button', { name: 'Проверить готовность' });
+  const prepare = ui.panel.getByRole('button', { name: 'Повторить подготовку' });
+  await expect(prepare).toBeEnabled();
+  expect(prepares).toBe(0);
+  const manualRead = review56Read(page);
+  await check.click();
+  expect((await (await manualRead).json()).state).toBe('planned');
+  expect(prepares).toBe(0);
+  expect(backend.requests.commands).toEqual([]);
+
+  await prepare.evaluate(button => { button.click(); button.click(); });
+  await expect(ui.panel).toContainText('Готовим первую ситуацию');
+  expect(prepares).toBe(1);
+  backend.view = views.waiting('ready');
+  await check.click();
+  await expect(ui.button('start')).toBeEnabled();
+  await expect(ui.panel.getByRole('timer')).toHaveCount(0);
+  await expect(ui.editor).toHaveCount(0);
+  expect(backend.requests.commands).toEqual([]);
+
+  backend.submit = route => {
+    backend.view = views.activeFirst;
+    return json(route, backend.view);
+  };
+  await ui.button('start').click();
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.panel.getByRole('timer')).toHaveText('120:00');
+  expect(backend.requests.commands.map(({ command }) => command.kind)).toEqual(['start']);
+  expect(prepares).toBe(1);
+});

@@ -29,7 +29,7 @@ def test_submission_requires_confirmation_and_explicit_text(one_reply_ready):
     s.clock.now += timedelta(seconds=2)
     command = {"kind": "submit", "request_id": "unconfirmed", "expected_position": 0,
                "expected_state": "active", "situation_id": as_["situation_id"],
-               "expected_revision": as_["revision"], "draft_version": 0}
+               "expected_revision": as_["revision"], "draft_version": as_["draft"].get("version", 0)}
     endpoint = s.url + "/runtime/commands"
     for extra, code in (
         ({"text": "Я не буду выполнять это поручение."}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
@@ -44,7 +44,8 @@ def test_submission_requires_confirmation_and_explicit_text(one_reply_ready):
     assert len(local_text) > 4000
     previous_edit = "45ad28cf-b010-4f20-bc39-335b294a428c"
     draft_path = f'{s.url}/runtime/{as_["situation_id"]}/draft'
-    payload(s.owner.put(draft_path, json={"expected_version": 0, "expected_revision": 0, "edit_id": previous_edit,
+    payload(s.owner.put(draft_path, json={"expected_version": command["draft_version"],
+                                         "expected_revision": as_["revision"], "edit_id": previous_edit,
                                          "text": "Ранее введённый черновик."}))
     # The preceding autosave already committed, but its response has not reached the editor.
     confirmed = {**command, "request_id": "confirmed-answer", "confirmation": "answer",

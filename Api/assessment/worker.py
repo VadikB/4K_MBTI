@@ -9,7 +9,7 @@ from uuid import uuid4
 from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, substantive_review
 from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
-from Api.assessment import one_reply_templates, retirement
+from Api.assessment import one_reply_templates, participant_opening, retirement
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
 from Api import database
@@ -246,9 +246,14 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
             db.enqueue(c,row,kind='prepare',key=f"repair:{job['id']}",situation_id=situation['situation_id'],
                        payload=repair)
             return
+        # A command from before admission cannot open the ready revision on delivery or replay.
+        revision_increment = int(situation['state'] == 'preparing' and participant_opening.enabled(row['plan_json']))
         c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
-            admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
+            admission_json=%s::jsonb,revision=revision+%s WHERE situation_id=%s""",
+            (db.dump(candidate),checksum(candidate),db.dump(result),revision_increment,situation['situation_id']))
         situation.update(state='ready',generated_json=candidate,generated_checksum=checksum(candidate),admission_json=result)
+        if revision_increment:
+            situation['revision'] += revision_increment
         problems.finish_admission(c,row,situation,at)
         if situation['position']==row['position']:
             if row['continue_requested']:runtime.open_case(c,row,situation,at)

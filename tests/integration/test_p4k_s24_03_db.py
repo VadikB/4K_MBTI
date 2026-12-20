@@ -116,12 +116,14 @@ def test_receipt_next_draft_and_each_pair_during_paused_queue(background, monkey
             assert total_entered.wait(WAIT)
             assert pool.submit(read_receipt).result(WAIT)["accepted"] is True
 
+            draft_version = current["draft"]["version"]
+
             def write_draft():
                 return payload(s.owner.put(s.url + "/runtime/" + current["situation_id"] + "/draft",
-                    json={"text": "Черновик второй ситуации.", "expected_version": 0,
+                    json={"text": "Черновик второй ситуации.", "expected_version": draft_version,
                           "expected_revision": current["revision"], "edit_id": str(uuid4())}))
 
-            assert pool.submit(write_draft).result(WAIT)["version"] == 1
+            assert pool.submit(write_draft).result(WAIT)["version"] == draft_version + 1
             release_total.set()
             assert second_entered.wait(WAIT)
             interim = packet(s)

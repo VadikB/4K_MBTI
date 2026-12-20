@@ -1,7 +1,7 @@
 """OR-04. Адресат и материалы закреплены до действий участника."""
 import pytest
 
-from Api.assessment import addressing, runtime
+from Api.assessment import addressing, participant_opening, recovery, runtime, submission
 from Api.assessment.routes import Command, Draft
 from Api.m5_case_runtime import checksum
 
@@ -48,3 +48,32 @@ def test_projection_has_no_unpresented_or_private_data(monkeypatch):
     generated['items']['M02'] = 'Подменено'
     with pytest.raises(ValueError, match='ASSESSMENT_CASE_CHECKSUM_MISMATCH'):
         runtime._written_body(row, situation)
+
+
+@pytest.mark.parametrize(('phase', 'position', 'case_state', 'explicit_error', 'legacy_error'), [
+    ('preparing', 0, 'preparing', 'ASSESSMENT_CASE_NOT_READY', None),
+    ('ready', 0, 'ready', None, None),
+    ('between', 1, None, 'ASSESSMENT_CASE_NOT_READY', None),
+    ('between', 1, 'preparing', 'ASSESSMENT_CASE_NOT_READY', None),
+    ('between', 1, 'failed', 'ASSESSMENT_CASE_NOT_READY', None),
+    ('between', 1, 'ready', None, None),
+    ('waiting', 1, 'ready', 'ASSESSMENT_START_STATE_INVALID', 'ASSESSMENT_START_STATE_INVALID'),
+    ('active', 1, 'active', 'ASSESSMENT_START_STATE_INVALID', 'ASSESSMENT_START_STATE_INVALID'),
+])
+def test_opening_gate_uses_saved_contract(phase, position, case_state, explicit_error, legacy_error):
+    written = {**SOURCE, **submission.freeze()}
+    explicit = {**written, participant_opening.FIELD: participant_opening.CONTRACT}
+    row = {'status': phase, 'position': position, 'continue_requested': phase == 'waiting'}
+    situation = {'state': case_state, 'presented_at': None} if case_state else None
+    assert runtime._transition_error({**row, 'plan_json': explicit}, situation) == explicit_error
+    assert runtime._transition_error({**row, 'plan_json': written}, situation) == legacy_error
+
+
+def test_recovery_scope_includes_opted_in_failed_next_case():
+    plan = {**SOURCE, **submission.freeze()}
+    row = {'status': 'between', 'position': 1, 'continue_requested': False, 'plan_json': plan}
+    failed = {'state': 'failed', 'presented_at': None}
+    assert not recovery.participant_preparation(row, failed)
+    row['plan_json'] = {**plan, participant_opening.FIELD: participant_opening.CONTRACT}
+    assert recovery.participant_preparation(row, failed)
+    assert not recovery.participant_preparation(row, {**failed, 'presented_at': 'already delivered'})

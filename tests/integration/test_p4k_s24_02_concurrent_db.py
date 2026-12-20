@@ -109,7 +109,7 @@ def test_withdrawal_serializes_with_original_submit(one_reply_ready, monkeypatch
     original_id = 'uncertain-submit'
     identifier = {'request_id': original_id}
     original_draft = {
-        'expected_revision': current['revision'], 'expected_version': 0,
+        'expected_revision': current['revision'], 'expected_version': current['draft'].get('version', 0),
         'edit_id': str(uuid4()), 'text': 'Сохранённый черновик до неопределённой отправки.',
     }
     stored = payload(s.owner.put(draft_url, json=original_draft))
