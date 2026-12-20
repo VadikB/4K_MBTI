@@ -2011,7 +2011,7 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
     await ui.editor.press('Enter');
     await expect(review).toBeHidden();
     expect(backend.requests.commands).toEqual([]);
-    const latest = before + 'Последняя редакция после начала автосохранения.';
+    const latest = before + ' \u2800Последняя редакция после начала автосохранения.\u2800\n';
     await ui.editor.fill(latest);
     await ui.editor.evaluate(element => { element.dataset.reviewEditor = 'original'; });
     await ui.editor.evaluate(element => {
@@ -2058,6 +2058,120 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
 });
 
 for (const action of [
+  { name: 'text submission', kind: 'submit', confirmation: 'answer' },
+  { name: 'empty submission', kind: 'submit', confirmation: 'empty' },
+  { name: 'skip', kind: 'skip', confirmation: 'skip' },
+  { name: 'finish', kind: 'finish', confirmation: 'finish' },
+]) test(`P4K-S24-02 applies accepted ${action.name} when runtime GET fails`, async ({ page }) => {
+  const view = await writtenView();
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1',
+    accepted_answers: 0, allowed_actions: ['submit', 'skip', 'finish'] });
+  const heldDraft = Promise.withResolvers();
+  let commandAccepted = false;
+  let failRead = true;
+  backend.draft = async (route) => {
+    await heldDraft.promise;
+    await json(route, { detail: 'ASSESSMENT_REVISION_CONFLICT' }, 409);
+  };
+  backend.read = (route) => commandAccepted && failRead
+    ? json(route, { detail: 'HTTP_RUNTIME_UNAVAILABLE' }, 503) : json(route, backend.view);
+  backend.submit = (route) => {
+    if (commandAccepted) return json(route, { detail: 'ASSESSMENT_POSITION_CONFLICT' }, 409);
+    commandAccepted = true;
+    backend.view = action.kind === 'finish' ? {
+      ...backend.view, state: 'collection_closed', waiting_for_result: true, close_reason: 'participant_finished',
+      current_situation: { ...backend.view.current_situation, state: 'closed' }, allowed_actions: [],
+    } : {
+      ...backend.view, state: 'between', position: 1, current_situation: null, allowed_actions: ['next', 'finish'],
+      accepted_answers: action.confirmation === 'answer' ? 1 : 0,
+    };
+    return json(route, backend.view);
+  };
+
+  const ui = await openControls(page, backend);
+  try {
+    await ui.editor.fill('Черновик при незавершённом сохранении');
+    await expect.poll(() => backend.requests.drafts.length).toBe(1);
+    if (action.confirmation === 'empty') await ui.editor.fill('');
+    const oldReads = backend.requests.reads.length;
+    await ui.button(action.kind).click();
+    if (action.confirmation !== 'answer') await ui.panel.locator('[data-confirm-action]').click();
+    await expect.poll(() => backend.requests.commands.length).toBe(1);
+    await expect.poll(() => backend.requests.reads.length).toBeGreaterThan(oldReads);
+    await expect(ui.panel.getByRole('status')).toContainText('Не удалось обновить состояние оценки.');
+    await ui.panel.evaluate((panel) => {
+      const staleEditor = panel.querySelector('[data-answer-editor] textarea');
+      if (!staleEditor) return;
+      staleEditor.value = 'Запоздалая попытка сдачи';
+      staleEditor.dispatchEvent(new Event('input', { bubbles: true }));
+      panel.querySelector('[data-command=submit]')?.click();
+    });
+    await expect(ui.editor).toHaveCount(0);
+    await expect(ui.button('submit')).toHaveCount(0);
+    await expect(ui.button('skip')).toHaveCount(0);
+    if (action.kind === 'finish') {
+      await expect(ui.button('finish')).toHaveCount(0);
+      await expect(ui.panel.getByRole('heading', { name: 'Оценка завершена' })).toBeVisible();
+    } else {
+      await expect(ui.button('next')).toBeEnabled();
+    }
+
+    heldDraft.resolve();
+    failRead = false;
+    const beforeRefresh = backend.requests.reads.length;
+    await ui.refresh.click();
+    await expect.poll(() => backend.requests.reads.length).toBeGreaterThan(beforeRefresh);
+    await expect(ui.editor).toHaveCount(0);
+    expect(backend.requests.commands.map(({ command }) => command)).toEqual([
+      expect.objectContaining({ kind: action.kind, confirmation: action.confirmation, request_id: expect.any(String) }),
+    ]);
+    expect(backend.requests.drafts).toHaveLength(1);
+  } finally { heldDraft.resolve(); }
+});
+
+for (const source of ['receipt only', 'other assignment projection']) {
+  test(`P4K-S24-02 keeps accepted submission closed with ${source}`, async ({ page }) => {
+    const view = await writtenView();
+    const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1',
+      accepted_answers: 0, allowed_actions: ['submit', 'skip', 'finish'],
+      current_situation: { ...view.current_situation, draft: { version: 1, text: firstAnswer } } });
+    const closed = { ...backend.view, state: 'between', position: 1, current_situation: null,
+      accepted_answers: 1, allowed_actions: ['next', 'finish'] };
+    let failRead = false;
+    backend.read = (route) => failRead
+      ? json(route, { detail: 'HTTP_RUNTIME_UNAVAILABLE' }, 503) : json(route, backend.view);
+    backend.submit = (route) => {
+      failRead = true;
+      return source === 'receipt only' ? route.abort('connectionreset')
+        : json(route, { ...closed, assignment_id: view.assignment_id + 1 });
+    };
+    backend.receipt = (route, requestId) => json(route, { request_id: requestId, kind: 'submit', accepted: true });
+    const ui = await openControls(page, backend);
+    await expect(ui.editor).toHaveValue(firstAnswer);
+    await ui.button('submit').click();
+    await expect(ui.panel.getByRole('status')).toContainText('Не удалось обновить состояние оценки.');
+    await expect(ui.editor).toHaveCount(0);
+    await expect(ui.panel.locator('[data-command]')).toHaveCount(0);
+
+    failRead = false;
+    const beforeRefresh = backend.requests.reads.length;
+    await ui.refresh.click();
+    await expect.poll(() => backend.requests.reads.length).toBeGreaterThan(beforeRefresh);
+    await expect(ui.editor).toHaveCount(0);
+    await expect(ui.panel.locator('[data-command]')).toHaveCount(0);
+
+    backend.view = closed;
+    await ui.refresh.click();
+    await expect(ui.button('next')).toBeEnabled();
+    await expect(ui.editor).toHaveCount(0);
+    expect(backend.requests.commands).toHaveLength(1);
+    expect(backend.requests.receipts).toEqual(source === 'receipt only'
+      ? [backend.requests.commands[0].command.request_id] : []);
+    expect(backend.requests.drafts).toEqual([]);
+  });
+}
+
+for (const action of [
   { kind: 'submit', confirmation: 'empty', title: 'Сдать ситуацию без текста?', label: 'Сдать без текста', cancel: 'Вернуться к ответу', text: '' },
   { kind: 'skip', confirmation: 'skip', title: 'Пропустить ситуацию?', label: 'Пропустить ситуацию', cancel: 'Отмена' },
 ]) test(`P4K-S24-02 uses the shared inline confirmation for ${action.kind}`, async ({ page }) => {
@@ -2101,7 +2215,15 @@ for (const width of [1440, 390]) test(`P4K-S24-02 requires confirmation for an i
   await page.keyboard.press('Escape');
   await expect(ui.editor).toBeFocused();
 
-  const invisible = '\u200b\u2060\ufeff\u0085\ufe0f';
+  const brailleBlank = width === 1440 ? '\u2800' : ' \t\u2800\n';
+  await ui.editor.fill(brailleBlank);
+  await ui.button('submit').click();
+  await expect(review).toBeVisible();
+  expect(backend.requests.commands).toEqual([]);
+  await review.getByRole('button', { name: 'Вернуться к ответу' }).click();
+  await expect(ui.editor).toHaveValue(brailleBlank);
+
+  const invisible = '\u200b\u2060\ufeff\u0085\ufe0f\u2800';
   await ui.editor.fill(invisible);
   await ui.button('submit').dblclick();
   await expect(review).toContainText('Это последняя ситуация. Сбор ответов закончится.');
@@ -2273,4 +2395,87 @@ test('P4K-S24-02 reauthenticates and reads the original receipt without retainin
   await expect(ui.verify).toBeHidden();
   expect(backend.requests.receipts).toEqual([command.request_id, command.request_id]);
   expect(backend.requests.commands).toHaveLength(1);
+});
+
+test('P4K-S24-02 withdraws an unrecorded submission after reauthentication', async ({ page }) => {
+  const view = await writtenView();
+  const saved = 'Сохранённый ответ до потери соединения';
+  view.current_situation.draft = { version: 3, text: saved, edit_id: '035c63d8-df0f-4160-815f-695224ffdc78' };
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 0 });
+  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
+  const account = { user, is_admin: false, dashboard: {} };
+  let signedIn = true;
+  let withdrawn = false;
+  let breakRead = false;
+  const withdrawals = [];
+  backend.submit = (route) => route.abort('connectionreset');
+  backend.receipt = (route, requestId) => json(route, { request_id: requestId, accepted: false,
+    ...(withdrawn ? { withdrawn: true } : {}) });
+  backend.read = (route) => breakRead ? json(route, { detail: 'Temporary read failure' }, 503) : json(route, backend.view);
+  const ui = await openControls(page, backend);
+  await page.route('**/users/session/restore', (route) => json(route, { authenticated: signedIn, ...account }));
+  await page.route('**/users/session/logout', (route) => { signedIn = false; return json(route, {}); });
+  await page.route('**/users/auth/email/request-link', (route) => json(route, { email: user.email, auth_mode: 'password' }));
+  await page.route('**/users/auth/email/password-login', (route) => {
+    signedIn = true;
+    return json(route, { exists: true, ...account });
+  });
+  await page.route('**/runtime/receipt/withdraw', (route) => {
+    const body = route.request().postDataJSON();
+    withdrawals.push({ method: route.request().method(), body });
+    withdrawn = true;
+    breakRead = true;
+    return json(route, { request_id: body.request_id, accepted: false, withdrawn: true });
+  });
+
+  await expect(ui.editor).toHaveValue(saved);
+  await ui.button('submit').click();
+  await expect(ui.verify).toBeEnabled();
+  const [{ command }] = backend.requests.commands;
+  expect(backend.requests.receipts).toEqual([command.request_id]);
+  await chooseAccountItem(page, 'Выйти');
+  await ui.panel.locator('[data-action-confirmation]').getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(page.locator('#auth-panel')).toBeVisible();
+  await page.locator('#email-input').fill(user.email);
+  await page.locator('#request-magic-link-button').click();
+  await page.locator('#magic-token-input').fill('Synthetic-password-42');
+  await page.locator('#verify-magic-link-button').click();
+  await expect(page.locator('#dashboard-panel')).toBeVisible();
+  await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+
+  await ui.verify.click();
+  await page.reload();
+  await ui.verify.click();
+  await expect(ui.verify).toBeEnabled();
+  await expect(ui.button('submit')).toBeDisabled();
+  await expect(ui.button('finish')).toBeDisabled();
+  await expect(ui.retryDelivery).toBeHidden();
+  await expect(ui.editor).toHaveValue(saved);
+  await expect(ui.editor).not.toBeEditable();
+  expect(backend.requests.receipts).toEqual(Array(3).fill(command.request_id));
+  expect(backend.requests.commands).toHaveLength(1);
+  expect(withdrawals).toEqual([]);
+  expect(backend.requests.drafts).toEqual([]);
+
+  const withdraw = ui.panel.getByRole('button', { name: 'Отменить неподтверждённое действие' });
+  await expect(withdraw).toBeVisible();
+  await withdraw.click();
+  await expect(ui.panel.getByRole('status')).toContainText('Не удалось проверить отправку');
+  await expect(ui.button('submit')).toBeDisabled();
+  await expect(ui.button('finish')).toBeDisabled();
+  expect(withdrawals).toEqual([{ method: 'POST', body: { request_id: command.request_id } }]);
+  breakRead = false;
+  await page.reload();
+  await ui.verify.click();
+  await expect(ui.verify).toBeHidden();
+  await expect(ui.editor).toHaveValue(saved);
+  await expect(ui.editor).toBeEditable();
+  await expect(ui.button('submit')).toBeEnabled();
+  await expect(ui.button('finish')).toBeEnabled();
+  const updated = saved + '. Добавляю уточнение.';
+  await ui.editor.fill(updated);
+  await expect.poll(() => backend.view.current_situation.draft.text).toBe(updated);
+  expect(backend.view.current_situation.revision).toBe(view.current_situation.revision);
+  expect(backend.requests.commands).toHaveLength(1);
+  expect(backend.requests.receipts).toEqual(Array(4).fill(command.request_id));
 });

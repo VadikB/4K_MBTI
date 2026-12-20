@@ -397,6 +397,20 @@ def _lock_participant_assessment(c, identity, owner):
     return row
 
 
+def withdraw_command(c, identity, owner, request_id):
+    row = _lock_participant_assessment(c, identity, owner)
+    receipt = db.participant_receipt(c, identity, owner, request_id)
+    if receipt is None:
+        raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
+    require(submission.enabled(row['plan_json']), 'ASSESSMENT_WITHDRAWAL_UNAVAILABLE')
+    if receipt['accepted'] or receipt.get('withdrawn'):
+        return receipt
+    # Reserve the original key while holding the same Assessment lock as command().
+    # A transport retry that arrives afterward must never submit the old payload.
+    db.new_action(c, row, request_id, {'kind': db.WITHDRAWN_ACTION}, state=db.WITHDRAWN_ACTION)
+    return {'accepted': False, 'withdrawn': True}
+
+
 def command(c,identity,owner,request_id,request,*,at=None,text_provided=None):
     kind=request['kind']
     if kind=='retry':

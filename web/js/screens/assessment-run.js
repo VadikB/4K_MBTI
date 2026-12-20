@@ -11,7 +11,7 @@ const answerKinds = ['turn', 'submit'];
 const emptyAudience = { allowed: [], default: [] };
 const writtenMode = (runtime) => runtime?.execution_contract === 'one_reply_v1';
 const submissionMode = (runtime) => runtime?.submission_contract === 'written-submission/1';
-const hasAnswerText = (text) => /[^\p{White_Space}\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(text);
+const hasAnswerText = (text) => /[^\p{White_Space}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800]/u.test(text);
 const writtenMaterials = (as) => as.materials.map(({ title, text, question }) =>
   '<article data-assessment-material class="assessment-document' + (question ? ' assessment-question' : '') + '">' +
   '<h3>' + escape(title) + '</h3><p>' + escape(text) + '</p></article>').join('') +
@@ -135,6 +135,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   let appliedRead = 0;
   let unavailable = false;
   let acceptedAnswer = null;
+  let acceptedClosure = null;
   let recovery;
   const recoveryScope = JSON.stringify([String(owner), String(identity)]);
   const recoveryKey = draftKeyPrefix + recoveryScope;
@@ -220,7 +221,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     return next;
   };
   const feedback = (text) => { if (!current()) return; const element = panel.querySelector('[role=status]'); if (element) element.textContent = text; };
-  const allowed = (kind) => Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
+  const allowed = (kind) => !acceptedClosure && Array.isArray(model?.allowed_actions) && model.allowed_actions.includes(kind) &&
     (kind !== 'retry' || Boolean(model.retry_target &&
       model.retry_target.situation_id === model.current_situation?.situation_id));
   const audienceOptions = (as, kind) => as?.recipient_options?.[kind] ?? emptyAudience;
@@ -261,6 +262,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const previous = panel.querySelector('[data-pending-command]');
     previous.classList.toggle('hidden', !pending);
     previous.querySelector('[data-receipt]').disabled = busy;
+    const withdrawDelivery = previous.querySelector('[data-withdraw-delivery]');
+    withdrawDelivery.classList.toggle('hidden', !pending?.request.expected_state);
+    withdrawDelivery.disabled = busy;
+    const input = panel.querySelector('[data-answer-editor] textarea');
+    if (input) input.readOnly = Boolean(pending?.request.expected_state && !pending.body);
     const retryDelivery = previous.querySelector('[data-retry-delivery]');
     retryDelivery.classList.toggle('hidden', !pending?.body);
     retryDelivery.disabled = busy || Boolean(pending && conflictBlocks(pending.request.kind));
@@ -423,7 +429,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       notice = 'Состояние оценки изменилось. Проверьте текущий шаг.';
     }
     const as = model.current_situation;
-    const active = model.state === 'active' && as?.state === 'active';
+    const active = !acceptedClosure && model.state === 'active' && as?.state === 'active';
     const previousHistory = panel.querySelector('.assessment-run-history');
     const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
     const scrollTop = sameSituation ? previousHistory.scrollTop : 0;
@@ -432,7 +438,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       previousHistory.scrollHeight - previousHistory.clientHeight - scrollTop <= 1;
     const written = writtenMode(model);
     const opening = model.position === 0 ? 'start' : 'next';
-    const instructions = written && !model.position && !active && !model.waiting_for_result
+    const instructions = written && !acceptedClosure && !model.position && !active && !model.waiting_for_result
       ? '<p>На все ситуации отведено ' + Math.ceil(model.timing.time_budget_seconds / 60) +
         ' мин. Прочитайте материалы и напишите одно сообщение. До сдачи его можно менять. Ответов от собеседника не будет.</p>'
       : '';
@@ -467,6 +473,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<div data-pending-preview><h3>Предыдущая отправка</h3><p data-pending-text></p>' +
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
+      '<button class="hidden ghost-button" data-withdraw-delivery>Отменить неподтверждённое действие</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
       '<button class="ghost-button" data-refresh>Проверить состояние</button>' +
       (displacedDraft ? '<details class="assessment-document"><summary>Несохранённый текст закрытой ситуации</summary><p>' +
@@ -488,6 +495,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     });
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
     panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
+    panel.querySelector('[data-withdraw-delivery]').onclick = () => {
+      if (pending?.request.expected_state) void runExclusive(withdrawDelivery);
+    };
     panel.querySelector('[data-retry-delivery]').onclick = () => {
       if (pending?.body && !conflictBlocks(pending.request.kind)) void runExclusive(() => verifyReceipt(true));
     };
@@ -549,39 +559,46 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     render();
     return true;
   };
+  const reflectsClosure = (view, request) => (view.state === 'collection_closed' && view.waiting_for_result) ||
+    (request.kind !== 'finish' && view.position > request.expected_position &&
+      view.current_situation?.situation_id !== request.situation_id);
+  const applyModel = (next, reading, afterAcceptedAction) => {
+    if (!active() || reading <= appliedRead || (acceptedClosure &&
+        (next.assignment_id !== model.assignment_id || !submissionMode(next) || !reflectsClosure(next, acceptedClosure)))) return;
+    const before = model?.current_situation;
+    const after = next.current_situation;
+    if (model && (next.position < model.position ||
+        (model.waiting_for_result && !next.waiting_for_result) ||
+        (!next.waiting_for_result && next.position === model.position && before &&
+          (after?.situation_id !== before.situation_id || after.revision < before.revision)))) return;
+    if (before && after?.situation_id === before.situation_id && after.revision === before.revision &&
+        (after.draft?.version ?? 0) < (before.draft?.version ?? 0)) {
+      after.draft = before.draft;
+    }
+    appliedRead = reading;
+    if (!model) restoreRecovery(next);
+    const localDraft = editor?.dirty ? editor : recovery?.editor;
+    const request = pending?.request;
+    const shownWithReceipt = request?.situation_id === localDraft?.situationId && request?.text === localDraft?.text;
+    if (!afterAcceptedAction && submissionMode(next) && localDraft?.text && !shownWithReceipt &&
+        (next.state !== 'active' || after?.state !== 'active' || after.situation_id !== localDraft.situationId)) {
+      displacedDraft = localDraft.text;
+      if (recovery?.editor === localDraft) recovery.editor = null;
+    }
+    const changed = !model || acceptedClosure || contentKey(next) !== contentKey(model);
+    if (model) next.remaining_seconds = Math.min(model.remaining_seconds, next.remaining_seconds);
+    acceptedClosure = null;
+    model = next;
+    const editorChanged = syncEditor(reading);
+    if (changed || editorChanged) render();
+    else { timer(); syncControls(); }
+    return true;
+  };
   const readModel = async ({ afterAcceptedAction = false } = {}) => {
     if (unavailable) return;
     const reading = ++readSequence;
     try {
-      const next = verifyIdentity(await api('', { cache: 'no-store' }));
-      if (!active() || reading <= appliedRead) return;
-      const before = model?.current_situation;
-      const after = next.current_situation;
-      if (model && (next.position < model.position ||
-          (model.waiting_for_result && !next.waiting_for_result) ||
-          (!next.waiting_for_result && next.position === model.position && before &&
-            (after?.situation_id !== before.situation_id || after.revision < before.revision)))) return;
-      if (before && after?.situation_id === before.situation_id && after.revision === before.revision &&
-          (after.draft?.version ?? 0) < (before.draft?.version ?? 0)) {
-        after.draft = before.draft;
-      }
-      appliedRead = reading;
-      if (!model) restoreRecovery(next);
-      const localDraft = editor?.dirty ? editor : recovery?.editor;
-      const request = pending?.request;
-      const shownWithReceipt = request?.situation_id === localDraft?.situationId && request?.text === localDraft?.text;
-      if (!afterAcceptedAction && submissionMode(next) && localDraft?.text && !shownWithReceipt &&
-          (next.state !== 'active' || after?.state !== 'active' || after.situation_id !== localDraft.situationId)) {
-        displacedDraft = localDraft.text;
-        if (recovery?.editor === localDraft) recovery.editor = null;
-      }
-      const changed = !model || contentKey(next) !== contentKey(model);
-      if (model) next.remaining_seconds = Math.min(model.remaining_seconds, next.remaining_seconds);
-      model = next;
-      const editorChanged = syncEditor(reading);
-      if (changed || editorChanged) render();
-      else { timer(); syncControls(); }
-      return true;
+      return applyModel(verifyIdentity(await api('', { cache: 'no-store' })), reading, afterAcceptedAction);
     } catch (error) {
       if (!current() || showUnavailable(error) || reading <= appliedRead || unavailable) return;
       throw error;
@@ -694,7 +711,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       as.draft = saved;
       syncEditor();
     } catch (error) {
-      if (showUnavailable(error) || !current() || editor !== draft || !draft.dirty ||
+      if (!current() || editor !== draft || showUnavailable(error) || !draft.dirty ||
           draft.base.revision > base.revision) return;
       if (error.status === 409) {
         draft.issue = 'checking';
@@ -769,7 +786,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     editor.editId === (request.draft_edit_id ?? null) && editor.text === request.text &&
     editor.choices[request.kind].length === (request.recipients?.length ?? 0) &&
     editor.choices[request.kind].every((id) => request.recipients.includes(id));
-  const accepted = async (sent) => {
+  const accepted = async (sent, projection) => {
     if (!active() || pending !== sent) return;
     pending = null;
     const { request } = sent;
@@ -778,7 +795,21 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       writtenMode(model) && request.kind === 'submit'
         ? ((request.confirmation ? request.confirmation === 'answer' : request.text?.trim())
           ? 'Ответ принят.' : 'Ситуация сдана без текста.') : '';
-    if (request.text && editor?.situationId === request.situation_id) {
+    if (submissionMode(model) && ['submit', 'skip', 'finish'].includes(request.kind) && !reflectsClosure(model, request)) {
+      // The command is accepted even when a fresh projection cannot be read yet.
+      // Drop the old editor before a late save or another action can reuse it.
+      acceptedClosure = request;
+      editor = null;
+      acceptedAnswer = null;
+      draftNotice = '';
+      const reading = ++readSequence;
+      if (!(projection?.assessment_id === identity && projection.assignment_id === model.assignment_id &&
+          Array.isArray(projection.allowed_actions) && Number.isFinite(projection.remaining_seconds) &&
+          applyModel(projection, reading, true))) {
+        appliedRead = reading;
+        render();
+      }
+    } else if (request.text && editor?.situationId === request.situation_id) {
       acceptedAnswer = sent;
       if (matchesSentAnswer(sent)) {
         Object.assign(editor, { text: '', editId: null, dirty: false, issue: null, conflictShown: false,
@@ -821,8 +852,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
   };
   const deliver = async (sent, checkAfterUncertain) => {
+    let projection;
     try {
-      await api('/commands', { method: 'POST', body: sent.body });
+      projection = await api('/commands', { method: 'POST', body: sent.body });
     } catch (error) {
       if (!active() || pending !== sent || error instanceof StaleApiResponseError) return;
       if (error.status >= 400 && error.status < 500 && error.status !== 408 && !error.outcomeUnknown) {
@@ -833,7 +865,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       }
       return;
     }
-    await accepted(sent);
+    await accepted(sent, projection);
   };
   const previousCommandExpired = (request) => {
     if (model.state === 'collection_closed' || model.position > request.expected_position) return true;
@@ -846,38 +878,56 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       Number.isInteger(request.expected_revision) && as?.situation_id === request.situation_id &&
       as.revision > request.expected_revision;
   };
-  const readReceipt = async (request) => {
-    const id = request.request_id;
-    const receipt = await api('/receipt?request_id=' + encodeURIComponent(id), { cache: 'no-store' });
-    if (receipt.request_id !== id || typeof receipt.accepted !== 'boolean' ||
-        (receipt.accepted && receipt.kind && receipt.kind !== request.kind)) {
+  const validateReceipt = (request, receipt) => {
+    if (receipt?.request_id !== request.request_id || typeof receipt.accepted !== 'boolean' ||
+        (receipt.accepted && (receipt.withdrawn || (receipt.kind && receipt.kind !== request.kind)))) {
       throw new Error('Не удалось проверить отправку.');
     }
-    return receipt.accepted;
+    return receipt;
+  };
+  const readReceipt = async (request) => validateReceipt(request,
+    await api('/receipt?request_id=' + encodeURIComponent(request.request_id), { cache: 'no-store' }));
+  const releaseUnaccepted = (sent) => {
+    if (!active() || pending !== sent) return;
+    pending = null;
+    clearPendingReceipt(sent.request);
+    notice = 'Предыдущая команда не принята. Доступны текущие действия.';
+    preserveUnacceptedAnswer(sent);
+    persist();
+    if (syncEditor()) render();
+    if (editor?.dirty && !editor.issue && submissionMode(model)) queueDraft(editor);
+  };
+  const reconcileReceipt = async (sent, receipt, { stateRead = false } = {}) => {
+    if (!active() || pending !== sent) return true;
+    if (receipt.accepted) {
+      await accepted(sent);
+      return true;
+    }
+    if (receipt.withdrawn === true) {
+      if (stateRead || await readModel()) releaseUnaccepted(sent);
+      return true;
+    }
+    return false;
+  };
+  const withdrawDelivery = async () => {
+    const sent = pending;
+    if (!sent?.request.expected_state) return;
+    const { request } = sent;
+    const receipt = validateReceipt(request, await api('/receipt/withdraw', {
+      method: 'POST', body: JSON.stringify({ request_id: request.request_id }),
+    }));
+    if (!await reconcileReceipt(sent, receipt)) throw new Error('Не удалось отменить отправку.');
   };
   const verifyReceipt = async (repeat = false) => {
     const sent = pending;
     if (!sent) return;
     const { request } = sent;
-    if (await readReceipt(request)) {
-      await accepted(sent);
-      return;
-    }
-    await readModel();
-    if (!active() || pending !== sent) return;
+    if (await reconcileReceipt(sent, await readReceipt(request))) return;
+    if (!await readModel() || !active() || pending !== sent) return;
     if (previousCommandExpired(request)) {
       // The runtime read and command serialize on Assessment. Recheck after
       // the irreversible transition in case the original committed in between.
-      if (await readReceipt(request)) {
-        await accepted(sent);
-      } else if (active() && pending === sent) {
-        pending = null;
-        clearPendingReceipt(request);
-        notice = 'Предыдущая команда не принята. Доступны текущие действия.';
-        preserveUnacceptedAnswer(sent);
-        persist();
-        if (syncEditor()) render();
-      }
+      if (!await reconcileReceipt(sent, await readReceipt(request), { stateRead: true })) releaseUnaccepted(sent);
     } else if (repeat && sent.body && !conflictBlocks(request.kind)) {
       await deliver(sent, false);
     } else {

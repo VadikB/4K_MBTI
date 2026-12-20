@@ -36,9 +36,11 @@ def test_submission_requires_confirmation_and_explicit_text(one_reply_ready):
         ({"confirmation": "empty"}, "ASSESSMENT_TEXT_REQUIRED"),
         ({"text": "  ", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
         ({"text": "\u200b\u2060\ufeff\u0085\ufe0f", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
+        ({"text": "\u2800", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
+        ({"text": " \t\u2800\n", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
     ):
         assert payload(s.owner.post(endpoint, json={**command, **extra}), 409)["detail"] == code
-    local_text = "Я не буду выполнять это поручение. " + "Мне нужно объяснить основания отказа. " * 120
+    local_text = " \u2800Я не буду выполнять это поручение. " + "Мне нужно объяснить основания отказа. " * 120 + "\u2800\n"
     assert len(local_text) > 4000
     previous_edit = "45ad28cf-b010-4f20-bc39-335b294a428c"
     draft_path = f'{s.url}/runtime/{as_["situation_id"]}/draft'
@@ -78,7 +80,7 @@ def test_two_text_answers_then_early_finish(one_reply_ready, third, reason, monk
             current = view["current_situation"]
             state = journey.step(s, "submit", 2, situation_id=current["situation_id"],
                                  expected_revision=current["revision"], confirmation="empty",
-                                 text=" \n\u200b\u2060\ufeff\u0085\ufe0f")
+                                 text=" \n\u200b\u2060\ufeff\u0085\ufe0f\u2800")
             assert state["accepted_answers"] == 2
     closed = journey.step(s, "finish", 3 if third == "empty" else 2)
     assert closed["accepted_answers"] == 2 and closed["planned_total"] == 8

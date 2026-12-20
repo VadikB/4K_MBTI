@@ -32,6 +32,10 @@ class Command(BaseModel):
     confirmation: Literal['answer','empty','skip','finish'] | None=None
 
 
+class CommandWithdrawal(BaseModel):
+    request_id: str = Field(min_length=1, max_length=160)
+
+
 class OperatorRetry(BaseModel):
     problem_reference: str=Field(pattern=r'^P4K-[0-9A-F]{24}$')
     request_id: str=Field(min_length=1,max_length=160)
@@ -160,6 +164,20 @@ def read_receipt(assessment_id: UUID, request: Request, request_id: str = Query(
     if receipt is None:
         raise HTTPException(404, detail='ASSESSMENT_NOT_AVAILABLE', headers=headers)
     return JSONResponse({'request_id': request_id, **receipt}, headers=headers)
+
+
+@router.post('/{assessment_id}/runtime/receipt/withdraw')
+def withdraw_receipt(assessment_id: UUID, payload: CommandWithdrawal, request: Request):
+    user = owner(request)
+    headers = {'Cache-Control': 'no-store'}
+    try:
+        with database.get_connection() as c:
+            receipt = runtime.withdraw_command(c, assessment_id, int(user.id), payload.request_id)
+    except PermissionError as exc:
+        raise HTTPException(404, detail=str(exc), headers=headers) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc), headers=headers) from exc
+    return JSONResponse({'request_id': payload.request_id, **receipt}, headers=headers)
 
 
 @router.post('/{assessment_id}/runtime/commands')
