@@ -521,12 +521,13 @@ def report_delivery(c, report_id, stage, failed):
         transition(c,assessment_scope(c,bound['assessment_id']),stage,report_id,'failed' if failed else 'resolved')
 
 
-def watchdog(c, *, m6_capacity_available=True):
+def watchdog(c, *, m6_available_for=None):
     """Project expired leases and delayed/missing jobs without changing business state."""
     from Api.assessment import m6_policy
 
     deferred = m6_policy.deferred_sql('a')
     delay = observations.delay_seconds()
+    m6_delay_possible = m6_available_for is not None and m6_available_for >= delay
     queued = c.execute(f"""SELECT w.id,w.assessment_id,w.state FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE (a.status<>'collection_closed' OR w.kind IN ('m6','m6_indicator','report'))
@@ -560,7 +561,7 @@ def watchdog(c, *, m6_capacity_available=True):
                AND o.scope_json->'finding'->'evidence'->>'operation'=w.id::text
                AND o.scope_json->'finding'->'evidence'->>'error_code'=CASE WHEN w.state='running'
                    THEN 'ASSESSMENT_LEASE_EXPIRED' ELSE 'ASSESSMENT_WORK_DELAYED' END)
-        ORDER BY w.created_at,w.id LIMIT 50 FOR UPDATE OF w SKIP LOCKED""", (m6_capacity_available, delay)).fetchall()
+        ORDER BY w.created_at,w.id LIMIT 50 FOR UPDATE OF w SKIP LOCKED""", (m6_delay_possible, delay)).fetchall()
     for work in queued:
         transition(c,assessment_scope(c,work['assessment_id']),'queue',work['id'],'failed',
                    code='ASSESSMENT_LEASE_EXPIRED' if work['state']=='running' else 'ASSESSMENT_WORK_DELAYED',

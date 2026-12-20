@@ -509,22 +509,25 @@ class Dispatcher:
             with database.get_connection() as c:
                 clock = monotonic()
                 if maintenance and (self.last_watchdog is None or clock-self.last_watchdog>=30):
-                    incidents.watchdog(c, m6_capacity_available=self.slots.has_capacity())
+                    self.refresh_tickets(c)
+                    incidents.watchdog(c, m6_available_for=self.slots.analysis_available_for())
                     self.last_watchdog = clock
                 c.execute(f"""UPDATE assessment_work w SET state='queued' WHERE state='running'
                     AND lease_until<clock_timestamp() AND kind=ANY(%s) AND {_eligible_work_sql()}""",(list(KINDS),))
-                rows=c.execute(f"""SELECT w.id,w.priority FROM assessment_work w
-                    WHERE w.state='queued' AND w.kind=ANY(%s) AND {_eligible_work_sql()}
-                    AND (NOT ((w.kind='m6_indicator' AND w.payload ? 'm6_transport_retried')
-                              OR (w.kind='review' AND w.payload ? 'review_transport_retried'))
-                         OR w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
-                    AND {_serial_m6_sql()}
-                    ORDER BY w.priority,w.created_at,w.id""",(list(KINDS),)).fetchall()
-            current={str(x['id']) for x in rows}
-            for key in self.tickets-current:self.slots.unregister(key)
-            for item in rows:self.slots.register(str(item['id']),item['priority'])
-            self.tickets=current
-            return rows
+                return self.refresh_tickets(c)
+    def refresh_tickets(self, c):
+        rows=c.execute(f"""SELECT w.id,w.priority FROM assessment_work w
+            WHERE w.state='queued' AND w.kind=ANY(%s) AND {_eligible_work_sql()}
+            AND (NOT ((w.kind='m6_indicator' AND w.payload ? 'm6_transport_retried')
+                      OR (w.kind='review' AND w.payload ? 'review_transport_retried'))
+                 OR w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
+            AND {_serial_m6_sql()}
+            ORDER BY w.priority,w.created_at,w.id""",(list(KINDS),)).fetchall()
+        current={str(x['id']) for x in rows}
+        for key in self.tickets-current:self.slots.unregister(key)
+        for item in rows:self.slots.register(str(item['id']),item['priority'])
+        self.tickets=current
+        return rows
     def stats(self):
         with database.get_connection() as c:
             rows=c.execute(f"""SELECT state,count(*) AS n FROM assessment_work w
@@ -581,8 +584,14 @@ class Dispatcher:
                     except Exception:
                         self.slots.release()
                         raise
-                    if job:threading.Thread(target=self.run_job,args=(job,),daemon=True,name='assessment-request').start()
-                    else:self.slots.release()
+                    if not job:
+                        self.slots.release()
+                        continue
+                    threading.Thread(target=self.run_job,args=(job,),daemon=True,name='assessment-request').start()
+                    # Перед следующим слотом перечитать долговечную очередь.
+                    if self.slots.has_capacity():
+                        self.wake.set()
+                    break
             except Exception:logger.exception('Assessment queue dispatch failed')
             self.wake.wait(.5)
     def start(self):

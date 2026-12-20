@@ -412,17 +412,75 @@ def test_watchdog_counts_m6_delay_only_while_pair_can_run(background, monkeypatc
         m6.fanout_pending(c)
         c.execute("""UPDATE assessment_work SET created_at=clock_timestamp()-interval '10 minutes'
             WHERE assessment_id=%s AND kind='m6_indicator'""", (s.identity,))
-        incidents.watchdog(c, m6_capacity_available=False)
+        incidents.watchdog(c)
         problems.reconcile(c)
         assert not incidents.list_active(c, assessment_id=s.identity)
     first = first_job(s)
     worker.process(s.connect, first, evaluate)
     with s.connect() as c:
-        incidents.watchdog(c)
+        incidents.watchdog(c, m6_available_for=60)
         problems.reconcile(c)
         assert not incidents.list_active(c, assessment_id=s.identity)
         monkeypatch.setattr(incidents.observations, "delay_seconds", lambda: 0)
-        incidents.watchdog(c)
+        incidents.watchdog(c, m6_available_for=0)
         problems.reconcile(c)
         issue, = incidents.list_active(c, assessment_id=s.identity)
         assert issue["stage"] == "queue"
+
+
+def test_watchdog_waits_for_capacity_after_higher_priority_preparation(background, monkeypatch):
+    from Api.assessment import incidents
+    from Api.llm import priority
+
+    s = background
+    journey.submit(s, open_case(s, 0)["current_situation"])
+    elapsed = 0
+    monkeypatch.setattr(priority, "monotonic", lambda: elapsed)
+    dispatcher = worker.Dispatcher()
+    dispatcher.slots = PrioritySlots(1)
+    assert dispatcher.slots.acquire(blocking=False)
+    delay = incidents.observations.delay_seconds()
+
+    def scan():
+        dispatcher.last_watchdog = None
+        return dispatcher.sync()
+
+    def active():
+        with s.connect() as c:
+            problems.reconcile(c)
+            return incidents.list_active(c, assessment_id=s.identity)
+
+    try:
+        scan()
+        with s.connect() as c:
+            c.execute("""UPDATE assessment_work SET created_at=clock_timestamp()-interval '10 minutes'
+                WHERE assessment_id=%s AND kind='m6_indicator'""", (s.identity,))
+        elapsed += delay + 1
+        scan()
+        assert not active()
+
+        dispatcher.slots.release()
+        queue = scan()
+        prep, pair = queue
+        assert (prep["priority"], pair["priority"]) == (2, 3)
+        assert not active()
+        assert not dispatcher.slots.take(str(pair["id"]))
+        assert dispatcher.slots.take(str(prep["id"]))
+        assert [x["kind"] for x in journey.drive(s, ["prepare", "review"], controlled_as)] == ["prepare", "review"]
+
+        dispatcher.slots.release()
+        scan()
+        assert not active()
+        elapsed += delay + 1
+        scan()
+        issue, = active()
+        assert issue["stage"] == "queue"
+        with s.connect() as c:
+            alarm, = c.execute("""SELECT scope_json->'finding'->'evidence' AS evidence
+                FROM preparation_observations WHERE source='assessment_incident' AND stage='queue'
+                AND scope_json->>'assessment_id'=%s AND scope_json->>'outcome'='failed'""",
+                (str(s.identity),)).fetchall()
+        assert alarm["evidence"]["operation"] == str(pair["id"])
+        assert alarm["evidence"]["error_code"] == "ASSESSMENT_WORK_DELAYED"
+    finally:
+        dispatcher.stop()
