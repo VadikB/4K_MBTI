@@ -84,7 +84,8 @@ def permitted_sql(alias):
         WHERE restricted.id={alias}.program_definition_id AND restricted.code='{bank.PROGRAM_CODE}'
           AND ((restricted.version='{bank.PROGRAM_VERSION}'
             AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}) IS NOT TRUE)
-          OR (restricted.version IN ('{bank.BACKGROUND_PROGRAM_VERSION}', '{bank.OPPORTUNITY_PROGRAM_VERSION}')
+          OR (restricted.version IN ('{bank.BACKGROUND_PROGRAM_VERSION}', '{bank.OPPORTUNITY_PROGRAM_VERSION}',
+             '{bank.COMPLETENESS_PROGRAM_VERSION}')
             AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}
                  AND {expected} = 'synthetic_only') IS NOT TRUE)))"""
 
@@ -104,22 +105,29 @@ def require_program_environment(connection, version):
 
 
 def mechanism(package_version=bank.PACKAGE_VERSION):
-    from Api.assessment import m6_input, m6_result, one_reply_templates
+    from Api.assessment import aggregation, m6_input, m6_result, one_reply_templates
     from Api.m8_report_package import one_reply_scope
 
     as_ref = one_reply_templates.prompts()["ref"]
     current = (m6_result.ONE_REPLY_VERSION, "ea72fd59a2d4be372f0dda25cfa320e4e68bed0251801722d5f07c8f34806aa4")
+    opportunity = (m6_result.ONE_REPLY_OPPORTUNITY_VERSION,
+                   "37937a16d73ca48c7e132639227c56668299f82cc77db6b405f9fd5203d53577")
     version, expected = {
         bank.PACKAGE_VERSION: current,
         bank.BACKGROUND_PACKAGE_VERSION: current,
-        bank.OPPORTUNITY_PACKAGE_VERSION: (
-            m6_result.ONE_REPLY_OPPORTUNITY_VERSION, "37937a16d73ca48c7e132639227c56668299f82cc77db6b405f9fd5203d53577",
-        ),
+        bank.OPPORTUNITY_PACKAGE_VERSION: opportunity,
+        bank.COMPLETENESS_PACKAGE_VERSION: opportunity,
     }[package_version]
     m6_ref = m6_input.prompt_package(version)["ref"]
     if m6_ref["checksum"] != expected:
         raise ValueError("M6_PROMPT_CHECKSUM_MISMATCH")
-    return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
+    refs = {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
+    if package_version == bank.COMPLETENESS_PACKAGE_VERSION:
+        rule = {"id": "assessment_total", "version": aggregation.PROGRAM_VERSION,
+                "checksum": "cbe40808e93dd4c1e34380f34867f39fab117bfc8708bfe87267997369fa76ee"}
+        aggregation.load_pinned({"calculation_rule": rule})
+        refs["calculation_rule"] = rule
+    return refs
 
 
 def execution(source, catalog_checksum, *, admission="synthetic_only", material_presentation=None):

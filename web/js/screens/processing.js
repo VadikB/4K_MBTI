@@ -135,6 +135,10 @@ const cycleOutcomeKind = (snapshot) => {
   if (availableReport(snapshot)) {
     if (snapshot.report_status === 'no_result' || snapshot.report_has_no_skill_results === true) return 'noResult';
     const partial = snapshot.partial_result;
+    if (partial?.contract_version === 'm8-partial-result/1.2.0'
+      && typeof snapshot.result_summary?.limited === 'boolean') {
+      return snapshot.result_summary.limited ? 'limited' : 'ready';
+    }
     const limited = snapshot.report_status === 'limited' || partial?.plan_completed === false
       || partial?.is_incomplete === true || partial?.plan_scope_limited === true
       || partial?.observation_limited === true || partial?.context_limited === true

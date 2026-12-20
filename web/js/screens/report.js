@@ -1348,6 +1348,8 @@ const coverageNames = {
   opportunities: 'Возможность наблюдения', indicator_assessments: 'Оценённые индикаторы',
   admissible_contributions: 'Допущенные вклады', components_with_score: 'Компоненты с показателем',
   complete_components: 'Полные компоненты',
+  skills_with_score: 'Навыки с баллом',
+  complete_skills: 'Полностью оценённые навыки',
 };
 const comparisonNames = {
   NO_TARGET_REQUIREMENT: 'Для навыка нет целевого требования.',
@@ -1559,6 +1561,8 @@ const coverageLabels = {
   admissible_contributions: 'Ответы, которые можно учесть в результате',
   components_with_score: 'Компоненты с баллом',
   complete_components: 'Полностью оценённые компоненты',
+  skills_with_score: 'Навыки с баллом',
+  complete_skills: 'Полностью оценённые навыки',
 };
 
 let m8ChartMode = 'fill';
@@ -2197,12 +2201,13 @@ const loadM8Report = async (assessmentId, reportId, isCurrent, ownerId, customer
   const programSummary = context.program_plan
     ? `<p><strong>Индикаторы в принятом маршруте от цели программы:</strong> ${escapeHtml(coverageContextLabel(context.program_plan))}.</p>`
     : '';
-  const scopeSummary = programSummary + (context.contract_version
+  const scopeSummary = programSummary + (context.contract_version && !context.assessment_plan
     ? `<p><strong>Возможность каталога в выбранном составе:</strong> ${escapeHtml(coverageContextLabel(context.catalog_possibility))}. ` +
       `<strong>Задания этой оценки:</strong> ${escapeHtml(coverageContextLabel(context.cycle_plan))}.</p>` +
       `<p>Эти значения не являются баллом и не гарантируют, что навык удалось наблюдать или что наблюдение по ответу можно было учесть в результате.</p>`
     : '');
-  coverage.innerHTML = `<details><summary>Как получен результат</summary>${scopeSummary}` + Object.entries(c67.coverage || {}).map(([scope, cuts]) => `<section><h4>${escapeHtml(scope === 'full_m2' ? 'Навыки, предусмотренные методикой' : 'Задания этой оценки')}</h4>` +
+  const planHeading = context.assessment_plan ? 'Полнота по программе оценки' : 'Задания этой оценки';
+  coverage.innerHTML = `<details><summary>Как получен результат</summary>${scopeSummary}` + Object.entries(c67.coverage || {}).map(([scope, cuts]) => `<section><h4>${escapeHtml(scope === 'full_m2' ? 'Навыки, предусмотренные методикой' : planHeading)}</h4>` +
     Object.entries(cuts).map(([name, cut]) => `<p><strong>${escapeHtml(coverageLabels[name] || 'Неизвестный разрез покрытия')}</strong>: ${escapeHtml(coverageLabel(cut))}</p>`).join('') + '</section>').join('') +
     `<p><strong>Проверка расчёта:</strong> ${c67.reliability?.status === 'verified' ? 'подтверждена в указанной области' : c67.reliability?.status === 'not_verified' ? 'ещё не подтверждена' : 'сведения о проверке отсутствуют'}.</p></details>`;
   document.getElementById('m8-report-limitations').innerHTML = (c67.limitations || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');

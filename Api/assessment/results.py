@@ -365,11 +365,12 @@ def cabinet_outcome(row):
     partial = row["partial_result"] if isinstance(row["partial_result"], dict) else {}
     summary = None
     if published:
-        from Api.m8_results import is_limited_report
+        from Api.m8_results import PROGRAM_PARTIAL_CONTRACT, is_limited_report
 
         limited = is_limited_report(row["report_status"], partial)
         outcomes = {value for value in (row["outcomes"] or ()) if isinstance(value, str)}
-        if outcomes == {"no_result"} or (not outcomes and row["report_status"] == "no_result"):
+        no_results = row["report_status"] == "no_result" or partial.get("contract_version") == PROGRAM_PARTIAL_CONTRACT
+        if outcomes == {"no_result"} or (not outcomes and no_results):
             kind, label = "insufficient", "Недостаточно оснований для результата"
             progress = partial.get("progress")
             if (isinstance(progress, dict) and progress.get("answers_submitted") == 0

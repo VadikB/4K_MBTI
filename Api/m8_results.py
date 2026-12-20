@@ -420,8 +420,13 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         return saved
 
 
+PROGRAM_PARTIAL_CONTRACT = 'm8-partial-result/1.2.0'
+
 def is_limited_report(status: str | None, partial: dict | None) -> bool:
     partial = partial if isinstance(partial, dict) else {}
+    if partial.get("contract_version") == PROGRAM_PARTIAL_CONTRACT:
+        return status == "limited" or any(partial.get(key) is True for key in (
+            "observation_limited", "context_limited", "source_limited", "technical_failure"))
     progress = partial.get("progress")
     progress = progress if isinstance(progress, dict) else {}
     completed, planned = progress.get("completed"), progress.get("planned")
@@ -480,13 +485,18 @@ def _present_report(saved: dict) -> dict:
 def _pdf_coverage(coverage: dict, context: dict | None = None) -> list[dict]:
     if not isinstance(coverage, dict):
         return []
-    groups = {"full_m2": "Навыки, предусмотренные методикой", "cycle_plan": "Задания этой оценки"}
+    plan = (context or {}).get("assessment_plan")
+    scoped = isinstance(plan, dict) and "complete_components" in plan
+    groups = ({"cycle_plan": "Полнота по программе оценки"} if scoped else
+              {"full_m2": "Навыки, предусмотренные методикой", "cycle_plan": "Задания этой оценки"})
     labels = {
         "opportunities": "Фактическая возможность наблюдения",
         "indicator_assessments": "Обоснованные оценки индикаторов",
         "admissible_contributions": "Ответы, которые можно учесть в результате",
         "components_with_score": "Компоненты с баллом",
         "complete_components": "Полностью оценённые компоненты",
+        "skills_with_score": "Навыки с баллом",
+        "complete_skills": "Полностью оценённые навыки",
     }
     sections = []
     if program := (context or {}).get("program_plan"):

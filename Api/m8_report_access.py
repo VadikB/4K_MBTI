@@ -286,19 +286,32 @@ def public_projection(report: dict, *, audience: str = "assessee") -> dict:
         competency["score"] = (_select(value.get("score"), ("value", "numerator", "denominator"))
                                if value.get("score") is not None else None)
         c67["competencies"].append(competency)
-    c67["coverage"] = {scope: {name: _cut(cut) for name, cut in cuts.items() if isinstance(cut, dict)}
-                       for scope, cuts in (source.get("coverage") or {}).items() if scope in {"full_m2", "cycle_plan"} and isinstance(cuts, dict)}
     context = source.get("coverage_context") or {}
+    plan = context.get("assessment_plan")
+    scoped = isinstance(plan, dict) and "complete_components" in plan
+    visible_scopes = {"cycle_plan"} if scoped else {"full_m2", "cycle_plan"}
+    c67["coverage"] = {scope: {name: _cut(cut) for name, cut in cuts.items() if isinstance(cut, dict)}
+                       for scope, cuts in (source.get("coverage") or {}).items()
+                       if scope in visible_scopes and isinstance(cuts, dict)}
     c67["coverage_context"] = _select(context, ("contract_version", "not_a_score"))
-    for key in ("catalog_possibility", "cycle_plan"):
-        if key in context:
-            c67["coverage_context"][key] = _cut(context[key])
+    if not scoped:
+        for key in ("catalog_possibility", "cycle_plan"):
+            if key in context:
+                c67["coverage_context"][key] = _cut(context[key])
     if isinstance(context.get("program_plan"), dict):
         program = context["program_plan"]
         c67["coverage_context"]["program_plan"] = _select(program, (
             "numerator", "denominator", "ratio", "minimum_target_count", "minimum_target_count_met",
             "required_target_count", "available_required_target_count", "required_target_ids_met",
             "missing_required_target_ids"))
+    if scoped:
+        c67["coverage_context"]["assessment_plan"] = {
+            **_select(plan, ("planned_pairs", "expected_pairs", "accepted_pairs")),
+            **{key: _select(plan[key], ("numerator", "denominator")) for key in (
+                "indicator_assessments", "components_with_score", "complete_components", "skills_with_score",
+                "skills_complete", "competencies_with_data") if key in plan},
+            "interpretation_notes": _strings(plan.get("interpretation_notes")),
+        }
     c67["reliability"] = _select(source.get("reliability"), ("status",))
     c67["confidence"] = _select(source.get("confidence"), ("kind",))
     c67["time"] = _select(source.get("time"), ("started_at", "budget_seconds", "calendar_window_seconds", "calendar_deadline"))

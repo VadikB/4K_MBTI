@@ -42,7 +42,7 @@ def register(c,identity):
                 'result_checksum':record['result_checksum'],'source_checksum':situation['source_checksum'],
                 'm6_result':value,'criterion':deepcopy(source['criterion'])})
     planned=sorted({t['indicator_id'] for item in row['plan_json']['route'] for t in item['targets']})
-    package=aggregation.load_package()
+    package=aggregation.load_pinned(row['plan_json'])
     absence = defaultdict(set)
     for situation in packet['closed_as']:
         for target in situation.get('unassessed_targets', []):
@@ -85,6 +85,7 @@ def register(c,identity):
     for skill in skills:groups[(skill['competency_id'],skill['competency_name'])].append(skill['skill_id'])
     program=c.execute('SELECT name FROM assessment_program_definitions WHERE id=%s',(row['program_definition_id'],)).fetchone()
     limitations=[x['message'] for x in partial['limitation_reasons']]
+    limitations.extend(coverage_context.get('assessment_plan', {}).get('interpretation_notes', []))
     result_id,revision_id=uuid4(),uuid4()
     payload=db.encoded({'schema_version':1,'results_version':'assessment-results/1.0.0',
         'assessment_id':str(identity),'subject_user_id':row['owner_user_id'],'organization_id':row['organization_id'],
@@ -123,11 +124,18 @@ def _written_scope(plan, result, partial, context, catalog, packet):
     require(scope['execution'] == plan['execution']['contract'], 'TOTAL_REPORT_SCOPE_MISMATCH')
     coverage = result['coverage']
     planned = coverage['cycle_plan']['indicator_assessments']
-    ids = set(planned['included_ids']) | set(planned['missing_ids'])
-    skills = {s['skill_id'] for s in result['skill_outcomes']
-              if any(ids.intersection(c['required_indicator_ids']) for c in s['components'])}
-    scored = {s['skill_id'] for s in result['skill_outcomes'] if 'score' in s}
-    full = {s['skill_id'] for s in result['skill_outcomes'] if s['outcome'] == 'full_score'}
+    program = coverage['cycle_plan']
+    if 'complete_skills' in program:
+        scored_cut = program['skills_with_score']
+        skills = set(scored_cut['included_ids']) | set(scored_cut['missing_ids'])
+        scored = set(scored_cut['included_ids'])
+        full = set(program['complete_skills']['included_ids'])
+    else:
+        ids = set(planned['included_ids']) | set(planned['missing_ids'])
+        skills = {s['skill_id'] for s in result['skill_outcomes']
+                  if any(ids.intersection(c['required_indicator_ids']) for c in s['components'])}
+        scored = {s['skill_id'] for s in result['skill_outcomes'] if 'score' in s}
+        full = {s['skill_id'] for s in result['skill_outcomes'] if s['outcome'] == 'full_score'}
     competencies = {catalog[key]['competency_id'] for key in skills}
     with_data = {catalog[key]['competency_id'] for key in scored}
     context['assessment_plan'] = {
@@ -138,13 +146,21 @@ def _written_scope(plan, result, partial, context, catalog, packet):
         'competencies_with_data': {'numerator': len(with_data), 'denominator': len(competencies)},
     }
     context['full_m2'] = {'skills': len(catalog), 'components': coverage['full_m2']['components_with_score']['denominator']}
-    reasons = partial['limitation_reasons']
-    reasons.append({'code': 'written_coverage', 'message': scope['coverage'].format(
-        observed=planned['numerator'], planned=planned['denominator'],
-        total=coverage['full_m2']['indicator_assessments']['denominator'])})
-    reasons.append({'code': 'written_scope', 'message': scope['scope']})
+    notes = [
+        {'code': 'written_coverage', 'message': scope['coverage'].format(
+            observed=planned['numerator'], planned=planned['denominator'],
+            total=coverage['full_m2']['indicator_assessments']['denominator'])},
+        {'code': 'written_scope', 'message': scope['scope']},
+    ]
     if scope['competency_id'] not in with_data:
-        reasons.append({'code': 'written_scope_missing', 'message': scope['missing']})
+        notes.append({'code': 'written_scope_missing', 'message': scope['missing']})
+    if 'complete_skills' in program:
+        context['assessment_plan'].update(
+            {key: {part: program[key][part] for part in ('numerator', 'denominator')}
+             for key in ('indicator_assessments', 'components_with_score', 'complete_components')})
+        context['assessment_plan']['interpretation_notes'] = [note['message'] for note in notes]
+    else:
+        partial['limitation_reasons'].extend(notes)
 
 
 def _partial(row,route,result,template):
@@ -162,8 +178,9 @@ def _partial(row,route,result,template):
                         skipped=skipped, interrupted=presented-completed-skipped)
     complete=planned>0 and completed==planned
     full=result['coverage']['full_m2']['indicator_assessments'];plan=result['coverage']['cycle_plan']['indicator_assessments']
+    program_scope = 'complete_skills' in result['coverage']['cycle_plan']
     codes=[]
-    if plan['denominator']<full['denominator']:codes.append('plan_scope')
+    if not program_scope and plan['denominator']<full['denominator']:codes.append('plan_scope')
     if not complete:codes.append('collection_incomplete')
     if plan['numerator']<plan['denominator']:codes.append('observation_missing')
     text=template['partial_result']
@@ -174,7 +191,9 @@ def _partial(row,route,result,template):
         reasons.append({'code': 'interrupted', 'message': 'Оценка по прерванным ситуациям не выставлена.'})
     if progress.get('skipped'):
         reasons.append({'code': 'skipped', 'message': 'Оценка по пропущенным ситуациям не выставлена.'})
-    return {'contract_version':'m8-partial-result/1.1.0','is_incomplete':not complete,'plan_completed':complete,
+    from Api.m8_results import PROGRAM_PARTIAL_CONTRACT
+    contract = PROGRAM_PARTIAL_CONTRACT if program_scope else 'm8-partial-result/1.1.0'
+    return {'contract_version':contract,'is_incomplete':not complete,'plan_completed':complete,
         'plan_scope_limited':'plan_scope' in codes,'observation_limited':'observation_missing' in codes,
         'context_limited':False,'source_limited':False,'technical_failure':False,'close_reason':row['close_reason'],
         'progress':progress,'plan_revision_id':row['plan_checksum'],'limitation_reasons':reasons,
