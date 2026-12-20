@@ -7,8 +7,8 @@ import {
 } from '../dom.js';
 import { hideAllPanels, syncUrlState } from '../router.js';
 import { showParticipantDialog } from '../components/participant-dialog.js';
-import { openAssessmentRun, openAssignedAssessment } from './assessment-run.js';
-import { readApiResponse } from '../api.js';
+import { openAssessmentRun, openAssignedAssessment, usesWrittenOutcome } from './assessment-run.js';
+import { fetchWithDeadline, readApiResponse } from '../api.js';
 import { readParticipantAppeals, renderParticipantAppeals } from '../components/participant-appeals.js';
 import { assessmentMetadata, formatAssessmentDate } from '../dashboard-presentation.js';
 import { isRetiredSpecialist } from '../assessment-program.js';
@@ -22,6 +22,7 @@ let dashboardVisit = 0;
 let dashboardRefreshPending;
 let appealsReadGeneration = 0;
 const appealSnapshots = new WeakMap();
+let completedEntry;
 
 const contactButton = dashboardPanel.querySelector('#dashboard-contact-button');
 
@@ -117,7 +118,73 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.currentScreen === 'dashboard') void refreshDashboard();
 });
 
+export const openCompletedAssessment = async (card, trigger) => {
+  const visit = dashboardVisit;
+  const entryScreen = state.currentScreen;
+  const stillListed = () => state.dashboard?.completed_assessments?.some(item =>
+    item.assessment_id === card.assessment_id && item.assignment_id === card.assignment_id &&
+    item.runtime_kind === card.runtime_kind &&
+    ['open_processing', 'open_report'].includes(item.action));
+  trigger?.parentElement?.querySelector('[data-outcome-error]')?.remove();
+  const entryError = (denied = false) => {
+    if (!current()) return;
+    if (!trigger) openDashboard({ replaceUrl: true });
+    const section = [...dashboardPanel.querySelectorAll('article[data-assessment-id]')]
+      .find(node => node.dataset.assessmentId === card.assessment_id)?.querySelector('.participant-assessment-actions');
+    if (!section) return;
+    section.querySelector('[data-outcome-error]')?.remove();
+    const message = document.createElement('span');
+    message.dataset.outcomeError = '';
+    message.setAttribute('role', 'status');
+    message.textContent = denied ? 'Оценка недоступна. Обновите список оценок.' :
+      'Не удалось проверить результат. Повторите проверку.';
+    section.append(message);
+  };
+  const ownerId = state.pendingUser?.id;
+  const identityEpoch = state.identityEpoch;
+  const request = new AbortController();
+  completedEntry?.abort();
+  completedEntry = request;
+  const current = () => completedEntry === request && state.currentScreen === entryScreen &&
+    dashboardVisit === visit && state.pendingUser?.id === ownerId && state.identityEpoch === identityEpoch && stillListed();
+  try {
+    if (card.assignment_id && !isRetiredSpecialist(card)) {
+      let runtime;
+      try {
+        const response = await fetchWithDeadline('/users/assessment/' + encodeURIComponent(card.assessment_id) + '/runtime', {
+          credentials: 'same-origin', cache: 'no-store', signal: request.signal,
+        }, 4000);
+        runtime = await readApiResponse(response, 'Не удалось прочитать состояние оценки.', { isCurrent: current });
+      } catch (error) {
+        entryError([401, 403, 404].includes(error.status));
+        return;
+      }
+      if (!current()) return;
+      if (runtime?.assessment_id !== card.assessment_id || runtime.assignment_id !== card.assignment_id) {
+        entryError(true);
+        return;
+      }
+      if (usesWrittenOutcome(runtime)) {
+        if (runtime.state !== 'collection_closed' || runtime.waiting_for_result !== true) {
+          entryError();
+          return;
+        }
+        await openAssessmentRun(card.assessment_id, { assignmentId: card.assignment_id, initialModel: runtime });
+        return;
+      }
+    }
+    const { loadProcessing } = await import('../screen-loaders.js');
+    const { openProcessing } = await loadProcessing();
+    if (current()) openProcessing({ assessmentId: card.assessment_id,
+      confirmedCollection: { collection_status: 'collection_closed', close_reason: card.close_reason } });
+  } finally {
+    if (completedEntry === request) completedEntry = null;
+  }
+};
+
 const performCardAction = async (card, _event) => {
+  completedEntry?.abort();
+  completedEntry = null;
   if (card.action === 'download_research_export' && card.cycle_id) {
     window.location.assign('/users/assessment/' + encodeURIComponent(card.cycle_id) + '/research-export');
     return;
@@ -133,14 +200,7 @@ const performCardAction = async (card, _event) => {
       return;
     }
     if (card.action === 'open_processing') {
-      const ownerId = state.pendingUser?.id;
-      const identityEpoch = state.identityEpoch;
-      const { loadProcessing } = await import('../screen-loaders.js');
-      const { openProcessing } = await loadProcessing();
-      if (state.currentScreen === 'dashboard' && state.pendingUser?.id === ownerId && state.identityEpoch === identityEpoch) {
-        openProcessing({ assessmentId: card.assessment_id,
-          confirmedCollection: { collection_status: 'collection_closed', close_reason: card.close_reason } });
-      }
+      await openCompletedAssessment(card, _event.currentTarget);
       return;
     }
     if (['prepare_assessment', 'resume_assessment'].includes(card.action)) {

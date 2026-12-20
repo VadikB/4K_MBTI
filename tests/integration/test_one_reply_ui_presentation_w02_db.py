@@ -19,14 +19,15 @@ from tests.one_reply_support import FUNCTION
 pytestmark = pytest.mark.integration
 
 
-def _install_pinned(connect, monkeypatch, *, background=False):
+def _install_pinned(connect, monkeypatch, *, background=False, package_version=None):
     # Как в test_one_reply_shared_journey_db: корпоративная ветка на одноразовой БД.
     # Каждый допуск по-прежнему проверяет принадлежность именно тестового подключения.
     def corporate_on_owned_stand(connection):
         one_reply.require_stand(connection)
         return "shared_test"
 
-    if not background:
+    version = package_version or (bank.BACKGROUND_PACKAGE_VERSION if background else bank.PACKAGE_VERSION)
+    if version == bank.PACKAGE_VERSION:
         monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
         monkeypatch.setattr(one_reply, "require_environment", corporate_on_owned_stand)
     build_program = specialist_publication._program
@@ -39,7 +40,6 @@ def _install_pinned(connect, monkeypatch, *, background=False):
 
     with monkeypatch.context() as publication, connect() as connection:
         publication.setattr(specialist_publication, "_program", pinned_program)
-        version = bank.BACKGROUND_PACKAGE_VERSION if background else bank.PACKAGE_VERSION
         return install_working_on_stand(connection, publisher=connect.publisher, package_version=version)
 
 
