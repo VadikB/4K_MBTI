@@ -69,3 +69,16 @@ def test_durable_waiters_participate_before_a_worker_can_start_them():
     assert slots._waiting==[]
     assert slots.acquire(blocking=False)
     slots.release()
+
+
+def test_dispatcher_notification_only_wakes_worker(monkeypatch):
+    from Api.assessment.worker import Dispatcher
+
+    dispatcher = Dispatcher()
+
+    def unexpected_sync(**_options):
+        raise AssertionError("request thread opened the durable queue")
+
+    monkeypatch.setattr(dispatcher, "sync", unexpected_sync)
+    dispatcher.notify()
+    assert dispatcher.wake.is_set()

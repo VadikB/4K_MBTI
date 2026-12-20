@@ -500,15 +500,17 @@ def summary(scope, operation_id, *, administrator=False):
     return value
 
 
-def list_active(c, *, assessment_id=None, organization_id=None):
+def list_active(c, *, assessment_id=None, organization_id=None, omit_m6=False):
     rows=c.execute("""SELECT operation_id,scope_json FROM preparation_observations
         WHERE source='alarm' AND kind='assessment_case' AND status='alarm'
           AND (scope_json ? 'incident_version' OR scope_json->>'phase'='m6')
           AND (%s::text IS NULL OR scope_json->>'assessment_id'=%s)
           AND (%s::text IS NULL OR scope_json->>'organization_id'=%s)
+          AND (NOT %s OR scope_json->>'phase' IS DISTINCT FROM 'm6')
         ORDER BY stage_started_at DESC,id DESC LIMIT 50""",
         (None if assessment_id is None else str(assessment_id),None if assessment_id is None else str(assessment_id),
-         None if organization_id is None else str(organization_id),None if organization_id is None else str(organization_id))).fetchall()
+         None if organization_id is None else str(organization_id),None if organization_id is None else str(organization_id),
+         omit_m6)).fetchall()
     return [summary(row['scope_json'],row['operation_id'],administrator=organization_id is not None) for row in rows]
 
 
@@ -521,26 +523,30 @@ def report_delivery(c, report_id, stage, failed):
 
 def watchdog(c):
     """Project expired leases and delayed/missing jobs without changing business state."""
+    from Api.assessment import m6_policy
+
+    deferred = m6_policy.deferred_sql('a')
     delay = observations.delay_seconds()
     queued = c.execute(f"""SELECT w.id,w.assessment_id,w.state FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE (a.status<>'collection_closed' OR w.kind IN ('m6','m6_indicator','report'))
           AND ({retirement.active_sql('a')})
           AND (w.kind <> 'm6' OR a.status='collection_closed'
-               OR a.plan_json->'execution'->>'m6_start' IS DISTINCT FROM 'after_collection_closed')
+               OR NOT {deferred})
           AND ((w.state='running' AND w.lease_until<=clock_timestamp())
             OR (w.state='queued' AND COALESCE(w.lease_until,w.created_at)<=clock_timestamp()
                 AND GREATEST(w.created_at, COALESCE(w.finished_at,w.created_at),
-                    CASE WHEN w.kind='m6' AND a.plan_json->'execution'->>'m6_start'='after_collection_closed'
+                    CASE WHEN w.kind='m6' AND {deferred}
                          THEN a.closed_at ELSE w.created_at END,
                     COALESCE((SELECT max(t.created_at) FROM assessment_llm_attempts t WHERE t.work_id=w.id),
                              w.created_at),
                     COALESCE((SELECT max(r.created_at) FROM assessment_recovery_receipts r WHERE r.work_id=w.id),
                              w.created_at)) <= clock_timestamp() - %s * interval '1 second'
                 AND NOT EXISTS (SELECT 1 FROM assessment_m6_pairs p
-                    JOIN assessment_m6_pairs p0 ON p0.situation_id=p.situation_id AND p0.ordinal<p.ordinal
-                    JOIN assessment_work prior ON prior.id=p0.work_id AND prior.state IN ('queued','running')
-                    WHERE p.work_id=w.id)))
+                    JOIN assessment_m6_pairs p0 ON p0.situation_id=p.situation_id AND p0.id<>p.id
+                    JOIN assessment_work prior ON prior.id=p0.work_id
+                    WHERE p.work_id=w.id AND (prior.state='running'
+                        OR (prior.state='queued' AND p0.ordinal<p.ordinal)))))
           AND NOT EXISTS (SELECT 1 FROM preparation_observations o WHERE o.source='assessment_incident'
                AND o.stage='queue' AND o.scope_json->>'outcome'='failed'
                AND o.scope_json->>'assessment_id'=w.assessment_id::text

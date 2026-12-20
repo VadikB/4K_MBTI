@@ -142,7 +142,7 @@ def now(c):
 
 
 def assessment(c, identity, *, owner=None, lock=True):
-    row = c.execute('SELECT * FROM assessments WHERE assessment_id=%s'+(' FOR UPDATE' if lock else ''),
+    row = c.execute('SELECT * FROM assessments WHERE assessment_id=%s'+(' FOR NO KEY UPDATE' if lock else ''),
                     (UUID(str(identity)),)).fetchone()
     if row is None or (owner is not None and row['owner_user_id'] != owner):
         raise PermissionError('ASSESSMENT_NOT_AVAILABLE')

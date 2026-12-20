@@ -41,7 +41,8 @@ _M6_PUBLIC_ERRORS = {
     'M6_OPPORTUNITY_REFERENCE_INVALID', 'M6_OUTPUT_SCHEMA_INVALID', 'M6_OPENING_DELIVERY_UNCONFIRMED',
     'M6_PAIR_NOT_FOUND', 'M6_PAIR_OWNER_MISMATCH', 'M6_PROMPT_CHECKSUM_MISMATCH',
     'M6_RECORDING_INCOMPLETE', 'M6_RECORDING_OR_PROCESSING_INCOMPLETE',
-    'M6_TARGET_IDENTITY_MISMATCH', 'M6_TARGET_SET_MISMATCH',
+    'M6_TARGET_IDENTITY_MISMATCH', 'M6_TARGET_SET_MISMATCH', 'M6_PAIR_INPUT_CHANGED',
+    'M6_PAIR_SOURCE_CHANGED', 'M6_ACCEPTED_SOURCE_MISMATCH', 'M6_PRESENTED_SOURCE_MISMATCH',
 }
 _M6_LABELS = {
     'failed': 'Подготовка результата М6 остановилась',
@@ -51,7 +52,9 @@ _M6_LABELS = {
 
 
 def update_m6(c, row, *, terminal=False):
-    """Update one M6 incident while the calling transaction holds the Assessment lock."""
+    """Последовательно обновить одну проблему, не блокируя строку Assessment."""
+    c.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))",
+              (_M6_CAUSE_KEY, str(row['assessment_id'])))
     cause_key = _M6_CAUSE_KEY
     # The first immutable closed AS anchors the existing AS outbox identity.
     anchor = c.execute("""SELECT s.situation_id, s.case_id, s.case_version, s.position,
@@ -66,11 +69,12 @@ def update_m6(c, row, *, terminal=False):
     if not previous and not terminal:
         return
     tracked = {
-        UUID(work['work_id']): work['error_code']
+        UUID(work['work_id']): work
         for work in previous['finding']['evidence']['work']
     } if previous and previous['outcome'] != 'resolved' else {}
     works = c.execute("""SELECT w.id, w.situation_id, w.kind, w.state,
-            w.error_code, p.indicator_id, s.case_id, s.final_checksum
+            w.error_code, w.attempt, p.indicator_id, s.case_id, s.case_version, s.position, s.final_checksum,
+            p.input_json #> '{mechanism,ref}' AS package
         FROM assessment_work w
         JOIN assessment_situations s ON s.situation_id=w.situation_id
         LEFT JOIN assessment_m6_pairs p ON p.work_id=w.id
@@ -84,10 +88,12 @@ def update_m6(c, row, *, terminal=False):
     evidence = {'work': [{
         'work_id': str(work['id']), 'situation_id': str(work['situation_id']),
         'kind': work['kind'], 'case_id': work['case_id'], 'indicator_id': work['indicator_id'],
-        'source_checksum': work['final_checksum'],
+        'case_version': work['case_version'], 'position_number': work['position'] + 1,
+        'attempt': work['attempt'] if work['state'] == 'failed' else tracked.get(work['id'], {}).get('attempt'),
+        'package': work['package'], 'source_checksum': work['final_checksum'],
         'state': 'queued' if work['state'] == 'running' else work['state'],
         'error_code': (work['error_code'] if work['error_code'] in _M6_PUBLIC_ERRORS
-                       else 'M6_PROCESSING_FAILED') if work['state'] == 'failed' else tracked.get(work['id']),
+                       else 'M6_PROCESSING_FAILED') if work['state'] == 'failed' else tracked.get(work['id'], {}).get('error_code'),
     } for work in works]}
     if previous and previous['outcome'] == outcome and previous['finding']['evidence'] == evidence:
         return
@@ -212,12 +218,25 @@ def _m6_work(scope):
             continue
         state = row.get('state')
         error_code = row.get('error_code')
+        position = incidents._position(row.get('position_number'))
+        attempt = incidents._position(row.get('attempt'))
+        ref = row.get('package')
+        package = None
+        if isinstance(ref, dict) and ref.get('id') == 'assessment-m6':
+            version = _identifier(ref.get('version'), r'[0-9]+\.[0-9]+\.[0-9]+')
+            checksum = _identifier(ref.get('checksum'), r'[a-f0-9]{64}')
+            if version and checksum:
+                package = {'id': ref['id'], 'version': version, 'checksum': checksum}
         works.append({
             'work_id': work_id,
             'situation_id': situation_id,
             'kind': row.get('kind') if row.get('kind') in ('m6', 'm6_indicator') else None,
             'state': state if state in ('failed', 'queued', 'completed', 'cancelled') else None,
             'case_id': _identifier(row.get('case_id'), r'[A-Z][A-Z0-9._-]{0,62}'),
+            'case_version': _identifier(row.get('case_version'), r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}'),
+            'position_number': position or None,
+            'attempt': attempt or None,
+            'package': package,
             'indicator_id': _identifier(row.get('indicator_id'), r'K\d+\.I\d+'),
             'source_checksum': _identifier(row.get('source_checksum'), r'[a-f0-9]{64}'),
             'error_code': error_code if isinstance(error_code, str)
@@ -295,6 +314,13 @@ def project(row, *, connection, detail=False):
         } for event in (scope.get('history') or [scope])
             if detail and isinstance(event, dict) and event.get('outcome') in labels]
         evidence = {}
+        if phase == 'm6':
+            # Координаты общей записи служат ключом доставки. Источники
+            # отказа принадлежат конкретным работам и приведены в диагнозе.
+            for field in ('situation_id', 'case_id', 'case_version', 'position', 'position_number'):
+                value[field] = None
+            for event in history:
+                event['position_number'] = None
         if phase == 'm6' and detail:
             works = _m6_work(scope)
             diagnosis['work'] = evidence['work'] = works

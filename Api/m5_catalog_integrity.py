@@ -251,7 +251,7 @@ def publication_plan(
     if package["package_id"] == "m5-specialist-passports":
         from Api.specialist_publication import publication_plan as passport_plan
         from Api import m5_one_reply_catalog
-        if package["package_version"] == m5_one_reply_catalog.PACKAGE_VERSION and (
+        if package["package_version"] in m5_one_reply_catalog.PACKAGE_VERSIONS and (
                 len(selected) != len(case_version_ids) or organization_id is not None
                 or runtime_rule_version_id is not None or release_case_checksums is not None):
             raise ValueError("SPECIALIST_PUBLICATION_SOURCE_MISMATCH")
@@ -376,9 +376,12 @@ def publish_catalog(
                             release_case_checksums=(publisher_release["case_checksums"]
                                                     if publisher_release is not None else None))
     from Api import m5_one_reply_catalog as written
-    candidate_package = (plan["package_id"], plan["package_version"]) == (written.PACKAGE_ID, written.PACKAGE_VERSION)
-    candidate_catalog = (catalog_id, catalog_version) == (written.CATALOG_ID, written.CATALOG_VERSION)
-    if candidate_package != candidate_catalog:
+    written_catalogs = {written.PACKAGE_VERSION: written.CATALOG_VERSION,
+                        written.BACKGROUND_PACKAGE_VERSION: written.BACKGROUND_CATALOG_VERSION}
+    if plan["package_id"] == written.PACKAGE_ID and plan["package_version"] in written_catalogs:
+        if (catalog_id, catalog_version) != (written.CATALOG_ID, written_catalogs[plan["package_version"]]):
+            raise ValueError("SPECIALIST_PUBLICATION_CATALOG_MISMATCH")
+    elif catalog_id == written.CATALOG_ID and catalog_version in written_catalogs.values():
         raise ValueError("SPECIALIST_PUBLICATION_CATALOG_MISMATCH")
     if publisher_release is not None:
         if not scenario_ref or not review_package:

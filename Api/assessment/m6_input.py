@@ -7,7 +7,7 @@ from Api.assessment.validation import require
 from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION, FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION, DECISION_VERSIONS, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment import addressing, m6_fragments, m6_observation, submission
+from Api.assessment import addressing, m6_fragments, m6_observation, m6_policy, submission
 from Api.assessment.m6_result import ONE_REPLY_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -242,7 +242,9 @@ def build(row,final,source_checksum,target,criterion,problems,package):
     observation = (m6_observation.project(final, episode, target_data, problems)
                    if observation_enabled else None)
     return {'schema_version':3 if written else 2 if factual else 1,'assessment_id':str(row['assessment_id']),
-        **({'collection_checksum': row['collection_checksum'], 'plan_checksum': row['plan_checksum']} if written else {}),
+        **({'plan_checksum': row['plan_checksum']} if written else {}),
+        **({'collection_checksum': row['collection_checksum']}
+           if written and not m6_policy.starts_after_as(row['plan_json']) else {}),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
             'snapshot_checksum':source_checksum, 'recording':episode},
         **({'observation': observation} if observation is not None else {}),

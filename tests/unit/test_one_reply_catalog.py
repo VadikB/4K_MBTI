@@ -135,3 +135,17 @@ def test_sealed_files_duplicate_fields_and_extra_file(package):
     path.write_bytes(path.read_bytes().replace(b"{", b'{"id":"other",', 1))
     with pytest.raises(ValueError, match="DUPLICATE"):
         bank.load_catalog(package)
+
+
+def test_background_draft_preserves_passports_and_separates_versioned_policy():
+    from Api.assessment import m6_policy
+
+    old = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
+    version = bank.BACKGROUND_PACKAGE_VERSION
+    draft = bank.load_catalog(bank.ROOT / bank.package_path(version), package_version=version)
+    assert old["cases"] == draft["cases"]
+    assert old["manifest"]["cases"] == draft["manifest"]["cases"]
+    assert old["manifest"]["program_timing"] == draft["manifest"]["program_timing"]
+    assert old["manifest"]["program"]["version"] != draft["manifest"]["program"]["version"]
+    assert draft["manifest"]["execution"] == {**old["manifest"]["execution"], "m6_start": m6_policy.AFTER_AS}
+    assert old["ref"]["checksum"] != draft["ref"]["checksum"]

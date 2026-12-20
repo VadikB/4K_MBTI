@@ -191,7 +191,7 @@ def project(c,row,at):
                 materials=visible_items(c,situation,'participant') if presented else {},
                 history=visible_history(c,situation,'participant') if presented else [])
     allowed,message,target,pending=_participant_actions(c,row,situation,at,timing)
-    from Api.assessment import incidents
+    from Api.assessment import incidents, m6_policy
     submission_state = {}
     if submission.enabled(row['plan_json']):
         accepted = c.execute("""SELECT count(*) AS accepted FROM assessment_situations
@@ -201,7 +201,8 @@ def project(c,row,at):
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
         **submission_state,
         **({'execution_contract': addressing.ONE_REPLY, 'timing': row['plan_json']['timing']} if written else {}),
-        'problems':incidents.list_active(c,assessment_id=row['assessment_id']),
+        'problems':incidents.list_active(c,assessment_id=row['assessment_id'],
+            omit_m6=m6_policy.starts_after_as(row['plan_json']) and row['status'] != 'collection_closed'),
         'state':row['status'],'position':row['position'],'planned_total':len(row['plan_json']['route']),
         'elapsed_seconds':timing['elapsed_seconds'],'remaining_seconds':timing['remaining_seconds'],
         'calendar_deadline':timing['deadline'],'close_reason':row['close_reason'],

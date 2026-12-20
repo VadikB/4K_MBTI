@@ -9,8 +9,12 @@ from Api.one_reply_profile import MANDATE_FIELD, MANDATE_SCHEMA_VERSION, read_ma
 
 
 def selected(program):
-    return (program.get("program_code", program.get("code")),
-            program.get("program_version", program.get("version"))) == (bank.PROGRAM_CODE, bank.PROGRAM_VERSION)
+    return (program.get("program_code", program.get("code")) == bank.PROGRAM_CODE
+            and package_version(program) is not None)
+
+
+def package_version(program):
+    return bank.PROGRAM_PACKAGES.get(program.get("program_version", program.get("version")))
 
 
 def synthetic():
@@ -77,16 +81,26 @@ def permitted_sql(alias):
     mode = admission()
     expected = {"shared_test": "'shared_test'", "synthetic_only": "'synthetic_only'"}.get(mode, "NULL")
     return f"""NOT EXISTS (SELECT 1 FROM assessment_program_definitions restricted
-        WHERE restricted.id={alias}.program_definition_id AND restricted.code='specialist_pilot'
-          AND restricted.version='2.4'
-          AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}) IS NOT TRUE)"""
+        WHERE restricted.id={alias}.program_definition_id AND restricted.code='{bank.PROGRAM_CODE}'
+          AND ((restricted.version='{bank.PROGRAM_VERSION}'
+            AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}) IS NOT TRUE)
+          OR (restricted.version='{bank.BACKGROUND_PROGRAM_VERSION}'
+            AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}
+                 AND {expected} = 'synthetic_only') IS NOT TRUE)))"""
 
 
 def require_plan(connection, plan):
     if selected(plan.get("program", {})):
         # Plans created before shared TEST was available were synthetic by construction.
-        if plan.get("admission", "synthetic_only") != require_environment(connection):
+        if plan.get("admission", "synthetic_only") != require_program_environment(connection, package_version(plan["program"])):
             raise PermissionError("ONE_REPLY_ENVIRONMENT_MISMATCH")
+
+
+def require_program_environment(connection, version):
+    mode = require_environment(connection)
+    if version == bank.BACKGROUND_PACKAGE_VERSION and mode != "synthetic_only":
+        raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
+    return mode
 
 
 def mechanism():
@@ -120,7 +134,10 @@ def validate(program, definition):
     mode = admission()
     if not (selected(program) and mode and program.get("assignment_ref") == "specialist-pilot"):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
-    source = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
+    version = package_version(program)
+    if version == bank.BACKGROUND_PACKAGE_VERSION and mode != "synthetic_only":
+        raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
+    source = bank.load_catalog(bank.ROOT / bank.package_path(version), package_version=version)
     field = one_reply_presentation.FIELD
     if field in definition:
         one_reply_presentation.validate_reference(definition[field], source)
