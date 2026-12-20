@@ -244,20 +244,6 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
     )
     if role["checksum"] != snapshot["role"]["agent4k_role_profile_checksum"]:
         raise ValueError("EDUCATIONAL_CONTEXT_ROLE_CHECKSUM_MISMATCH")
-    spec = snapshot["assessment_spec"]
-    selected = next(
-        (
-            x
-            for x in list_published_configurations(c)
-            if x["ref"] == spec["assessment_configuration_ref"]
-        ),
-        None,
-    )
-    if (
-        not selected
-        or selected["reference_checksum"] != spec["assessment_configuration_checksum"]
-    ):
-        raise ValueError("EDUCATIONAL_CONTEXT_CONFIGURATION_UNAVAILABLE")
     ref = snapshot["assignment_ref"]
     c.execute("SELECT pg_advisory_xact_lock(%s)", (subject["runtime_owner_id"],))
     c.execute(
@@ -279,7 +265,19 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
             (previous["assessment_assignment_id"],),
         ).fetchone():
             raise ValueError("EDUCATIONAL_CONTEXT_ARCHIVED")
-    else:
+        if previous["assessment_assignment_id"] is not None or previous["external_cycle_id"]:
+            if not _read_assignment_assessment(c, previous["assessment_assignment_id"], previous["recipient_user_id"]):
+                raise ValueError("ASSIGNMENT_EXECUTION_UNAVAILABLE")
+            return _preparation_projection(c, previous, [])
+    spec = snapshot["assessment_spec"]
+    selected = next(
+        (value for value in list_published_configurations(c)
+         if value["ref"] == spec["assessment_configuration_ref"]),
+        None,
+    )
+    if not selected or selected["reference_checksum"] != spec["assessment_configuration_checksum"]:
+        raise ValueError("EDUCATIONAL_CONTEXT_CONFIGURATION_UNAVAILABLE")
+    if previous is None:
         # A pre-FK orphan must never become the replay record of a new context.
         if c.execute("SELECT 1 FROM educational_channel_operations WHERE assignment_ref=%s LIMIT 1", (ref,)).fetchone():
             raise ValueError("EDUCATIONAL_CONTEXT_ASSIGNMENT_REF_CONFLICT")
@@ -323,10 +321,6 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
     row = context(c, ref)
     assignment_id = row["assessment_assignment_id"]
     owner_user_id = row["recipient_user_id"]
-    if (assignment_id is not None or row["external_cycle_id"]) and not _read_assignment_assessment(
-        c, assignment_id, owner_user_id
-    ):
-        raise ValueError("ASSIGNMENT_EXECUTION_UNAVAILABLE")
     reasons = []
     binding = None
     c.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
@@ -398,6 +392,12 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
             "UPDATE external_educational_contexts SET assessment_assignment_id=%s WHERE id=%s",
             (assignment_id, row["id"]),
         )
+    return _preparation_projection(c, {**row, "assessment_assignment_id": assignment_id}, reasons)
+
+
+def _preparation_projection(c, row, reasons):
+    assignment_id = row["assessment_assignment_id"]
+    owner_user_id = row["recipient_user_id"]
     scope = None
     if not reasons:
         try:
@@ -411,9 +411,9 @@ def prepare(c, *, snapshot: dict, snapshot_checksum: str, organization_id: int) 
         "operation_id": "telegram-context:" + str(row["id"]),
         "context_id": row["id"],
         "status": "preparing" if scope else "awaiting_admission",
-        "organization_id": organization_id,
+        "organization_id": row["organization_id"],
         "assignment_id": assignment_id,
-        "assignment_ref": ref,
+        "assignment_ref": row["assignment_ref"],
         "reasons": reasons,
         "cycle_id": row["external_cycle_id"],
         "preparation_request": scope,
@@ -611,7 +611,9 @@ def connect_program(
     c, *, assignment_ref: str, program_definition_id: int, operation_id: str
 ) -> dict:
     row = _active_context(c, assignment_ref)
-    if program_definition_id not in {x["id"] for x in _compatible_programs(c, row)}:
+    prior = c.execute("""SELECT 1 FROM organization_assessment_program_connections
+        WHERE organization_id=%s AND operation_id=%s""", (row["organization_id"], operation_id)).fetchone()
+    if prior is None and program_definition_id not in {x["id"] for x in _compatible_programs(c, row)}:
         raise ValueError("EDUCATIONAL_CONTEXT_PROGRAM_NOT_COMPATIBLE")
     value = assessment_programs.connect(
         c,

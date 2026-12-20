@@ -15,9 +15,9 @@ from Api.llm.priority import PrioritySlots
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
 from tests.integration.test_one_reply_journey_db import drive, read, step
-from tests.integration.test_one_reply_ui_presentation_w02_db import _install_pinned
+from tests.integration.test_one_reply_ui_presentation_w02_db import _prepare_assessment, _publish_release
 from tests.one_reply_m6 import evaluate
-from tests.one_reply_stand import controlled_as, issue, or_db, organization, prepare  # noqa: F401
+from tests.one_reply_stand import ANSWERS, controlled_as, issue, or_db, organization  # noqa: F401
 from tests.ui03_04_live_browser import check_live_between_browser
 
 
@@ -39,16 +39,20 @@ def _counts(s):
 
 def test_same_written_assessment_while_m6_is_running(or_db, monkeypatch, tmp_path):
     browser = None
-    # Штатная синтетическая редакция №03 с той же ссылкой представления, что в UI-03.
-    program = _install_pinned(or_db, monkeypatch, background=True)
+    program = _publish_release(or_db, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         s.assignment = issue(s, program, s.participant, "ui05-06-background")
-        prepare(s)
+        _prepare_assessment(s, ANSWERS)
+        assert payload(s.owner.post(s.url + "/runtime/prepare"))["state"] == "preparing"
         with s.connect() as c:
             row = storage.assessment(c, s.identity, lock=False)
             plan = row["plan_json"]
+            assert plan["admission"] == "shared_test"
+            assert row["program_definition_id"] == plan["program"]["id"] == program["program_id"]
+            assert plan["catalog"]["package"]["version"] == bank.RELEASE_PACKAGE_VERSION
+            assert plan["m6_mechanism"]["version"] == "3.10.0"
             frozen = row["plan_checksum"]
-        assert plan["program"]["version"] == bank.BACKGROUND_PROGRAM_VERSION
+        assert plan["program"]["version"] == bank.RELEASE_PROGRAM_VERSION
         assert checksum(plan) == frozen and m6_policy.starts_after_as(plan)
         assert plan["submission_contract"] == submission.CONTRACT
         assert plan["participant_opening"] == participant_opening.CONTRACT
@@ -201,6 +205,7 @@ def test_same_written_assessment_while_m6_is_running(or_db, monkeypatch, tmp_pat
             assert assignments == [{"id": s.assignment, "assessment_id": s.identity}]
         if browser:
             (tmp_path / "ui05-06-m6-joint.json").write_text(json.dumps({
+                "program_version": plan["program"]["version"], "saved_plan": frozen,
                 "same_assessment": True, "same_assignment": browser["same_assignment"],
                 "assignment_count": len(assignments), "accepted_receipt": True, "pause_reload_matches": True,
                 "future_materials_hidden": True, "working_seconds_during_pause": pause_spend,

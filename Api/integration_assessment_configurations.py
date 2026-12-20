@@ -17,7 +17,7 @@ def list_published_configurations(connection) -> list[dict]:
                configuration.is_default,
                methodology.code AS methodology_code,
                methodology_version.version AS methodology_version,
-               (SELECT jsonb_agg(jsonb_build_object('code', p.code, 'version', p.version))
+               (SELECT jsonb_agg(jsonb_build_object('code', p.code, 'version', p.version, 'status', p.status))
                 FROM assessment_program_definitions p
                 WHERE p.assessment_configuration_id = configuration.id
                   AND p.status IN ('published', 'retired')) AS linked_programs
@@ -37,7 +37,8 @@ def list_published_configurations(connection) -> list[dict]:
     options = []
     for row in rows:
         programs = row.get("linked_programs")
-        if programs and all(retirement.retired(program) for program in programs):
+        if programs and all(program.get("status") == "retired" or retirement.retired(program)
+                            for program in programs):
             continue
         reference = {
             "schema_version": 1,

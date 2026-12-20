@@ -3,12 +3,19 @@
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from xml.etree import ElementTree
 
 
 TEST_MODULE = "tests.integration.test_one_reply_ui_presentation_w02_db"
 TEST_NAME = "test_corporate_w02_and_presentation_share_one_saved_assessment"
+
+
+def is_release_plan(receipt):
+    checksum = receipt.get("saved_plan")
+    return (receipt.get("program_version") == "2.4.1" and isinstance(checksum, str)
+            and re.fullmatch(r"[a-f0-9]{64}", checksum) is not None)
 
 
 def _read_receipt(path):
@@ -48,7 +55,7 @@ def verify(junit_path, pytest_dir):
         raise SystemExit("UI-03/04: квитанция Chromium повреждена.") from None
 
     required_flags = ("chromium", "same_assessment", "same_assignment", "cabinet_entry", "response_after_reload_matches")
-    if (any(browser.get(flag) is not True for flag in required_flags)
+    if (not is_release_plan(browser) or any(browser.get(flag) is not True for flag in required_flags)
             or browser.get("presentation") != "1.2.0" or browser.get("m8_descriptive_wire") != "1.1.0"
             or browser.get("w02_in_runtime_or_timeline") is not False
             or any(type(browser.get(field)) is not int or browser[field] != expected for field, expected in (
@@ -71,7 +78,7 @@ def verify(junit_path, pytest_dir):
 if __name__ == "__main__":
     duration = verify(Path(sys.argv[1]), Path(sys.argv[2]))
     print("\n### UI-03 + UI-04 · сквозная проверка\n")
-    print("- Одно синтетическое назначение и один Assessment подтверждены после повторного чтения.")
+    print("- Одно синтетическое назначение и один Assessment подтверждены по сохранённому плану 2.4.1.")
     print("- Разметка 1.2.0, вход М8 1.1.0, контрольная фраза W02 сохранена во входе М8.")
     print("- Chromium PASS: вход из кабинета, одно задание, один редактор, сырые W02 скрыты.")
     print(f"- Pytest PASS за {duration:.2f} с. Удаление временной БД и файла состояния подтверждено.")

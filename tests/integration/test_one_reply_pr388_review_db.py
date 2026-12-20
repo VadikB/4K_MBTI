@@ -7,11 +7,10 @@ from pypdf import PdfReader
 
 from Api.assessment import one_reply, storage
 from Api.m8_descriptive_report import WIRE_FULL_W02_PACKAGE, load_wire_package
-from scripts.release_specialist_test import publish_test_one_reply
 from tests import one_reply_m6
 from tests.assessment_assignment_fixtures import payload
 from tests.integration import test_one_reply_journey_db as journey
-from tests.one_reply_stand import ANSWERS, controlled_as, issue, or_db, organization
+from tests.one_reply_stand import ANSWERS, controlled_as, install_archived_shared, issue, or_db, organization
 from tests.one_reply_support import FUNCTION
 
 pytestmark = pytest.mark.integration
@@ -27,7 +26,7 @@ def w02(or_db, monkeypatch):
     monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
     monkeypatch.setattr(one_reply, "require_environment", simulated_test)
     with or_db() as c:
-        program = publish_test_one_reply(c, publisher=or_db.publisher, principal="test-operator")
+        program = install_archived_shared(c, or_db.publisher, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         s.assignment = issue(s, program, s.participant, "review-issue")
         payload(s.admin.post(s.path + "/members", json={

@@ -107,6 +107,12 @@ jobs:
           set -euo pipefail
           python -B -m tests.ui07_final_m6_ci --db "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Confirm 16 S24 Release PostgreSQL scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m tests.s24_release_ci "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Check integration run writes
         if: always()
         run: python scripts/check_run_artifacts.py --clean

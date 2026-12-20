@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from pypdf import PdfReader
 
-from Api.assessment import one_reply, storage
+from Api.assessment import one_reply, one_reply_presentation, participant_opening, storage, submission
 from Api.m8_descriptive_report import _profile_context, WIRE_FULL_W02_PACKAGE, load_wire_package
 from scripts.release_specialist_test import publish_test_one_reply
 from tests.assessment_assignment_fixtures import payload
@@ -37,7 +37,7 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
     with organization(or_db, monkeypatch, program) as s:
         options = payload(s.platform.get("/users/admin/organizations"))["assessment_programs"]
         choice, = [p for p in options if p["id"] == program["program_id"]]
-        assert choice["version"] == "2.4" and choice["planned_total"] == 8
+        assert choice["version"] == "2.4.1" and choice["name"] == "Специалист 2.4" and choice["planned_total"] == 8
         assert choice["execution_contract"] == "one_reply_v1"
         assert "assessment_execution" not in choice["source_refs_json"]
         s.assignment = issue(s, program, s.participant, "test-24-issue")
@@ -127,6 +127,9 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         with s.connect() as c:
             plan = storage.assessment(c, s.identity)["plan_json"]
             assert plan["admission"] == "shared_test"
+            assert plan[one_reply_presentation.FIELD] == program["material_presentation"]
+            assert plan["calculation_rule"] == program["mechanism"]["calculation_rule"]
+            assert submission.enabled(plan) and participant_opening.enabled(plan)
             assert plan["m8_descriptive_wire"] == load_wire_package(WIRE_FULL_W02_PACKAGE)[1]
             profile = plan["profile"]["content"]["user_context"]
             assert profile["position_or_status"] == FUNCTION
@@ -183,11 +186,15 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
 
         monkeypatch.setattr(one_reply_m6, "OneReplyReportGateway", VerifyReport)
         monkeypatch.setattr(journey, "evaluate", verify_m6)
-        url, report = journey.written(s, verify_preparation)
+        url, report = journey.written(s, verify_preparation, background_m6=True)
         with s.connect() as c:
             saved = c.execute("SELECT c67_json FROM m8_reports WHERE id=%s", (report["id"],)).fetchone()["c67_json"]
             assert saved["descriptive"]["wire"] == plan["m8_descriptive_wire"]
             assert [item["text"] for item in saved["descriptive"]["input"]["context"][:3]] == list(answers.values())
+        notes = report["c67"]["coverage_context"]["assessment_plan"]["interpretation_notes"]
+        assert notes and notes == saved["coverage_context"]["assessment_plan"]["interpretation_notes"]
+        assert not any(reason["code"] == "written_coverage"
+                       for reason in report["c67"]["partial_result"]["limitation_reasons"])
         assert "input" not in report["c67"]["descriptive"]
         assert not any(mark in json.dumps(report, ensure_ascii=False) for mark in ANSWER_MARKS)
         assert payload(s.owner.get(url)) == report

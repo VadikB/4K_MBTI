@@ -568,7 +568,11 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
                ORDER BY created_at DESC,id DESC LIMIT 1""",
             (organization_id, normalized_ref),
         ).fetchone()
-    if early["status"] == "ready":
+    program_withdrawn = selected and selected.get("program_status") == "retired"
+    if program_withdrawn:
+        early_state = "unavailable"
+        early_message = "Для новых приглашений подключите действующую программу."
+    elif early["status"] == "ready":
         early_state = "ready"
         early_message = "Ранний минимум подтверждён. Участников можно приглашать."
     elif latest is not None:
@@ -689,7 +693,7 @@ def admin_assignment_readiness(connection, *, organization_id: int, assignment_r
         if context_state == "ready" else
         "Контекст появится после подтверждения раннего минимума для выбранной оценки."
     )
-    overall = "preparing" if in_progress else (
+    overall = "unavailable" if program_withdrawn else "preparing" if in_progress else (
         "ready" if roles_state == "ready" else "incomplete"
     )
     return {

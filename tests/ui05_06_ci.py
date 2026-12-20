@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree
 
+from tests.ui03_04_ci import is_release_plan
+
 
 # Обязательный состав зафиксирован в docs/evc/tasks/p4k-asui-06/STATE.md.
 POSTGRES_CASES = {
@@ -84,7 +86,8 @@ def verify_browser(report, pytest_dir):
     )
     required_counts = {"assignment_count": 1, "working_seconds_during_pause": 0,
                        "opened_intervals": 2, "early_accepted_pairs": 3}
-    if (not isinstance(receipt, dict) or any(receipt.get(flag) is not True for flag in required_flags)
+    if (not isinstance(receipt, dict) or not is_release_plan(receipt)
+            or any(receipt.get(flag) is not True for flag in required_flags)
             or any(type(receipt.get(key)) is not int or receipt[key] != count
                    for key, count in required_counts.items())):
         raise ValueError("Квитанция не подтверждает обязательные результаты UI-05/06 и М6.")
@@ -97,7 +100,7 @@ def verify_browser(report, pytest_dir):
         raise ValueError("Очистка принадлежащей прогону временной БД не подтверждена.")
 
     print("\n### UI-05/06 + №03 · PostgreSQL и Chromium\n")
-    print("- PASS. Подтверждены одно сохранённое назначение, одна Assessment и квитанция первой сдачи.")
+    print("- PASS. Подтверждены одно назначение с планом 2.4.1, одна Assessment и квитанция первой сдачи.")
     print("- Chromium восстановил перерыв. Между ситуациями израсходовано 0 секунд рабочего времени.")
     print("- При удерживаемом М6 Chromium явно открыл следующую ситуацию и сохранил черновик в доступном редакторе.")
     print("- Подтверждено штатное удаление временной PostgreSQL БД и файла состояния.")

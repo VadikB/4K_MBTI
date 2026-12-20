@@ -35,8 +35,11 @@ class _Result:
 class _InvitationConnection:
     def __init__(self):
         self.rows: list[dict] = []
+        self.program_connection = None
 
     def execute(self, query, params=()):
+        if "FROM organization_assessment_program_connections c" in query:
+            return _Result(one=self.program_connection)
         if '/* invitation-command */' in query:
             return _Result(many=[row for row in self.rows if row['organization_id'] == params[0] and row['request_id'] == params[1]])
         if "JOIN user_platform_roles assignment" in query:

@@ -4,11 +4,10 @@ import pytest
 from Api import acquaintance, m8_descriptive_report
 from Api.assessment import one_reply, one_reply_confirmation, one_reply_templates
 from Api.m8_descriptive_report import _profile_context
-from scripts.release_specialist_test import publish_test_one_reply
 from tests.assessment_assignment_fixtures import payload
 from tests.integration.test_one_reply_journey_db import drive, read, step, submit
 from tests.integration.test_one_reply_program_db import student
-from tests.one_reply_stand import ANSWERS, controlled_as, issue, or_db, organization, user
+from tests.one_reply_stand import ANSWERS, controlled_as, install_archived_shared, issue, or_db, organization, user
 from tests.one_reply_support import FUNCTION
 
 
@@ -29,7 +28,7 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
     monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
     monkeypatch.setattr(one_reply, "require_environment", simulated_test)
     with or_db() as c:
-        program = publish_test_one_reply(c, publisher=or_db.publisher, principal="test-operator")
+        program = install_archived_shared(c, or_db.publisher, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         path = f"/users/{s.participant}/acquaintance"
         answers = path + "/answers"
@@ -131,7 +130,7 @@ def test_pause_new_m4_profiles_preserves_started_assessment(or_db, monkeypatch):
     monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
     monkeypatch.setattr(one_reply, "require_environment", simulated_test)
     with or_db() as c:
-        program = publish_test_one_reply(c, publisher=or_db.publisher, principal="test-operator")
+        program = install_archived_shared(c, or_db.publisher, monkeypatch)
         replacement = student(c, or_db.publisher)
 
     with organization(or_db, monkeypatch, program) as s:
