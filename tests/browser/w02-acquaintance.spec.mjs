@@ -527,6 +527,9 @@ test('W02 native paste keeps overflow visible in the question and the shared edi
 
   const paste = async (input, value) => {
     const expected = value.replace(/\r\n?/g, '\n');
+    // Validation focuses the error. Return to the editable field as a user would.
+    await expect(input).toBeEditable();
+    await input.click();
     await input.selectText();
     await expect(input).toBeFocused();
     await test.step('Clipboard contains the complete synthetic answer', async () => {

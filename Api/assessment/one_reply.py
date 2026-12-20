@@ -3,6 +3,7 @@ import os
 import re
 
 from Api import m5_one_reply_catalog as bank
+from Api.assessment import one_reply_presentation
 from Api.m5_case_runtime import checksum
 from Api.one_reply_profile import MANDATE_FIELD, MANDATE_SCHEMA_VERSION, read_mandate
 
@@ -99,7 +100,7 @@ def mechanism():
     return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
 
 
-def execution(source, catalog_checksum, *, admission="synthetic_only"):
+def execution(source, catalog_checksum, *, admission="synthetic_only", material_presentation=None):
     manifest = source["manifest"]
     return {
         "schema_version": 1, "catalog_checksum": catalog_checksum,
@@ -107,6 +108,7 @@ def execution(source, catalog_checksum, *, admission="synthetic_only"):
                     "manifest_checksum": source["ref"]["checksum"]},
         "timing": manifest["program_timing"], "execution": manifest["execution"],
         "admission": admission, "source_status": manifest["source_status"], "CURRENT": manifest["CURRENT"],
+        **({one_reply_presentation.FIELD: material_presentation} if material_presentation is not None else {}),
         "mechanism": mechanism(),
         "route": [{"id": item["case_id"], "version": item["case_version"], "reply": item["reply"],
                    "checksum": checksum(source["cases"][item["case_id"], item["case_version"]])}
@@ -119,9 +121,13 @@ def validate(program, definition):
     if not (selected(program) and mode and program.get("assignment_ref") == "specialist-pilot"):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
     source = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
+    field = one_reply_presentation.FIELD
+    if field in definition:
+        one_reply_presentation.validate_reference(definition[field], source)
     if (program.get("program_name", program.get("name")) != source["manifest"]["program"]["name"]
             or program.get("mode") != "dialogue"
-            or definition != execution(source, definition["catalog_checksum"], admission=mode)):
+            or definition != execution(source, definition["catalog_checksum"], admission=mode,
+                                       material_presentation=definition.get(field))):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
 
 

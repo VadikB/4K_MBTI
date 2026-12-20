@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from Api import m5_one_reply_catalog as catalog
+from Api.assessment import one_reply_presentation
 from Api.assessment.compiled_as import MissingContent
 from Api.assessment.validation import decode_json, nonempty, require
 from Api.m5_case_runtime import checksum
@@ -120,6 +121,8 @@ def prepare_input(plan, position, operation_id):
             "ASSESSMENT_CASE_CHECKSUM_MISMATCH")
     profile = plan["profile"]
     context, origins = _context(profile["content"], source)
+    field = one_reply_presentation.FIELD
+    presentation = {field: one_reply_presentation.snapshot(plan[field], descriptor, source, position)} if field in plan else {}
     return deepcopy({
         "schema_version": 1, "operation_id": str(operation_id), "position": position,
         "execution": plan["execution"], "case": entry["case"], "reply": entry["reply"],
@@ -128,6 +131,7 @@ def prepare_input(plan, position, operation_id):
         "profile_ref": {"id": profile["id"], "checksum": profile["checksum"], "sources": profile["sources"]},
         "source_ref": source["ref"], "allowed_context": context, "provenance": origins,
         "spec": assembled["generator_input"]["spec"], "prompts": package,
+        **presentation,
     })
 
 
