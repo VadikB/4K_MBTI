@@ -82,10 +82,13 @@ def drive(s, kinds, provider):
 
 def step(s, kind, position, **fields):
     command = {"request_id": f"{kind}-{position}", "expected_position": position, "kind": kind, **fields}
-    if kind in {"submit", "finish", "skip"}:
+    if kind in {"start", "next", "submit", "finish", "skip"}:
         view = read(s)
-        if view.get("submission_contract"):
-            current = view["current_situation"]
+        current = view["current_situation"]
+        if kind in {"start", "next"} and view.get("participant_opening") and current:
+            command.setdefault("situation_id", current["situation_id"])
+            command.setdefault("expected_revision", current["revision"])
+        if kind in {"submit", "finish", "skip"} and view.get("submission_contract"):
             command.setdefault("expected_state", view["state"])
             command.setdefault("confirmation", ("answer" if command.get("text", "").strip() else "empty")
                                if kind == "submit" else kind)

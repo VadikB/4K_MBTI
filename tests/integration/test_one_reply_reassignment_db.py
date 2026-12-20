@@ -161,7 +161,8 @@ def test_pause_new_m4_profiles_preserves_started_assessment(or_db, monkeypatch):
         current = step(s, "start", 0)["current_situation"]
         draft = "Синтетический черновик до остановки выдачи."
         payload(s.owner.put(s.url + "/runtime/" + current["situation_id"] + "/draft",
-                            json={"expected_version": 0, "expected_revision": current["revision"], "text": draft}))
+                            json={"expected_version": current["draft"].get("version", 0),
+                                  "expected_revision": current["revision"], "text": draft}))
         with s.connect() as c:
             frozen = c.execute("SELECT profile_id,plan_json,plan_checksum FROM assessments WHERE assignment_id=%s",
                                (started,)).fetchone()

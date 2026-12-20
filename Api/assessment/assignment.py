@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from Api.assessment import one_reply, one_reply_presentation, research, retirement
+from Api.assessment import one_reply, one_reply_presentation, participant_opening, research, retirement
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -333,6 +333,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         from Api.assessment.one_reply_templates import preflight
 
         plan.update(submission.freeze())
+        if submission.enabled(plan):
+            plan[participant_opening.FIELD] = participant_opening.CONTRACT
         from Api.m5_catalog_integrity import publication_plan
         ref = plan["catalog"]["package"]
         if (ref["id"], ref["version"]) != (execution["package"]["id"], execution["package"]["version"]):
