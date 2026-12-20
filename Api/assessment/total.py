@@ -207,6 +207,8 @@ def pending(c):
     rows=c.execute(f"""SELECT a.assessment_id FROM assessments a WHERE a.status='collection_closed'
         AND {permitted_sql('a')}
         AND NOT EXISTS(SELECT 1 FROM m8_results r WHERE r.assessment_id=a.assessment_id)
+        AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.assessment_id=a.assessment_id
+            AND w.kind IN ('m6','m6_indicator') AND w.state IN ('queued','running'))
         AND NOT EXISTS(SELECT 1 FROM assessment_result_failures f WHERE f.assessment_id=a.assessment_id AND NOT f.retry_requested)
         ORDER BY a.assessment_id""").fetchall()
     for row in rows:

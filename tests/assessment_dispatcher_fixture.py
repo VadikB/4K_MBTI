@@ -115,10 +115,13 @@ def run_autonomous_student(connect, planned, plan, owner_session):
                     'recipients': ['participant'], 'text': answer,
                 }))
             assert closed['waiting_for_result']
-            with connect() as connection:
-                queued = connection.execute("""SELECT id FROM assessment_work WHERE assessment_id=%s
-                    AND kind='m6_indicator' AND state='queued' ORDER BY id""", (identity,)).fetchall()
-                assert queued and not results.logical(connection, identity)
+            def queued_work():
+                with connect() as connection:
+                    assert not results.logical(connection, identity)
+                    return connection.execute("""SELECT id FROM assessment_work WHERE assessment_id=%s
+                        AND kind='m6_indicator' AND state='queued' ORDER BY id""", (identity,)).fetchall()
+
+            queued = _wait(queued_work, bool)
 
         with _app_process(dsn, directory, 'after-restart', owner_session) as (client, restarted_pid):
             assert restarted_pid != initial_pid

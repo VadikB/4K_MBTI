@@ -28,7 +28,7 @@ def preview(*, one_reply=False):
         'role':{'code':role['code'],'checksum':role_checksum(definition)}}
 
 
-def install_working_on_stand(connection, *, publisher):
+def install_working_on_stand(connection, *, publisher, package_version=None):
     """Только отдельный синтетический стенд с проверяемым владельцем."""
     from Api import m5_one_reply_catalog as bank, specialist_publication
     from Api.assessment.one_reply import require_stand
@@ -37,7 +37,8 @@ def install_working_on_stand(connection, *, publisher):
     contract = preview(one_reply=True)
     role = _role(connection, contract)
     return specialist_publication.publish(connection, publisher=publisher, role_id=role, route=contract["route"],
-        reason="OR-03 · WORKING · только изолированный синтетический стенд", package_version=bank.PACKAGE_VERSION)
+        reason="Specialist · WORKING · только изолированный синтетический стенд",
+        package_version=package_version or bank.PACKAGE_VERSION)
 
 
 def _role(connection, contract):

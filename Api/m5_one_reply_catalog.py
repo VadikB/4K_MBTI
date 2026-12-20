@@ -22,6 +22,12 @@ PACKAGE_VERSION = "1.1.0"
 PASSPORT_SCHEMA_VERSION = "1.6"
 CATALOG_PATH = "assessment_definitions/cases/competencies_4k/specialist-passports/" + PACKAGE_VERSION
 MANIFEST_SHA256 = "09680dc95d121b1cff67d9f7bc8433575508a11ee87badf8cee2bb7808253e41"
+BACKGROUND_PROGRAM_VERSION = "2.4-s24-03-draft"
+BACKGROUND_PACKAGE_VERSION = "1.2.0"
+BACKGROUND_CATALOG_VERSION = "1.6.0"
+BACKGROUND_MANIFEST_SHA256 = "1b70d808a82b1be24a39c1a0e0a3a524e65e38b7cf63305b5dab567988f48bd7"
+PACKAGE_VERSIONS = (PACKAGE_VERSION, BACKGROUND_PACKAGE_VERSION)
+PROGRAM_PACKAGES = {PROGRAM_VERSION: PACKAGE_VERSION, BACKGROUND_PROGRAM_VERSION: BACKGROUND_PACKAGE_VERSION}
 SOURCES = ROOT / "docs/methodology/source-sets/2026-10-01/manifest.json"
 
 SLOT_ID = r"[а-яёa-z][а-яёa-z0-9_]*"
@@ -134,18 +140,31 @@ def verified_m2():
     return index
 
 
-def trusted_manifest():
-    raw = (ROOT / CATALOG_PATH / "manifest.json").read_bytes()
-    _match(MANIFEST_SHA256, digest(raw), "manifest.json/sha256")
+def package_path(package_version):
+    if package_version == PACKAGE_VERSION:
+        return Path(CATALOG_PATH)
+    if package_version == BACKGROUND_PACKAGE_VERSION:
+        return Path(CATALOG_PATH).with_name(package_version)
+    raise ValueError("SPECIALIST_PACKAGE_VERSION_UNSUPPORTED")
+
+
+def _manifest_checksum(package_version):
+    return BACKGROUND_MANIFEST_SHA256 if package_version == BACKGROUND_PACKAGE_VERSION else MANIFEST_SHA256
+
+
+def trusted_manifest(package_version=PACKAGE_VERSION):
+    raw = (ROOT / package_path(package_version) / "manifest.json").read_bytes()
+    _match(_manifest_checksum(package_version), digest(raw), "manifest.json/sha256")
     return decode_json(raw)
 
 
-def load_catalog(directory: Path) -> dict:
-    label = f"{CATALOG_ID}@{CATALOG_VERSION}"
+def load_catalog(directory: Path, *, package_version=PACKAGE_VERSION) -> dict:
+    label = CATALOG_ID
     path = "manifest.json"
     try:
         # Доверенный manifest фиксирует и порядок, и соответствие автора публичной подписи.
-        expected = trusted_manifest()
+        expected = trusted_manifest(package_version)
+        label = f"{CATALOG_ID}@{expected['catalog']['version']}"
         raw = (directory / path).read_bytes()
         manifest = decode_json(raw)
         _match({k: v for k, v in expected.items() if k != "cases"},
@@ -156,8 +175,8 @@ def load_catalog(directory: Path) -> dict:
         for i, (record, current) in enumerate(zip(expected["cases"], entries)):
             label = f"{record['case_id']}@{record['case_version']}"
             _match(record, current, f"manifest.json/cases/{i}")
-        label = f"{CATALOG_ID}@{CATALOG_VERSION}"
-        _match(MANIFEST_SHA256, digest(raw), "manifest.json/sha256")
+        label = f"{CATALOG_ID}@{expected['catalog']['version']}"
+        _match(_manifest_checksum(package_version), digest(raw), "manifest.json/sha256")
         path = "passports"
         folder = directory / path
         _check(not folder.is_symlink() and folder.resolve() == directory.resolve() / path,
