@@ -642,7 +642,7 @@
   color: var(--text-muted);
 }
 
-#assessment-run-panel.assessment-written-actions .assessment-written-pending:not(:has(> [data-receipt]:not([hidden]))) {
+#assessment-run-panel.assessment-written-actions .assessment-written-pending:not([data-written-closure-pending], :has(> [data-receipt]:not([hidden]))) {
   margin: 12px 0 0;
   padding: 0;
   border: 0;
@@ -650,12 +650,12 @@
   font: 400 14px/20px var(--font-body);
 }
 
-#assessment-run-panel.assessment-written-actions .assessment-written-pending:not(:has(> [data-receipt]:not([hidden]))) [data-written-pending-status],
+#assessment-run-panel.assessment-written-actions .assessment-written-pending:not([data-written-closure-pending], :has(> [data-receipt]:not([hidden]))) [data-written-pending-status],
 #assessment-run-panel.assessment-written-actions [data-written-pending-hint] {
   margin: 0;
 }
 
-#assessment-run-panel.assessment-written-actions .assessment-written-pending:not(:has(> [data-receipt]:not([hidden]))) [data-written-pending-status]:not(:empty)::before {
+#assessment-run-panel.assessment-written-actions .assessment-written-pending:not([data-written-closure-pending], :has(> [data-receipt]:not([hidden]))) [data-written-pending-status]:not(:empty)::before {
   display: inline-block;
   width: 5px;
   height: 5px;
@@ -1013,4 +1013,40 @@
   #assessment-run-panel.assessment-written-opening .assessment-written-stage [data-result] {
     width: 100%;
   }
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command] {
+  padding: 18px 22px 20px;
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage > [data-written-pending-status] {
+  margin: 0 0 6px;
+  font: 700 20px/28px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage > [data-written-pending-guidance] {
+  color: var(--participant-text);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command] > button {
+  margin: 12px 12px 0 0;
+}
+
+@media (max-width: 600px) {
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command]:has(> [data-receipt][hidden]) {
+    width: fit-content;
+  }
+
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command] > button {
+    width: 100%;
+    margin-inline-end: 0;
+  }
+}
+
+#assessment-run-panel[data-written-closing] .assessment-written-assignment-nav {
+  display: none;
+}
+
+#assessment-run-panel [data-written-outcome] .ghost-button {
+  color: var(--participant-focus);
 }

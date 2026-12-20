@@ -115,7 +115,9 @@ def invoke(request,identity,operation,*args,**kwargs):
                     incidents.transition(c,scope,stage,operation_id,'resolved')
         if failure is not None:
             return failure
-        if closed:return JSONResponse(status_code=409,content={'detail':'ASSESSMENT_COLLECTION_CLOSED','runtime':result})
+        if closed:
+            return JSONResponse(status_code=409,content={'detail':'ASSESSMENT_COLLECTION_CLOSED','runtime':result},
+                headers={'Cache-Control': 'private, no-store'} if 'final_situation' in result else None)
         from Api.assessment.worker import dispatcher
         dispatcher.notify()
         return result
@@ -140,7 +142,11 @@ def download_research_export(assessment_id: UUID, request: Request):
 
 
 @router.get('/{assessment_id}/runtime')
-def read(assessment_id:UUID,request:Request):return invoke(request,assessment_id,runtime.read)
+def read(assessment_id: UUID, request: Request, response: Response):
+    result = invoke(request, assessment_id, runtime.read)
+    if isinstance(result, dict) and 'final_situation' in result:
+        response.headers['Cache-Control'] = 'private, no-store'
+    return result
 
 @router.get('/{assessment_id}/problems')
 def list_owned_problems(assessment_id:UUID,request:Request):

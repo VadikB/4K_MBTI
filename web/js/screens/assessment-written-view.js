@@ -139,7 +139,28 @@ export function attachWrittenAssignmentLink(history, link) {
     update();
   }, { signal: events.signal });
   history.addEventListener('scroll', update, { passive: true, signal: events.signal });
-  const observer = new ResizeObserver(update);
+  // During a final submission follow the end only if the reader was there
+  // before the history changed size. Never force a reader back after scrolling up.
+  let atEnd = true;
+  let previousHeight = history.clientHeight;
+  let previousWidth = history.clientWidth;
+  let previousContent = history.scrollHeight;
+  const rememberEnd = () => {
+    if (previousHeight === history.clientHeight && previousWidth === history.clientWidth &&
+        previousContent === history.scrollHeight) {
+      atEnd = history.scrollHeight - history.clientHeight - history.scrollTop <= 1;
+    }
+  };
+  history.addEventListener('scroll', rememberEnd, { passive: true, signal: events.signal });
+  const observer = new ResizeObserver(() => {
+    if (atEnd && history.closest('[data-written-closing]')) history.scrollTop = history.scrollHeight;
+    previousHeight = history.clientHeight;
+    previousWidth = history.clientWidth;
+    previousContent = history.scrollHeight;
+    if (!history.closest('[data-written-closing]')) atEnd = true;
+    else rememberEnd();
+    update();
+  });
   observer.observe(history);
   observer.observe(history.firstElementChild);
   update();

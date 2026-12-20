@@ -1,8 +1,11 @@
 """Транзакционные переходы одной Assessment и её фактической истории."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+import logging
 from uuid import UUID, uuid4
+
+from psycopg import DatabaseError
 
 from Api.assessment import clock, storage as db
 from Api.assessment import addressing, one_reply_presentation, participant_opening, retirement, submission
@@ -10,6 +13,9 @@ from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
 from Api.m5_case_runtime import checksum
+
+
+logger = logging.getLogger(__name__)
 
 
 class CollectionClosed(ValueError):
@@ -167,39 +173,100 @@ def _written_projection(c, row, situation, presented):
     return projection
 
 
+def _closed_written_view(c, row, situation, accepted_reply):
+    view = _written_projection(c, row, situation, True)
+    return {
+        'situation_id': str(situation['situation_id']),
+        'position': situation['position'],
+        'state': situation['state'],
+        'close_reason': situation['close_reason'],
+        'case_id': situation['case_id'],
+        'case_version': situation['case_version'],
+        'materials': view['materials'],
+        **({'presentation': view['presentation']} if 'presentation' in view else {}),
+        'accepted_reply': accepted_reply,
+    }
+
+
+def _written_submissions(c, situation_id, limit):
+    return c.execute("""SELECT text, payload->'submission' AS submission FROM assessment_history
+        WHERE situation_id=%s AND kind='turn' AND author='participant' AND payload->>'submission'='true'
+        ORDER BY sequence_no DESC LIMIT %s""", (situation_id, limit)).fetchall()
+
+
 def _previous_written_situation(c, row):
     previous = c.execute("""SELECT * FROM assessment_situations
         WHERE assessment_id=%s AND position=%s AND state='closed' AND presented_at IS NOT NULL""",
         (row['assessment_id'], row['position'] - 1)).fetchone()
     if previous is None:
         return None
+    accepted = _written_submissions(c, previous['situation_id'], 1) if previous['close_reason'] == submission.TEXT else []
+    return _closed_written_view(c, row, previous, accepted[0]['text'] if accepted else None)
 
-    view = _written_projection(c, row, previous, True)
-    if previous['close_reason'] == submission.TEXT:
-        accepted = c.execute("""SELECT text FROM assessment_history
-            WHERE situation_id=%s AND kind='turn' AND author='participant' AND payload->>'submission'='true'
-            ORDER BY sequence_no DESC LIMIT 1""", (previous['situation_id'],)).fetchone()
-    else:
-        accepted = None
-    return {
-        'situation_id': str(previous['situation_id']),
-        'position': previous['position'],
-        'state': previous['state'],
-        'close_reason': previous['close_reason'],
-        'case_id': previous['case_id'],
-        'case_version': previous['case_version'],
-        'materials': view['materials'],
-        **({'presentation': view['presentation']} if 'presentation' in view else {}),
-        'accepted_reply': accepted['text'] if accepted else None,
-    }
+
+def _last_presented_situation(c, row):
+    composition = row['collection_json']
+    require(isinstance(composition, dict) and composition.get('plan_checksum') == row['plan_checksum']
+            and checksum(composition) == row['collection_checksum'], 'ASSESSMENT_FINAL_COLLECTION_MISMATCH')
+    presented = composition.get('presented')
+    require(isinstance(presented, list), 'ASSESSMENT_FINAL_COLLECTION_MISMATCH')
+    if not presented:
+        return None
+    previous_position = -1
+    for item in presented:
+        require(isinstance(item, dict) and type(item.get('position')) is int and item['position'] > previous_position,
+                'ASSESSMENT_FINAL_COLLECTION_MISMATCH')
+        previous_position = item['position']
+
+    last = presented[-1]
+    situation = c.execute("""SELECT * FROM assessment_situations
+        WHERE assessment_id=%s AND situation_id=%s AND position=%s AND state='closed'
+            AND presented_at IS NOT NULL AND closed_at IS NOT NULL""",
+        (row['assessment_id'], UUID(last['situation_id']), last['position'])).fetchone()
+    fields = ('situation_id', 'position', 'case_id', 'case_version', 'close_reason', 'final_checksum')
+    require(situation and situation['close_reason'] and situation['final_checksum']
+            and db.encoded({field: situation[field] for field in fields}) == {field: last[field] for field in fields},
+            'ASSESSMENT_FINAL_SITUATION_MISMATCH')
+    # TIMESTAMPTZ values are returned in the current connection's time zone.
+    for field in ('presented_at', 'closed_at'):
+        recorded = datetime.fromisoformat(last[field])
+        current = situation[field]
+        require(isinstance(current, datetime) and recorded.utcoffset() is not None and current.utcoffset() is not None
+                and recorded.astimezone(timezone.utc) == current.astimezone(timezone.utc),
+                'ASSESSMENT_FINAL_SITUATION_MISMATCH')
+    return situation
+
+
+def _final_written_situation(c, row):
+    try:
+        # Optional presentation must not roll back a closure in the caller's transaction.
+        with c.transaction():
+            situation = _last_presented_situation(c, row)
+            if situation is None:
+                return None
+            view = _closed_written_view(c, row, situation, None)
+            if situation['close_reason'] == submission.TEXT:
+                accepted = _written_submissions(c, situation['situation_id'], 2)
+                if (len(accepted) == 1 and accepted[0]['submission'] is True
+                        and isinstance(accepted[0]['text'], str) and submission.has_answer_text(accepted[0]['text'])):
+                    view['accepted_reply'] = accepted[0]['text']
+                else:
+                    logger.warning('ASSESSMENT_FINAL_SUBMISSION_UNCONFIRMED')
+            return view
+    except (DatabaseError, ValueError, LookupError, TypeError, AttributeError, OverflowError):
+        logger.warning('ASSESSMENT_FINAL_SITUATION_UNAVAILABLE')
+        return None
 
 
 def project(c,row,at):
     if retirement.unavailable(row):
         raise ValueError(retirement.ERROR)
     timing=clock_state(c,row,at)
+    explicit_ready = participant_opening.enabled(row['plan_json'])
+    retired = retirement.retired(row['plan_json'].get('program'))
+    closed_written = explicit_ready and row['status'] == 'collection_closed' and not retired
     # A closed historical report still has a processing screen, never a dialogue.
-    situation = None if retirement.retired(row["plan_json"].get("program")) else db.current(c,row)
+    situation = None if closed_written or retired else db.current(c,row)
     written = addressing.one_reply(row['plan_json'])
     current=None
     if situation:
@@ -227,10 +294,12 @@ def project(c,row,at):
             FROM assessment_situations WHERE assessment_id=%s AND state='closed'""",
             (submission.TEXT, row['assessment_id'])).fetchone()
         submission_state = {'submission_contract': submission.CONTRACT, 'accepted_answers': counts['accepted']}
-        if participant_opening.enabled(row['plan_json']):
+        if explicit_ready:
             submission_state.update(participant_opening=participant_opening.CONTRACT, closed_situations=counts['closed'])
             if row['status'] == 'between':
                 submission_state['previous_situation'] = _previous_written_situation(c, row)
+            elif closed_written:
+                submission_state['final_situation'] = _final_written_situation(c, row)
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
         **submission_state,
         **({'execution_contract': addressing.ONE_REPLY, 'timing': row['plan_json']['timing']} if written else {}),
@@ -387,13 +456,15 @@ def close_collection(c,row,at,reason):
         'presented':c.execute('''SELECT situation_id,position,case_id,case_version,presented_at,closed_at,close_reason,final_checksum
             FROM assessment_situations WHERE assessment_id=%s AND presented_at IS NOT NULL ORDER BY position''',
             (row['assessment_id'],)).fetchall(),'closed_at':at,'reason':reason})
+    composition_checksum=checksum(composition)
     c.execute("""UPDATE assessments SET status='collection_closed',closed_at=%s,close_reason=%s,continue_requested=FALSE,
         elapsed_seconds=%s,collection_json=%s::jsonb,collection_checksum=%s WHERE assessment_id=%s""",
-        (at,reason,stats['elapsed_seconds'],db.dump(composition),checksum(composition),row['assessment_id']))
+        (at,reason,stats['elapsed_seconds'],db.dump(composition),composition_checksum,row['assessment_id']))
     c.execute("""UPDATE assessment_actions SET state='completed',result_json=%s::jsonb
         WHERE assessment_id=%s AND state IN ('pending','failed')""",
         (db.dump({'assessment_id':str(row['assessment_id']),'state':'collection_closed','accepted':True,'close_reason':reason}),row['assessment_id']))
-    row.update(status='collection_closed',closed_at=at,close_reason=reason,elapsed_seconds=stats['elapsed_seconds'])
+    row.update(status='collection_closed',closed_at=at,close_reason=reason,elapsed_seconds=stats['elapsed_seconds'],
+               collection_json=composition,collection_checksum=composition_checksum)
     from Api.assessment import incidents, problems
     incidents.supersede_collection(c,row['assessment_id'],at)
     cancelled=c.execute("SELECT * FROM assessment_situations WHERE assessment_id=%s AND state='cancelled'",

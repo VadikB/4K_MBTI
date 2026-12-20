@@ -16,9 +16,18 @@ const emptyAudience = { allowed: [], default: [] };
 const writtenMode = (runtime) => runtime?.execution_contract === 'one_reply_v1';
 const submissionMode = (runtime) => runtime?.submission_contract === 'written-submission/1';
 const explicitOpening = (runtime) => writtenMode(runtime) && runtime.participant_opening === 'explicit-ready/1';
+export const usesWrittenOutcome = (runtime) => explicitOpening(runtime) && submissionMode(runtime);
+const confirmedInlineClosure = (runtime) => usesWrittenOutcome(runtime) &&
+  runtime.state === 'collection_closed' && runtime.waiting_for_result;
+const hasFinalSituation = (runtime) => confirmedInlineClosure(runtime) && Object.hasOwn(runtime, 'final_situation');
 const writtenCollectionClosed = (runtime) => explicitOpening(runtime) &&
   (runtime.waiting_for_result || runtime.state === 'collection_closed');
 const expiryTitles = { time_budget: 'Время вышло', calendar_deadline: 'Срок оценки истёк' };
+const finalSituationLabels = {
+  explicit_submission: 'Ответ принят',
+  empty_submission: 'Ситуация сдана без текста',
+  participant_skipped: 'Ситуация пропущена',
+};
 const pluralRules = new Intl.PluralRules('ru');
 const quantity = (amount, forms) => amount + ' ' + (forms[pluralRules.select(amount)] ?? forms.many);
 const writtenDraftPauseMs = 450;
@@ -36,6 +45,13 @@ const closedWrittenSituation = (runtime) => {
 };
 const acceptedWrittenText = (previous) => previous?.close_reason === 'explicit_submission' &&
   typeof previous.accepted_reply === 'string' ? previous.accepted_reply : '';
+
+const confirmedFinalSituation = (runtime) => {
+  const situation = runtime.final_situation;
+  return situation?.state === 'closed' && typeof situation.situation_id === 'string' && situation.situation_id &&
+    Number.isSafeInteger(situation.position) && situation.position >= 0 && situation.position < runtime.planned_total &&
+    Array.isArray(situation.materials) ? situation : null;
+};
 
 const situationContent = (as, written, plannedTotal) => {
   const heading = '<h2>Ситуация ' + (as.position + 1) + (written ? ' из ' + plannedTotal : '') + '</h2>';
@@ -67,11 +83,13 @@ const sameDraft = (a, b) => a.editId === b.editId && a.text === b.text && sameCh
 
 const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
 const receiptKeyPrefix = 'agent4k.assessmentRunReceipt:';
+const expiryAckKeyPrefix = 'agent4k.assessmentExpiryAcknowledged:';
 let leaveAssessment = () => true;
 let hasUnconfirmedInput = () => false;
 let confirmWrittenLogout = () => null;
 let discardRunConfirmation = () => {};
 let stopRunMonitoring = () => {};
+let stopRunOutcome = () => {};
 export const confirmAssessmentNavigation = (trigger) => leaveAssessment(trigger);
 window.addEventListener('agent4k:before-logout', (event) => {
   if (hasUnconfirmedInput()) event.detail.unsynced = true;
@@ -80,18 +98,20 @@ window.addEventListener('agent4k:before-logout', (event) => {
 
 window.addEventListener('agent4k:assessment-context-cleared', () => {
   stopRunMonitoring();
+  stopRunOutcome();
   discardRunConfirmation();
   detachWrittenAssignmentLink();
   document.getElementById('assessment-run-panel')?.replaceChildren();
   try {
     for (const key of Object.keys(window.sessionStorage)) {
-      if (key.startsWith(draftKeyPrefix)) window.sessionStorage.removeItem(key);
+      if (key.startsWith(draftKeyPrefix) || key.startsWith(expiryAckKeyPrefix)) window.sessionStorage.removeItem(key);
     }
   } catch { /* Storage may be unavailable. */ }
 });
 
 const mountRunPanel = () => {
   stopRunMonitoring();
+  stopRunOutcome();
   discardRunConfirmation();
   detachWrittenAssignmentLink();
   hideAllPanels(); state.currentScreen = 'assessment-run';
@@ -103,6 +123,7 @@ const mountRunPanel = () => {
   panel.classList.remove('assessment-run-written', 'assessment-written-actions', 'assessment-written-opening');
   panel.removeAttribute('data-written-paused');
   panel.removeAttribute('data-written-awaiting');
+  panel.removeAttribute('data-written-closing');
   installAssessmentClipboardPolicy(panel,{enabled:ASSESSMENT_EXTERNAL_ANSWER_TRANSFER_ENABLED,isActive:()=>state.currentScreen==='assessment-run' && !panel.classList.contains('hidden')});
   panel.classList.remove('hidden');
   return panel;
@@ -123,7 +144,7 @@ export function openRetiredAssessment() {
   };
 }
 
-export async function openAssessmentRun(identity, { assignmentId, prepare = false } = {}) {
+export async function openAssessmentRun(identity, { assignmentId, prepare = false, initialModel = null } = {}) {
   const epoch = ++generation,owner=state.pendingUser?.id,identityEpoch=state.identityEpoch;
   const panel = mountRunPanel();
   window.history.replaceState({ screen: 'assessment-run' }, '', '/?screen=assessment-run&assessment_id=' + encodeURIComponent(identity));
@@ -177,6 +198,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   let failedWrittenSituation;
   let recovery;
   let timelineMarkup = null;
+  let visibleTimeline;
+  let finalSubmission;
+  let finalIntermission;
+  let expiryContinued = false;
+  let outcomeAccessDenied = false;
   let timeAnchor;
   let heldSeconds;
   let refreshing;
@@ -184,6 +210,13 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const recoveryScope = JSON.stringify([String(owner), String(identity)]);
   const recoveryKey = draftKeyPrefix + recoveryScope;
   const receiptKey = receiptKeyPrefix + recoveryScope;
+  const expiryAckKey = expiryAckKeyPrefix + recoveryScope;
+  const expiryAckValue = () => JSON.stringify([model.assignment_id, model.close_reason]);
+  const expiryAcknowledged = () => {
+    if (expiryContinued) return true;
+    try { return window.sessionStorage.getItem(expiryAckKey) === expiryAckValue(); }
+    catch { return false; }
+  };
   const persistPendingReceipt = (request) => {
     const { request_id, kind, confirmation, situation_id, expected_position, expected_revision, expected_state } = request;
     try {
@@ -254,7 +287,19 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json' },
       });
       requireActive();
-      return await readApiResponse(response, 'Не удалось прочитать состояние оценки.', { isCurrent: active });
+      // A 409 may carry the authoritative closed projection. Keep the regular
+      // API error classification, including the session generation check.
+      const conflict = response.status === 409 && usesWrittenOutcome(model) &&
+        (suffix === '/commands' || suffix.endsWith('/draft')) ? response.clone() : null;
+      try {
+        return await readApiResponse(response, 'Не удалось прочитать состояние оценки.', { isCurrent: active });
+      } catch (error) {
+        if (conflict && error.status === 409 && !(error instanceof StaleApiResponseError)) {
+          const body = await conflict.json().catch(() => null);
+          if (body?.detail === 'ASSESSMENT_COLLECTION_CLOSED') error.closedRuntime = body.runtime;
+        }
+        throw error;
+      }
     } finally {
       requireActive();
     }
@@ -273,6 +318,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (current()) setText(panel.querySelector('[role=status]'), text);
   };
   const writtenActions = () => writtenMode(model) && submissionMode(model) && (structuredAssessment || explicitOpening(model));
+  const closesWrittenCollection = (request) => usesWrittenOutcome(model) &&
+    (request?.kind === 'finish' || (['submit', 'skip'].includes(request?.kind) &&
+      request.expected_position === model.planned_total - 1));
   const isOpeningCommand = (request) => request?.kind === 'start' || request?.kind === 'next';
   const recoversOpening = (request) => explicitOpening(model) && (isOpeningCommand(request) || request?.kind === 'retry');
   const canWithdraw = (request) => Boolean(request?.expected_state || recoversOpening(request));
@@ -322,13 +370,18 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const syncWrittenActions = (previous) => {
     const awaiting = Boolean(pending && (pending.request.expected_state || explicitOpening(model)));
     const waitingForReceipt = awaiting && sending !== pending;
+    const closing = closesWrittenCollection(pending?.request);
+    const openingClosureView = closing && !previous.hasAttribute('data-written-closure-pending');
+    panel.toggleAttribute('data-written-closing', closing);
     panel.toggleAttribute('data-written-awaiting', awaiting);
     const draftReply = confirmation && hasAnswerText(editor?.text ?? '') ? editor.text : '';
     const pendingAnswer = pending?.request.confirmation === 'answer' &&
       (!explicitOpening(model) || (model.state === 'active' && pending.request.situation_id === model.current_situation?.situation_id));
     const reply = explicitOpening(model) && model.state === 'between' ? acceptedWrittenText(closedWrittenSituation(model)) :
       pendingAnswer ? pending.request.text : draftReply || submittedReply?.text;
-    const outgoing = panel.querySelector('[data-written-outgoing]');
+    const outgoing = panel.querySelector('[data-written-outgoing]:not([data-written-final-reply])');
+    const history = closing && reply && outgoing?.closest('.assessment-run-history');
+    const followEnd = history && (openingClosureView || history.scrollHeight - history.clientHeight - history.scrollTop <= 1);
     if (outgoing) {
       const becameVisible = outgoing.hidden && Boolean(reply);
       outgoing.hidden = !reply;
@@ -343,7 +396,12 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const actions = panel.querySelector('[data-answer-editor]');
     if (actions) actions.hidden = awaiting || Boolean(confirmation) || draftConflictVisible();
     const between = panel.querySelector('[data-written-between]');
-    if (between) between.hidden = Boolean(confirmation) || (awaiting && !explicitOpening(model));
+    if (between) between.hidden = closing || Boolean(confirmation) || (awaiting && !explicitOpening(model));
+    const closureTitle = panel.querySelector('[data-written-closing-title]');
+    if (closureTitle) {
+      closureTitle.hidden = !closing;
+      panel.querySelector('.assessment-written-progress').hidden = closing;
+    }
     const receiptButton = previous.querySelector('[data-receipt]');
     setText(receiptButton, 'Проверить статус');
     receiptButton.hidden = !waitingForReceipt;
@@ -353,8 +411,18 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     previous.querySelector('[data-pending-preview]').classList.add('hidden');
     const status = previous.querySelector('[data-written-pending-status]');
     if (status) {
+      const assistant = previous.querySelector('[data-written-pending-assistant]');
+      if (assistant) {
+        previous.toggleAttribute('data-written-closure-pending', closing);
+        previous.classList.toggle('assessment-written-stage', closing);
+        previous.setAttribute('aria-label', closing ? 'Завершение оценки' : 'Предыдущая отправка');
+        assistant.hidden = !closing;
+        const guidance = previous.querySelector('[data-written-pending-guidance]');
+        guidance.hidden = !closing;
+        setText(guidance, !closing ? '' : waitingForReceipt ? 'Проверьте статус оценки.' : 'Пожалуйста, подождите.');
+      }
       setText(status, waitingForReceipt ? (pending.confirmed ? 'Действие принято. Нужно обновить состояние.' :
-        'Нужно немного больше времени') : awaiting ? writtenWait : '');
+        'Нужно немного больше времени') : closing ? 'Завершаем оценку' : awaiting ? writtenWait : '');
       previous.querySelector('[data-written-pending-hint]').hidden =
         !waitingForReceipt || pending.request.confirmation !== 'answer';
     }
@@ -372,6 +440,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (failure) failure.hidden = !activeReplyFailure() || awaiting || Boolean(confirmation);
     const submit = panel.querySelector('[data-command="submit"]');
     if (submit) setText(submit, activeReplyFailure() ? 'Повторить отправку' : 'Сдать итог ситуации');
+    if (followEnd) history.scrollTop = history.scrollHeight;
   };
   const syncControls = () => {
     if (!current()) return;
@@ -703,12 +772,91 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '</' + headingTag + '>' +
       description + '<div class="assessment-written-stage-actions">' + actions + '</div></section>';
   };
+  const openOwnDashboard = async () => {
+    const { loadDashboard } = await import('../screen-loaders.js');
+    const { openDashboard } = await loadDashboard();
+    if (active()) openDashboard({ refresh: true });
+  };
+  // Только при первом показе карточки. Опрос не сдвигает документ и ленту.
+  const revealFinalCard = (card) => {
+    const rect = card.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      card.scrollIntoView({ block: 'start', inline: 'nearest' });
+    }
+  };
+  const startWrittenOutcome = (container) => {
+    stopRunOutcome();
+    const isCurrent = () => active() && panel.contains(container);
+    const confirmedCollection = {
+      collection_status: 'collection_closed', close_reason: model.close_reason, accepted_answers: model.accepted_answers,
+      planned_total: model.planned_total,
+    };
+    const findHistory = () => panel.querySelector('[data-written-final-timeline]');
+    let history;
+    let historyHeight;
+    let followEnd;
+    const rememberHistoryScroll = () => {
+      const currentHistory = findHistory();
+      if (currentHistory === history && currentHistory?.clientHeight !== historyHeight) return;
+      history = currentHistory;
+      historyHeight = history?.clientHeight;
+      followEnd = history && history.scrollHeight - historyHeight - history.scrollTop <= 1;
+    };
+    rememberHistoryScroll();
+    const layout = new ResizeObserver(() => {
+      if (!isCurrent()) return;
+      if (findHistory() !== history) rememberHistoryScroll();
+      if (followEnd && history) history.scrollTop = history.scrollHeight;
+      historyHeight = history?.clientHeight;
+    });
+    const onAccessDenied = () => {
+      if (!isCurrent()) return;
+      outcomeAccessDenied = true;
+      if (hasFinalSituation(model)) model.final_situation = null;
+      visibleTimeline = null;
+      finalSubmission = null;
+      finalIntermission = null;
+      const deniedHistory = findHistory();
+      if (deniedHistory?.contains(document.activeElement)) container.focus({ preventScroll: true });
+      deniedHistory?.remove();
+      panel.querySelector('[data-written-final-as-outcome]')?.remove();
+    };
+    let stopMounted;
+    const observer = new MutationObserver(() => {
+      if (!isCurrent()) stop();
+    });
+    const stop = () => {
+      observer.disconnect();
+      layout.disconnect();
+      panel.removeEventListener('scroll', rememberHistoryScroll, true);
+      stopMounted?.();
+    };
+    stopRunOutcome = stop;
+    observer.observe(panel, { attributes: true, attributeFilter: ['class'], childList: true });
+    layout.observe(panel);
+    layout.observe(container);
+    panel.addEventListener('scroll', rememberHistoryScroll, true);
+    void import('../screen-loaders.js').then(({ loadProcessing }) => loadProcessing()).then(({ mountAssessmentOutcome }) => {
+      if (isCurrent()) {
+        stopMounted = mountAssessmentOutcome({
+          assessmentId: identity, confirmedCollection, container, isCurrent, onHome: openOwnDashboard, onAccessDenied,
+        });
+        revealFinalCard(container);
+      }
+    }).catch(() => {
+      if (isCurrent()) feedback('Не удалось открыть сведения о результате.');
+    });
+  };
   const render = () => {
     if (!current()) return;
     const as = model.current_situation;
     const active = !acceptedClosure && model.state === 'active' && as?.state === 'active';
     const explicit = explicitOpening(model);
+    const inlineFinal = confirmedInlineClosure(model);
+    const awaitsClosedProjection = closesWrittenCollection(acceptedClosure) && !inlineFinal;
     const previousHistory = panel.querySelector('.assessment-run-history');
+    const previousOutcome = panel.querySelector('[data-written-outcome]');
+    const previousExpiry = panel.querySelector('[data-written-expiry]');
     const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
     let suspendedFinish;
     if (confirmation) {
@@ -741,14 +889,40 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const closedHeading = previousSituation?.close_reason === 'explicit_submission' ? 'Ответ принят' :
       ['empty_submission', 'participant_skipped'].includes(previousSituation?.close_reason) ? 'Ситуация завершена без ответа' : '';
     const wasClosed = previousHistory?.hasAttribute('data-written-closed-context');
-    const keepHistory = sameSituation || (earlierTimeline && previousHistory &&
-      (!explicit || previousHistory.dataset.situationId === String(previousSituation?.situation_id)));
+    const markup = structured ? writtenTimeline(entries) :
+      writtenActive ? situationContent(as, true, model.planned_total) : null;
+    if (explicit && markup !== null) visibleTimeline = { situationId: as.situation_id, position: as.position, markup };
+    else if (explicit && earlierTimeline && previousSituation) {
+      visibleTimeline = { situationId: previousSituation.situation_id, position: previousSituation.position, markup: earlierTimeline };
+    }
+    const hasServerFinal = hasFinalSituation(model);
+    const serverSituation = hasServerFinal && !outcomeAccessDenied ? confirmedFinalSituation(model) : null;
+    const serverEntries = serverSituation ? readWrittenEntries(serverSituation) : null;
+    const serverText = acceptedWrittenText(serverSituation);
+    const completedSubmission = inlineFinal && !hasServerFinal && model.close_reason === 'route_completed' ? finalSubmission : null;
+    const precedingSituation = inlineFinal && !hasServerFinal ? finalIntermission : null;
+    const precedingReply = acceptedWrittenText(precedingSituation);
+    const finishedReply = serverText ? { situationId: serverSituation.situation_id, text: serverText }
+      : completedSubmission?.text ? completedSubmission
+        : precedingReply ? { situationId: precedingSituation.situation_id, text: precedingReply } : null;
+    const closedSituationId = completedSubmission?.situationId ?? precedingSituation?.situation_id ??
+      (as?.state === 'closed' ? as.situation_id : null);
+    const matchesClosedSituation = closedSituationId ? visibleTimeline?.situationId === closedSituationId :
+      model.close_reason === 'route_completed' && visibleTimeline?.position === model.planned_total - 1;
+    const matchesPendingSituation = awaitsClosedProjection && (acceptedClosure.expected_state === 'between'
+      ? visibleTimeline?.position === acceptedClosure.expected_position - 1
+      : visibleTimeline?.situationId === acceptedClosure.situation_id);
+    const finalTimeline = (inlineFinal && matchesClosedSituation) || matchesPendingSituation ? visibleTimeline : null;
+    const finalSituationId = hasServerFinal ? serverSituation?.situation_id : finishedReply?.situationId ?? finalTimeline?.situationId;
+    const serverMarkup = serverEntries ? writtenTimeline(serverEntries) : serverSituation ? writtenMaterials(serverSituation) : '';
+    const finalMarkup = hasServerFinal ? serverMarkup : finalTimeline?.markup ?? '';
+    const keepHistory = sameSituation || (previousHistory && (
+      (earlierTimeline && (!explicit || previousHistory.dataset.situationId === String(previousSituation?.situation_id))) ||
+      (finalSituationId && previousHistory.dataset.situationId === String(finalSituationId))));
     const scrollTop = keepHistory ? previousHistory.scrollTop : 0;
     const disclosures = keepHistory ? [...previousHistory.querySelectorAll('details')].map(item => item.open) : [];
     const wasAtEnd = keepHistory && (scrollTop > 0 || (explicit && wasClosed)) &&
       previousHistory.scrollHeight - previousHistory.clientHeight - scrollTop <= 1;
-    const markup = structured ? writtenTimeline(entries) :
-      writtenActive ? situationContent(as, true, model.planned_total) : null;
     const sameWritten = sameSituation && markup !== null && timelineMarkup !== null;
     const writtenLayout = explicit || structured || Boolean(earlierTimeline);
     // A receipt check may restore a prior fragment after the next editor has already rendered.
@@ -782,9 +956,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
     const beforeStart = explicit && !acceptedClosure && model.position === 0 && ['planned', 'preparing', 'ready'].includes(model.state);
     const expiry = explicit && model.waiting_for_result && Object.hasOwn(expiryTitles, model.close_reason) ? model.close_reason : '';
+    const headingIsFinal = inlineFinal || awaitsClosedProjection || Boolean(expiry);
+    const closingHeading = usesWrittenOutcome(model) ? '<h1 data-written-expiry-title data-written-closing-title hidden>Моя оценка</h1>' : '';
     const heading = explicit ? (active || between
-      ? writtenProgress(active ? as.position : Math.max(0, model.position - 1), model.planned_total, model.closed_situations, between)
-      : beforeStart ? '' : '<h1' + (expiry ? ' data-written-expiry-title>Моя оценка' : '>Оценка 4К') + '</h1>') : structured || earlierTimeline
+      ? writtenProgress(active ? as.position : Math.max(0, model.position - 1), model.planned_total, model.closed_situations, between) + closingHeading
+      : beforeStart ? '' : '<h1' + (headingIsFinal ? ' data-written-expiry-title>Моя оценка' : '>Оценка 4К') + '</h1>') : structured || earlierTimeline
       ? writtenProgress(structured ? as.position : Math.max(0, model.position - 1), model.planned_total) :
       '<h1>Оценка 4К</h1><p' + (writtenActive ? ' data-written-plan' : '') + '>Ситуаций в плане: ' +
       model.planned_total + '</p><p data-timer></p>';
@@ -833,14 +1009,41 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       Boolean(open), preparationFailed, open + prepareAgain + refreshControl + retry, closedHeading) + (between ? finish : '') : '';
     const acceptedCount = Number.isSafeInteger(model.accepted_answers) &&
       model.accepted_answers >= 0 && model.accepted_answers <= model.planned_total
-      ? '<p>Принято ' + quantity(model.accepted_answers, { one: 'ответ', few: 'ответа', many: 'ответов' }) +
+      ? '<p>' + (pluralRules.select(model.accepted_answers) === 'one' ? 'Принят ' : 'Принято ') +
+        quantity(model.accepted_answers, { one: 'ответ', few: 'ответа', many: 'ответов' }) +
         ' из ' + model.planned_total + '.</p>' : '';
-    const final = expiry ? '<section class="assessment-written-stage" data-written-expiry="' + expiry +
+    const expiryNotice = expiry && (!inlineFinal || !expiryAcknowledged()) ? '<section class="assessment-written-stage" data-written-expiry="' + expiry +
       '"><span data-written-stage-emblem aria-hidden="true">4К</span><p data-written-stage-byline>4К Ассистент</p><h2>' +
       expiryTitles[expiry] + '</h2>' + acceptedCount + '<p>' + (expiry === 'time_budget'
-        ? 'Черновик текущей ситуации не вошёл в оценку.' : 'Сбор ответов завершён.') + '</p>' +
-      '<button class="primary-button" data-result>Далее</button></section>' :
-      completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>';
+        ? 'В итог войдут принятые ответы.' : 'Сбор ответов завершён.') + '</p>' +
+      '<button class="primary-button" data-result>Далее</button></section>' : '';
+    const final = expiryNotice || (inlineFinal
+      ? '<section class="assessment-written-stage" data-written-outcome tabindex="-1"><h2>Оценка завершена</h2>' +
+        '<button class="ghost-button" data-written-home>К моим оценкам</button></section>' :
+      completion + '<p>Ожидаем результаты оценки.</p><button class="primary-button" data-result>Перейти к результату</button>');
+    const acceptedReplyMarkup = finishedReply ? '<article class="assessment-written-outgoing" data-written-outgoing ' +
+      'data-written-final-reply data-assessment-role="own"><strong>Вы</strong><p>' + escape(finishedReply.text) + '</p></article>' : '';
+    const finalHistory = finalSituationId
+      ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" ' +
+        'tabindex="0" data-written-final-timeline data-situation-id="' + escape(finalSituationId) + '">' +
+        '<div class="assessment-written-thread">' + finalMarkup + '</div>' + acceptedReplyMarkup + '</div>' : '';
+    const situationReason = serverSituation?.close_reason ?? completedSubmission?.close_reason ?? precedingSituation?.close_reason;
+    const closedCase = hasServerFinal ? serverSituation : as;
+    const interrupted = closedCase?.state === 'closed' && closedCase.close_reason === model.close_reason &&
+      (expiry || model.close_reason === 'participant_finished');
+    let finalSituationLabel = '';
+    if (inlineFinal && !outcomeAccessDenied) {
+      if (Object.hasOwn(finalSituationLabels, situationReason)) {
+        const labeledSituation = serverSituation ?? precedingSituation;
+        const prefix = labeledSituation ? 'Ситуация ' + (labeledSituation.position + 1) + ' · ' : '';
+        finalSituationLabel = prefix + finalSituationLabels[situationReason];
+      } else if (interrupted) finalSituationLabel = 'Текущая ситуация прервана';
+      else if (model.close_reason === 'participant_finished') finalSituationLabel = 'Оценка завершена досрочно';
+    }
+    const finalSituationOutcome = finalSituationLabel
+      ? '<p data-written-final-as-outcome>' + finalSituationLabel + '.</p>' : '';
+    const closedProjectionNotice = '<section class="assessment-written-stage" data-written-closure-pending>' +
+      '<h2>Завершаем оценку</h2><p>Действие принято. Нужно обновить состояние.</p></section>';
     const confirmButton = '<button class="' + (enhanced ? 'ghost-button' : 'primary-button') + '" data-confirm-action></button>';
     const cancelButton = '<button class="' + (enhanced ? 'primary-button' : 'ghost-button') + '" data-cancel-action>Отмена</button>';
     const confirmMarkup = '<section data-action-confirmation hidden aria-labelledby="assessment-action-title"' +
@@ -851,7 +1054,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         confirmButton + cancelButton) + '</section>';
     panel.innerHTML = heading + '<p role="status" aria-live="polite"></p>' +
       instructions +
-      (model.waiting_for_result ? final : showReadiness ? stage :
+      (model.waiting_for_result ? finalHistory + finalSituationOutcome + final : awaitsClosedProjection ? finalHistory + closedProjectionNotice : showReadiness ? stage :
         active ? '<div class="assessment-run-history app-chat-history" role="region" aria-label="Материалы и история ситуации" tabindex="0" data-situation-id="' +
           escape(as.situation_id) + '">' + (structured || (written && enhanced) ? '<div class="assessment-written-thread">' + markup + '</div>' :
             markup ?? situationContent(as, false, model.planned_total)) +
@@ -866,13 +1069,18 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '" data-pending-command aria-label="Предыдущая отправка">' +
       '<div data-pending-preview><h3>Предыдущая отправка</h3><p data-pending-text></p>' +
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
+      (usesWrittenOutcome(model) ? '<div data-written-pending-assistant hidden><span data-written-stage-emblem aria-hidden="true">4К</span>' +
+        '<p data-written-stage-byline>4К Ассистент</p></div>' : '') +
       (enhanced ? '<p data-written-pending-status aria-live="polite"></p>' +
+        (usesWrittenOutcome(model) ? '<p data-written-pending-guidance hidden></p>' : '') +
         '<p data-written-pending-hint hidden>Повторно отправлять ответ не нужно.</p>' : '') +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
       '<button class="hidden ghost-button" data-withdraw-delivery>Отменить неподтверждённое действие</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
       (showReadiness ? '' : refreshControl) +
       displacedMarkup() + (active ? '</div>' : '');
+    const outcome = panel.querySelector('[data-written-outcome]');
+    if (outcome && previousOutcome) outcome.replaceWith(previousOutcome);
     if (keepHistory) {
       const history = panel.querySelector('.assessment-run-history');
       history.querySelectorAll('details').forEach((item, index) => {
@@ -881,7 +1089,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
     timer();
     syncControls();
-    const showLatest = (earlierTimeline && submittedReply) || (!wasClosed && acceptedWrittenText(previousSituation));
+    const showLatest = (earlierTimeline && submittedReply) || (!wasClosed && acceptedWrittenText(previousSituation)) ||
+      (finishedReply && !previousHistory?.querySelector('[data-written-final-reply]'));
     if (keepHistory || showLatest) {
       const history = panel.querySelector('.assessment-run-history');
       history.scrollTop = wasAtEnd || showLatest ? history.scrollHeight : scrollTop;
@@ -893,17 +1102,25 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       try { await preparePlanned(); }
       finally { if (explicit) prepareButton.disabled = false; }
     }));
-    panel.querySelector('[data-written-home]')?.addEventListener('click', async () => {
-      const { loadDashboard } = await import('../screen-loaders.js');
-      const { openDashboard } = await loadDashboard();
-      if (current()) openDashboard({ refresh: true });
-    });
+    panel.querySelector('[data-written-home]')?.addEventListener('click', () => void openOwnDashboard());
     panel.querySelector('[data-result]')?.addEventListener('click', async () => {
+      if (inlineFinal) {
+        expiryContinued = true;
+        try { window.sessionStorage.setItem(expiryAckKey, expiryAckValue()); }
+        catch { /* Continue in the current screen if storage is unavailable. */ }
+        render();
+        return;
+      }
       const { loadProcessing } = await import('../screen-loaders.js');
       const { openProcessing } = await loadProcessing();
       if (current()) openProcessing({ assessmentId: identity, confirmedCollection: { collection_status: 'collection_closed', close_reason: model.close_reason } });
     });
-    panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
+    const refreshButton = panel.querySelector('[data-refresh]');
+    if (awaitsClosedProjection) {
+      refreshButton.hidden = false;
+      refreshButton.textContent = 'Проверить статус';
+    }
+    refreshButton.onclick = () => { void refresh(); };
     panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
     panel.querySelector('[data-withdraw-delivery]').onclick = () => {
       if (canWithdraw(pending?.request)) void runExclusive(withdrawDelivery);
@@ -961,6 +1178,16 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         save(kind);
       };
     }
+    if (outcome && !previousOutcome) {
+      startWrittenOutcome(outcome);
+      outcome.focus({ preventScroll: true });
+    } else if (inlineFinal && expiryNotice && !previousExpiry) {
+      const card = panel.querySelector('[data-written-expiry]');
+      const title = card.querySelector('h2');
+      title.tabIndex = -1;
+      title.focus({ preventScroll: true });
+      revealFinalCard(card);
+    }
   };
   const contentKey = (value) => JSON.stringify([
     value.state, value.position, value.planned_total, value.pending_action,
@@ -970,6 +1197,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     value.execution_contract, value.submission_contract, value.accepted_answers, value.current_situation?.reply_to,
     value.current_situation?.history?.map((x) => x.id), value.current_situation?.materials, value.current_situation?.presentation,
     value.participant_opening, value.closed_situations, value.previous_situation, value.close_reason, value.waiting_for_result,
+    Object.hasOwn(value, 'final_situation'), value.final_situation,
   ]);
   const showUnavailable = (error) => {
     const retired = isRetiredSpecialistError(error);
@@ -979,6 +1207,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     pending = null;
     sending = null;
     submittedReply = null;
+    finalSubmission = null;
+    finalIntermission = null;
+    visibleTimeline = null;
     failedWrittenSituation = null;
     editor = null;
     displacedDraft = '';
@@ -993,14 +1224,15 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       feedback('Оценка недоступна.');
       return true;
     }
-    model = { ...model, state: 'unavailable', current_situation: null, pending_action: null,
+    model = { ...model, state: 'unavailable', current_situation: null, final_situation: null, pending_action: null,
       waiting_for_result: false, allowed_actions: [], retry_target: null, status_message: 'Оценка недоступна.' };
     render();
     return true;
   };
-  const reflectsClosure = (view, request) => (view.state === 'collection_closed' && view.waiting_for_result) ||
-    (request.kind !== 'finish' && view.position > request.expected_position &&
-      view.current_situation?.situation_id !== request.situation_id);
+  const reflectsClosure = (view, request) => closesWrittenCollection(request) ? confirmedInlineClosure(view) :
+    (view.state === 'collection_closed' && view.waiting_for_result) ||
+      (request.kind !== 'finish' && view.position > request.expected_position &&
+        view.current_situation?.situation_id !== request.situation_id);
   const applyModel = (next, reading, afterAcceptedAction) => {
     if (!active() || reading <= appliedRead || (acceptedClosure &&
         (next.assignment_id !== model.assignment_id || !submissionMode(next) || !reflectsClosure(next, acceptedClosure)))) return;
@@ -1027,6 +1259,19 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         before?.situation_id === localDraft.situationId ? before.position : undefined);
       if (recovery?.editor === localDraft) recovery.editor = null;
     }
+    if (confirmedInlineClosure(next)) notice = '';
+    if (confirmedInlineClosure(next) && !hasFinalSituation(next) && hasFinalSituation(model)) {
+      next = { ...next, final_situation: model.final_situation };
+    }
+    if (hasFinalSituation(next)) {
+      if (outcomeAccessDenied) next = { ...next, final_situation: null };
+      finalSubmission = null;
+      finalIntermission = null;
+      visibleTimeline = null;
+    } else if (confirmedInlineClosure(next) && model?.state === 'between' && next.position === model.position &&
+        (!after || after.state === 'cancelled') && ['participant_finished', 'calendar_deadline'].includes(next.close_reason)) {
+      finalIntermission = closedWrittenSituation(model);
+    }
     const changed = !model || acceptedClosure || contentKey(next) !== contentKey(model);
     if (explicitOpening(next)) {
       timeAnchor = { seconds: next.remaining_seconds, receivedAt: performance.now() };
@@ -1045,6 +1290,15 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (changed || editorChanged) render();
     else { timer(); syncControls(); }
     return true;
+  };
+  const applyClosedConflict = (error) => {
+    const view = error.closedRuntime;
+    if (!active() || !usesWrittenOutcome(model) || !confirmedInlineClosure(view) ||
+        !isRuntimeProjection(view) || view.waiting_for_result !== true ||
+        view.allowed_actions.length || !Number.isSafeInteger(view.position) ||
+        view.position < model.position || view.position > model.planned_total ||
+        view.planned_total !== model.planned_total) return false;
+    return applyModel(view, ++readSequence, false);
   };
   const readModel = async ({ afterAcceptedAction = false } = {}) => {
     if (unavailable) return;
@@ -1180,6 +1434,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     } catch (error) {
       if (!current() || editor !== draft || showUnavailable(error) || !draft.dirty ||
           draft.base.revision > base.revision) return;
+      if (applyClosedConflict(error)) return;
       if (error.status === 409) {
         draft.issue = 'checking';
         draft.checkAfter = readSequence;
@@ -1320,6 +1575,16 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
     pending = null;
     if (explicitOpening(model)) heldSeconds = null;
+    if (!outcomeAccessDenied && !hasFinalSituation(model) && closesWrittenCollection(request) && request.situation_id) {
+      const reason = request.kind === 'skip' ? 'participant_skipped' :
+        request.confirmation === 'empty' ? 'empty_submission' :
+          request.confirmation === 'answer' ? 'explicit_submission' : '';
+      if (reason) {
+        const text = reason === 'explicit_submission' && typeof request.text === 'string' && hasAnswerText(request.text)
+          ? request.text : '';
+        finalSubmission = { situationId: request.situation_id, close_reason: reason, text };
+      }
+    }
     if (!explicitOpening(model) && writtenActions() && request.confirmation === 'answer' && request.text) {
       submittedReply = { text: request.text, position: request.expected_position };
     }
@@ -1353,8 +1618,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         render();
       }
     }
+    if (finalSubmission && confirmedInlineClosure(model) && model.close_reason === 'route_completed' &&
+        !panel.querySelector('[data-written-final-as-outcome]')) render();
     persist();
-    try { if (!readAfterReceipt) await readModel({ afterAcceptedAction: true }); }
+    try { if (!readAfterReceipt && !hasFinalSituation(model)) await readModel({ afterAcceptedAction: true }); }
     catch {
       if (active()) notice = [notice, 'Не удалось обновить состояние оценки.'].filter(Boolean).join(' ');
     }
@@ -1398,6 +1665,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (explicitOpening(model)) heldSeconds = null;
     if (showUnavailable(error)) return;
     clearPendingReceipt(sent.request);
+    if (applyClosedConflict(error)) {
+      persist();
+      return;
+    }
     const restoredFragment = preserveUnacceptedAnswer(sent);
     persist();
     notice = error.status === 409 ? conflictMessage(sent.request.kind, error.code ?? error.message) : 'Не удалось выполнить команду.';
@@ -1651,7 +1922,8 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   panel.innerHTML = '<h1>Оценка 4К</h1><p role="status">Проверяем сохранённое состояние…</p>';
   try {
-    if (prepare) await preparePlanned();
+    if (initialModel) applyModel(verifyIdentity(initialModel), ++readSequence, false);
+    else if (prepare) await preparePlanned();
     else {
       await readModel();
       if (explicitOpening(model) && model.state === 'planned') await preparePlanned(true);

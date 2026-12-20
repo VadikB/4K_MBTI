@@ -30,26 +30,38 @@ const rememberCycleSnapshot = (view, snapshot) => {
 
 const isCycleSelected = (view) => view.ownerId === state.pendingUser?.id
   && view.identityEpoch === state.identityEpoch && view.cycleId === state.productCycleId;
-const isCycleViewCurrent = (view) => view === cycleView
-  && state.currentScreen === 'processing' && isCycleSelected(view);
+const isCycleViewCurrent = (view) => view === cycleView && (view.outcome
+  ? view.ownerId === state.pendingUser?.id && view.identityEpoch === state.identityEpoch
+    && view.outcome.container.isConnected && view.outcome.isCurrent()
+  : state.currentScreen === 'processing' && isCycleSelected(view));
 const canPollCycle = (view) => isCycleViewCurrent(view) && view.polling
   && !document.hidden && Date.now() < view.deadline;
 
+const clearCycleTimer = (view) => {
+  if (view.outcome) window.clearTimeout(view.timerId);
+  else clearProcessingTimer();
+};
+const stopCycleView = (view) => {
+  if (!view || view !== cycleView) return;
+  cycleView = null;
+  clearCycleTimer(view);
+  view.request?.abort();
+};
+
 document.addEventListener('visibilitychange', () => {
   if (!cycleView || !isCycleViewCurrent(cycleView)) return;
-  if (document.hidden) clearProcessingTimer();
+  if (document.hidden) clearCycleTimer(cycleView);
   else if (canPollCycle(cycleView)) void pollCycleStatus(cycleView);
+  else if (cycleView.outcome && cycleView.polling) renderWrittenOutcome(cycleView, 'waiting');
 });
 window.addEventListener('agent4k:assessment-context-cleared', () => {
-  cycleView?.request?.abort();
-  cycleView = null;
+  stopCycleView(cycleView);
   cycleSnapshotsByScope.clear();
 });
 export const openProcessing = ({ assessmentId, cycleId = state.productCycleId, confirmedCollection = null, completion = null } = {}) => {
   if (assessmentId) cycleId = assessmentId;
-  cycleView?.request?.abort();
-  const previous = cycleView && isCycleSelected(cycleView) && cycleView.cycleId === cycleId ? cycleView : null;
-  cycleView = null;
+  const previous = cycleView && !cycleView.outcome && isCycleSelected(cycleView) && cycleView.cycleId === cycleId ? cycleView : null;
+  stopCycleView(cycleView);
   if (!cycleId) {
     void import('./reports.js').then(({ openReports }) => openReports());
     return;
@@ -130,9 +142,25 @@ const hasFailedProcessing = (snapshot) => snapshot?.processing?.status === 'fail
 const availableReport = (snapshot) => ['ready', 'limited', 'no_result'].includes(snapshot?.report_status)
   ? snapshot.report_id || null : null;
 
-const cycleOutcomeKind = (snapshot) => {
-  if (hasFailedProcessing(snapshot)) return 'failed';
+const writtenAcceptedCount = (snapshot, confirmedCollection) => {
+  const reported = snapshot?.written_submission_progress?.answers_submitted;
+  const collected = confirmedCollection.accepted_answers;
+  const valid = (value) => Number.isSafeInteger(value) && value >= 0;
+  if (valid(reported) && valid(collected) && reported !== collected) return null;
+  return valid(reported) ? reported : valid(collected) ? collected : null;
+};
+
+const cycleOutcomeKind = (snapshot, confirmedCollection) => {
+  const failed = hasFailedProcessing(snapshot);
+  const accepted = confirmedCollection ? writtenAcceptedCount(snapshot, confirmedCollection) : null;
+  if (failed && !confirmedCollection) return 'failed';
+  if (confirmedCollection && accepted === 0) return 'empty';
   if (availableReport(snapshot)) {
+    if (confirmedCollection) {
+      if (snapshot.report_has_no_skill_results === true) return 'noResult';
+      if (snapshot.result_summary?.kind === 'without_score') return 'withoutScore';
+      return snapshot.result_summary?.program_coverage === 'partial' ? 'limited' : 'ready';
+    }
     if (snapshot.report_status === 'no_result' || snapshot.report_has_no_skill_results === true) return 'noResult';
     const partial = snapshot.partial_result;
     if (partial?.contract_version === 'm8-partial-result/1.2.0'
@@ -146,6 +174,7 @@ const cycleOutcomeKind = (snapshot) => {
       || partial?.limitation_reasons?.length > 0;
     return limited ? 'limited' : 'ready';
   }
+  if (confirmedCollection) return failed ? 'failed' : 'waiting';
   if (!hasConfirmedClosure(snapshot)) return 'confirmationError';
   return EXPIRY_REASONS.has(snapshot.close_reason) ? 'expired' : 'waiting';
 };
@@ -157,6 +186,106 @@ const addOutcomeButton = (label, handler) => {
   button.addEventListener('click', handler);
   processingOutcomeActions.appendChild(button);
   return button;
+};
+
+const writtenOutcomeCopy = {
+  waiting: ['Оценка завершена', 'Можно закрыть страницу. Отчёт появится в разделе «Мои оценки».'],
+  offline: ['Оценка завершена', 'Не удалось узнать, готов ли отчёт. Проверьте подключение к интернету.'],
+  empty: ['Оценка завершена', 'Нет принятых текстовых ответов. Баллы не рассчитаны.'],
+  ready: ['Ваш отчёт готов', 'Отчёт также доступен в разделе «Мои оценки».'],
+  limited: ['Ваш отчёт готов', 'По части навыков данные неполные. В отчёте указано, что удалось оценить.'],
+  noResult: ['Ваш отчёт готов', 'Ответы приняты. По ним не удалось выставить баллы.'],
+  withoutScore: ['Ваш отчёт готов', 'Ответы приняты. Общий балл не выставлен.'],
+  failed: ['Отчёт пока не готов', 'Вернитесь в «Мои оценки» позже или свяжитесь с организатором через кабинет.'],
+  accessDenied: outcomeCopy.accessDenied,
+  unavailable: outcomeCopy.unavailable,
+};
+
+const openCycleReport = (view, reportId) => {
+  if (!isCycleViewCurrent(view) || availableReport(view.snapshot) !== reportId) return;
+  stopCycleView(view);
+  openReport({ m8CycleId: view.cycleId,
+    m8AssessmentId: view.snapshot?.assessment_id || view.assessmentId, m8ReportId: reportId });
+};
+
+const addWrittenOutcomeAction = (actions, label, handler, primary = false) => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = primary ? 'primary-button' : 'ghost-button';
+  button.textContent = label;
+  button.addEventListener('click', handler);
+  actions.append(button);
+};
+
+const renderWrittenOutcome = (view, kind, { readError = false } = {}) => {
+  const { title, description, detail, actions, onHome } = view.outcome;
+  const snapshot = view.snapshot;
+  const reportId = availableReport(view.snapshot);
+  const [heading, text] = writtenOutcomeCopy[kind];
+  const emptySubmissions = snapshot?.written_submission_progress?.empty_submissions;
+  const accepted = writtenAcceptedCount(snapshot, view.confirmedCollection);
+  let copy = text;
+  if (kind === 'empty' && Number.isSafeInteger(emptySubmissions) && emptySubmissions > 0) {
+    copy = 'Ситуации сданы без текста ответа. Баллы не рассчитаны.';
+  }
+  if (accepted === null && kind === 'noResult') copy = 'Баллы по навыкам не выставлены.';
+  if (accepted === null && kind === 'withoutScore') copy = 'Общий балл не выставлен.';
+  const updating = Boolean(reportId && snapshot.latest_results_revision_id && snapshot.results_revision_id &&
+    snapshot.latest_results_revision_id !== snapshot.results_revision_id);
+  const planned = view.confirmedCollection.planned_total;
+  const progress = kind === 'waiting' && accepted !== null && Number.isSafeInteger(planned) && accepted <= planned
+    ? `Принято ${accepted} из ${planned}. Готовим ваш отчёт.` : '';
+  const extra = updating && readError ? 'Не удалось проверить обновление. Доступна опубликованная версия.' :
+    updating ? 'Доступна опубликованная версия. Обновление отчёта пока недоступно.' : progress;
+  if (title.textContent !== heading) title.textContent = heading;
+  if (description.textContent !== copy) description.textContent = copy;
+  description.hidden = !copy;
+  if (detail.textContent !== extra) detail.textContent = extra;
+  detail.hidden = !extra;
+  const showRetry = kind === 'offline' || kind === 'failed' || (kind === 'waiting' && Date.now() >= view.deadline) || updating;
+  const actionsKey = JSON.stringify([reportId, showRetry]);
+  if (actionsKey === view.actionsKey) return;
+  view.actionsKey = actionsKey;
+  const focusedLabel = actions.contains(document.activeElement) ? document.activeElement.textContent : null;
+  actions.replaceChildren();
+  if (reportId) addWrittenOutcomeAction(actions, 'Открыть отчёт', () => openCycleReport(view, reportId), true);
+  if (showRetry) addWrittenOutcomeAction(actions, 'Проверить статус', () => void pollCycleStatus(view), !reportId);
+  addWrittenOutcomeAction(actions, 'К моим оценкам', () => {
+    if (!isCycleViewCurrent(view)) return;
+    stopCycleView(view);
+    onHome();
+  }, !reportId && !showRetry);
+  if (focusedLabel) {
+    const sameAction = [...actions.children].find(button => button.textContent === focusedLabel);
+    (sameAction || title).focus({ preventScroll: true });
+  }
+};
+
+export const mountAssessmentOutcome = ({ assessmentId, confirmedCollection, container, isCurrent, onHome, onAccessDenied }) => {
+  stopCycleView(cycleView);
+  const ownerId = state.pendingUser?.id;
+  const view = {
+    cycleId: assessmentId, assessmentId, ownerId, scopeKey: JSON.stringify([ownerId, assessmentId]),
+    identityEpoch: state.identityEpoch, confirmedCollection, snapshot: confirmedCollection,
+    deadline: Date.now() + 60000, delay: CYCLE_POLL_INTERVAL_MS, polling: false,
+  };
+  container.innerHTML = '<span data-written-stage-emblem aria-hidden="true">4К</span>' +
+    '<p data-written-stage-byline>4К Ассистент</p><div role="status" aria-live="polite">' +
+    '<h2 tabindex="-1"></h2><p data-outcome-detail></p><p data-outcome-description></p></div>' +
+    '<div class="assessment-written-stage-actions"></div>';
+  view.outcome = { container, isCurrent, onHome, onAccessDenied, title: container.querySelector('h2'),
+    description: container.querySelector('[data-outcome-description]'), detail: container.querySelector('[data-outcome-detail]'),
+    actions: container.querySelector('.assessment-written-stage-actions') };
+  cycleView = view;
+  renderWrittenOutcome(view, cycleOutcomeKind(view.snapshot, confirmedCollection));
+  view.outcome.title.focus({ preventScroll: true });
+  void pollCycleStatus(view);
+  return () => stopCycleView(view);
+};
+
+const renderStatus = (view, kind, options) => {
+  if (view.outcome) renderWrittenOutcome(view, kind, options);
+  else renderCycleOutcome(view, kind, options);
 };
 
 const confirmedProgress = (snapshot) => {
@@ -223,13 +352,7 @@ const renderCycleOutcome = (view, kind, { readError = false } = {}) => {
   view.actionsKey = actionsKey;
   processingOutcomeActions.replaceChildren();
   if (reportId) {
-    addOutcomeButton(failedWithReport ? 'Открыть отчёт с ограничениями' : 'Посмотреть результат', () => {
-      if (!isCycleViewCurrent(view) || availableReport(view.snapshot) !== reportId) return;
-      clearProcessingTimer();
-      view.request?.abort();
-      openReport({ m8CycleId: view.cycleId,
-        m8AssessmentId: view.snapshot?.assessment_id || view.assessmentId, m8ReportId: reportId });
-    });
+    addOutcomeButton(failedWithReport ? 'Открыть отчёт с ограничениями' : 'Посмотреть результат', () => openCycleReport(view, reportId));
   }
   if (retry) {
     const button = addOutcomeButton(retry, () => void pollCycleStatus(view));
@@ -249,7 +372,8 @@ const renderCycleOutcome = (view, kind, { readError = false } = {}) => {
 
 const pollCycleStatus = async (view) => {
   if (!isCycleViewCurrent(view) || view.completionPending) return;
-  clearProcessingTimer();
+  if (view.outcome && view.request) return;
+  clearCycleTimer(view);
   view.request?.abort();
   const request = new AbortController();
   view.request = request;
@@ -257,34 +381,52 @@ const pollCycleStatus = async (view) => {
   view.polling = false;
   try {
     const response = await fetchWithDeadline('/users/assessment/m8/assessments/' + encodeURIComponent(view.cycleId) + '/status', {
-      credentials: 'same-origin', signal: request.signal,
+      credentials: 'same-origin', cache: 'no-store', signal: request.signal,
     }, 4000);
     if (!isCurrent()) return;
     if ([401, 403, 404].includes(response.status)) {
       view.snapshot = null;
       cycleSnapshotsByScope.delete(view.scopeKey);
-      renderCycleOutcome(view, response.status === 404 ? 'unavailable' : 'accessDenied');
+      view.outcome?.onAccessDenied?.();
+      renderStatus(view, response.status === 404 ? 'unavailable' : 'accessDenied');
+      if (view.outcome && response.status === 401) {
+        await readApiResponse(response, 'Сессия входа истекла.', { isCurrent: () => isCycleViewCurrent(view) }).catch(() => {});
+      }
       return;
     }
     const snapshot = await readApiResponse(response, 'Не удалось получить состояние оценки.');
     if (!isCurrent()) return;
     if (snapshot.assessment_id !== view.cycleId) throw new Error('Получен статус другой оценки.');
-    rememberCycleSnapshot(view, snapshot);
-    const kind = cycleOutcomeKind(snapshot);
-    renderCycleOutcome(view, kind);
+    if (view.outcome) view.snapshot = snapshot;
+    else rememberCycleSnapshot(view, snapshot);
+    const kind = cycleOutcomeKind(snapshot, view.confirmedCollection);
+    renderStatus(view, kind);
     view.polling = ['waiting', 'expired'].includes(kind);
     if (canPollCycle(view)) {
-      state.processingTimerId = window.setTimeout(() => {
+      const timerId = window.setTimeout(() => {
         if (canPollCycle(view)) void pollCycleStatus(view);
-      }, view.delay);
+        else if (view.outcome && isCycleViewCurrent(view) && !document.hidden) renderWrittenOutcome(view, 'waiting');
+      }, view.outcome ? Math.min(view.delay, view.deadline - Date.now()) : view.delay);
+      if (view.outcome) view.timerId = timerId;
+      else state.processingTimerId = timerId;
       view.delay = Math.min(15000, view.delay * 1.5);
     }
   } catch (_error) {
     if (!isCurrent()) return;
+    if (view.outcome) {
+      const previousKind = cycleOutcomeKind(view.snapshot, view.confirmedCollection);
+      // A failed refresh cannot revoke a previously published report.
+      // Explicit access errors above clear the snapshot. Opening rechecks access.
+      const keep = previousKind === 'empty' || availableReport(view.snapshot);
+      renderWrittenOutcome(view, keep ? previousKind : 'offline', { readError: true });
+      return;
+    }
     const confirmed = hasConfirmedClosure(view.snapshot) || hasFailedProcessing(view.snapshot)
       || Boolean(availableReport(view.snapshot));
     const previousKind = cycleOutcomeKind(view.snapshot);
     const kind = confirmed ? (previousKind === 'waiting' ? 'offline' : previousKind) : 'confirmationError';
     renderCycleOutcome(view, kind, { readError: true });
+  } finally {
+    if (view.request === request) view.request = null;
   }
 };

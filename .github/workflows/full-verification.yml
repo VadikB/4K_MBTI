@@ -101,6 +101,12 @@ jobs:
         shell: bash
         run: python -B -m tests.ui05_06_ci "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Confirm 16 UI-07 PostgreSQL scenarios
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m tests.ui07_final_m6_ci --db "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Check integration run writes
         if: always()
         run: python scripts/check_run_artifacts.py --clean
@@ -260,6 +266,37 @@ jobs:
             tests/integration/test_ui05_06_m6_joint.py::test_same_written_assessment_while_m6_is_running
           python -B -m tests.ui05_06_ci "$proof_dir/results.xml" --browser-proof "$proof_dir/pytest" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: UI-07 final timeline and published report on one Assessment
+        id: ui07_final_m6
+        if: matrix.lane == 'fast'
+        shell: bash
+        env:
+          TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
+          DB_POOL_MIN_SIZE: "0"
+          PYTHON_DOTENV_DISABLED: "1"
+          P4K_UI07_FINAL_M6_LIVE_BROWSER: "1"
+        run: |
+          set -euo pipefail
+          proof_dir="$(mktemp -d "$RUNNER_TEMP/ui07-final-m6.XXXXXX")"
+          echo "proof_dir=$proof_dir" >> "$GITHUB_OUTPUT"
+          python -B -m pytest -p no:cacheprovider --run-integration -vv -rs \
+            --basetemp="$proof_dir/pytest" --junitxml="$proof_dir/results.xml" \
+            tests/integration/test_ui07_final_situation_m6_joint.py::test_final_situation_and_published_report_share_assessment_while_m6_is_held
+          python -B -m tests.ui07_final_m6_ci "$proof_dir/results.xml" "$proof_dir/pytest" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: UI-07 final Assessment evidence
+        if: always() && matrix.lane == 'fast' && steps.ui07_final_m6.outputs.proof_dir != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui07-final-m6-live
+          path: |
+            ${{ steps.ui07_final_m6.outputs.proof_dir }}/results.xml
+            ${{ steps.ui07_final_m6.outputs.proof_dir }}/pytest/*/ui07-final-m6-chromium.json
+            ${{ steps.ui07_final_m6.outputs.proof_dir }}/pytest/*/cleanup.json
+            !${{ steps.ui07_final_m6.outputs.proof_dir }}/pytest/*current/**
+          if-no-files-found: warn
 
       - name: Current Assessment in both cabinets
         if: matrix.lane == 'fast'

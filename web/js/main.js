@@ -201,7 +201,11 @@ const bootApp = async () => {
     }
   }
 
-  if ((hadStoredPendingUser || !restoredServerSession) && state.pendingUser?.id) {
+  // A fresh administrator session includes management data only. Resolve the participant's
+  // own card before routing the assessment link, just as on a subsequent page load.
+  const needsParticipantDashboard = screen === 'processing' && params.get('assessment_id')
+    && state.canAdmin && !state.adminDashboard?.is_superadmin && !state.dashboard;
+  if ((hadStoredPendingUser || !restoredServerSession || needsParticipantDashboard) && state.pendingUser?.id) {
     try {
       await restoreLocalUserSession();
     } catch (error) {
@@ -336,7 +340,18 @@ const bootApp = async () => {
         }
         const outcomeAssessmentId = screen === 'processing' && (params.get('assessment_id') || params.get('cycle_id'));
         if (outcomeAssessmentId) {
-          await openProcessingScreen({ assessmentId: outcomeAssessmentId });
+          const card = state.dashboard?.completed_assessments?.find(item =>
+            item.runtime_kind === 'assessment' && item.assessment_id === outcomeAssessmentId &&
+            item.assignment_id && ['open_processing', 'open_report'].includes(item.action));
+          if (card && params.get('assessment_id')) {
+            const owner = state.pendingUser?.id;
+            const epoch = state.identityEpoch;
+            const screenAtEntry = state.currentScreen;
+            const dashboard = await loadDashboard();
+            if (owner === state.pendingUser?.id && epoch === state.identityEpoch && screenAtEntry === state.currentScreen) {
+              await dashboard.openCompletedAssessment(card);
+            }
+          } else await openProcessingScreen({ assessmentId: outcomeAssessmentId });
           return;
         }
         const journey = await loadUserJourneyState();
