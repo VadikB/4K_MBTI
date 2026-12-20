@@ -1,5 +1,6 @@
 """Independent A05 HTTP and transaction evidence in an isolated PostgreSQL DB."""
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 
 import psycopg
@@ -95,19 +96,21 @@ def assignment_context(request, release_db, monkeypatch):
             VALUES(%s,%s,'admin','admin_add',FALSE),(%s,%s,'member','admin_add',TRUE)""",
             (organization, administrator, organization, second_participant),
         )
-        if program_kind == "specialist":
+        if program_kind in {"specialist", "educational"}:
             from tests.historical_specialist import before_retirement
 
-            before_retirement(monkeypatch)
             bank = load_catalog(ROOT / CATALOG_PATH)
-            published = specialist_publication.publish(
-                connection,
-                publisher=publisher,
-                baseline_configuration_id=legacy_configuration,
-                role_id=legacy_role,
-                route=[{"id": case, "version": version} for case, version in bank["cases"]],
-                reason="Synthetic A05 HTTP acceptance",
-            )
+            seeding = monkeypatch.context() if program_kind == "educational" else nullcontext(monkeypatch)
+            with seeding as setup:
+                before_retirement(setup)
+                published = specialist_publication.publish(
+                    connection,
+                    publisher=publisher,
+                    baseline_configuration_id=legacy_configuration,
+                    role_id=legacy_role,
+                    route=[{"id": case, "version": version} for case, version in bank["cases"]],
+                    reason="Synthetic A05 HTTP acceptance",
+                )
         else:
             published = publish_test_release(
                 connection,
@@ -118,6 +121,11 @@ def assignment_context(request, release_db, monkeypatch):
         definition = connection.execute(
             "SELECT * FROM assessment_program_definitions WHERE id=%s", (published["program_id"],)
         ).fetchone()
+        if program_kind == "educational":
+            definition = assessment_programs.publish_definition(
+                connection, program={**definition, "version": "2.3-edu", "name": "Синтетическая учебная программа"},
+                role_ids=[legacy_role], publisher_user_id=publisher,
+            )
         role = connection.execute(
             """SELECT role_profile_version_id FROM assessment_program_allowed_roles
             WHERE program_definition_id=%s""",
@@ -242,6 +250,92 @@ def publish_same_ref_alternate(connect, context):
     return alternate
 
 
+def reject_stale_assignment(client, context, request, release_db):
+    before = table_snapshot(release_db)
+    assert payload(client.post(context.assign_path, json=request), 409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
+    payload(receipt(client, context, request), 404)
+    assert assignment_pins(release_db, context.organization, request["operation_id"]) == []
+    assert table_snapshot(release_db) == before
+
+
+@pytest.mark.parametrize("assignment_context", ["educational"], indirect=True)
+def test_educational_and_early_written_specialist_reject_stale_forms_without_final_release(
+    release_db, assignment_context, monkeypatch,
+):
+    from Api import m5_one_reply_catalog
+    from Api.assessment import one_reply
+    from scripts.release_specialist_test import preview
+
+    context = assignment_context
+    educational = context.program
+
+    def simulated_stand(connection):
+        assert connection.info.dbname.startswith("specialist_release_pytest_")
+        assert connection.info.server_version // 10000 == 16 and connection.info.port != 55432
+        return "synthetic_only"
+
+    monkeypatch.setattr(one_reply, "admission", lambda: "synthetic_only")
+    monkeypatch.setattr(one_reply, "require_environment", simulated_stand)
+    contract = preview(package_version=m5_one_reply_catalog.PACKAGE_VERSION)
+    with release_db() as connection:
+        third_participant = connection.execute(
+            "INSERT INTO users(email) VALUES('a05-third@example.test') RETURNING id",
+        ).fetchone()["id"]
+        connection.execute(
+            """INSERT INTO organization_memberships
+            (organization_id,user_id,role,admission_source,is_participant)
+            VALUES(%s,%s,'member','admin_add',TRUE)""",
+            (context.organization, third_participant),
+        )
+
+    with TestClient(context.app) as admin, TestClient(context.app) as root:
+        sign_in(admin, context.administrator)
+        sign_in(root, context.publisher)
+        connect_program(root, context, educational["id"], "choose-edu-before-written")
+        confirm_questionnaire(admin, context)
+        old_accepted = {"assignment_ref": educational["assignment_ref"], "role_profile_version_id": context.role_id,
+                        "user_ids": [context.participants[0]], "operation_id": "edu-before-written"}
+        old_receipt = payload(admin.post(context.assign_path, json=old_accepted))
+        assert old_receipt["items"][0]["status"] == "assigned"
+        with release_db() as connection:
+            early = specialist_publication.publish(
+                connection, publisher=context.publisher, role_id=context.role_id, route=contract["route"],
+                reason="Synthetic early Specialist coexistence", package_version=m5_one_reply_catalog.PACKAGE_VERSION,
+            )
+            assert early["program_version"] == m5_one_reply_catalog.PROGRAM_VERSION
+            assert not connection.execute(
+                "SELECT 1 FROM assessment_program_definitions WHERE code=%s AND version=%s",
+                (m5_one_reply_catalog.PROGRAM_CODE, m5_one_reply_catalog.RELEASE_PROGRAM_VERSION),
+            ).fetchone()
+
+        current = connect_program(root, context, early["program_id"], "choose-early")
+        no_early_id = {"assignment_ref": current["assignment_ref"], "role_profile_version_id": context.role_id,
+                       "user_ids": [context.participants[1]], "operation_id": "stale-early-no-id"}
+        connect_program(root, context, educational["id"], "choose-educational")
+        reject_stale_assignment(admin, context, no_early_id, release_db)
+        reject_stale_assignment(admin, context, {**no_early_id, "program_definition_id": early["program_id"]}, release_db)
+        edu_request = {**no_early_id, "program_definition_id": educational["id"]}
+        edu_receipt = payload(admin.post(context.assign_path, json=edu_request))
+        assert edu_receipt["items"][0]["status"] == "assigned"
+        edu_pin, = assignment_pins(release_db, context.organization, edu_request["operation_id"])
+        assert edu_pin["program_definition_id"] == educational["id"]
+
+        connect_program(root, context, early["program_id"], "choose-early-again")
+        no_edu_id = {**no_early_id, "user_ids": [third_participant], "operation_id": "stale-edu-no-id"}
+        reject_stale_assignment(admin, context, no_edu_id, release_db)
+        reject_stale_assignment(admin, context, {**no_edu_id, "program_definition_id": educational["id"]}, release_db)
+        early_request = {**no_edu_id, "program_definition_id": early["program_id"]}
+        assert payload(admin.post(context.assign_path, json=early_request))["items"][0]["status"] == "assigned"
+        early_pin, = assignment_pins(release_db, context.organization, early_request["operation_id"])
+        assert early_pin["program_definition_id"] == early["program_id"]
+        assert payload(admin.post(context.assign_path, json=old_accepted)) == old_receipt
+        assert payload(receipt(admin, context, old_accepted)) == old_receipt
+        assert payload(admin.post(context.assign_path, json=edu_request)) == edu_receipt
+        assert payload(receipt(admin, context, edu_request)) == edu_receipt
+        assert assignment_pins(release_db, context.organization, edu_request["operation_id"]) == [edu_pin]
+
+
+@pytest.mark.parametrize("assignment_context", ["educational"], indirect=True)
 def test_educational_and_written_specialist_keep_exact_assignment_choices(
     release_db, assignment_context, monkeypatch,
 ):
@@ -249,11 +343,8 @@ def test_educational_and_written_specialist_keep_exact_assignment_choices(
     from scripts.release_specialist_test import publish_test_one_reply
 
     context = assignment_context
-    with release_db() as connection:
-        educational = assessment_programs.publish_definition(
-            connection, program={**context.program, "version": "2.3-edu", "name": "Синтетическая учебная программа"},
-            role_ids=[context.role_id], publisher_user_id=context.publisher,
-        )
+    educational = context.program
+
     def simulated_test(connection):
         assert connection.info.dbname.startswith("specialist_release_pytest_")
         assert connection.info.server_version // 10000 == 16 and connection.info.port != 55432
@@ -282,14 +373,19 @@ def test_educational_and_written_specialist_keep_exact_assignment_choices(
         connect_program(root, context, educational["id"], "choose-edu")
         confirm_questionnaire(admin, context)
 
-        assert payload(admin.post(context.assign_path, json=edu_request))["items"][0]["status"] == "assigned"
+        edu_receipt = payload(admin.post(context.assign_path, json=edu_request))
+        assert edu_receipt["items"][0]["status"] == "assigned"
         edu_pin, = assignment_pins(release_db, context.organization, "edu-exact")
         assert (edu_pin["program_definition_id"], edu_pin["catalog_version_id"], edu_pin["program_checksum"]) == (
             educational["id"], educational["catalog_version_id"], educational["definition_checksum"],
         )
         connect_program(root, context, written["program_id"], "choose-written")
         stale = {**written_request, "program_definition_id": educational["id"], "operation_id": "stale-edu"}
-        assert payload(admin.post(context.assign_path, json=stale), 409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
+        reject_stale_assignment(admin, context, stale, release_db)
+        no_program_id = {key: value for key, value in written_request.items() if key != "program_definition_id"}
+        reject_stale_assignment(admin, context, no_program_id, release_db)
+        assert payload(admin.post(context.assign_path, json=edu_request)) == edu_receipt
+        assert payload(receipt(admin, context, edu_request)) == edu_receipt
 
         assert payload(admin.post(context.assign_path, json=written_request))["items"][0]["status"] == "assigned"
         written_pin, = assignment_pins(release_db, context.organization, "written-exact")

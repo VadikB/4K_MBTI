@@ -458,11 +458,12 @@ def resolve(connection, *, organization_id: int, assignment_ref: str,
         if program_definition_id is None:
             raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     elif require_unambiguous_program and program_definition_id is None:
-        # An older web request without an ID cannot distinguish two editions
-        # that share an assignment ref. Context-bound callers select by sources.
+        # A stale web form may refer to either written edition, including one
+        # withdrawn since the form was opened. Context-bound callers use sources.
         alternate = connection.execute("""SELECT 1 FROM assessment_program_definitions
-            WHERE assignment_ref=%s AND code=%s AND version=%s AND status='published'""",
-            (assignment_ref, m5_one_reply_catalog.PROGRAM_CODE, m5_one_reply_catalog.RELEASE_PROGRAM_VERSION)).fetchone()
+            WHERE assignment_ref=%s AND code=%s AND version IN (%s,%s) AND status IN ('published','retired')""",
+            (assignment_ref, m5_one_reply_catalog.PROGRAM_CODE,
+             m5_one_reply_catalog.PROGRAM_VERSION, m5_one_reply_catalog.RELEASE_PROGRAM_VERSION)).fetchone()
         if alternate is not None:
             raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     if program_definition_id is not None and program['program_definition_id'] != program_definition_id:

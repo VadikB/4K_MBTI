@@ -1,6 +1,8 @@
 """Финал той же письменной оценки через HTTP при удерживаемой паре М6."""
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from datetime import timedelta
 import json
 import os
 from threading import Event, current_thread
@@ -11,20 +13,21 @@ import pytest
 from Api import m5_one_reply_catalog as bank
 from Api.assessment import aggregation, m6, m6_policy, one_reply_presentation, participant_opening, report, results, storage, submission, worker
 from Api.llm.priority import PrioritySlots
+from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
 from tests.assessment_report_fixture import ControlledReportGateway
 from tests.integration.test_one_reply_journey_db import drive, read, step
-from tests.integration.test_one_reply_ui_presentation_w02_db import _install_pinned
+from tests.integration.test_one_reply_ui_presentation_w02_db import _prepare_assessment, _publish_release
 from tests.integration.test_p4k_s24_02_db import open_case
 from tests.one_reply_m6 import evaluate
-from tests.one_reply_stand import controlled_as, issue, or_db, organization, prepare  # noqa: F401
-from tests.ui03_04_live_browser import check_live_final_browser
+from tests.one_reply_stand import ANSWERS, controlled_as, issue, or_db, organization  # noqa: F401
+from tests.ui03_04_live_browser import check_live_between_browser, check_live_final_browser
 
 
 pytestmark = pytest.mark.integration
 WAIT = 15
 BROWSER_AND_REPORT_WAIT = 100
-PROVIDER_WAIT = 150
+PROVIDER_WAIT = 220  # Both Chromium phases before releasing M6 can take up to 90 seconds each.
 
 
 def _counts(s):
@@ -47,10 +50,11 @@ def _counts(s):
 
 def test_final_situation_and_published_report_share_assessment_while_m6_is_held(or_db, monkeypatch, tmp_path):
     live_browser = os.getenv("P4K_UI07_FINAL_M6_LIVE_BROWSER") == "1"
-    program = _install_pinned(or_db, monkeypatch, package_version=bank.COMPLETENESS_PACKAGE_VERSION)
+    program = _publish_release(or_db, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         s.assignment = issue(s, program, s.participant, "ui07-final-while-m6-held")
-        prepare(s)
+        _prepare_assessment(s, ANSWERS)
+        assert payload(s.owner.post(s.url + "/runtime/prepare"))["state"] == "preparing"
         runtime_url = s.url + "/runtime"
         outcome_url = f"/users/assessment/m8/assessments/{s.identity}"
         other_tab = s.signed_in(s.participant)
@@ -59,26 +63,31 @@ def test_final_situation_and_published_report_share_assessment_while_m6_is_held(
         with s.connect.fresh() as connection:
             row = storage.assessment(connection, s.identity, lock=False)
             plan = row["plan_json"]
+            assert plan["admission"] == "shared_test"
+            assert row["program_definition_id"] == plan["program"]["id"] == program["program_id"]
+            assert plan["catalog"]["package"]["version"] == bank.RELEASE_PACKAGE_VERSION
+            assert plan["m6_mechanism"]["version"] == "3.10.0"
             assert row["assignment_id"] == s.assignment
+            assert checksum(plan) == row["plan_checksum"]
             assert m6_policy.starts_after_as(plan) and participant_opening.enabled(plan)
             assert plan["material_presentation"] == one_reply_presentation.REF
-            assert plan["program"]["version"] == bank.COMPLETENESS_PROGRAM_VERSION
+            assert plan["program"]["version"] == bank.RELEASE_PROGRAM_VERSION
             assert plan["calculation_rule"]["version"] == aggregation.PROGRAM_VERSION
 
         first = open_case(s, 0)["current_situation"]
         first_answer = "Предыдущий принятый текст A: сверю журнал заявок."
-        assert step(s, "submit", 0, text=first_answer)["accepted_answers"] == 1
-        second = open_case(s, 1)["current_situation"]
         assert [job["kind"] for job in drive(s, ["prepare", "review"], controlled_as)] == ["prepare", "review"]
+        s.clock.now += timedelta(seconds=11)
+        paused = step(s, "submit", 0, text=first_answer)
+        assert paused["state"] == "between" and paused["accepted_answers"] == 1
+        assert paused["remaining_seconds"] == 7189
         unsent = "Несданный черновик B: локальная формулировка до отправки."
-        draft = payload(s.owner.put(runtime_url + "/" + second["situation_id"] + "/draft", json={
-            "text": unsent, "expected_version": second["draft"]["version"],
-            "expected_revision": second["revision"], "edit_id": str(uuid4()),
-        }))
 
         dispatcher = worker.Dispatcher()
         dispatcher.slots = PrioritySlots(1)
         entered, release, report_finished = Event(), Event(), Event()
+        later_revision = str(uuid4())
+        later_entered, release_later = Event(), Event()
         provider_timed_out = Event()
         running = {}
         worker_threads = set()
@@ -99,6 +108,11 @@ def test_final_situation_and_published_report_share_assessment_while_m6_is_held(
 
         def controlled_report(connection, job):
             assert str(job["assessment_id"]) == s.identity
+            if job["payload"]["results_revision_id"] == later_revision:
+                later_entered.set()
+                assert release_later.wait(BROWSER_AND_REPORT_WAIT), "newer report barrier timed out"
+                process_report(connection, job, gateway=gateway)
+                return
             process_report(connection, job, gateway=gateway)
             with connection() as c:
                 state = c.execute("SELECT state FROM assessment_work WHERE id=%s", (job["id"],)).fetchone()["state"]
@@ -136,6 +150,12 @@ def test_final_situation_and_published_report_share_assessment_while_m6_is_held(
             }
             assert between["previous_situation"] == expected
 
+            s.clock.now += timedelta(minutes=8)
+            returning = payload(s.signed_in(s.participant).get(runtime_url))
+            assert returning["assessment_id"] == s.identity
+            assert returning["state"] == "between" and returning["previous_situation"] == expected
+            assert returning["current_situation"] == future
+            assert returning["remaining_seconds"] == between["remaining_seconds"] == 7189
             immediate = step(s, "finish", 2)
             before_reads = _counts(s)
             response = fresh_owner.get(runtime_url)
@@ -166,6 +186,33 @@ def test_final_situation_and_published_report_share_assessment_while_m6_is_held(
             try:
                 dispatcher.start()
                 assert entered.wait(WAIT), "M6 provider was not reached"
+                s.clock.now += timedelta(minutes=8)
+                reloaded = payload(s.signed_in(s.participant).get(runtime_url))
+                assert reloaded["assessment_id"] == s.identity and reloaded["assignment_id"] == s.assignment
+                assert reloaded["previous_situation"] == paused["previous_situation"]
+                assert reloaded["remaining_seconds"] == paused["remaining_seconds"] == 7189
+                assert reloaded["current_situation"]["state"] == "ready"
+                assert not reloaded["current_situation"]["materials"]
+                pause_browser = None
+                if live_browser:
+                    pause_browser = check_live_between_browser(
+                        s, previous=paused["previous_situation"], next_case=reloaded["current_situation"],
+                        draft_text=unsent, remaining=7189,
+                    )
+                    assert pause_browser["browser_pause_reloaded"] and pause_browser["browser_autosaved"]
+                    assert pause_browser["browser_explicit_open"] and pause_browser["editor_count"] == 1
+                    second = pause_browser["open_response"]["current_situation"]
+                    draft = read(s)["current_situation"]["draft"]
+                    assert draft["version"] == second["draft"]["version"] + 1 and draft["text"] == unsent
+                else:
+                    second = step(s, "next", 1)["current_situation"]
+                    draft = payload(s.owner.put(runtime_url + "/" + second["situation_id"] + "/draft", json={
+                        "text": unsent, "expected_version": second["draft"]["version"],
+                        "expected_revision": second["revision"], "edit_id": str(uuid4()),
+                    }))
+                assert second["situation_id"] == reloaded["current_situation"]["situation_id"]
+                assert [job["kind"] for job in drive(s, ["prepare", "review"], controlled_as)] == ["prepare", "review"]
+                assert not release.is_set() and not provider_timed_out.is_set()
                 expected, hidden, held_before = pool.submit(close_while_held).result(WAIT)
                 before_browser = check_live_final_browser(s, owner=fresh_owner, final=expected,
                                                          hidden=hidden) if live_browser else None
@@ -208,26 +255,66 @@ def test_final_situation_and_published_report_share_assessment_while_m6_is_held(
                 assert public["c67"]["coverage_context"]["assessment_plan"]["accepted_pairs"] == expected_pairs == 12
                 assert s.admin.get(report_url).status_code == 403
                 assert read(s)["final_situation"] == expected
-                after_browser = check_live_final_browser(s, owner=published_owner, final=expected, hidden=hidden,
-                                                         publication=publication) if live_browser else None
                 published_after = _counts(s)
                 assert published_before == published_after == {"commands": 5, "submissions": 2,
                     "m6_started": expected_pairs, "m6_attempts": expected_pairs,
                     "calculation_revisions": 1, "report_revisions": 1}
+
+                # Синтетическая ревизия B сохраняет факты той же оценки. Её отчёт
+                # удерживается штатной очередью, пока владелец читает опубликованный A.
+                later_result = deepcopy(saved["results"])
+                later_result["result_ref"]["id"] = later_revision
+                with s.connect() as connection:
+                    connection.execute("""INSERT INTO m8_result_revisions
+                        (id,results_id,revision_no,composition_checksum,payload_json,payload_checksum,reason,created_by)
+                        VALUES(%s,%s,2,%s,%s::jsonb,%s,'synthetic pending publication',%s)""",
+                        (later_revision, saved["id"], later_result["composition_checksum"],
+                         storage.dump(later_result), checksum(later_result), s.participant))
+                    closed = storage.assessment(connection, s.identity)
+                    assert closed["plan_checksum"] == row["plan_checksum"]
+                    later_work = storage.enqueue(connection, closed, kind="report", key=f"report:{later_revision}",
+                                                 payload={"results_revision_id": later_revision})
+                    assert later_work is not None
+                dispatcher.notify()
+                assert later_entered.wait(WAIT), "dispatcher did not start the newer report"
+                newer_before_reads = _counts(s)
+                still_ready = payload(published_owner.get(outcome_url + "/status"))
+                assert still_ready["latest_results_revision_id"] == later_revision
+                assert still_ready["results_revision_id"] == saved["revision_id"]
+                assert still_ready["report_id"] == publication["id"]
+                assert still_ready["result_summary"] == status["result_summary"]
+                assert payload(published_owner.get(report_url)) == public
+                after_browser = check_live_final_browser(
+                    s, owner=published_owner, final=expected, hidden=hidden,
+                    publication={**publication, "latest_results_revision_id": later_revision},
+                ) if live_browser else None
+                with s.connect.fresh() as connection:
+                    pending = connection.execute("SELECT state FROM assessment_work WHERE id=%s",
+                                                 (later_work["id"],)).fetchone()
+                    assert pending == {"state": "running"} and not release_later.is_set()
+                newer_after_reads = _counts(s)
+                assert newer_before_reads == newer_after_reads == {**published_after, "calculation_revisions": 2}
                 if live_browser:
                     (tmp_path / "ui07-final-m6-chromium.json").write_text(json.dumps({
+                        "program_version": plan["program"]["version"],
+                        "saved_plan": row["plan_checksum"],
+                        "pause_spent_seconds": paused["remaining_seconds"] - reloaded["remaining_seconds"],
+                        "pause_reloaded_and_opened": pause_browser["browser_explicit_open"],
                         "before_release": before_browser,
                         "after_publication": after_browser,
                         "held_before_reads": held_before,
                         "held_after_reads": held_after,
                         "published_before_reads": published_before,
                         "published_after_reads": published_after,
+                        "newer_before_reads": newer_before_reads,
+                        "newer_after_reads": newer_after_reads,
                         "m6_held_through_chromium": True,
                         "dispatcher_published": True,
                         "expected_pairs": expected_pairs,
                     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             finally:
                 release.set()
+                release_later.set()
                 dispatcher.stop()
                 for thread in tuple(worker_threads):
                     thread.join(WAIT)

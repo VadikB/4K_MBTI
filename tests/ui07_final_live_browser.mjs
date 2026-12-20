@@ -83,6 +83,10 @@ try {
     }
     expect(status.report_id).toBe(publication.id);
     expect(status.results_revision_id).toBe(publication.results_revision_id);
+    if (publication.latest_results_revision_id) {
+      expect(status.latest_results_revision_id).toBe(publication.latest_results_revision_id);
+      expect(status.latest_results_revision_id).not.toBe(status.results_revision_id);
+    }
     expect(status.result_summary.program_coverage).toBe('partial');
     await expect(outcome).toContainText('По части навыков данные неполные.');
     await expect(reportButton).toBeVisible();
@@ -108,6 +112,7 @@ try {
     chromium: true, same_assessment: true, same_assignment: true, same_owner: true,
     fresh_entry: true, reload: true, exact_final_materials: true, exact_accepted_reply: true, future_and_draft_hidden: true,
     premature_report_hidden: !publication, published_report_opened: Boolean(publication), browser_writes: writes.length,
+    published_while_newer_pending: Boolean(publication?.latest_results_revision_id),
   }));
 } finally {
   await browser.close();

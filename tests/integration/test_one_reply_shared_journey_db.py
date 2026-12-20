@@ -191,6 +191,10 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
             saved = c.execute("SELECT c67_json FROM m8_reports WHERE id=%s", (report["id"],)).fetchone()["c67_json"]
             assert saved["descriptive"]["wire"] == plan["m8_descriptive_wire"]
             assert [item["text"] for item in saved["descriptive"]["input"]["context"][:3]] == list(answers.values())
+        notes = report["c67"]["coverage_context"]["assessment_plan"]["interpretation_notes"]
+        assert notes and notes == saved["coverage_context"]["assessment_plan"]["interpretation_notes"]
+        assert not any(reason["code"] == "written_coverage"
+                       for reason in report["c67"]["partial_result"]["limitation_reasons"])
         assert "input" not in report["c67"]["descriptive"]
         assert not any(mark in json.dumps(report, ensure_ascii=False) for mark in ANSWER_MARKS)
         assert payload(s.owner.get(url)) == report

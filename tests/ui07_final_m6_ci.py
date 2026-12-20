@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree
 
+from tests.ui03_04_ci import is_release_plan
 from tests.ui05_06_ci import verify_cases
 
 
@@ -56,6 +57,7 @@ def _check_browser(receipt, *, published):
     if (not isinstance(receipt, dict) or any(receipt.get(flag) is not True for flag in BROWSER_FLAGS)
             or receipt.get("premature_report_hidden") is not (not published)
             or receipt.get("published_report_opened") is not published
+            or receipt.get("published_while_newer_pending") is not published
             or type(receipt.get("browser_writes")) is not int or receipt["browser_writes"] != 0):
         raise ValueError("Chromium did not confirm the expected UI-07 phase")
 
@@ -78,6 +80,9 @@ def verify(junit_path, pytest_dir):
     if len(receipts) != 1:
         raise ValueError("Exactly one UI-07 + M6 Chromium receipt is required")
     receipt = _read_receipt(receipts[0])
+    if (not is_release_plan(receipt) or receipt.get("pause_reloaded_and_opened") is not True
+            or type(receipt.get("pause_spent_seconds")) is not int or receipt["pause_spent_seconds"] != 0):
+        raise ValueError("Chromium did not confirm the saved 2.4.1 plan and the pause while M6 was held")
     _check_browser(receipt.get("before_release"), published=False)
     _check_browser(receipt.get("after_publication"), published=True)
     pairs = receipt.get("expected_pairs")
@@ -88,7 +93,8 @@ def verify(junit_path, pytest_dir):
     held = {"commands": 5, "submissions": 2, "m6_started": 1, "m6_attempts": 0,
             "calculation_revisions": 0, "report_revisions": 0}
     published = {**held, "m6_started": pairs, "m6_attempts": pairs, "calculation_revisions": 1, "report_revisions": 1}
-    for phase, counts in (("held", held), ("published", published)):
+    newer = {**published, "calculation_revisions": 2}
+    for phase, counts in (("held", held), ("published", published), ("newer", newer)):
         for checkpoint in ("before_reads", "after_reads"):
             _check_counts(receipt, f"{phase}_{checkpoint}", counts)
 
@@ -119,8 +125,9 @@ def main():
     except (OSError, ValueError, ElementTree.ParseError) as error:
         label = "UI-07 PostgreSQL" if args.db else "UI-07 + М6"
         raise SystemExit(f"{label}: {error}") from None
-    print(f"UI-07 + М6 PASS. Chromium подтвердил восстановление и отчёт одной оценки. "
-          f"Пар М6: {paired}. Команды и ревизии при чтениях не изменились. Временная база удалена.")
+    print(f"UI-07 + М6 PASS. Chromium подтвердил паузу и опубликованный отчёт 2.4.1 "
+          f"при обработке более новой ревизии. Пар М6: {paired}. Чтение не изменило команды или ревизии. "
+          "Временная база удалена.")
 
 
 if __name__ == "__main__":

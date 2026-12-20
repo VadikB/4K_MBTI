@@ -1641,6 +1641,10 @@ export const sendAdminOrganizationMemberInvitation = async (
     return;
   }
   if (readOnly && !existing) return;
+  if (!existing && programUnavailable(organizationById(organizationId)?.assessment_program)) {
+    if (isCurrent()) setStatus('Для новых приглашений подключите действующую программу.', 'error');
+    return;
+  }
   const operationId = existing?.operationId || createOperationId();
   const attemptCreatedAt = existing?.createdAt || new Date().toISOString();
   if (!existing && !savePendingInvitationOperation({ requestKey, operationId, organizationId: Number(organizationId),
@@ -1723,6 +1727,10 @@ export const sendAdminOrganizationMemberInvitation = async (
       }
     }
     if (!isCurrent()) return;
+    if (programUnavailable(organizationById(organizationId)?.assessment_program)) {
+      setStatus('Для новых приглашений подключите действующую программу.', 'error');
+      return;
+    }
     readingPrevious = false;
     const response = await fetch('/users/admin/organizations/' + organizationId + '/personal-invitations', {
       method: 'POST', credentials: 'same-origin',
@@ -3059,7 +3067,8 @@ const renderMemberList = (items, {
         const invitationCandidate = activeOrganization && !registered && awaitingParticipant && !otherVersion && !executionUnavailable &&
           !checkInvitation && !(separateReceipt && savedReceiptUnresolved && !linkClosed) &&
           (!['unknown', 'pending'].includes(delivery) || linkClosed);
-        const canSend = invitationCandidate && selectedAssessmentRef;
+        const invitationBlocked = invitationCandidate && (!selectedAssessmentRef || programUnavailable(selectedProgram));
+        const canSend = invitationCandidate && !invitationBlocked;
         const send = canSend ? '<button type="button" data-action="send-member-invitation" data-value="' + escapeHtml(email) + '">' +
           (resend ? 'Отправить письмо повторно' : ['revoked', 'expired'].includes(link) ? 'Пригласить снова' :
             delivery === 'failed' ? 'Повторить отправку' : 'Пригласить') + '</button>' : '';
@@ -3083,7 +3092,7 @@ const renderMemberList = (items, {
         const invitationNote = registered ? (link === 'used' ? 'Ссылка использована · ' : '') + 'Регистрация: завершена' :
           separateReceipt ? [linkLabel, registrationLabel].join(' · ') :
           resend ? [linkLabel, registrationLabel].join(' · ') :
-          linkClosed ? 'Можно отправить новое приглашение.' :
+          linkClosed ? (canSend ? 'Можно отправить новое приглашение.' : linkLabel) :
           delivery !== 'not_attempted' ? invitationMessage(invitation, { compact: true }) : '';
         const cardDescription = invitationStage
           ? resend ? linkLabel : invitationNote || (send ? 'Отправьте участнику письмо со ссылкой для входа.' : stageDescription)
@@ -3122,7 +3131,6 @@ const renderMemberList = (items, {
             '" aria-label="Выбрать ' + escapeHtml(participantName) + '"></label>'
           : '';
         const assignmentBlocked = assignmentCandidate && !canAssign && assignmentHelp;
-        const invitationBlocked = invitationCandidate && !selectedAssessmentRef;
         const actionHelp = assignmentBlocked
           ? '<details class="admin-member-action-help"><summary>' + (invitationBlocked
             ? 'Приглашение и назначение недоступны' : 'Назначение недоступно') + '</summary>' + assignmentHelp + '</details>'
@@ -3657,11 +3665,12 @@ export const renderAdminOrganizations = () => {
       '<p>Исход предыдущей отправки ещё не подтверждён. Проверьте ту же операцию.</p>' +
       pendingInvitations.map((operation) => {
         const previousScope = !isSuperadmin && operation.assignmentRef !== organizationProgramState(operation.organizationId).assessmentRef;
+        const receiptOnly = previousScope || programUnavailable(organizationById(operation.organizationId)?.assessment_program);
         return '<div class="admin-account-row"><span>' +
           escapeHtml(operation.emails.map((email) => participantLabel(operation.organizationId, { email })).join(', ')) +
           '</span><button class="ghost-button compact-ghost" type="button" data-action="recover-member-invitation" data-request-key="' +
-          escapeHtml(operation.requestKey) + '"' + (previousScope ? ' data-receipt-only' : '') + '>' +
-          (isSuperadmin ? 'Проверить исход' : previousScope ? 'Проверить прежнюю попытку' : 'Восстановить отправку') +
+          escapeHtml(operation.requestKey) + '"' + (receiptOnly ? ' data-receipt-only' : '') + '>' +
+          (isSuperadmin ? 'Проверить исход' : receiptOnly ? 'Проверить прежнюю попытку' : 'Восстановить отправку') +
           '</button></div>';
       }).join('') + '</section>' : '';
   if (showingCard) {

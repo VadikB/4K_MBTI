@@ -14,7 +14,8 @@ SCENARIOS = {
         "test_superadmin_choice_self_confirmation_and_eight_replies",
     ),
     "test_assessment_program_assignment_http_db": (
-        "test_educational_and_written_specialist_keep_exact_assignment_choices",
+        "test_educational_and_written_specialist_keep_exact_assignment_choices[educational]",
+        "test_educational_and_early_written_specialist_reject_stale_forms_without_final_release[educational]",
     ),
     "test_s24_program_retirement_db": (
         "test_preview_apply_and_replay_preserve_history",
@@ -22,6 +23,9 @@ SCENARIOS = {
         "test_apply_waits_for_new_assignment_and_rolls_back_middle_failure",
         "test_education_edition_cannot_be_replaced_or_retired_by_a_reviewed_plan",
         "test_changed_education_dependency_blocks_retirement_and_audit_replay",
+        "test_approved_student_cannot_be_swapped_with_an_earlier_assignable_release",
+        "test_education_edition_cannot_use_another_version_with_the_same_ids[2.2.1]",
+        "test_unpinned_assignments_defer_only_possible_retirement_targets",
     ),
 }
 

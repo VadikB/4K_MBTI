@@ -9,7 +9,7 @@ from Api import m5_one_reply_catalog as bank, m8_descriptive_report, specialist_
 from Api.assessment import m6, one_reply, one_reply_presentation, one_reply_templates, participant_opening, results, storage, submission
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
-from scripts.release_specialist_test import install_working_on_stand
+from scripts.release_specialist_test import install_working_on_stand, publish_test_one_reply
 from tests.integration.test_one_reply_journey_db import drive, read, step, submit
 from tests.one_reply_m6 import evaluate
 from tests.one_reply_stand import controlled_as, issue, or_db, organization, prepare  # noqa: F401
@@ -19,17 +19,22 @@ from tests.one_reply_support import FUNCTION
 pytestmark = pytest.mark.integration
 
 
-def _install_pinned(connect, monkeypatch, *, background=False, package_version=None):
-    # Как в test_one_reply_shared_journey_db: корпоративная ветка на одноразовой БД.
-    # Каждый допуск по-прежнему проверяет принадлежность именно тестового подключения.
+def _publish_release(connect, monkeypatch):
+    """Штатная публикация 2.4.1 при изолированной проверке контура."""
     def corporate_on_owned_stand(connection):
         one_reply.require_stand(connection)
         return "shared_test"
 
-    version = package_version or (bank.BACKGROUND_PACKAGE_VERSION if background else bank.PACKAGE_VERSION)
-    if version == bank.PACKAGE_VERSION:
-        monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
-        monkeypatch.setattr(one_reply, "require_environment", corporate_on_owned_stand)
+    assert one_reply.admission() == "synthetic_only"
+    monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
+    monkeypatch.setattr(one_reply, "require_environment", corporate_on_owned_stand)
+    with connect() as connection:
+        return publish_test_one_reply(connection, publisher=connect.publisher, principal="test-operator")
+
+
+def _install_background_with_presentation(connect, monkeypatch):
+    """Сохранить прежние проверки черновой разметки только на синтетическом стенде."""
+    assert one_reply.admission() == "synthetic_only"
     build_program = specialist_publication._program
 
     def pinned_program(connection, source, keys, baseline, config, catalog):
@@ -40,7 +45,8 @@ def _install_pinned(connect, monkeypatch, *, background=False, package_version=N
 
     with monkeypatch.context() as publication, connect() as connection:
         publication.setattr(specialist_publication, "_program", pinned_program)
-        return install_working_on_stand(connection, publisher=connect.publisher, package_version=version)
+        return install_working_on_stand(connection, publisher=connect.publisher,
+                                        package_version=bank.BACKGROUND_PACKAGE_VERSION)
 
 
 def _prepare_assessment(s, answers):
@@ -99,7 +105,7 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
     prefix_units = len(prefix.encode("utf-16-le")) // 2
     answer_units = len(answers["answer_1"].encode("utf-16-le")) // 2
     assert 1000 < prefix_units < answer_units <= 4000
-    program = _install_pinned(or_db, monkeypatch)
+    program = _publish_release(or_db, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         s.assignment = issue(s, program, s.participant, "ui-presentation-w02")
         _prepare_assessment(s, answers)
@@ -107,7 +113,10 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
         with s.connect.fresh() as connection:
             row = storage.assessment(connection, s.identity, lock=False)
             plan = row["plan_json"]
-            assert row["assignment_id"] == s.assignment and plan["program"]["version"] == "2.4"
+            assert row["assignment_id"] == s.assignment
+            assert row["program_definition_id"] == plan["program"]["id"] == program["program_id"]
+            assert plan["program"]["version"] == bank.RELEASE_PROGRAM_VERSION
+            assert plan["admission"] == "shared_test" and plan["catalog"]["package"]["version"] == bank.RELEASE_PACKAGE_VERSION
             assert checksum(plan) == row["plan_checksum"] and len(plan["route"]) == 8
             assert plan["material_presentation"] == one_reply_presentation.REF
             assert plan["material_presentation"]["version"] == "1.2.0"
@@ -150,6 +159,7 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             receipt = check_live_written_browser(s, situation=case["situation_id"], markers=(lead, *markers))
             (tmp_path / "live-written-browser.json").write_text(json.dumps({
                 **receipt, "m8_descriptive_wire": expected_wire["version"],
+                "program_version": plan["program"]["version"], "saved_plan": row["plan_checksum"],
             }) + "\n", encoding="utf-8")
 
         answer = "  Синтетический ответ с сохранением пробелов.\n"
@@ -163,7 +173,7 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
 
 def test_background_m6_and_presentation_share_one_saved_assessment(or_db, monkeypatch):
     assert one_reply.admission() == "synthetic_only"
-    program = _install_pinned(or_db, monkeypatch, background=True)
+    program = _install_background_with_presentation(or_db, monkeypatch)
     with organization(or_db, monkeypatch, program) as s:
         s.assignment = issue(s, program, s.participant, "ui-presentation-background")
         prepare(s)

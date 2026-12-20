@@ -1268,3 +1268,53 @@ test('F16 organization administrator processing dialog is read only across Escap
   await expect(card(page).locator('[data-action="open-member-processing"]')).toHaveCount(0);
   expect(state.requests.filter((request) => request.method === 'POST')).toEqual([]);
 });
+
+for (const rolesMode of ['retired', 'withdrawn']) test(
+  'U1 снятая программа исключает новые приглашения ' + rolesMode, async ({ page }) => {
+    const state = await fixture(page, { superadmin: false, program: 11, rolesMode,
+      saved: [revision('pilot-11')], additionalMembers: [{
+        user_id: 29, email: 'previous-invite@example.test', full_name: 'Участник с прежней ссылкой',
+        invitation_id: 201, invitation_assignment_ref: 'pilot-11',
+        invitation_delivery_status: 'accepted', invitation_link_status: 'expired',
+      }, {
+        user_id: 30, email: 'active-invite@example.test', full_name: 'Участник с действующей ссылкой',
+        invitation_id: 202, invitation_assignment_ref: 'pilot-11',
+        invitation_delivery_status: 'accepted', invitation_link_status: 'active',
+      }] });
+    const organization = card(page);
+    await expect(organization.locator('.admin-organization-head')).toContainText('Прежняя программа недоступна');
+    await expect(organization.locator('[data-action="send-member-invitation"]:enabled')).toHaveCount(0);
+    await expect(organization.locator('input[name="invitation_email"][data-bulk-for~="invite"]:enabled')).toHaveCount(0);
+    await expect(organization.locator('form[data-action="send-member-invitations"] button:enabled')).toHaveCount(0);
+    await expect(organization.locator('[data-member-user-id="29"]')).toContainText('Срок ссылки истёк');
+    await expect(organization.locator('[data-member-user-id="29"]')).not.toContainText('Можно отправить новое приглашение');
+    await expect(organization.locator('[data-member-user-id="30"] [data-action="revoke-member-invitation"]')).toHaveCount(1);
+    expect(state.invitationPosts).toBe(0);
+  },
+);
+
+test('U1 снятая программа позволяет проверить прежнее приглашение без повторной отправки', async ({ page }) => {
+  const state = await fixture(page, { superadmin: false, saved: [revision('pilot-11')] });
+  state.invitationLoseBeforeCommit = true;
+  await card(page).locator('[data-action="send-member-invitation"]').click();
+  await expect(page.locator('.admin-invitation-recovery')).toBeVisible();
+  expect(state.invitationPosts).toBe(1);
+  const send = state.requests.find((request) => request.path.endsWith('/personal-invitations') && request.method === 'POST');
+  state.rolesMode = 'withdrawn';
+  state.invitationLoseBeforeCommit = false;
+  await page.reload();
+  const button = page.locator('.admin-invitation-recovery [data-action="recover-member-invitation"]');
+  await expect(button).toHaveAttribute('data-receipt-only', '');
+  await button.click();
+  const status = page.locator('#admin-organizations-status');
+  await expect(status).toContainText('Результат этой попытки пока не найден');
+  expect(state.invitationPosts).toBe(1);
+  expect(state.requests.some((request) => request.method === 'GET' &&
+    request.path.endsWith('/personal-invitations/operations/' + send.body.operation_id))).toBe(true);
+
+  // An old control that still requests a resend must pass the same current-state check.
+  await button.evaluate((element) => element.removeAttribute('data-receipt-only'));
+  await button.click();
+  await expect(status).toContainText('Для новых приглашений подключите действующую программу');
+  expect(state.invitationPosts).toBe(1);
+});
