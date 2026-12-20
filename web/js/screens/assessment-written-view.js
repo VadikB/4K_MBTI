@@ -51,15 +51,18 @@ export function readWrittenEntries(situation) {
   return [...entries, assignment];
 }
 
-export function writtenProgress(position, plannedTotal) {
+export function writtenProgress(position, plannedTotal, closed, paused = false) {
+  const completed = closed ?? position;
   const segments = Array.from({ length: plannedTotal }, (_, index) =>
-    `<span data-progress-segment="${index < position ? 'done' : index === position ? 'current' : 'future'}"></span>`).join('');
+    `<span data-progress-segment="${index < completed ? 'done' : !paused && index === position ? 'current' : 'future'}"></span>`).join('');
+  const progress = closed === undefined ? 'aria-hidden="true"' :
+    `role="progressbar" aria-label="Ситуации завершены" aria-valuemin="0" aria-valuemax="${plannedTotal}" aria-valuenow="${completed}"`;
   return `<header class="assessment-written-progress" data-planned-total="${plannedTotal}">
     <div class="assessment-written-progress-head">
       <h1>Ситуация ${position + 1} из ${plannedTotal}</h1>
-      <p class="assessment-written-timer" data-timer aria-label="Оставшееся время"></p>
+      <p class="assessment-written-timer" data-timer role="timer" aria-label="Оставшееся время"></p>
     </div>
-    <div class="assessment-written-segments" aria-hidden="true">${segments}</div>
+    <div class="assessment-written-segments" ${progress}>${segments}</div>
   </header>`;
 }
 

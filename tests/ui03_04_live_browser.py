@@ -13,6 +13,19 @@ from urllib.parse import unquote, urlsplit
 def check_live_written_browser(s, *, situation, markers):
     """Проверить кабинет и ленту через настоящий HTTP-код сессии s.owner."""
     assert markers and all(markers), "Для проверки выдачи нужны контрольные фразы W02"
+    return _run_browser(s, script=Path(__file__).with_suffix(".mjs"), situation=situation,
+                        markers=markers)
+
+
+def check_live_between_browser(s, *, previous, next_case, draft_text, remaining):
+    """Перезагрузить перерыв, открыть готовую AS и сохранить её черновик."""
+    opening = {"kind": "next", "expected_position": next_case["position"],
+               "situation_id": next_case["situation_id"], "expected_revision": next_case["revision"]}
+    return _run_browser(s, script=Path(__file__).with_name("ui05_06_live_browser.mjs"),
+                        opening=opening, previous=previous, draft_text=draft_text, remaining=remaining)
+
+
+def _run_browser(s, *, script, opening=None, **data):
     web_root = Path(__file__).resolve().parents[1] / "web"
     person = f"/users/{s.participant}"
     runtime = s.url + "/runtime"
@@ -28,6 +41,9 @@ def check_live_written_browser(s, *, situation, markers):
     }
     access = token_urlsafe()
     reads = []
+    writes = []
+    draft_base = {}
+    draft_path = runtime + "/" + opening["situation_id"] + "/draft" if opening else None
     browser_env = {key: value for key, value in os.environ.items()
                    if key.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "USERPROFILE", "APPDATA",
                                       "LOCALAPPDATA", "HOME", "PLAYWRIGHT_BROWSERS_PATH"}}
@@ -61,6 +77,57 @@ def check_live_written_browser(s, *, situation, markers):
             content_type = mimetypes.guess_type(file)[0] or "application/octet-stream"
             self.reply(200, content_type, file.read_bytes())
 
+        def do_POST(self):
+            self.forward_write(runtime + "/commands")
+
+        def do_PUT(self):
+            self.forward_write(draft_path)
+
+        def forward_write(self, target):
+            if not opening:
+                self.send_error(501, f"Unsupported method ({self.command!r})")
+                return
+            if self.headers.get("X-Test-Browser-Access") != access:
+                self.send_error(403)
+                return
+            if target is None or self.path != target:
+                self.send_error(404)
+                return
+            if self.headers.get("Transfer-Encoding") is not None or self.headers.get_content_type() != "application/json":
+                self.send_error(415)
+                return
+            try:
+                length = int(self.headers["Content-Length"])
+                if not 0 < length <= 4096:
+                    self.send_error(413)
+                    return
+                body = self.rfile.read(length)
+                detail = json.loads(body)
+            except (TypeError, ValueError):
+                self.send_error(400)
+                return
+            if not isinstance(detail, dict):
+                self.send_error(400)
+                return
+            if self.command == "POST":
+                allowed = {key: detail.get(key) for key in opening} == opening and set(detail) == (
+                    set(opening) | {"request_id"})
+            else:
+                allowed = set(detail) == {"text", "edit_id", "expected_revision", "expected_version"} and (
+                    detail["text"] == data["draft_text"]
+                    and {key: detail[key] for key in ("expected_revision", "expected_version")} == draft_base)
+            if not allowed:
+                self.send_error(403)
+                return
+            response = s.owner.request(self.command, target, content=body,
+                                       headers={"Content-Type": "application/json"}, follow_redirects=False)
+            projection = response.json()
+            if self.command == "POST" and response.status_code == 200:
+                active = projection["current_situation"]
+                draft_base.update(expected_revision=active["revision"], expected_version=active["draft"]["version"])
+            writes.append((self.command, response.status_code, detail, projection))
+            self.reply(response.status_code, response.headers["Content-Type"], response.content)
+
         def reply(self, status, content_type, body):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -77,7 +144,7 @@ def check_live_written_browser(s, *, situation, markers):
         thread.start()
         try:
             completed = subprocess.run(
-                ["node", str(Path(__file__).with_suffix(".mjs"))],
+                ["node", str(script)],
                 cwd=web_root.parent,
                 env=browser_env,
                 input=json.dumps({
@@ -86,8 +153,8 @@ def check_live_written_browser(s, *, situation, markers):
                     "participant": s.participant,
                     "assessment": s.identity,
                     "assignment": s.assignment,
-                    "situation": situation,
-                    "markers": markers,
+                    **({"opening": opening} if opening else {}),
+                    **data,
                 }),
                 encoding="utf-8",
                 stdout=subprocess.PIPE,
@@ -101,4 +168,8 @@ def check_live_written_browser(s, *, situation, markers):
     assert reads.count(("runtime", 200)) >= 2
     receipt = json.loads(completed.stdout)
     assert all(receipt.get(key) is True for key in ("chromium", "same_assessment", "same_assignment"))
+    if opening:
+        assert [(verb, status) for verb, status, _, _ in writes] == [("POST", 200), ("PUT", 200)]
+        receipt["open_request"] = writes[0][2]
+        receipt["open_response"] = writes[0][3]
     return receipt

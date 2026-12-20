@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from Api.assessment import addressing, incidents, passport, retirement, storage as db
+from Api.assessment import addressing, incidents, participant_opening, passport, retirement, storage as db
 from Api.m5_case_runtime import checksum
 
 
@@ -199,7 +199,11 @@ def _eligibility(c, row, assignment, situation, work, at):
 
 
 def participant_preparation(row, situation):
-    return situation['presented_at'] is None and (row['position'] == 0 or row['continue_requested'])
+    if situation['presented_at'] is not None:
+        return False
+    if participant_opening.enabled(row['plan_json']):
+        return row['status'] in {'preparing', 'between'}
+    return row['position'] == 0 or row['continue_requested']
 
 
 def _participant_work(c, row, situation, pending, *, lock=False):
@@ -384,15 +388,17 @@ def retry(c, identity, actor_id, request_id, request, *, problem_reference=None,
         situation = db.current(c, row)
         if not situation or request.get('expected_position') != row['position']:
             conflict('ASSESSMENT_POSITION_CONFLICT')
-        if ('situation_id' in request and str(request['situation_id']) != str(situation['situation_id'])):
+        scoped = participant_opening.enabled(row['plan_json'])
+        if ((scoped or 'situation_id' in request)
+                and str(request.get('situation_id')) != str(situation['situation_id'])):
             conflict('ASSESSMENT_SITUATION_SCOPE_CONFLICT')
-        if 'expected_revision' in request and request['expected_revision'] != situation['revision']:
+        if (scoped or 'expected_revision' in request) and request.get('expected_revision') != situation['revision']:
             conflict('ASSESSMENT_REVISION_CONFLICT')
         work = _participant_work(c, row, situation, runtime.pending_turn(c, row, situation), lock=True)
         if work is None:
             conflict('ASSESSMENT_NOT_RETRYABLE')
         explicit = {'work_id', 'action_id', 'failure_version'}.intersection(request)
-        required_fields = _target(work) if explicit else {}
+        required_fields = _target(work) if scoped or explicit else {}
     if any(db.encoded(request.get(key)) != value for key, value in required_fields.items()):
         conflict('ASSESSMENT_RECOVERY_SCOPE_CONFLICT', card)
     unavailable = _retry_error(c, row, assignment, situation, work, at)

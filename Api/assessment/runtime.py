@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from Api.assessment import clock, storage as db
-from Api.assessment import addressing, one_reply_presentation, retirement, submission
+from Api.assessment import addressing, one_reply_presentation, participant_opening, retirement, submission
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
@@ -58,6 +58,8 @@ def pending_turn(c, row, situation):
 def _transition_error(row, situation):
     if row['status'] not in {'ready', 'between', 'preparing'} or row['continue_requested']:
         return 'ASSESSMENT_START_STATE_INVALID'
+    if participant_opening.enabled(row['plan_json']):
+        return None if situation and situation['state'] == 'ready' else 'ASSESSMENT_CASE_NOT_READY'
     if situation and situation['state'] not in {'ready', 'preparing'}:
         if row['status'] != 'between' or situation['state'] != 'failed':
             return 'ASSESSMENT_CASE_PREPARATION_FAILED'
@@ -165,6 +167,33 @@ def _written_projection(c, row, situation, presented):
     return projection
 
 
+def _previous_written_situation(c, row):
+    previous = c.execute("""SELECT * FROM assessment_situations
+        WHERE assessment_id=%s AND position=%s AND state='closed' AND presented_at IS NOT NULL""",
+        (row['assessment_id'], row['position'] - 1)).fetchone()
+    if previous is None:
+        return None
+
+    view = _written_projection(c, row, previous, True)
+    if previous['close_reason'] == submission.TEXT:
+        accepted = c.execute("""SELECT text FROM assessment_history
+            WHERE situation_id=%s AND kind='turn' AND author='participant' AND payload->>'submission'='true'
+            ORDER BY sequence_no DESC LIMIT 1""", (previous['situation_id'],)).fetchone()
+    else:
+        accepted = None
+    return {
+        'situation_id': str(previous['situation_id']),
+        'position': previous['position'],
+        'state': previous['state'],
+        'close_reason': previous['close_reason'],
+        'case_id': previous['case_id'],
+        'case_version': previous['case_version'],
+        'materials': view['materials'],
+        **({'presentation': view['presentation']} if 'presentation' in view else {}),
+        'accepted_reply': accepted['text'] if accepted else None,
+    }
+
+
 def project(c,row,at):
     if retirement.unavailable(row):
         raise ValueError(retirement.ERROR)
@@ -194,10 +223,14 @@ def project(c,row,at):
     from Api.assessment import incidents, m6_policy
     submission_state = {}
     if submission.enabled(row['plan_json']):
-        accepted = c.execute("""SELECT count(*) AS accepted FROM assessment_situations
-            WHERE assessment_id=%s AND state='closed' AND close_reason=%s""",
-            (row['assessment_id'], submission.TEXT)).fetchone()['accepted']
-        submission_state = {'submission_contract': submission.CONTRACT, 'accepted_answers': accepted}
+        counts = c.execute("""SELECT count(*) FILTER (WHERE close_reason=%s) AS accepted, count(*) AS closed
+            FROM assessment_situations WHERE assessment_id=%s AND state='closed'""",
+            (submission.TEXT, row['assessment_id'])).fetchone()
+        submission_state = {'submission_contract': submission.CONTRACT, 'accepted_answers': counts['accepted']}
+        if participant_opening.enabled(row['plan_json']):
+            submission_state.update(participant_opening=participant_opening.CONTRACT, closed_situations=counts['closed'])
+            if row['status'] == 'between':
+                submission_state['previous_situation'] = _previous_written_situation(c, row)
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
         **submission_state,
         **({'execution_contract': addressing.ONE_REPLY, 'timing': row['plan_json']['timing']} if written else {}),
@@ -462,15 +495,19 @@ def command(c,identity,owner,request_id,request,*,at=None,text_provided=None):
         require(isinstance(text,str) and (bool(text.strip()) or kind=='submit'),'ASSESSMENT_TEXT_REQUIRED')
         if written and (not submission.has_answer_text(text) if new_written else not text.strip()):
             text = ''
-    action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:
         error = _transition_error(row,situation)
         require(error is None,error)
-        if request.get('situation_id') is not None:
-            require(situation and str(request['situation_id'])==str(situation['situation_id']),
+        explicit_ready = participant_opening.enabled(row['plan_json'])
+        if explicit_ready:
+            require(kind == ('start' if row['position'] == 0 else 'next'), 'ASSESSMENT_START_STATE_INVALID')
+        if explicit_ready or request.get('situation_id') is not None:
+            require(situation and str(request.get('situation_id'))==str(situation['situation_id']),
                 'ASSESSMENT_SITUATION_SCOPE_CONFLICT')
-        if request.get('expected_revision') is not None:
-            require(situation and request['expected_revision']==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
+        if explicit_ready or request.get('expected_revision') is not None:
+            require(situation and request.get('expected_revision')==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
+    action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
+    if kind in {'start','next'}:
         if situation is None:situation=prepare_position(c,row,row['position'],at)
         if situation['state']=='ready':open_case(c,row,situation,at)
         else:

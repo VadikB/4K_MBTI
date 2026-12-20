@@ -6,7 +6,7 @@ import os
 import pytest
 
 from Api import m5_one_reply_catalog as bank, m8_descriptive_report, specialist_publication
-from Api.assessment import m6, one_reply, one_reply_presentation, one_reply_templates, results, storage, submission
+from Api.assessment import m6, one_reply, one_reply_presentation, one_reply_templates, participant_opening, results, storage, submission
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
 from scripts.release_specialist_test import install_working_on_stand
@@ -112,6 +112,7 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             assert plan["material_presentation"] == one_reply_presentation.REF
             assert plan["material_presentation"]["version"] == "1.2.0"
             assert plan["submission_contract"] == submission.CONTRACT
+            assert plan["participant_opening"] == participant_opening.CONTRACT
             _, expected_wire = m8_descriptive_report.load_wire_package(m8_descriptive_report.WIRE_FULL_W02_PACKAGE)
             assert plan["m8_descriptive_wire"] == expected_wire and expected_wire["version"] == "1.1.0"
         context = {item["ref"]: item["text"] for item in _m8_input(plan, s.identity)["context"]}
@@ -150,6 +151,14 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             (tmp_path / "live-written-browser.json").write_text(json.dumps({
                 **receipt, "m8_descriptive_wire": expected_wire["version"],
             }) + "\n", encoding="utf-8")
+
+        answer = "  Синтетический ответ с сохранением пробелов.\n"
+        between = step(s, "submit", 0, text=answer)
+        previous = between["previous_situation"]
+        assert previous["materials"] == case["materials"] and previous["presentation"] == case["presentation"]
+        assert previous["accepted_reply"] == answer
+        assert "presentation" not in between["current_situation"]
+        assert between["current_situation"]["materials"] == []
 
 
 def test_background_m6_and_presentation_share_one_saved_assessment(or_db, monkeypatch):
