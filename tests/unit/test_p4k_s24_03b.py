@@ -98,6 +98,7 @@ def test_written_program_coverage(gaps, expected_pairs, missing, complete_compon
     outcome = results.cabinet_outcome(outcome_row(partial, value))
     assert outcome['state'] == 'report_ready' and outcome['result_summary']['kind'] == kind
     assert outcome['result_summary']['limited'] == bool(missing)
+    assert outcome['result_summary'].get('program_coverage') == (kind if expected_pairs else None)
     if gaps.get(7) == 'not_presented':
         assert partial['progress']['not_presented'] == 1 and not partial['plan_completed']
         assert {'collection_incomplete'} == {reason['code'] for reason in partial['limitation_reasons']}
@@ -216,3 +217,111 @@ def test_pdf_and_public_report_use_the_same_plan_coverage_and_no_fake_limitation
     assert pdf['partial_result']['limitation_reasons'] == []
     assert not m8_results.is_limited_report('ready', saved['partial_result'])
     assert checksum(registered) == original
+
+
+@pytest.mark.parametrize(('count', 'gap', 'expected'), [
+    (7, 'none', 'full'), (8, 'one', 'partial'), (8, 'all', None),
+])
+def test_program_coverage_from_scored_plan(count, gap, expected):
+    rows, route = [], []
+    for pos, entry in enumerate(ROUTE):
+        shown = pos < count
+        route.append({'presented_at': shown, 'closed_at': shown,
+                      'reason': submission.TEXT if shown else 'not_presented'})
+        if shown:
+            for target in entry['targets']:
+                indicator = target['indicator_id']
+                absent = gap == 'all' or (gap == 'one' and indicator == PLANNED[0])
+                rows.append(observation(pos, indicator, level=None if absent else 'L0',
+                                        outcome='insufficient_data' if absent else 'level'))
+    value = calculate(rows)
+    assert all(skill['score']['value'] == 0 for skill in value['skill_outcomes'] if 'score' in skill)
+    plan = {'execution': MANIFEST['execution'], 'submission_contract': submission.CONTRACT}
+    source = {'plan_json': plan, 'plan_checksum': checksum(plan),
+              'close_reason': 'participant_finished' if count == 7 else 'completed'}
+    template = {'partial_result': {'incomplete_title': 'Incomplete',
+                                   'reasons': {'collection_incomplete': 'Early', 'observation_missing': 'Gap'},
+                                   'confirmed': '', 'not_inferred': ''}}
+    partial = total._partial(source, route, value, template)
+    assert partial['progress']['answers_submitted'] == count
+    row = outcome_row(partial, value)
+    row.update(latest_results_revision_id='unpublished', latest_results_revision_no=2)
+    outcome = results.cabinet_outcome(row)
+    assert outcome['results_revision_id'] == 'revision'
+    assert outcome['result_summary'].get('program_coverage') == expected
+    if gap == 'all':
+        assert outcome['result_summary']['kind'] == 'insufficient'
+
+
+@pytest.mark.parametrize(('partial_change', 'row_change'), [
+    ({'contract_version': 'm8-partial-result/1.1.0'}, {}),
+    ({'observation_limited': None}, {}), ({'observation_limited': 0}, {}),
+    ({'observation_limited': True}, {}), ({'technical_failure': True}, {}),
+    ({}, {'report_status': 'no_result'}), ({}, {'result_revision_id': None}),
+    ({}, {'outcomes': []}), ({}, {'outcomes': ['result_without_score']}),
+    ({}, {'outcomes': ['full_score', 'unknown']}), ({}, {'outcomes': ['partial_score']}),
+    ({}, {'outcome_state': 'preparing'}), ({}, {'outcome_state': 'failed'}),
+])
+def test_program_coverage_unknown_or_unavailable(partial_change, row_change):
+    partial = {'contract_version': m8_results.PROGRAM_PARTIAL_CONTRACT, 'technical_failure': False,
+               'observation_limited': False, **partial_change}
+    row = outcome_row(partial, {'skill_outcomes': [{'outcome': 'full_score'}]})
+    row.update(row_change)
+    assert 'program_coverage' not in (results.cabinet_outcome(row)['result_summary'] or {})
+
+
+def test_program_coverage_does_not_follow_other_limitations():
+    partial = {'contract_version': m8_results.PROGRAM_PARTIAL_CONTRACT, 'technical_failure': False,
+               'observation_limited': False, 'context_limited': True}
+    row = outcome_row(partial, {'skill_outcomes': [{'outcome': 'full_score'}]})
+    row['report_status'] = 'limited'
+    summary = results.cabinet_outcome(row)['result_summary']
+    assert summary['limited'] is True and summary['program_coverage'] == 'full'
+
+
+def test_program_cut_reasons_partial_skill_after_all_eight_texts():
+    rows = [observation(pos, target['indicator_id']) for pos, entry in enumerate(ROUTE) for target in entry['targets']]
+    next(row for row in rows if row['indicator_id'] == 'K3.I01').update(level=None, outcome='insufficient_data')
+    assert len(rows) == 40
+    value = calculate(rows)
+    cut = value['coverage']['cycle_plan']
+    skill = next(s for s in value['skill_outcomes'] if s['skill_id'] == 'K3.1')
+    assert skill['outcome'] == 'partial_score' and skill['score']['value'] == 2
+    assert cut['complete_components']['missing_reasons'] == {'K3.C01': 'insufficient_data'}
+    assert cut['complete_skills']['missing_reasons'] == {'K3.1': 'insufficient_data'}
+    assert not cut['components_with_score']['missing_ids'] and not cut['skills_with_score']['missing_ids']
+    legacy = calculate(rows, legacy=True)
+    assert value['coverage']['full_m2'] == legacy['coverage']['full_m2']
+    assert 'complete_skills' not in legacy['coverage']['cycle_plan']
+
+
+@pytest.mark.parametrize('absence,expected', [('no_answer_text', 'no_answer_text'), (None, 'NOT_PRESENTED')])
+def test_program_cut_reasons_unscored_plan(absence, expected):
+    value = calculate([], planned=['K3.I01'], unassessed={'K3.I01': {absence}} if absence else {})
+    cut = value['coverage']['cycle_plan']
+    assert value['skill_outcomes'][0]['outcome'] == 'no_result'
+    for name in ('components_with_score', 'complete_components'):
+        assert cut[name]['missing_reasons'] == {'K3.C01': expected}
+    for name in ('skills_with_score', 'complete_skills'):
+        assert cut[name]['missing_reasons'] == {'K3.1': expected}
+
+
+def test_program_cut_reasons_merge_only_unscored_planned_indicators():
+    rows = [observation(0, 'K3.I01', level=None, outcome='insufficient_data'),
+            observation(1, 'K3.I03', level='L0')]
+    value = calculate(rows, planned=['K3.I01', 'K3.I02', 'K3.I03'],
+                      unassessed={'K3.I01': {'skipped'}, 'K3.I02': {'skipped'}, 'K3.I03': {'interrupted'}})
+    cut = value['coverage']['cycle_plan']
+    assert value['skill_outcomes'][0]['score']['value'] == 0
+    assert cut['complete_components']['missing_reasons'] == {'K3.C01': 'insufficient_data,skipped'}
+    assert cut['complete_skills']['missing_reasons'] == {'K3.1': 'insufficient_data,skipped'}
+
+
+def test_program_pdf_counts_indicators_not_replies():
+    cut = {'numerator': 28, 'denominator': 29}
+    coverage = {'cycle_plan': {'admissible_contributions': cut}}
+    plan = {'complete_components': {'numerator': 21, 'denominator': 22}, 'accepted_pairs': 40}
+    section, = m8_results._pdf_coverage(coverage, {'assessment_plan': plan})
+    assert section['rows'] == [{'label': 'Индикаторы, учтённые в расчёте баллов', 'value': '28/29'}]
+    historical, = m8_results._pdf_coverage(coverage, {})
+    assert historical['rows'] == [{'label': 'Ответы, которые можно учесть в результате', 'value': '28/29'}]

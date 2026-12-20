@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
 const report = await readFile(new URL('../../web/js/screens/report.js', import.meta.url), 'utf8');
@@ -54,4 +55,26 @@ test('A05 separates catalog, assessment tasks and factual coverage from the scor
   assert.match(report, /не гарантируют, что навык удалось наблюдать/);
   assert.match(report, /Навыки, предусмотренные методикой/);
   assert.doesNotMatch(report, /Нормативный состав M2|План этого Cycle|получение Evidence/);
+});
+
+
+test('REP01 describes the new plan cut as indicators and keeps the historical copy', () => {
+  const labels = report.slice(report.indexOf('const coverageLabels'), report.indexOf('let m8ChartMode'));
+  const markup = report.slice(report.indexOf("  const coverage = document.getElementById('m8-report-coverage')"),
+    report.indexOf("  document.getElementById('m8-report-limitations')"));
+  const c67 = { coverage: { cycle_plan: { admissible_contributions: { numerator: 28, denominator: 29 } } } };
+  const rendered = {};
+  const render = () => vm.runInNewContext(`${labels}
+${markup}`, {
+    c67,
+    document: { getElementById: () => rendered },
+    escapeHtml: String,
+    coverageLabel: (cut) => `${cut.numerator}/${cut.denominator}`,
+  });
+  render();
+  assert.match(rendered.innerHTML, /Ответы, которые можно учесть в результате<\/strong>: 28\/29/);
+  c67.coverage_context = { assessment_plan: { complete_components: { numerator: 21, denominator: 22 } } };
+  render();
+  assert.match(rendered.innerHTML, /Индикаторы, учтённые в расчёте баллов<\/strong>: 28\/29/);
+  assert.doesNotMatch(rendered.innerHTML, /Ответы, которые можно учесть/);
 });

@@ -492,7 +492,8 @@ def _pdf_coverage(coverage: dict, context: dict | None = None) -> list[dict]:
     labels = {
         "opportunities": "Фактическая возможность наблюдения",
         "indicator_assessments": "Обоснованные оценки индикаторов",
-        "admissible_contributions": "Ответы, которые можно учесть в результате",
+        "admissible_contributions": ("Индикаторы, учтённые в расчёте баллов" if scoped else
+                                     "Ответы, которые можно учесть в результате"),
         "components_with_score": "Компоненты с баллом",
         "complete_components": "Полностью оценённые компоненты",
         "skills_with_score": "Навыки с баллом",

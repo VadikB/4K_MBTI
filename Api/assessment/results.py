@@ -358,6 +358,32 @@ def latest_report(c, identity, audience='assessee'):
     return read_report(c, row['id'])
 
 
+def _program_coverage(row, partial):
+    """Project the published revision's plan coverage, independent of route completion."""
+    from Api.m8_results import PROGRAM_PARTIAL_CONTRACT
+
+    if (partial.get("contract_version") != PROGRAM_PARTIAL_CONTRACT
+            or partial.get("technical_failure") is not False
+            or not row["report_id"] or not row["result_revision_id"]
+            or row["report_status"] not in ("ready", "limited")):
+        return None
+    outcomes = row["outcomes"]
+    if not isinstance(outcomes, list) or not all(isinstance(item, str) for item in outcomes):
+        return None
+    kinds = set(outcomes)
+    if not kinds.intersection({"full_score", "partial_score"}) or not kinds.issubset(
+            {"full_score", "partial_score", "no_result", "result_without_score"}):
+        return None
+    # In 1.2.0 observation_limited is the missing-indicator flag for cycle_plan.
+    # A missing or contradictory flag cannot justify an explicit classification.
+    missing = partial.get("observation_limited")
+    if missing is False and kinds == {"full_score"}:
+        return "full"
+    if missing is True and kinds != {"full_score"}:
+        return "partial"
+    return None
+
+
 def cabinet_outcome(row):
     """Minimum result facts safe for both cabinets."""
     published = row["outcome_state"] == "ready"
@@ -387,6 +413,8 @@ def cabinet_outcome(row):
             kind, label = "available", "Результат доступен"
         summary = {"kind": kind, "label": label, "limited": limited,
                    "technical_failure": partial.get("technical_failure") is True}
+        if coverage := _program_coverage(row, partial):
+            summary["program_coverage"] = coverage
     return {
         "state": "report_ready" if published else "failed" if failed else "processing",
         "pipeline_stage": ("report_ready" if published else row["failure_stage"]

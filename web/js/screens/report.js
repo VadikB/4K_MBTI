@@ -2206,9 +2206,12 @@ const loadM8Report = async (assessmentId, reportId, isCurrent, ownerId, customer
       `<strong>Задания этой оценки:</strong> ${escapeHtml(coverageContextLabel(context.cycle_plan))}.</p>` +
       `<p>Эти значения не являются баллом и не гарантируют, что навык удалось наблюдать или что наблюдение по ответу можно было учесть в результате.</p>`
     : '');
+  const labels = context.assessment_plan?.complete_components
+    ? { ...coverageLabels, admissible_contributions: 'Индикаторы, учтённые в расчёте баллов' }
+    : coverageLabels;
   const planHeading = context.assessment_plan ? 'Полнота по программе оценки' : 'Задания этой оценки';
   coverage.innerHTML = `<details><summary>Как получен результат</summary>${scopeSummary}` + Object.entries(c67.coverage || {}).map(([scope, cuts]) => `<section><h4>${escapeHtml(scope === 'full_m2' ? 'Навыки, предусмотренные методикой' : planHeading)}</h4>` +
-    Object.entries(cuts).map(([name, cut]) => `<p><strong>${escapeHtml(coverageLabels[name] || 'Неизвестный разрез покрытия')}</strong>: ${escapeHtml(coverageLabel(cut))}</p>`).join('') + '</section>').join('') +
+    Object.entries(cuts).map(([name, cut]) => `<p><strong>${escapeHtml(labels[name] || 'Неизвестный разрез покрытия')}</strong>: ${escapeHtml(coverageLabel(cut))}</p>`).join('') + '</section>').join('') +
     `<p><strong>Проверка расчёта:</strong> ${c67.reliability?.status === 'verified' ? 'подтверждена в указанной области' : c67.reliability?.status === 'not_verified' ? 'ещё не подтверждена' : 'сведения о проверке отсутствуют'}.</p></details>`;
   document.getElementById('m8-report-limitations').innerHTML = (c67.limitations || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
   const explanations = document.getElementById('m8-report-recommendations');

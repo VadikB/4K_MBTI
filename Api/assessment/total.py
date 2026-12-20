@@ -47,12 +47,6 @@ def register(c,identity):
     for situation in packet['closed_as']:
         for target in situation.get('unassessed_targets', []):
             absence[target['indicator_id']].add(target['reason'])
-    calculated=aggregation.calculate(hierarchy=hierarchy,observations=observations,
-        planned_indicator_ids=planned,composition_version=any_criterion['ref']['definition_checksum'],
-        package=package,unassessed=absence)
-    dependencies=results.freeze_report_dependencies(row['plan_json'])
-    from Api.m8_report_package import load_package
-    template=load_package(results.ROOT/dependencies['paths']['report'])['template']
     positions=c.execute('SELECT position,situation_id,state,presented_at,closed_at,close_reason FROM assessment_situations WHERE assessment_id=%s ORDER BY position',
                         (row['assessment_id'],)).fetchall()
     actual={x['position']:dict(x) for x in positions};route=[]
@@ -70,8 +64,17 @@ def register(c,identity):
             if not item['presented_at']:
                 item['unassessed_targets'] = [submission.unassessed(target, 'not_presented')
                                               for target in item['target_ids']]
+                if package['ref']['version'] == aggregation.PROGRAM_VERSION:
+                    for target in item['target_ids']:
+                        absence[target].add('not_presented')
             elif item['as_id'] in unassessed:
                 item['unassessed_targets'] = unassessed[item['as_id']]
+    calculated=aggregation.calculate(hierarchy=hierarchy,observations=observations,
+        planned_indicator_ids=planned,composition_version=any_criterion['ref']['definition_checksum'],
+        package=package,unassessed=absence)
+    dependencies=results.freeze_report_dependencies(row['plan_json'])
+    from Api.m8_report_package import load_package
+    template=load_package(results.ROOT/dependencies['paths']['report'])['template']
     partial=_partial(row,route,calculated,template)
     coverage_context = _coverage_context(criteria, planned, calculated)
     if addressing.one_reply(row['plan_json']):
