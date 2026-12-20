@@ -204,12 +204,12 @@ def test_no_apply_with_stale_dependencies_or_without_permission(inventory_db):
     assert c.execute("SELECT count(*) AS total FROM assessment_definition_audit_log").fetchone()["total"] == 0
 
 
-def test_apply_waits_for_new_assignment_and_rolls_back_middle_failure(inventory_db):
+def test_apply_waits_for_new_assignment_and_rolls_back_middle_failure(inventory_db, test_database_url):
     c, scope, _, approved = inventory_db
     reviewed = service.preview(c, scope=scope, approved=approved)
     schema = c.execute("SELECT current_schema() AS name").fetchone()["name"]
     c.commit()
-    with psycopg.connect(c.info.dsn, row_factory=dict_row) as other:
+    with psycopg.connect(test_database_url, row_factory=dict_row) as other:
         other.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
         programs.resolve(other, organization_id=10, assignment_ref="specialist-pilot")
         c.execute("SET LOCAL lock_timeout TO '50ms'")
