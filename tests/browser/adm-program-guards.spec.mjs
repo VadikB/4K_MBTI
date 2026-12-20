@@ -100,9 +100,10 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       assignment_ref: 'pilot-11', program_code: 'specialist_pilot', program_name: 'Специалист',
       program_version: state.program === 11 ? '2.4' : '2.4-test', planned_total: 8,
     });
-    if (state.rolesMode === 'retired' && state.program === 11) Object.assign(current, {
-      program_code: 'specialist_pilot', program_version: '2.3', program_name: 'Прежний специалист',
-      planned_total: 9, available_for_new_assignments: true,
+    if (['retired', 'withdrawn'].includes(state.rolesMode) && state.program === 11) Object.assign(current, {
+      program_code: 'specialist_pilot', program_version: state.rolesMode === 'retired' ? '2.3' : '2.4',
+      program_name: 'Прежний специалист', planned_total: 9,
+      available_for_new_assignments: state.rolesMode === 'retired',
     });
     if (state.rolesMode === 'none') { current.roles = []; current.role_capabilities = []; }
     if (state.rolesMode === 'unavailable') current.role_capabilities = current.role_capabilities.map((role) => ({
@@ -136,9 +137,10 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       ...(state.unknown ? {} : { assessment_program: fixtureConnection() }) };
   };
   const listing = () => ({ is_superadmin: superadmin,
-    assessment_programs: state.rolesMode === 'retired' ? [
-      { id: 11, code: 'specialist_pilot', name: 'Прежний специалист', version: '2.3' },
-      { id: 12, code: 'specialist_pilot', name: 'Специалист', version: '2.4', planned_total: 8 },
+    assessment_programs: ['retired', 'withdrawn'].includes(state.rolesMode) ? [
+      { id: 11, code: 'specialist_pilot', name: 'Прежний специалист',
+        version: state.rolesMode === 'retired' ? '2.3' : '2.4', available_for_new_assignments: state.rolesMode === 'retired' },
+      { id: 12, code: 'specialist_pilot', name: 'Специалист', version: '2.4.1', planned_total: 8 },
       { id: 13, code: 'student_pilot', name: 'Студент', version: '1.0', planned_total: 5 },
     ] : [11, 12].map((id) => ({ id, name: `Синтетическая программа ${id}`, version: `synthetic-${id}` })),
     items: [organization(3, 'Синтетическая организация'),
@@ -263,15 +265,15 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   return state;
 }
 
-test('OR-05 устаревший каталог не предлагает отключённого специалиста', async ({ page }, info) => {
-  const state = await fixture(page, { rolesMode: 'retired', unknown: true });
+for (const rolesMode of ['retired', 'withdrawn']) test('OR-05 устаревший каталог исключает снятую программу ' + rolesMode, async ({ page }, info) => {
+  const state = await fixture(page, { rolesMode, unknown: true });
   await connectForm(page).locator('[data-action="check-program-connection"]').click();
   await expect(connectForm(page)).toContainText('Сохранённое подключение больше не позволяет назначать оценки');
   expect(state.reads).toBe(1);
   const select = connectForm(page).locator('select[name="program_definition_id"]');
   await expect(select.locator('option')).toHaveCount(3);
   await expect(select).toHaveValue('');
-  await expect(select).not.toContainText('2.3');
+  await expect(select).not.toContainText('Прежний специалист');
   await expect(select).toContainText('Специалист · ситуаций в плане — 8');
   await expect(select).toContainText('Студент · ситуаций в плане — 5');
   await expect(connectForm(page)).toContainText('Прежняя программа недоступна');

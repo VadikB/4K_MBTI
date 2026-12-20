@@ -28,10 +28,12 @@ def test_installation_rejected_before_connection(monkeypatch):
         lambda: specialist_publication.publish(None, publisher=1, role_id=2, route=[], reason="test"),
         lambda: programs.publish_definition(None, program=LEGACY, role_ids=[1], publisher_user_id=1),
         release.preview,
-        lambda: release.main(["--publish", "--publisher-user-id", "1"]),
     ):
         with pytest.raises(ValueError, match=retirement.ERROR):
             call()
+    with pytest.raises(SystemExit) as missing_release:
+        release.main(["--publish", "--publisher-user-id", "1"])
+    assert missing_release.value.code == 2
     assert release.preview(one_reply=True)["program"] == "specialist_pilot@2.4"
     monkeypatch.delenv("AGENT4K_ISOLATED_STAND", raising=False)
     with pytest.raises(PermissionError, match="ONE_REPLY_SYNTHETIC_STAND_REQUIRED"):

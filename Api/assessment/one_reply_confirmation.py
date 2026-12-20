@@ -52,7 +52,7 @@ def scope(connection, user_id, readiness, *, lock=False):
     if not row or not one_reply.selected(row):
         return None
     try:
-        mode = one_reply.require_environment(connection)
+        mode = one_reply.require_program_environment(connection, one_reply.package_version(row))
     except PermissionError as exc:
         raise ValueError(STALE) from exc
     if mode != "shared_test" or row["admission"] != mode or row["program_checksum"] != row["definition_checksum"]:

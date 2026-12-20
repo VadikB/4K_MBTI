@@ -259,7 +259,8 @@ const exactBatch = (items, expected, identity, statuses) => {
     returned.every((value) => expectedSet.has(value)) && items.every((item) => statuses.includes(item.status));
 };
 const programIdentity = (program) => program?.program_name || 'Программа оценки';
-const selectablePrograms = (data) => (data?.assessment_programs || []).filter((program) => !isRetiredSpecialist(program));
+const programUnavailable = (program) => program?.available_for_new_assignments === false || isRetiredSpecialist(program);
+const selectablePrograms = (data) => (data?.assessment_programs || []).filter((program) => !programUnavailable(program));
 const programLength = (program) => Number.isInteger(program?.planned_total) ? ' · ситуаций в плане — ' + program.planned_total : '';
 const roleIdentity = (roles = []) => roles.map((role) => role.name || role.code).filter(Boolean).join(', ') || 'не выбрана';
 const organizationProgramState = (organizationId) => {
@@ -275,7 +276,7 @@ const organizationProgramState = (organizationId) => {
   if (!program) return { status: 'absent', assessmentRef: '', message: state.adminOrganizations?.is_superadmin
     ? 'Программа оценки не подключена. Подключите опубликованную программу.'
     : 'Программа оценки не подключена. Обратитесь к суперадминистратору.' };
-  if (isRetiredSpecialist(program) || program.available_for_new_assignments === false) return { status: 'unavailable', assessmentRef, program,
+  if (programUnavailable(program)) return { status: 'unavailable', assessmentRef, program,
     message: 'Подключённая программа больше не принимает новые назначения.' };
   return { status: 'confirmed', assessmentRef, program, message: '' };
 };
@@ -2569,7 +2570,7 @@ const refreshAdminOrganizationQuestionnaireInBackground = (organizationId, ident
 };
 
 const isExactProgramConnection = (connection, organizationId, programDefinitionId) =>
-  !isRetiredSpecialist(connection) &&
+  !programUnavailable(connection) &&
   Number(connection?.organization_id) === Number(organizationId) &&
   Number(connection?.program_definition_id) === Number(programDefinitionId) &&
   Boolean(String(connection?.assignment_ref || '').trim());
@@ -2593,7 +2594,7 @@ const saveProgramConnectionAttempt = (organizationId, attempt) => {
 };
 const describeProgramReadback = (connection, attempt) => {
   if (!connection) return { message: 'Проверено: программа не подключена.', tone: 'muted' };
-  if (isRetiredSpecialist(connection)) return {
+  if (programUnavailable(connection)) return {
     message: 'Сохранённое подключение больше не позволяет назначать оценки.', tone: 'error',
   };
   if (attempt && !isExactProgramConnection(connection, attempt.organizationId, attempt.programDefinitionId)) {
@@ -2644,7 +2645,7 @@ export const checkAdminOrganizationProgram = async (organizationId) => {
 const programConnectionStateMarkup = (organizationId, connection) =>
   '<p data-program-connection-state>' + (organizationProgramState(organizationId).status === 'unknown'
     ? 'Результат подключения пока не подтверждён.'
-    : isRetiredSpecialist(connection) ? 'Прежняя программа недоступна. Выберите действующую программу.'
+    : programUnavailable(connection) ? 'Прежняя программа недоступна. Выберите действующую программу.'
     : connection ? 'Подключено: <strong>' + escapeHtml(connection.program_name) + ' · ' +
       escapeHtml(connection.program_version) + '</strong>' : 'Программа ещё не подключена.') + '</p>';
 
@@ -3953,7 +3954,7 @@ export const renderAdminOrganizations = () => {
         '">Отчёты организации</button>' : '';
       const programName = escapeHtml(programIdentity(currentProgram));
       const programLine = programConnectionUnverified ? 'Подключение не подтверждено'
-        : isRetiredSpecialist(currentProgram) ? 'Прежняя программа недоступна для назначения' : currentProgram
+        : programUnavailable(currentProgram) ? 'Прежняя программа недоступна для назначения' : currentProgram
         ? 'Программа «' + programName + '»' + ' · версия ' + escapeHtml(currentProgram.program_version) + programLength(currentProgram)
         : 'Программа не подключена';
       const peopleContext = '<section class="admin-organization-head" aria-label="Выбранная оценка">' +

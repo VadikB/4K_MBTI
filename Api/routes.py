@@ -3486,7 +3486,7 @@ def get_admin_assessment_programs(request: Request) -> dict:
     with get_connection() as connection:
         _require_superadmin(connection, user)
         return {'items': [assessment_programs.public_program(item)
-                          for item in assessment_programs.list_published(connection)]}
+                          for item in assessment_programs.list_assignable(connection)]}
 
 
 def _authorize_platform_checks(request: Request, response: FastAPIResponse, *, published=False) -> list:
@@ -3813,6 +3813,13 @@ def _execute_personal_invitations(
                     _require_organization_admin(connection, current_user, organization_id)
                 except HTTPException as exc:
                     raise InvitationRefusal('permission_denied') from exc
+                if previous is None:
+                    try:
+                        assessment_programs.validate_questionnaire_assignment(
+                            connection, organization_id=organization_id, assignment_ref=assignment_ref,
+                        )
+                    except ValueError as exc:
+                        raise InvitationRefusal('program_unavailable') from exc
                 if is_platform_protected_account(connection, email=email):
                     raise InvitationRefusal('member_unavailable')
                 readiness = questionnaire_sources.assignment_readiness(

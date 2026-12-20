@@ -376,10 +376,7 @@ def publish_catalog(
                             release_case_checksums=(publisher_release["case_checksums"]
                                                     if publisher_release is not None else None))
     from Api import m5_one_reply_catalog as written
-    written_catalogs = {written.PACKAGE_VERSION: written.CATALOG_VERSION,
-                        written.BACKGROUND_PACKAGE_VERSION: written.BACKGROUND_CATALOG_VERSION,
-                        written.OPPORTUNITY_PACKAGE_VERSION: written.OPPORTUNITY_CATALOG_VERSION,
-                        written.COMPLETENESS_PACKAGE_VERSION: written.COMPLETENESS_CATALOG_VERSION}
+    written_catalogs = written.CATALOG_VERSIONS
     if plan["package_id"] == written.PACKAGE_ID and plan["package_version"] in written_catalogs:
         if (catalog_id, catalog_version) != (written.CATALOG_ID, written_catalogs[plan["package_version"]]):
             raise ValueError("SPECIALIST_PUBLICATION_CATALOG_MISMATCH")
@@ -509,11 +506,15 @@ def publish_catalog(
             "manifest_checksum": manifest_checksum}
 
 
-def require_release_publisher(connection, user_id: int) -> None:
+def require_release_publisher(connection, user_id: int, *, require_superadmin=False) -> None:
+    from Api.org_access import has_superadmin_access
     from Api.platform_access import require_platform_permission
 
     row = connection.execute("SELECT id,email FROM users WHERE id=%s", (user_id,)).fetchone()
-    require_platform_permission(connection, SimpleNamespace(**row) if row else None, "configuration.publish")
+    user = SimpleNamespace(**row) if row else None
+    require_platform_permission(connection, user, "configuration.publish", global_only=require_superadmin)
+    if require_superadmin and not has_superadmin_access(connection, user):
+        raise PermissionError("ONE_REPLY_RELEASE_SUPERADMIN_REQUIRED")
 
 
 def catalog_readback(connection, catalog_db_id: int) -> dict[str, Any]:

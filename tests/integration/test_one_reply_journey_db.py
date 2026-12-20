@@ -141,15 +141,16 @@ def register(s, provider, expected):
     return url, report, pdf.content, saved
 
 
-def written(s, provider, neighbor=None):
+def written(s, provider, neighbor=None, *, background_m6=False):
     stats = []
     with s.connect() as c:
         row = storage.assessment(c, s.identity)
         plan = row["plan_json"]
         assert checksum(plan) == row["plan_checksum"] and counts(plan) == (8, 40, 29)
         assert plan["timing"] == {"time_budget_seconds": 7200, "calendar_window_seconds": 259200}
-        assert plan["execution"]["m6_start"] == "after_collection_closed"
-        assert plan["as_prompt_package"]["version"] == "2.8.0" and plan["m6_mechanism"]["version"] == "3.9.0"
+        assert plan["execution"]["m6_start"] == ("after_as_closed" if background_m6 else "after_collection_closed")
+        assert plan["as_prompt_package"]["version"] == "2.8.0"
+        assert plan["m6_mechanism"]["version"] == ("3.10.0" if background_m6 else "3.9.0")
     for position, entry in enumerate(plan["route"]):
         attempts = drive(s, ["prepare", "review"], provider)
         assert [x["kind"] for x in attempts] == ["prepare", "review"], attempts
@@ -168,7 +169,8 @@ def written(s, provider, neighbor=None):
         if position < 7:
             with s.connect() as c:
                 m6.fanout_pending(c, limit=1)
-                assert not c.execute("SELECT 1 FROM assessment_m6_pairs WHERE assessment_id=%s", (s.identity,)).fetchone()
+                existing = c.execute("SELECT 1 FROM assessment_m6_pairs WHERE assessment_id=%s", (s.identity,)).fetchone()
+                assert bool(existing) is background_m6
                 assert total.register(c, s.identity) is None
             assert outcome["state"] == "between"
     start = perf_counter()

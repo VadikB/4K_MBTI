@@ -34,13 +34,25 @@ COMPLETENESS_PROGRAM_VERSION = "2.4-s24-03b-draft"
 COMPLETENESS_PACKAGE_VERSION = "1.4.0"
 COMPLETENESS_CATALOG_VERSION = "1.8.0"
 COMPLETENESS_MANIFEST_SHA256 = "424a50f447a03a3672da5166fe0d9259c69de228e844628613e92a7f17bad64f"
+RELEASE_PROGRAM_VERSION = "2.4.1"
+RELEASE_PACKAGE_VERSION = "1.5.0"
+RELEASE_CATALOG_VERSION = "1.9.0"
+RELEASE_MANIFEST_SHA256 = "5c395a955381f54d4babb6045ed9daf09da1089796ca715e0e5224328927c7c5"
 PROGRAM_PACKAGES = {
     PROGRAM_VERSION: PACKAGE_VERSION,
     BACKGROUND_PROGRAM_VERSION: BACKGROUND_PACKAGE_VERSION,
     OPPORTUNITY_PROGRAM_VERSION: OPPORTUNITY_PACKAGE_VERSION,
     COMPLETENESS_PROGRAM_VERSION: COMPLETENESS_PACKAGE_VERSION,
+    RELEASE_PROGRAM_VERSION: RELEASE_PACKAGE_VERSION,
 }
 PACKAGE_VERSIONS = tuple(PROGRAM_PACKAGES.values())
+CATALOG_VERSIONS = {
+    PACKAGE_VERSION: CATALOG_VERSION,
+    BACKGROUND_PACKAGE_VERSION: BACKGROUND_CATALOG_VERSION,
+    OPPORTUNITY_PACKAGE_VERSION: OPPORTUNITY_CATALOG_VERSION,
+    COMPLETENESS_PACKAGE_VERSION: COMPLETENESS_CATALOG_VERSION,
+    RELEASE_PACKAGE_VERSION: RELEASE_CATALOG_VERSION,
+}
 SOURCES = ROOT / "docs/methodology/source-sets/2026-10-01/manifest.json"
 
 SLOT_ID = r"[а-яёa-z][а-яёa-z0-9_]*"
@@ -165,6 +177,7 @@ def _manifest_checksum(package_version):
         BACKGROUND_PACKAGE_VERSION: BACKGROUND_MANIFEST_SHA256,
         OPPORTUNITY_PACKAGE_VERSION: OPPORTUNITY_MANIFEST_SHA256,
         COMPLETENESS_PACKAGE_VERSION: COMPLETENESS_MANIFEST_SHA256,
+        RELEASE_PACKAGE_VERSION: RELEASE_MANIFEST_SHA256,
     }[package_version]
 
 
@@ -193,19 +206,30 @@ def load_catalog(directory: Path, *, package_version=PACKAGE_VERSION) -> dict:
             _match(record, current, f"manifest.json/cases/{i}")
         label = f"{CATALOG_ID}@{expected['catalog']['version']}"
         _match(_manifest_checksum(package_version), digest(raw), "manifest.json/sha256")
+        # A successor may pin the same files without creating another copy of the passports.
+        passport_directory = directory
+        if "passport_source" in manifest:
+            ref = manifest["passport_source"]
+            original = trusted_manifest(ref["version"])
+            _match(_manifest_checksum(ref["version"]), ref["sha256"], "passport_source/sha256")
+            for key in ("cases", "passport_schema_version", "program_timing", "execution"):
+                _match(original[key], manifest[key], "passport_source/" + key)
+            passport_directory = ROOT / package_path(ref["version"])
+            _check(passport_directory.resolve() == passport_directory,
+                   "passport_source", "обычный каталог", "ссылка")
         path = "passports"
-        folder = directory / path
-        _check(not folder.is_symlink() and folder.resolve() == directory.resolve() / path,
+        folder = passport_directory / path
+        _check(not folder.is_symlink() and folder.resolve() == passport_directory.resolve() / path,
                path, "вложенная папка", "ссылка")
         _match(sorted(item["name"] for item in entries),
-               sorted(file.relative_to(directory).as_posix() for file in folder.iterdir()), path)
+               sorted(file.relative_to(passport_directory).as_posix() for file in folder.iterdir()), path)
         m2 = verified_m2()
         cases = {}
         for entry in entries:
             cid, ver = entry["case_id"], entry["case_version"]
             label = f"{cid}@{ver}"
             path = entry["name"]
-            file = directory / path
+            file = passport_directory / path
             _check(file.is_file() and not file.is_symlink() and file.resolve().parent == folder.resolve(),
                    path, "обычный файл внутри каталога", "недоступен")
             data = file.read_bytes()

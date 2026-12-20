@@ -187,11 +187,16 @@ def definition_checksum(*, code: str, version: str, name: str, assignment_ref: s
 
 def publish_definition(connection, *, program: dict, role_ids: list[int], publisher_user_id: int) -> dict:
     """Publish the definition and its allowed roles in the caller's transaction."""
+    from Api import m5_one_reply_catalog
     from Api.assessment import one_reply
     retirement.require_available(program)
     execution = program["source_refs_json"].get("assessment_execution") or {}
-    if one_reply.selected(program) or (isinstance(execution, dict) and "execution" in execution):
-        one_reply.require_environment(connection)
+    package_version = one_reply.package_version(program)
+    if (program["code"] == m5_one_reply_catalog.PROGRAM_CODE and package_version is None
+            and one_reply.admission() == "shared_test"):
+        raise ValueError("ONE_REPLY_SUPERSEDED_PUBLICATION")
+    if package_version or (isinstance(execution, dict) and "execution" in execution):
+        one_reply.require_publication_version(connection, package_version)
         one_reply.validate(program, execution)
     definition = definition_checksum(
         code=program['code'], version=program['version'], name=program['name'],
@@ -284,21 +289,23 @@ def allows_new_assignment(program: dict) -> bool:
 
 def assignable(program: dict) -> bool:
     """Check current admission without reclassifying historical connections as legacy data."""
-    return not retirement.retired(program) and allows_new_assignment(program)
+    status = program.get('program_status', program.get('status', 'published'))
+    return status == 'published' and not retirement.retired(program) and allows_new_assignment(program)
 
 
 def list_assignable(connection) -> list[dict]:
     return [program for program in list_published(connection) if assignable(program)]
 
 
-def current_connection(connection, *, organization_id: int) -> dict | None:
+def current_connection(connection, *, organization_id: int, lock_program: bool = False) -> dict | None:
+    lock_clause = " FOR SHARE OF p" if lock_program else ""
     row = connection.execute("""SELECT c.id AS connection_id,c.organization_id,c.connected_at,
             p.id AS program_definition_id,p.code AS program_code,p.version AS program_version,
             p.name AS program_name,p.assignment_ref,p.mode,p.status AS program_status,
             p.assessment_configuration_id,p.catalog_version_id,p.source_refs_json,p.definition_checksum
         FROM organization_assessment_program_connections c
         JOIN assessment_program_definitions p ON p.id=c.program_definition_id
-        WHERE c.organization_id=%s AND c.is_current=TRUE""", (organization_id,)).fetchone()
+        WHERE c.organization_id=%s AND c.is_current=TRUE""" + lock_clause, (organization_id,)).fetchone()
     if not row:
         return None
     result = dict(row)
@@ -344,7 +351,7 @@ def validate_questionnaire_assignment(connection, *, organization_id: int,
     path.  The organization row lock serializes this check with program changes.
     """
     connection.execute("SELECT id FROM organizations WHERE id=%s FOR SHARE", (organization_id,))
-    program = current_connection(connection, organization_id=organization_id)
+    program = current_connection(connection, organization_id=organization_id, lock_program=True)
     if not program:
         return None
     if program['program_status'] != 'published' or retirement.retired(program):
@@ -381,7 +388,7 @@ def connect(connection, *, organization_id: int, program_definition_id: int,
             (organization_id,operation_id)).fetchone()
         return dict(row)
     program = connection.execute("""SELECT * FROM assessment_program_definitions
-        WHERE id=%s""", (program_definition_id,)).fetchone()
+        WHERE id=%s FOR SHARE""", (program_definition_id,)).fetchone()
     if not program or program['status'] != 'published':
         raise ValueError('PROGRAM_NOT_AVAILABLE')
     if not assignable(program):
@@ -411,8 +418,7 @@ def public_program(value: dict | None) -> dict | None:
     if value is None:
         return None
     available = assignable(value)
-    if not available or value.get('program_status') == 'retired':
-        value = {**value, 'available_for_new_assignments': False}
+    value = {**value, 'available_for_new_assignments': available}
     if available:
         value = {**value, 'runtime_kind': 'assessment'}
     sources = dict(value.get('source_refs_json') or {})
@@ -437,7 +443,7 @@ def public_program(value: dict | None) -> dict | None:
 
 def resolve(connection, *, organization_id: int, assignment_ref: str,
             role_profile_version_id: int | None = None, program_definition_id: int | None = None) -> dict:
-    program = current_connection(connection, organization_id=organization_id)
+    program = current_connection(connection, organization_id=organization_id, lock_program=True)
     if not program:
         raise ValueError('PROGRAM_NOT_CONNECTED')
     if program['program_status'] != 'published' or not assignable(program):
