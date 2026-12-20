@@ -1408,10 +1408,12 @@ const memberRow = (organizationId, userId) => adminOrganizationsList.querySelect
 const openAdminMemberAssignment = (trigger, card, organizationId, returnControl) => {
   const userId = Number(trigger.dataset.userId);
   const assessmentRef = trigger.dataset.assessmentRef;
+  const programDefinitionId = Number(trigger.dataset.assessmentProgramId);
   const member = memberRow(organizationId, userId)?.querySelector('[data-action="open-member-card"]');
   const program = state.adminOrganizations?.items?.find((item) => Number(item.id) === organizationId)?.assessment_program;
   const signaledRoles = card.querySelector('form[data-action="assign-member-assessment"] select[name="role_profile_version_id"]');
-  if (!member || !signaledRoles || !program || program.assignment_ref !== assessmentRef) return;
+  if (!member || !signaledRoles || !program || program.assignment_ref !== assessmentRef ||
+      Number(program.program_definition_id) !== programDefinitionId) return;
   const epoch = state.identityEpoch;
   const dialog = document.createElement('dialog');
   dialog.className = 'admin-member-card-dialog admin-member-assignment-dialog';
@@ -1441,8 +1443,8 @@ const openAdminMemberAssignment = (trigger, card, organizationId, returnControl)
       const currentProgram = state.adminOrganizations?.items?.find((item) => Number(item.id) === organizationId)?.assessment_program;
       if (epoch !== state.identityEpoch || state.currentScreen !== 'admin-organizations' ||
         currentTrigger?.dataset.assessmentRef !== assessmentRef ||
-        currentProgram?.program_definition_id !== program.program_definition_id) return;
-      return module.assignAdminOrganizationAssessment(organizationId, [userId], assessmentRef, role);
+        Number(currentProgram?.program_definition_id) !== programDefinitionId) return;
+      return module.assignAdminOrganizationAssessment(organizationId, [userId], assessmentRef, role, programDefinitionId);
     });
   });
   document.body.append(dialog);
@@ -1474,17 +1476,18 @@ if (adminOrganizationsList) {
       return;
     }
     if (form.dataset.action === 'send-member-invitations' || form.dataset.action === 'assign-member-assessment') {
+      const { assessmentRef, assessmentProgramId } = form.dataset;
+      const formData = new FormData(form);
+      const role = formData.get('role_profile_version_id') || null;
       withScreen(loadAdminOrganizations, (module) => {
         const selected = module.getAdminBulkParticipants(form, organizationId);
         if (!selected.length) return;
-        const assessment = module.getSelectedAdminOrganizationAssessment(organizationId);
         if (form.dataset.action === 'send-member-invitations') {
+          const assessment = module.getSelectedAdminOrganizationAssessment(organizationId);
           return module.sendAdminOrganizationMemberInvitation(organizationId, selected.map((field) => field.value), assessment);
         }
-        const formData = new FormData(form);
         return module.assignAdminOrganizationAssessment(
-          organizationId, selected.map((field) => Number(field.dataset.userId)), assessment,
-          formData.get('role_profile_version_id') || null,
+          organizationId, selected.map((field) => Number(field.dataset.userId)), assessmentRef, role, assessmentProgramId,
         );
       });
       return;

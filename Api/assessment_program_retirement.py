@@ -13,7 +13,15 @@ from Api.platform_access import require_platform_permission
 
 
 _IDENTITY = ("id", "code", "version", "definition_checksum")
-_SELECT = """SELECT p.*, c.status AS configuration_status, c.catalog_version_id AS configured_catalog,
+_PLAN_VERSION = 2
+_KEEP_ACTIONS = ("keep_specialist", "keep_specialist_edu", "keep_student")
+_RETIRE_ACTIONS = ("retire_pre_24_specialist", "retire_early_specialist_24", "retire_older_student")
+# The approved TEST program is identified independently of the supplied scope.
+_EDU_PROGRAM_ID = 8
+_EDU_CONFIGURATION_ID = 203
+_EDU_CATALOG_ID = 7
+_SELECT = """SELECT p.*, c.code AS configuration_code, c.status AS configuration_status,
+        c.catalog_version_id AS configured_catalog, c.methodology_version_id, c.scenario_version_id,
         c.prompt_bundle_checksum, k.status AS catalog_status, k.usage_scope, k.organization_id AS catalog_org,
         k.catalog_id, k.catalog_version, k.manifest_checksum AS catalog_checksum,
         roles.items AS roles, links.current_orgs, links.total AS connections, links.fingerprint AS connection_fingerprint,
@@ -26,7 +34,7 @@ _SELECT = """SELECT p.*, c.status AS configuration_status, c.catalog_version_id 
     JOIN m5_catalogs k ON k.id=p.catalog_version_id
     CROSS JOIN LATERAL (
         SELECT COALESCE(jsonb_agg(jsonb_build_object('id', v.id, 'status', v.status,
-            'code', r.code, 'scope', r.scope) ORDER BY ar.display_order,v.id), '[]'::jsonb) AS items
+            'code', r.code, 'scope', r.scope, 'version', v.version) ORDER BY ar.display_order,v.id), '[]'::jsonb) AS items
         FROM assessment_program_allowed_roles ar
         JOIN assessment_role_profile_versions v ON v.id=ar.role_profile_version_id
         JOIN assessment_role_profiles r ON r.id=v.role_profile_id
@@ -115,7 +123,8 @@ def _project(row):
     return {
         **_identity(row), **{key: row[key] for key in (
             "status", "name", "assignment_ref", "assessment_configuration_id", "catalog_version_id",
-            "configuration_status", "configured_catalog", "prompt_bundle_checksum", "catalog_status",
+            "configuration_code", "configuration_status", "configured_catalog", "methodology_version_id",
+            "scenario_version_id", "prompt_bundle_checksum", "catalog_status",
             "usage_scope", "catalog_org", "catalog_id", "catalog_version", "catalog_checksum",
             "roles", "current_orgs", "connections", "connection_fingerprint",
             "assessments", "closed", "open_active", "unfrozen_active", "mismatches", "work",
@@ -159,18 +168,24 @@ def _checked_member(rows, item):
 def _protect(row, action):
     from Api import m5_one_reply_catalog as bank
 
-    projected = _project(row)
+    role = "specialist_expert"
     if action == "keep_specialist":
         expected = (bank.PROGRAM_CODE, bank.RELEASE_PROGRAM_VERSION, bank.RELEASE_PACKAGE_VERSION)
-        if ((row["code"], row["version"], projected["case_package"]) != expected
+        if ((row["code"], row["version"], _project(row)["case_package"]) != expected
                 or row["catalog_version"] != bank.RELEASE_CATALOG_VERSION):
             return False
-        role = "specialist_expert"
-    else:
+    elif action == "keep_specialist_edu":
+        if (row["id"], row["assessment_configuration_id"], row["catalog_version_id"]) != (
+            _EDU_PROGRAM_ID, _EDU_CONFIGURATION_ID, _EDU_CATALOG_ID
+        ):
+            return False
+    elif action == "keep_student":
         if row["code"] != "student_pilot" or row["assignment_ref"] != "student-pilot":
             return False
         role = "student"
-    if not projected["assignable"]:
+    else:
+        return False
+    if not programs.assignable(row):
         return False
     from Api.assessment.assignment import _execution
 
@@ -183,6 +198,8 @@ def _protect(row, action):
 
 
 def _retirable(row, action):
+    if row["id"] == _EDU_PROGRAM_ID:
+        return False
     if action == "retire_older_student":
         return row["code"] == "student_pilot" and row["assignment_ref"] == "student-pilot"
     if row["code"] != "specialist_pilot" or row["assignment_ref"] != "specialist-pilot":
@@ -205,7 +222,9 @@ def preview(connection, *, scope):
         if ident in actions:
             raise ValueError("PROGRAM_RETIREMENT_SCOPE_INVALID")
         actions[ident] = action
-        if action in ("keep_specialist", "keep_student"):
+        if ident == _EDU_PROGRAM_ID and action != "keep_specialist_edu":
+            blockers.append({"id": ident, "reason": "EDUCATION_PROGRAM_PROTECTED"})
+        elif action in _KEEP_ACTIONS:
             if not _protect(row, action):
                 blockers.append({"id": ident, "reason": "PROTECTED_PROGRAM_UNASSIGNABLE"})
         elif not _retirable(row, action) or row["status"] not in ("published", "retired"):
@@ -214,28 +233,54 @@ def preview(connection, *, scope):
               or (row["open_active"] and not retirement.retired(row)
                 and not programs.allows_new_assignment(row))):
             blockers.append({"id": ident, "reason": "HISTORICAL_EXECUTION_NOT_VERIFIED"})
-    for action in ("keep_specialist", "keep_student"):
+    for action in _KEEP_ACTIONS:
         if list(actions.values()).count(action) != 1:
-            raise ValueError("PROGRAM_RETIREMENT_PROTECT_EXACTLY_TWO")
+            raise ValueError("PROGRAM_RETIREMENT_PROTECT_EXACTLY_THREE")
     inventory = {ident: _project(row) for ident, row in rows.items()}
     for ident, program in inventory.items():
         if ident not in actions and program["assignable"]:
             blockers.append({"id": ident, "reason": "UNCLASSIFIED_ASSIGNABLE_PROGRAM"})
         if ident in actions:
             program["action"] = actions[ident]
-            if actions[ident].startswith("retire_") and program["status"] == "published":
+            if actions[ident] in _RETIRE_ACTIONS and program["status"] == "published":
                 program["current_orgs_requiring_review"] = program["current_orgs"]
-    return {"scope": scope, "programs": list(inventory.values()), "blockers": blockers, **dependencies}
+    return {"policy_version": _PLAN_VERSION, "scope": scope, "programs": list(inventory.values()),
+            "blockers": blockers, **dependencies}
+
+
+def _lock_protected_dependencies(connection, scope):
+    ids = {_EDU_PROGRAM_ID}
+    ids.update(item["id"] for item in scope if isinstance(item, dict)
+               and type(item.get("id")) is int and item.get("action") in _KEEP_ACTIONS)
+    params = (sorted(ids),)
+    connection.execute("""SELECT c.id FROM assessment_configurations c
+        WHERE c.id IN (SELECT p.assessment_configuration_id FROM assessment_program_definitions p
+                       WHERE p.id=ANY(%s))
+        ORDER BY c.id FOR SHARE""", params).fetchall()
+    connection.execute("""SELECT k.id FROM m5_catalogs k
+        WHERE k.id IN (SELECT p.catalog_version_id FROM assessment_program_definitions p
+                       WHERE p.id=ANY(%s))
+        ORDER BY k.id FOR SHARE""", params).fetchall()
+    connection.execute("""SELECT v.id FROM assessment_role_profile_versions v
+        JOIN assessment_role_profiles r ON r.id=v.role_profile_id
+        WHERE v.id IN (SELECT ar.role_profile_version_id FROM assessment_program_allowed_roles ar
+                       WHERE ar.program_definition_id=ANY(%s))
+        ORDER BY v.id FOR SHARE OF v,r""", params).fetchall()
 
 
 def apply(connection, *, reviewed, actor_user_id):
     """Revalidate a reviewed plan and journal the exact transition in the caller's transaction."""
     require_operator(connection, actor_user_id)
+    if reviewed.get("policy_version") != _PLAN_VERSION or not isinstance(reviewed.get("scope"), list):
+        raise ValueError("PROGRAM_RETIREMENT_REVIEWED_PREVIEW_REQUIRED")
     connection.execute("LOCK TABLE assessment_program_definitions IN SHARE ROW EXCLUSIVE MODE")
     connection.execute("SELECT id FROM assessment_program_definitions ORDER BY id FOR UPDATE").fetchall()
+    _lock_protected_dependencies(connection, reviewed["scope"])
     current = preview(connection, scope=reviewed["scope"])
+    if reviewed["blockers"] or current["blockers"]:
+        raise ValueError("PROGRAM_RETIREMENT_BLOCKED")
     targets = [row for row in reviewed["programs"]
-               if row.get("action", "").startswith("retire_") and row["status"] == "published"]
+               if row.get("action") in _RETIRE_ACTIONS and row["status"] == "published"]
     receipt = _digest(reviewed)
     if targets:
         prior = connection.execute("""SELECT entity_id FROM assessment_definition_audit_log
@@ -244,16 +289,14 @@ def apply(connection, *, reviewed, actor_user_id):
         retired_ids = {row["id"] for row in current["programs"] if row["status"] == "retired"}
         if {row["entity_id"] for row in prior} == {row["id"] for row in targets} <= retired_ids:
             return {"changed": [], "plan_checksum": receipt, "inventory": current}
-    if reviewed["blockers"] or current["blockers"]:
-        raise ValueError("PROGRAM_RETIREMENT_BLOCKED")
     if current != reviewed:
         raise ValueError("PROGRAM_RETIREMENT_PLAN_STALE")
     changed = []
     for row in targets:
         ident = row["id"]
         updated = connection.execute("""UPDATE assessment_program_definitions SET status='retired'
-            WHERE id=%s AND status='published' AND definition_checksum=%s RETURNING id""",
-            (ident, row["definition_checksum"])).fetchone()
+            WHERE id=%s AND id<>%s AND status='published' AND definition_checksum=%s RETURNING id""",
+            (ident, _EDU_PROGRAM_ID, row["definition_checksum"])).fetchone()
         if updated is None:
             raise ValueError("PROGRAM_RETIREMENT_PLAN_STALE")
         connection.execute("""INSERT INTO assessment_definition_audit_log

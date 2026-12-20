@@ -4238,6 +4238,7 @@ def assign_organization_assessment(
                 connection, organization_id=organization_id, assignment_ref=assignment_ref,
                 role_profile_version_id=payload.role_profile_version_id,
                 program_definition_id=payload.program_definition_id,
+                require_unambiguous_program=True,
             )
         except ValueError as exc:
             error_code = str(exc)

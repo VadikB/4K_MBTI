@@ -442,7 +442,8 @@ def public_program(value: dict | None) -> dict | None:
 
 
 def resolve(connection, *, organization_id: int, assignment_ref: str,
-            role_profile_version_id: int | None = None, program_definition_id: int | None = None) -> dict:
+            role_profile_version_id: int | None = None, program_definition_id: int | None = None,
+            require_unambiguous_program: bool = False) -> dict:
     program = current_connection(connection, organization_id=organization_id, lock_program=True)
     if not program:
         raise ValueError('PROGRAM_NOT_CONNECTED')
@@ -450,11 +451,20 @@ def resolve(connection, *, organization_id: int, assignment_ref: str,
         raise ValueError('PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS')
     if program['assignment_ref'] != assignment_ref:
         raise ValueError('PROGRAM_ASSIGNMENT_REF_MISMATCH')
+    from Api import m5_one_reply_catalog
     from Api.assessment import one_reply
     if one_reply.selected(program):
         one_reply.require_environment(connection)
         if program_definition_id is None:
-            raise ValueError("PROGRAM_SOURCE_SELECTION_STALE")
+            raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
+    elif require_unambiguous_program and program_definition_id is None:
+        # An older web request without an ID cannot distinguish two editions
+        # that share an assignment ref. Context-bound callers select by sources.
+        alternate = connection.execute("""SELECT 1 FROM assessment_program_definitions
+            WHERE assignment_ref=%s AND code=%s AND version=%s AND status='published'""",
+            (assignment_ref, m5_one_reply_catalog.PROGRAM_CODE, m5_one_reply_catalog.RELEASE_PROGRAM_VERSION)).fetchone()
+        if alternate is not None:
+            raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     if program_definition_id is not None and program['program_definition_id'] != program_definition_id:
         raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     roles = connection.execute("""SELECT ar.role_profile_version_id,r.code AS role_code,

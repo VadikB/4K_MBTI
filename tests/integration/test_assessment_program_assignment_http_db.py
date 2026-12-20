@@ -242,6 +242,71 @@ def publish_same_ref_alternate(connect, context):
     return alternate
 
 
+def test_educational_and_written_specialist_keep_exact_assignment_choices(
+    release_db, assignment_context, monkeypatch,
+):
+    from Api.assessment import one_reply
+    from scripts.release_specialist_test import publish_test_one_reply
+
+    context = assignment_context
+    with release_db() as connection:
+        educational = assessment_programs.publish_definition(
+            connection, program={**context.program, "version": "2.3-edu", "name": "Синтетическая учебная программа"},
+            role_ids=[context.role_id], publisher_user_id=context.publisher,
+        )
+    def simulated_test(connection):
+        assert connection.info.dbname.startswith("specialist_release_pytest_")
+        assert connection.info.server_version // 10000 == 16 and connection.info.port != 55432
+        return "shared_test"
+
+    monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
+    monkeypatch.setattr(one_reply, "require_environment", simulated_test)
+    with release_db() as connection:
+        written = publish_test_one_reply(
+            connection, publisher=context.publisher, principal="synthetic-edition-choice",
+        )
+    assert educational["id"] != written["program_id"]
+    assert educational["assessment_configuration_id"] != written["configuration_id"]
+    assert educational["catalog_version_id"] != written["catalog_db_id"]
+
+    command = {"assignment_ref": educational["assignment_ref"]}
+    edu_request = {**command, "program_definition_id": educational["id"],
+                   "user_ids": [context.participants[0]], "operation_id": "edu-exact"}
+    written_request = {**command, "program_definition_id": written["program_id"],
+                       "user_ids": [context.participants[1]], "operation_id": "written-exact"}
+    with TestClient(context.app) as admin, TestClient(context.app) as root:
+        sign_in(admin, context.administrator)
+        sign_in(root, context.publisher)
+        options = payload(root.get("/users/admin/assessment-programs"))["items"]
+        assert {educational["id"], written["program_id"]} <= {item["id"] for item in options}
+        connect_program(root, context, educational["id"], "choose-edu")
+        confirm_questionnaire(admin, context)
+
+        assert payload(admin.post(context.assign_path, json=edu_request))["items"][0]["status"] == "assigned"
+        edu_pin, = assignment_pins(release_db, context.organization, "edu-exact")
+        assert (edu_pin["program_definition_id"], edu_pin["catalog_version_id"], edu_pin["program_checksum"]) == (
+            educational["id"], educational["catalog_version_id"], educational["definition_checksum"],
+        )
+        connect_program(root, context, written["program_id"], "choose-written")
+        stale = {**written_request, "program_definition_id": educational["id"], "operation_id": "stale-edu"}
+        assert payload(admin.post(context.assign_path, json=stale), 409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
+
+        assert payload(admin.post(context.assign_path, json=written_request))["items"][0]["status"] == "assigned"
+        written_pin, = assignment_pins(release_db, context.organization, "written-exact")
+        assert (written_pin["program_definition_id"], written_pin["catalog_version_id"], written_pin["program_checksum"]) == (
+            written["program_id"], written["catalog_db_id"], written["program_checksum"],
+        )
+        connect_program(root, context, educational["id"], "choose-edu-again")
+        before = table_snapshot(release_db)
+        old_format = {**command, "user_ids": [context.participants[1]], "operation_id": "no-program-choice"}
+        assert payload(admin.post(context.assign_path, json=old_format), 409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
+        stale = {**written_request, "operation_id": "stale-written"}
+        assert payload(admin.post(context.assign_path, json=stale), 409)["detail"] == "PROGRAM_SOURCE_SELECTION_STALE"
+        assert table_snapshot(release_db) == before
+        assert assignment_pins(release_db, context.organization, "edu-exact") == [edu_pin]
+        assert assignment_pins(release_db, context.organization, "written-exact") == [written_pin]
+
+
 @pytest.mark.parametrize("assignment_context", ["specialist", "student"], indirect=True)
 def test_disconnected_program_skips_valid_historical_pilot_and_commits_nothing(
     release_db, assignment_context, monkeypatch,

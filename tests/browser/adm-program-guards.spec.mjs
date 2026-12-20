@@ -100,6 +100,10 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       assignment_ref: 'pilot-11', program_code: 'specialist_pilot', program_name: 'Специалист',
       program_version: state.program === 11 ? '2.4' : '2.4-test', planned_total: 8,
     });
+    if (state.rolesMode === 'specialist-editions') Object.assign(current, {
+      assignment_ref: 'pilot-11', program_code: 'specialist_pilot', program_name: 'Специалист',
+      program_version: state.program === 11 ? '2.3-edu' : '2.4.1',
+    });
     if (['retired', 'withdrawn'].includes(state.rolesMode) && state.program === 11) Object.assign(current, {
       program_code: 'specialist_pilot', program_version: state.rolesMode === 'retired' ? '2.3' : '2.4',
       program_name: 'Прежний специалист', planned_total: 9,
@@ -691,6 +695,29 @@ test('student program uses the ordinary member and assignment forms without a jo
       program_definition_id: 11 });
   expect(state.requests.some((request) => request.path.endsWith('/assessment-source-options'))).toBe(false);
 });
+
+for (const program of [11, 12]) test(
+  `ADM-PROGRAM rendered Specialist assignment pins edition ${program}`, async ({ page }) => {
+    const state = await fixture(page, { superadmin: false, program, rolesMode: 'specialist-editions',
+      saved: [revision('pilot-11')] });
+    const organization = card(page);
+    await organization.locator('input[name="invitation_email"]').check();
+    const form = organization.locator('form[data-action="assign-member-assessment"]');
+    await expect(form).toHaveAttribute('data-assessment-program-id', String(program));
+    const stale = program === 11 ? 12 : 11;
+    await form.evaluate((node, id) => { node.dataset.assessmentProgramId = String(id); }, stale);
+    await form.getByRole('button', { name: 'Назначить оценку', exact: true }).click();
+    await expect(organization.locator('[data-operation-status]')).toHaveText(
+      'Программа оценки изменилась. Проверьте подключение и выберите участников заново.',
+    );
+    expect(scopedPosts(state)).toEqual([]);
+    await form.evaluate((node, id) => { node.dataset.assessmentProgramId = String(id); }, program);
+    await form.getByRole('button', { name: 'Назначить оценку', exact: true }).click();
+    await expect.poll(() => scopedPosts(state)[0]?.body).toMatchObject({
+      assignment_ref: 'pilot-11', program_definition_id: program, user_ids: [28],
+    });
+  },
+);
 
 test('REMAIN-03 unknown invitation survives reload and reads the same operation', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-17T12:00:00Z') });

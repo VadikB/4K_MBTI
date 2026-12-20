@@ -1780,10 +1780,15 @@ export const recoverAdminOrganizationInvitation = async (requestKey, options) =>
   await sendAdminOrganizationMemberInvitation(operation.organizationId, operation.emails, operation.assignmentRef, options);
 };
 
-export const assignAdminOrganizationAssessment = async (organizationId, userIds, assignmentRef, roleProfileVersionId = null) => {
+export const assignAdminOrganizationAssessment = async (organizationId, userIds, assignmentRef, roleProfileVersionId, programDefinitionId) => {
   const selected = [...new Set((userIds || []).map(Number).filter(Boolean))];
   const assessment = String(assignmentRef || '').trim();
   if (!requireOrganizationProgramScope(organizationId, assessment)) return false;
+  const programId = Number(programDefinitionId);
+  if (!Number.isSafeInteger(programId) || programId <= 0 || programId !== connectedProgramId(organizationId)) {
+    setStatus('Программа оценки изменилась. Проверьте подключение и выберите участников заново.', 'error');
+    return false;
+  }
   if (!selected.length) {
     setStatus('Выберите хотя бы одного участника.', 'error');
     return false;
@@ -1794,7 +1799,6 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     return false;
   }
   const requestKey = assessmentKey(organizationId, assessment);
-  const programId = Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0);
   const operationKey = requestKey + ':' + selected.slice().sort((left, right) => left - right).join(',') +
     ':role:' + String(Number(roleProfileVersionId) || 'auto') + ':program:' + String(programId);
   const operationId = assignmentOperationIds.get(operationKey) || createOperationId();
@@ -1818,7 +1822,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     const response = await fetch('/users/admin/organizations/' + organizationId + '/assessment-assignments', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_ids: selected, assignment_ref: assessment, operation_id: operationId,
-        ...(programId ? { program_definition_id: programId } : {}),
+        program_definition_id: programId,
         ...(roleProfileVersionId ? { role_profile_version_id: Number(roleProfileVersionId) } : {}) }),
     });
     const result = await readApiResponse(response, 'Не удалось назначить оценку.');
@@ -3068,7 +3072,8 @@ const renderMemberList = (items, {
         const assignmentCandidate = activeOrganization && !hasActiveAssignment && (!scopedStage || preparationStatus === 'cancelled');
         const canAssignMember = canAssign && assignmentCandidate;
         const assign = canAssignMember ? '<button type="button" data-action="open-member-assignment" data-user-id="' + Number(item.user_id) +
-            '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '">Назначить оценку</button>' : '';
+            '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-program-id="' +
+            programId + '">Назначить оценку</button>' : '';
         const primary = checkPreparationButton || processingButton || checkInvitation || (resend ? assign : send || assign);
 
         const invitationStage = !otherVersion && !executionUnavailable && !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
@@ -3984,7 +3989,9 @@ export const renderAdminOrganizations = () => {
       const inviteForm = '<form class="admin-organization-bulk-invitation-form" data-action="send-member-invitations" data-bulk-for="invite">' +
         '<button class="text-button" type="submit" disabled>Отправить приглашения</button>' +
         '<p data-bulk-recipients role="status" hidden></p></form>';
-      const assignForm = '<form class="admin-organization-bulk-assignment-form" data-action="assign-member-assessment" data-bulk-for="assign">' +
+      const assignForm = '<form class="admin-organization-bulk-assignment-form" data-action="assign-member-assessment" data-bulk-for="assign"' +
+        ' data-assessment-ref="' + escapeHtml(selectedRef) + '" data-assessment-program-id="' +
+        Number(currentProgram?.program_definition_id || 0) + '">' +
         roleSelectionMarkup + '<button class="text-button" type="submit" disabled>Назначить оценку</button>' +
         '<p data-bulk-recipients role="status" hidden></p></form>';
       const participantTools = members.batchInvite || members.batchAssign
