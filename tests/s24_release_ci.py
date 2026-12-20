@@ -27,6 +27,16 @@ SCENARIOS = {
         "test_education_edition_cannot_use_another_version_with_the_same_ids[2.2.1]",
         "test_unpinned_assignments_defer_only_possible_retirement_targets",
     ),
+    "test_s3_students": (
+        "test_stale_student_form_after_switch[True-student]",
+        "test_stale_student_form_after_switch[False-student]",
+    ),
+    "test_s24_published_scope": (
+        "test_nonassignable_published_specialist_requires_an_explicit_decision[educational]",
+    ),
+    "test_s24_early_written_history_db": (
+        "test_24_draft_and_report_across_retirement",
+    ),
 }
 
 

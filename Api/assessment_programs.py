@@ -458,12 +458,20 @@ def resolve(connection, *, organization_id: int, assignment_ref: str,
         if program_definition_id is None:
             raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     elif require_unambiguous_program and program_definition_id is None:
-        # A stale web form may refer to either written edition, including one
-        # withdrawn since the form was opened. Context-bound callers use sources.
-        alternate = connection.execute("""SELECT 1 FROM assessment_program_definitions
-            WHERE assignment_ref=%s AND code=%s AND version IN (%s,%s) AND status IN ('published','retired')""",
+        # ID-less web submissions may belong to a superseded organization
+        # connection with the same assignment ref. Keep the written-edition
+        # safeguard even when historical connection rows are unavailable.
+        alternate = connection.execute("""SELECT 1 FROM assessment_program_definitions p
+            WHERE p.assignment_ref=%s AND p.status IN ('published','retired') AND (
+                (p.code=%s AND p.version IN (%s,%s))
+                OR (p.id<>%s AND EXISTS (
+                    SELECT 1 FROM organization_assessment_program_connections link
+                    WHERE link.organization_id=%s AND link.program_definition_id=p.id
+                ))
+            ) LIMIT 1""",
             (assignment_ref, m5_one_reply_catalog.PROGRAM_CODE,
-             m5_one_reply_catalog.PROGRAM_VERSION, m5_one_reply_catalog.RELEASE_PROGRAM_VERSION)).fetchone()
+             m5_one_reply_catalog.PROGRAM_VERSION, m5_one_reply_catalog.RELEASE_PROGRAM_VERSION,
+             program['program_definition_id'], organization_id)).fetchone()
         if alternate is not None:
             raise ValueError('PROGRAM_SOURCE_SELECTION_STALE')
     if program_definition_id is not None and program['program_definition_id'] != program_definition_id:

@@ -291,6 +291,11 @@ def preview(connection, *, scope, approved):
     for ident, program in inventory.items():
         if ident not in actions and program["assignable"]:
             blockers.append({"id": ident, "reason": "UNCLASSIFIED_ASSIGNABLE_PROGRAM"})
+        elif (ident not in actions and program["status"] == "published"
+              and any(_retirable(rows[ident], action) for action in _RETIRE_ACTIONS)):
+            # An old published edition can remain visible in platform checks
+            # even when it is unavailable in the assignment selector.
+            blockers.append({"id": ident, "reason": "UNCLASSIFIED_LEGACY_PUBLICATION"})
         if ident in actions:
             program["action"] = actions[ident]
             if actions[ident] in _RETIRE_ACTIONS and program["status"] == "published":
