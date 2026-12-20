@@ -474,19 +474,20 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   };
   const render = () => {
     if (!current()) return;
+    const as = model.current_situation;
+    const active = !acceptedClosure && model.state === 'active' && as?.state === 'active';
+    const previousHistory = panel.querySelector('.assessment-run-history');
+    const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
     if (confirmation) {
       if (confirmationCurrent(confirmation)) {
         timer();
         syncControls();
         return;
       }
-      closeConfirmation({ restoreFocus: true });
+      if (sameSituation) closeConfirmation({ restoreFocus: true });
+      else discardConfirmation();
       notice = 'Состояние оценки изменилось. Проверьте текущий шаг.';
     }
-    const as = model.current_situation;
-    const active = !acceptedClosure && model.state === 'active' && as?.state === 'active';
-    const previousHistory = panel.querySelector('.assessment-run-history');
-    const sameSituation = active && previousHistory?.dataset.situationId === String(as.situation_id);
     const scrollTop = sameSituation ? previousHistory.scrollTop : 0;
     const disclosures = sameSituation ? [...previousHistory.querySelectorAll('details')].map(item => item.open) : [];
     const wasAtEnd = sameSituation && scrollTop > 0 &&

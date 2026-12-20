@@ -352,7 +352,9 @@ function participantView({ position = 0, attempt = null, background = false, pre
   };
 }
 
-async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssessment = null, userId = 8, runId = identity, retired = false } = {}) {
+async function openMockRun(page, handleRuntime, {
+  dashboard = {}, assignedAssessment = null, userId = 8, runId = identity, retired = false, structured = false,
+} = {}) {
   const user = { id: userId, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
   const runtimePath = `/users/assessment/${runId}/runtime`;
   await page.route('**/users/**', async (route) => {
@@ -372,6 +374,7 @@ async function openMockRun(page, handleRuntime, { dashboard = {}, assignedAssess
   const panel = page.locator('#assessment-run-panel');
   const refresh = panel.getByRole('button', { name: 'Проверить состояние', exact: true });
   if (retired) await expect(panel.getByRole('status')).toContainText('больше недоступна для прохождения');
+  else if (structured) await expect(panel).toHaveClass(/assessment-run-written/);
   else await expect(refresh).toBeVisible();
   return { panel, refresh };
 }
@@ -1992,17 +1995,54 @@ test('P4K-S24-02 preserves unsaved text for reading after another tab advances t
   } finally { heldSave.resolve(); }
 });
 
-test('P4K-S24-02 sends text with one action after cancelled confirmation and during autosave', async ({ page }, info) => {
-  await page.setViewportSize({ width: 390, height: 660 });
-  const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1',
+async function structuredWrittenView() {
+  const view = await writtenView(2);
+  const intro = 'Проверьте материалы перед отправкой ответа.\n';
+  const assignment = 'Напишите одно сообщение коллеге.';
+  const document = 'Уточните входные данные и срок согласования.\n'.repeat(48);
+  const messageLabel = 'Коллега\n';
+  const message = 'Сможете сверить условия до встречи?';
+  view.current_situation.materials = [
+    { title: 'Вводная', text: intro + assignment },
+    { title: 'Условия работы', text: document },
+    { title: 'Сообщение коллеги', text: messageLabel + message, question: true },
+  ];
+  view.current_situation.presentation = { version: '1.2.0', fragments: [
+    { id: 'P00.1', kind: 'intro', material_index: 0, range: [0, intro.length] },
+    { id: 'P00.2', kind: 'assignment', material_index: 0, range: [intro.length, intro.length + assignment.length] },
+    { id: 'M01.1', kind: 'document', material_index: 1, range: [0, document.length] },
+    { id: 'M02.1', kind: 'message', material_index: 2, author: 'Коллега', first_reply: true,
+      range: [0, messageLabel.length + message.length], body_range: [messageLabel.length, messageLabel.length + message.length] },
+  ] };
+  return view;
+}
+
+for (const { width, height, structured } of [
+  { width: 390, height: 660, structured: false },
+  { width: 360, height: 800, structured: true },
+  { width: 1440, height: 900, structured: true },
+]) test('P4K-S24-02 sends text with one action after cancelled confirmation and during autosave' +
+    (structured ? ` with presentation 1.2.0 at ${width} × ${height}` : ''), async ({ page }, info) => {
+  await page.setViewportSize({ width, height });
+  const view = await (structured ? structuredWrittenView() : writtenView());
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1',
     accepted_answers: 2, allowed_actions: ['submit', 'skip', 'finish'] });
   const hold = Promise.withResolvers();
   const originalDraft = backend.draft;
   backend.draft = async (route, value) => { await hold.promise; return originalDraft(route, value); };
   backend.submit = (route) => route.abort('connectionreset');
-  const ui = await openControls(page, backend);
+  const ui = await openControls(page, backend, { structured });
   const review = ui.panel.locator('[data-action-confirmation]');
   const cancelFinish = review.getByRole('button', { name: 'Продолжить оценку', exact: true });
+  const document = ui.panel.locator('details[data-written-kind="document"]');
+  const assignment = ui.panel.locator('[data-written-kind="assignment"]');
+  if (structured) {
+    await expect(ui.panel.locator('[data-timer]')).toHaveText('106:11');
+    await expect(assignment).toHaveCount(1);
+    await expect(ui.refresh).toBeHidden();
+    await document.locator('summary').click();
+    await expect(document).toHaveAttribute('open', '');
+  }
   const before = 'Последний текст ответа\n'.repeat(180);
   expect(before.length).toBeGreaterThan(4000);
   try {
@@ -2028,7 +2068,10 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
     await ui.button('finish').click();
     await expect(review).toContainText('Ответов с текстом принято: 2 из 8');
     await expect(cancelFinish).toBeFocused();
-    await page.screenshot({ path: info.outputPath('p4k-s24-02-confirmation-390.png'), fullPage: true });
+    await expect(ui.panel.locator('textarea')).toHaveCount(1);
+    await expect(ui.editor).toBeHidden();
+    if (structured) await expect(document).toHaveAttribute('open', '');
+    await page.screenshot({ path: info.outputPath(`p4k-s24-02-confirmation-${width}.png`), fullPage: true });
     expect(backend.requests.commands).toEqual([]);
     await cancelFinish.click();
     await expect(ui.editor).toHaveAttribute('data-review-editor', 'original');
@@ -2038,6 +2081,12 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
       element.selectionStart, element.selectionEnd, element.selectionDirection, element.scrollTop,
     ])).toEqual(selection);
     await expect.poll(() => history.evaluate(element => element.scrollTop)).toBe(materialScroll);
+    if (structured) {
+      expect(materialScroll).toBeGreaterThan(0);
+      await expect(document).toHaveAttribute('open', '');
+      await expect(assignment).toHaveCount(1);
+      await expect(ui.panel.locator('textarea')).toHaveCount(1);
+    }
 
     await ui.button('skip').click();
     await expect(review).toContainText('Пропустить ситуацию?');
@@ -2050,6 +2099,7 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
     expect(sent).toMatchObject({ kind: 'submit', text: latest, confirmation: 'answer', draft_version: 0,
       draft_predecessor_id: backend.requests.drafts[0].edit_id, expected_state: 'active' });
     await expect(ui.verify).toBeEnabled();
+    await expect(ui.editor).not.toBeEditable();
     await ui.verify.click();
     await expect.poll(() => backend.requests.receipts).toEqual([sent.request_id, sent.request_id]);
     expect(backend.requests.commands).toHaveLength(1);

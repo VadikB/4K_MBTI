@@ -5,7 +5,7 @@ import os
 import pytest
 
 from Api import m8_descriptive_report, specialist_publication
-from Api.assessment import one_reply, one_reply_presentation, results, storage
+from Api.assessment import one_reply, one_reply_presentation, results, storage, submission
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
 from tests.integration.test_one_reply_journey_db import drive, read, step
@@ -106,6 +106,7 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             assert checksum(plan) == row["plan_checksum"] and len(plan["route"]) == 8
             assert plan["material_presentation"] == one_reply_presentation.REF
             assert plan["material_presentation"]["version"] == "1.2.0"
+            assert plan["submission_contract"] == submission.CONTRACT
             _, expected_wire = m8_descriptive_report.load_wire_package(m8_descriptive_report.WIRE_FULL_W02_PACKAGE)
             assert plan["m8_descriptive_wire"] == expected_wire and expected_wire["version"] == "1.1.0"
         context = {item["ref"]: item["text"] for item in _m8_input(plan, s.identity)["context"]}
@@ -122,6 +123,8 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
         opened = step(s, "start", 0)
         reread = read(s)
         assert opened["assessment_id"] == reread["assessment_id"] == s.identity
+        assert all(view["submission_contract"] == submission.CONTRACT and view["accepted_answers"] == 0
+                   for view in (before, opened, reread))
         case = opened["current_situation"]
         assert case == reread["current_situation"]
         assert case["case_id"] == hidden["case_id"] == "CASE.SPEC.01"
