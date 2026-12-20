@@ -1056,29 +1056,28 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       throw error;
     }
   };
+  const refreshModel = async () => {
+    try {
+      if (await readModel() && panel.classList.contains('assessment-run-written')) {
+        const button = panel.querySelector('[data-refresh]');
+        if (!button.hasAttribute('data-readiness-check')) button.hidden = true;
+      }
+    } catch {
+      if (panel.classList.contains('assessment-run-written') && !model.waiting_for_result) {
+        panel.querySelector('[data-refresh]').hidden = false;
+      }
+      if (editor?.issue) {
+        draftNotice = 'Не удалось прочитать состояние оценки.';
+        syncControls();
+      } else {
+        feedback('Не удалось прочитать состояние оценки. Проверьте соединение и повторите попытку.');
+      }
+    }
+  };
   const refresh = () => {
     if (!active() || busy) return;
-    if (refreshing) return refreshing;
-    refreshing = (async () => {
-      try {
-        if (await readModel() && panel.classList.contains('assessment-run-written')) {
-          const button = panel.querySelector('[data-refresh]');
-          if (!button.hasAttribute('data-readiness-check')) button.hidden = true;
-        }
-      } catch {
-        if (panel.classList.contains('assessment-run-written') && !model.waiting_for_result) {
-          panel.querySelector('[data-refresh]').hidden = false;
-        }
-        if (editor?.issue) {
-          draftNotice = 'Не удалось прочитать состояние оценки.';
-          syncControls();
-        } else {
-          feedback('Не удалось прочитать состояние оценки. Проверьте соединение и повторите попытку.');
-        }
-      } finally {
-        refreshing = null;
-      }
-    })();
+    if (model && !explicitOpening(model)) return refreshModel();
+    refreshing ??= refreshModel().finally(() => { refreshing = null; });
     return refreshing;
   };
   const readText = () => panel.querySelector('textarea')?.value ?? '';
