@@ -1,30 +1,34 @@
 """Письменный Specialist 2.4: лента и вход М8 из одного сохранённого плана."""
+from copy import deepcopy
 import json
 import os
 
 import pytest
 
-from Api import m8_descriptive_report, specialist_publication
-from Api.assessment import one_reply, one_reply_presentation, results, storage, submission
+from Api import m5_one_reply_catalog as bank, m8_descriptive_report, specialist_publication
+from Api.assessment import m6, one_reply, one_reply_presentation, one_reply_templates, results, storage, submission
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
-from tests.integration.test_one_reply_journey_db import drive, read, step
-from tests.one_reply_stand import controlled_as, install, issue, or_db, organization  # noqa: F401
+from scripts.release_specialist_test import install_working_on_stand
+from tests.integration.test_one_reply_journey_db import drive, read, step, submit
+from tests.one_reply_m6 import evaluate
+from tests.one_reply_stand import controlled_as, issue, or_db, organization, prepare  # noqa: F401
 from tests.one_reply_support import FUNCTION
 
 
 pytestmark = pytest.mark.integration
 
 
-def _install_pinned(connect, monkeypatch):
+def _install_pinned(connect, monkeypatch, *, background=False):
     # Как в test_one_reply_shared_journey_db: корпоративная ветка на одноразовой БД.
     # Каждый допуск по-прежнему проверяет принадлежность именно тестового подключения.
     def corporate_on_owned_stand(connection):
         one_reply.require_stand(connection)
         return "shared_test"
 
-    monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
-    monkeypatch.setattr(one_reply, "require_environment", corporate_on_owned_stand)
+    if not background:
+        monkeypatch.setattr(one_reply, "admission", lambda: "shared_test")
+        monkeypatch.setattr(one_reply, "require_environment", corporate_on_owned_stand)
     build_program = specialist_publication._program
 
     def pinned_program(connection, source, keys, baseline, config, catalog):
@@ -35,7 +39,8 @@ def _install_pinned(connect, monkeypatch):
 
     with monkeypatch.context() as publication, connect() as connection:
         publication.setattr(specialist_publication, "_program", pinned_program)
-        return install(connection, connect.publisher)
+        version = bank.BACKGROUND_PACKAGE_VERSION if background else bank.PACKAGE_VERSION
+        return install_working_on_stand(connection, publisher=connect.publisher, package_version=version)
 
 
 def _prepare_assessment(s, answers):
@@ -145,3 +150,55 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             (tmp_path / "live-written-browser.json").write_text(json.dumps({
                 **receipt, "m8_descriptive_wire": expected_wire["version"],
             }) + "\n", encoding="utf-8")
+
+
+def test_background_m6_and_presentation_share_one_saved_assessment(or_db, monkeypatch):
+    assert one_reply.admission() == "synthetic_only"
+    program = _install_pinned(or_db, monkeypatch, background=True)
+    with organization(or_db, monkeypatch, program) as s:
+        s.assignment = issue(s, program, s.participant, "ui-presentation-background")
+        prepare(s)
+        with s.connect.fresh() as connection:
+            row = storage.assessment(connection, s.identity, lock=False)
+            plan = row["plan_json"]
+            assert row["assignment_id"] == s.assignment
+            assert plan["program"]["version"] == bank.BACKGROUND_PROGRAM_VERSION
+            assert checksum(plan) == row["plan_checksum"]
+            assert plan["execution"]["m6_start"] == "after_as_closed"
+            assert plan["admission"] == "synthetic_only"
+            assert plan["material_presentation"] == one_reply_presentation.REF
+
+        wrong_policy = deepcopy(plan)
+        wrong_policy["execution"]["m6_start"] = "after_collection_closed"
+        with pytest.raises(ValueError, match="ASSESSMENT_PROGRAM_SCOPE_MISMATCH"):
+            one_reply_templates.prepare_input(wrong_policy, 0, "wrong-policy")
+        wrong_layout = deepcopy(plan)
+        wrong_layout["material_presentation"]["checksum"] = "0" * 64
+        with pytest.raises(ValueError, match="ONE_REPLY_PRESENTATION_REFERENCE_INVALID"):
+            one_reply_templates.prepare_input(wrong_layout, 0, "wrong-layout")
+
+        assert [x["kind"] for x in drive(s, ["prepare", "review"], controlled_as)] == ["prepare", "review"]
+        hidden = read(s)["current_situation"]
+        assert hidden["state"] == "ready" and hidden["materials"] == []
+        assert "presentation" not in hidden
+
+        first = step(s, "start", 0)["current_situation"]
+        assert first["situation_id"] == hidden["situation_id"]
+        assert first["presentation"]["version"] == "1.2.0"
+        assert list(dict.fromkeys(part["material_id"] for part in first["presentation"]["fragments"])) == [
+            "P00", "M01", "M03", "M02", "M04",
+        ]
+        assert submit(s, first)["accepted_answers"] == 1
+        assert [x["kind"] for x in drive(s, ["prepare", "review"], controlled_as)] == ["prepare", "review"]
+        next_view = step(s, "next", 1)
+        assert next_view["state"] == "active" and next_view["assessment_id"] == s.identity
+        assert next_view["current_situation"]["presentation"]["version"] == "1.2.0"
+
+        with s.connect() as connection:
+            m6.fanout_pending(connection)
+        assert len(drive(s, ["m6_indicator"], evaluate)) == 3
+        packet = payload(s.platform.get(s.url + "/m6"))
+        assert packet["assessment_id"] == s.identity
+        assert packet["accepted_pairs"] == 3 and not packet["collection_closed"]
+        assert [item["as_id"] for item in packet["closed_as"]] == [first["situation_id"]]
+        assert read(s)["current_situation"] == next_view["current_situation"]
