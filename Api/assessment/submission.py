@@ -1,5 +1,7 @@
 """Контракт действий для новых письменных оценок."""
 
+import re
+
 from Api.assessment import addressing
 from Api.assessment.validation import require
 
@@ -9,6 +11,19 @@ EMPTY = 'empty_submission'
 SKIPPED = 'participant_skipped'
 TEXT = 'explicit_submission'
 CONFIRMATIONS = {'submit': 'answer', 'skip': 'skip', 'finish': 'finish'}
+
+# Unicode 17 Default_Ignorable_Code_Point (DerivedCoreProperties.txt).
+# Match assessment-run.js: whitespace, control characters and default-ignorables.
+_INVISIBLE_TEXT = re.compile(
+    r'[\s\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f-\u1160'
+    r'\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f'
+    r'\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8'
+    r'\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]*'
+)
+
+
+def has_answer_text(text):
+    return _INVISIBLE_TEXT.fullmatch(text) is None
 
 
 def freeze():
@@ -24,7 +39,7 @@ def validate_command(row, situation, request, draft):
     if kind == 'submit':
         text = request.get('text')
         require(isinstance(text, str), 'ASSESSMENT_TEXT_REQUIRED')
-        confirmation = 'answer' if text.strip() else 'empty'
+        confirmation = 'answer' if has_answer_text(text) else 'empty'
     else:
         confirmation = CONFIRMATIONS[kind]
     require(request.get('confirmation') == confirmation, 'ASSESSMENT_CONFIRMATION_REQUIRED')

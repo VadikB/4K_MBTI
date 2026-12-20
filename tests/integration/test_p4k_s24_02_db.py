@@ -5,7 +5,7 @@ from io import BytesIO
 import pytest
 from pypdf import PdfReader
 
-from Api.assessment import m6, results, storage, submission, total
+from Api.assessment import incidents, m6, results, storage, submission, total
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
 from tests.integration import test_one_reply_journey_db as journey
@@ -35,6 +35,7 @@ def test_submission_requires_confirmation_and_explicit_text(one_reply_ready):
         ({"text": "Я не буду выполнять это поручение."}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
         ({"confirmation": "empty"}, "ASSESSMENT_TEXT_REQUIRED"),
         ({"text": "  ", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
+        ({"text": "\u200b\u2060\ufeff\u0085\ufe0f", "confirmation": "answer"}, "ASSESSMENT_CONFIRMATION_REQUIRED"),
     ):
         assert payload(s.owner.post(endpoint, json={**command, **extra}), 409)["detail"] == code
     local_text = "Я не буду выполнять это поручение. " + "Мне нужно объяснить основания отказа. " * 120
@@ -62,7 +63,7 @@ def test_submission_requires_confirmation_and_explicit_text(one_reply_ready):
 @pytest.mark.parametrize(("third", "reason"), [
     ("unopened", "not_presented"), ("open", "interrupted"), ("empty", "no_answer_text"),
 ])
-def test_two_text_answers_then_early_finish(one_reply_ready, third, reason):
+def test_two_text_answers_then_early_finish(one_reply_ready, third, reason, monkeypatch):
     s = one_reply_ready
     for position in range(2):
         view = open_case(s, position)
@@ -76,7 +77,8 @@ def test_two_text_answers_then_early_finish(one_reply_ready, third, reason):
         if third == "empty":
             current = view["current_situation"]
             state = journey.step(s, "submit", 2, situation_id=current["situation_id"],
-                                 expected_revision=current["revision"], text=" \n ")
+                                 expected_revision=current["revision"], confirmation="empty",
+                                 text=" \n\u200b\u2060\ufeff\u0085\ufe0f")
             assert state["accepted_answers"] == 2
     closed = journey.step(s, "finish", 3 if third == "empty" else 2)
     assert closed["accepted_answers"] == 2 and closed["planned_total"] == 8
@@ -92,10 +94,21 @@ def test_two_text_answers_then_early_finish(one_reply_ready, third, reason):
     assert all(item["level"] is None for item in position["unassessed_targets"])
     assert len(result["observations"]) == 12
     assert report["c67"]["partial_result"]["progress"]["answers_submitted"] == 2
+    monkeypatch.setattr(incidents.observations, "delay_seconds", lambda: 0)
     with s.connect() as c:
         work = c.execute("SELECT kind, count(*) AS count FROM assessment_work WHERE assessment_id=%s "
                          "AND kind IN ('m6','m6_indicator') GROUP BY kind", (s.identity,)).fetchall()
-    assert {row["kind"]: row["count"] for row in work} == {"m6": 2, "m6_indicator": 12}
+        assert {row["kind"]: row["count"] for row in work} == {"m6": 2, "m6_indicator": 12}
+        with c.transaction(force_rollback=True):
+            submitted_id = result["actual_route"][0]["as_id"]
+            assert c.execute("DELETE FROM assessment_work WHERE work_key=%s", (f"m6:{submitted_id}",)).rowcount == 1
+            incidents.watchdog(c)
+            missing = c.execute("""SELECT scope_json->'finding'->'evidence'->>'operation' AS operation
+                FROM preparation_observations WHERE source='assessment_incident' AND stage='queue'
+                AND scope_json->>'outcome'='failed' AND scope_json->>'assessment_id'=%s
+                AND scope_json->'finding'->'evidence'->>'error_code'='ASSESSMENT_WORK_MISSING'""",
+                (s.identity,)).fetchall()
+            assert [record["operation"] for record in missing] == [f"missing:m6:{submitted_id}"]
 
 
 @pytest.mark.parametrize("empty_cases", [0, 8])
@@ -107,6 +120,11 @@ def test_zero_text_results_publish_without_m6_or_model(one_reply_ready, empty_ca
                      expected_revision=current["revision"], text="")
     if empty_cases == 0:
         journey.step(s, "finish", 0)
+    status_url = f"/users/assessment/m8/assessments/{s.identity}/status"
+    expected_progress = {"answers_submitted": 0, "empty_submissions": empty_cases}
+    waiting = payload(s.owner.get(status_url))
+    assert waiting["written_submission_progress"] == expected_progress
+    assert waiting["processing"]["status"] == "processing"
     with s.connect() as c:
         packet = m6.collection(c, s.identity)
         assert packet["ready_for_total"] and packet["expected_pairs"] == packet["accepted_pairs"] == 0
@@ -116,6 +134,9 @@ def test_zero_text_results_publish_without_m6_or_model(one_reply_ready, empty_ca
 
     monkeypatch.setattr(OneReplyReportGateway, "chat", lambda *_args, **_kwargs: pytest.fail("unexpected model call"))
     published = publish_registered_result(s.connect, recipe, at=s.clock.now)
+    ready = payload(s.owner.get(status_url))
+    assert ready["written_submission_progress"] == expected_progress
+    assert ready["report_id"] == published["id"] and ready["report_has_no_skill_results"] is True
     url = "/users/assessment/m8/reports/" + published["id"]
     view = payload(s.owner.get(url))["c67"]
     assert view["partial_result"]["progress"]["empty_submissions"] == empty_cases

@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 from uuid import UUID
 
-from Api.assessment import retirement, storage as db
+from Api.assessment import addressing, retirement, storage as db, submission
 from Api import preparation_observation as observations
 from Api.m5_case_runtime import checksum
 
@@ -552,6 +552,10 @@ def watchdog(c):
         transition(c,assessment_scope(c,work['assessment_id']),'queue',work['id'],'failed',
                    code='ASSESSMENT_LEASE_EXPIRED' if work['state']=='running' else 'ASSESSMENT_WORK_DELAYED',
                    work_id=work['id'])
+    # Historical closures keep their M6 root. The new written contract needs one only for a text submission.
+    m6_root_expected = f"""(a.plan_json->'execution'->>'contract' IS DISTINCT FROM '{addressing.ONE_REPLY}'
+        OR a.plan_json->>'submission_contract' IS DISTINCT FROM '{submission.CONTRACT}'
+        OR s.close_reason='{submission.TEXT}')"""
     missing = c.execute(f"""SELECT missing.* FROM (
         SELECT s.assessment_id,s.created_at,'missing:prepare:'||s.situation_id AS operation
           FROM assessment_situations s WHERE s.state='preparing'
@@ -559,7 +563,8 @@ def watchdog(c):
                 AND w.kind IN ('prepare','review') AND w.state IN ('queued','running','failed'))
         UNION ALL
         SELECT s.assessment_id,s.closed_at,'missing:m6:'||s.situation_id FROM assessment_situations s
-          WHERE s.state='closed'
+          JOIN assessments a ON a.assessment_id=s.assessment_id
+          WHERE s.state='closed' AND {m6_root_expected}
             AND NOT EXISTS (SELECT 1 FROM assessment_work w WHERE w.situation_id=s.situation_id AND w.kind='m6')
         UNION ALL
         SELECT a.assessment_id,a.created_at,'missing:dialogue:'||a.id FROM assessment_actions a
@@ -591,7 +596,8 @@ def watchdog(c):
             'prepare': """SELECT 1 FROM assessment_situations s WHERE s.situation_id=%s AND s.state='preparing'
                 AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.situation_id=s.situation_id
                 AND w.kind IN ('prepare','review') AND w.state IN ('queued','running','failed'))""",
-            'm6': """SELECT 1 FROM assessment_situations s WHERE s.situation_id=%s AND s.state='closed'
+            'm6': f"""SELECT 1 FROM assessment_situations s JOIN assessments a ON a.assessment_id=s.assessment_id
+                WHERE s.situation_id=%s AND s.state='closed' AND {m6_root_expected}
                 AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.situation_id=s.situation_id AND w.kind='m6')""",
             'dialogue': """SELECT 1 FROM assessment_actions a WHERE a.id=%s AND a.state='pending'
                 AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.action_id=a.id AND w.state IN ('queued','running','failed'))""",

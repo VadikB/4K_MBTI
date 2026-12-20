@@ -436,7 +436,7 @@ def command(c,identity,owner,request_id,request,*,at=None,text_provided=None):
         recipients = addressing.command_recipients(situation['input_json'], body, request)
         text=request.get('text','')
         require(isinstance(text,str) and (bool(text.strip()) or kind=='submit'),'ASSESSMENT_TEXT_REQUIRED')
-        if written and not text.strip():
+        if written and (not submission.has_answer_text(text) if new_written else not text.strip()):
             text = ''
     action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:

@@ -143,6 +143,26 @@ test('05.1 cabinet, direct URL and a delayed response from A', async ({ page }, 
   await recordRequests(run, info);
 });
 
+for (const [emptySubmissions, message] of [
+  [0, 'Ни одна ситуация не сдана. Баллов не будет.'],
+  [8, 'Ситуации сданы без текста ответа. Баллов не будет.'],
+]) test(`P4K-S24-02 shows the no-score reason with ${emptySubmissions} empty submissions`, async ({ page }) => {
+  const run = await fixture(page);
+  const written_submission_progress = { answers_submitted: 0, empty_submissions: emptySubmissions };
+  run.status[B] = { ...waiting, written_submission_progress };
+  await openOutcome(page, B);
+  await expect(outcomeTitle(page)).toHaveText('Готовим отчёт');
+  const description = page.locator('#processing-outcome-description');
+  await expect(description).toHaveText(message);
+
+  run.status[B] = { ...ready, report_id: 'report-b', report_has_no_skill_results: true, written_submission_progress };
+  await outcomeButton(page, 'Проверить готовность').click();
+  await expect(outcomeTitle(page)).toHaveText('Отчёт готов');
+  await expect(description).toHaveText(message);
+  await expect(outcomeButton(page, 'Посмотреть результат')).toBeVisible();
+  expect(run.unexpected).toEqual([]);
+});
+
 test('05.2 ready statuses open the exact full or limited report', async ({ page }, info) => {
   const run = await fixture(page);
   const full = { plan_completed: true, is_incomplete: false, progress: { completed: 3, planned: 3 } };

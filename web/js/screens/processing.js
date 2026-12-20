@@ -164,13 +164,21 @@ const confirmedProgress = (snapshot) => {
 const renderCycleOutcome = (view, kind, { readError = false } = {}) => {
   const snapshot = view.snapshot;
   const [title, description] = outcomeCopy[kind];
+  const submissionProgress = snapshot?.written_submission_progress;
+  let outcomeTitle = title;
+  let outcomeDescription = description;
+  if (submissionProgress?.answers_submitted === 0 && ['waiting', 'expired', 'noResult'].includes(kind)) {
+    if (kind === 'waiting') outcomeTitle = 'Готовим отчёт';
+    outcomeDescription = submissionProgress.empty_submissions > 0
+      ? 'Ситуации сданы без текста ответа. Баллов не будет.' : 'Ни одна ситуация не сдана. Баллов не будет.';
+  }
   const showSnapshot = !['confirming', 'accessDenied', 'unavailable'].includes(kind);
   const reportId = showSnapshot && !readError ? availableReport(snapshot) : null;
   const failedWithReport = kind === 'failed' && availableReport(snapshot) && !snapshot?.failure_stage;
   const ready = ['ready', 'limited', 'noResult'].includes(kind);
-  processingOutcomeTitle.textContent = kind === 'failed' ? participantFailureMessage(snapshot?.failure_stage) : title;
+  processingOutcomeTitle.textContent = kind === 'failed' ? participantFailureMessage(snapshot?.failure_stage) : outcomeTitle;
   processingOutcomeDescription.textContent = readError && ready
-    ? 'Последняя проверка подтвердила готовность результата.' : description;
+    ? 'Последняя проверка подтвердила готовность результата.' : outcomeDescription;
   processingOutcomeProgress.textContent = showSnapshot ? confirmedProgress(snapshot) : '';
   processingOutcomeProgress.classList.toggle('hidden', !processingOutcomeProgress.textContent);
   processingOutcomeNotice.textContent = readError ? 'Не удалось обновить состояние'

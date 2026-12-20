@@ -11,6 +11,7 @@ const answerKinds = ['turn', 'submit'];
 const emptyAudience = { allowed: [], default: [] };
 const writtenMode = (runtime) => runtime?.execution_contract === 'one_reply_v1';
 const submissionMode = (runtime) => runtime?.submission_contract === 'written-submission/1';
+const hasAnswerText = (text) => /[^\p{White_Space}\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(text);
 const writtenMaterials = (as) => as.materials.map(({ title, text, question }) =>
   '<article data-assessment-material class="assessment-document' + (question ? ' assessment-question' : '') + '">' +
   '<h3>' + escape(title) + '</h3><p>' + escape(text) + '</p></article>').join('') +
@@ -40,6 +41,7 @@ const sameChoices = (a, b) => answerKinds.every((kind) =>
 const sameDraft = (a, b) => a.editId === b.editId && a.text === b.text && sameChoices(a.choices, b.choices);
 
 const draftKeyPrefix = 'agent4k.assessmentRunDraft:';
+const receiptKeyPrefix = 'agent4k.assessmentRunReceipt:';
 let leaveAssessment = () => true;
 let hasUnconfirmedInput = () => false;
 let confirmWrittenLogout = () => null;
@@ -94,10 +96,33 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   window.history.replaceState({ screen: 'assessment-run' }, '', '/?screen=assessment-run&assessment_id=' + encodeURIComponent(identity));
   let model;
   let editor = null;
+  let displacedDraft = '';
   let saving = Promise.resolve();
   let pending = null;
   let confirmation = null;
+  const stopOpeningClickGuard = () => {
+    window.removeEventListener('pointerup', guardOpeningClick, true);
+    window.removeEventListener('mousedown', guardOpeningClick, true);
+    window.removeEventListener('click', guardOpeningClick, true);
+  };
+  const guardOpeningClick = (event) => {
+    if (event.type === 'pointerup') {
+      // Disabled buttons can take focus away without emitting mouse or click events.
+      if (event.target.closest?.('[data-command]:disabled')) {
+        panel.querySelector('[data-cancel-action]')?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (event.detail <= 1) {
+      stopOpeningClickGuard();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === 'click') panel.querySelector('[data-cancel-action]')?.focus({ preventScroll: true });
+  };
   const discardConfirmation = () => {
+    stopOpeningClickGuard();
     const choice = confirmation;
     confirmation = null;
     choice?.navigation?.resolve(false);
@@ -111,11 +136,27 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   let unavailable = false;
   let acceptedAnswer = null;
   let recovery;
-  const recoveryKey = draftKeyPrefix + JSON.stringify([String(owner), String(identity)]);
+  const recoveryScope = JSON.stringify([String(owner), String(identity)]);
+  const recoveryKey = draftKeyPrefix + recoveryScope;
+  const receiptKey = receiptKeyPrefix + recoveryScope;
+  const persistPendingReceipt = (request) => {
+    const { request_id, kind, confirmation, situation_id, expected_position, expected_revision, expected_state } = request;
+    try {
+      // On reauthentication only receipt lookup survives, without input or a replayable body.
+      window.sessionStorage.setItem(receiptKey, JSON.stringify({ assignmentId: model.assignment_id,
+        request: { request_id, kind, confirmation, situation_id, expected_position, expected_revision, expected_state } }));
+    } catch { /* Storage may be unavailable. */ }
+  };
+  const clearPendingReceipt = (request) => {
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(receiptKey));
+      if (saved?.request?.request_id === request.request_id) window.sessionStorage.removeItem(receiptKey);
+    } catch { /* Storage may be unavailable. */ }
+  };
   const persist = () => {
     if (!current()) return;
     try {
-      if (!editor?.dirty && !pending) {
+      if (!editor?.dirty && !pending && !displacedDraft) {
         window.sessionStorage.removeItem(recoveryKey);
         return true;
       }
@@ -124,19 +165,20 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         base: editor.base, issue: editor.issue, conflictShown: editor.conflictShown, attempt: editor.attempt,
       } : null;
       window.sessionStorage.setItem(recoveryKey, JSON.stringify({
-        assignmentId: model.assignment_id, editor: local, pending,
+        assignmentId: model.assignment_id, editor: local, pending, displacedDraft,
       }));
       return true;
     } catch { return false; }
   };
   const current = () => epoch === generation && state.pendingUser?.id===owner && state.identityEpoch===identityEpoch && state.currentScreen === 'assessment-run' && !panel.classList.contains('hidden');
-  hasUnconfirmedInput = () => current() && Boolean(editor?.dirty || pending);
+  hasUnconfirmedInput = () => current() && Boolean(editor?.dirty || displacedDraft || pending?.body);
   const confirmNavigation = (trigger, body, title, label) => {
     if (confirmation) closeConfirmation();
     return new Promise(resolve => openConfirmation('leave', null, { trigger, body, title, label, resolve }));
   };
   confirmWrittenLogout = (trigger, body) => current() && submissionMode(model)
-    ? confirmNavigation(trigger, body, 'Выйти из кабинета?', 'Выйти') : null;
+    ? confirmNavigation(trigger, body + (model.state === 'active' ? ' Время на ответ продолжит идти.' : ''),
+      'Выйти из кабинета?', 'Выйти') : null;
   leaveAssessment = async (trigger) => {
     if (!hasUnconfirmedInput()) return true;
     const recoverable = persist();
@@ -219,10 +261,12 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     const previous = panel.querySelector('[data-pending-command]');
     previous.classList.toggle('hidden', !pending);
     previous.querySelector('[data-receipt]').disabled = busy;
-    previous.querySelector('[data-retry-delivery]').disabled = busy || Boolean(pending && conflictBlocks(pending.request.kind));
+    const retryDelivery = previous.querySelector('[data-retry-delivery]');
+    retryDelivery.classList.toggle('hidden', !pending?.body);
+    retryDelivery.disabled = busy || Boolean(pending && conflictBlocks(pending.request.kind));
     if (pending) {
       const { request } = pending;
-      const answer = answerKinds.includes(request.kind);
+      const answer = pending.body && answerKinds.includes(request.kind);
       const as = model.current_situation;
       previous.querySelector('[data-pending-preview]').classList.toggle('hidden', !answer);
       if (answer) {
@@ -262,11 +306,13 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<dt>Получатели итога</dt><dd data-draft-recipients="submit"></dd></dl>') + '</div>').join('') + '</div>' +
     '<button class="ghost-button" data-draft-choice="local">Оставить мой вариант</button>' +
     '<button class="ghost-button" data-draft-choice="saved">Использовать сохранённый вариант</button></section>';
-  const actionScope = () => JSON.stringify([model.state, model.position,
-    model.current_situation?.situation_id, model.current_situation?.revision]);
-  const confirmationCurrent = (choice) => choice.scope === actionScope() &&
+  const actionScope = (kind) => JSON.stringify([model.state, model.position,
+    model.current_situation?.situation_id, model.current_situation?.revision,
+    ...(kind === 'finish' && submissionMode(model) ? [model.accepted_answers, model.planned_total] : [])]);
+  const confirmationCurrent = (choice) => choice.scope === actionScope(choice.kind) &&
     (choice.navigation ? active() : canSend(choice.kind)) && choice.editId === editor?.editId;
   const closeConfirmation = ({ restoreFocus = false, acceptNavigation = false } = {}) => {
+    stopOpeningClickGuard();
     const choice = confirmation;
     confirmation = null;
     panel.querySelector('[data-action-confirmation]').hidden = true;
@@ -279,14 +325,16 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       choice.input.setSelectionRange(...choice.selection);
       choice.input.scrollTop = choice.inputScroll;
     }
-    const focus = choice.kind === 'finish' || choice.navigation ? choice.trigger : choice.input ?? choice.trigger;
+    const restoreTrigger = choice.navigation || (choice.kind === 'finish' && !submissionMode(model));
+    const focus = restoreTrigger ? choice.trigger : choice.input ?? choice.trigger;
     focus?.focus({ preventScroll: true });
     const materials = panel.querySelector('.assessment-run-history');
     if (materials) materials.scrollTop = choice.materialScroll;
     window.scrollTo(...choice.pageScroll);
   };
-  const openConfirmation = (kind, text = null, navigation = null) => {
+  const openConfirmation = (kind, text = null, navigation = null, openedByPointer = false) => {
     let title, description, label;
+    let cancelLabel = navigation ? 'Остаться' : 'Отмена';
     if (navigation) {
       ({ title, body: description, label } = navigation);
     } else if (kind === 'finish') {
@@ -299,8 +347,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
           feedback('Число принятых ответов пока недоступно. Проверьте состояние оценки.');
           return;
         }
-        description = 'Ответов с текстом принято: ' + accepted + ' из ' + model.planned_total +
-          '. Принятые ответы будут учтены в результате.';
+        description = 'Ответов с текстом принято: ' + accepted + ' из ' + model.planned_total + '. ' +
+          (accepted === 0 ? 'Нет принятых ответов. Баллов не будет.' : 'Принятые ответы будут учтены в результате.') +
+          ' Вернуться к оценке после завершения нельзя.';
+        cancelLabel = 'Продолжить оценку';
+        label = 'Завершить досрочно';
       } else {
         description = 'Будут сохранены уже предъявленные ситуации и ответы.';
       }
@@ -317,9 +368,15 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       title = 'Сдать ситуацию без текста?';
       description = 'По этой ситуации не будет оценки. Вернуться к ответу после сдачи нельзя.';
       label = 'Сдать без текста';
+      if (submissionMode(model)) {
+        cancelLabel = 'Вернуться к ответу';
+        if (model.position === model.planned_total - 1) {
+          description += ' Это последняя ситуация. Сбор ответов закончится.';
+        }
+      }
     }
     const input = panel.querySelector('[data-answer-editor] textarea');
-    confirmation = { kind, text, input, navigation, editId: editor?.editId, scope: actionScope(),
+    confirmation = { kind, text, input, navigation, editId: editor?.editId, scope: actionScope(kind),
       trigger: navigation?.trigger ?? panel.querySelector('[data-command="' + kind + '"]'),
       selection: input ? [input.selectionStart, input.selectionEnd, input.selectionDirection] : null,
       inputScroll: input?.scrollTop, materialScroll: panel.querySelector('.assessment-run-history')?.scrollTop,
@@ -330,12 +387,20 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     area.querySelector('h2').textContent = title;
     area.querySelector('p').textContent = description;
     area.querySelector('[data-confirm-action]').textContent = label;
-    area.querySelector('[data-cancel-action]').textContent = navigation ? 'Остаться' : 'Отмена';
+    area.querySelector('[data-cancel-action]').textContent = cancelLabel;
     area.hidden = false;
     syncControls();
     area.querySelector('[data-cancel-action]').focus({ preventScroll: true });
+    if (openedByPointer) {
+      // Another click in the same gesture may land outside the replaced editor.
+      window.addEventListener('pointerup', guardOpeningClick, true);
+      window.addEventListener('mousedown', guardOpeningClick, true);
+      window.addEventListener('click', guardOpeningClick, true);
+    }
   };
-  const confirmAction = () => {
+  const confirmAction = (event) => {
+    // The second click on the original action can land on the newly shown button.
+    if (event.detail > 1) return;
     const choice = confirmation;
     if (!choice) return;
     if (!confirmationCurrent(choice)) {
@@ -403,7 +468,9 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       '<dl><dt>Адресаты</dt><dd data-pending-recipients></dd></dl></div>' +
       '<button class="ghost-button" data-receipt>Проверить отправку</button>' +
       '<button class="ghost-button" data-retry-delivery>Повторить предыдущую отправку</button></section>' +
-      '<button class="ghost-button" data-refresh>Проверить состояние</button>' + (active ? '</div>' : '');
+      '<button class="ghost-button" data-refresh>Проверить состояние</button>' +
+      (displacedDraft ? '<details class="assessment-document"><summary>Несохранённый текст закрытой ситуации</summary><p>' +
+        escape(displacedDraft) + '</p></details>' : '') + (active ? '</div>' : '');
     if (sameSituation) {
       const history = panel.querySelector('.assessment-run-history');
       history.querySelectorAll('details').forEach((item, index) => {
@@ -422,14 +489,18 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     panel.querySelector('[data-refresh]').onclick = () => { void refresh(); };
     panel.querySelector('[data-receipt]').onclick = () => { if (pending) void runExclusive(() => verifyReceipt()); };
     panel.querySelector('[data-retry-delivery]').onclick = () => {
-      if (pending && !conflictBlocks(pending.request.kind)) void runExclusive(() => verifyReceipt(true));
+      if (pending?.body && !conflictBlocks(pending.request.kind)) void runExclusive(() => verifyReceipt(true));
     };
     panel.querySelector('[data-confirm-action]').onclick = confirmAction;
-    panel.querySelector('[data-cancel-action]').onclick = () => closeConfirmation({ restoreFocus: true });
-    panel.querySelector('[data-action-confirmation]').onkeydown = event => {
-      if (event.key === 'Escape') closeConfirmation({ restoreFocus: true });
+    panel.querySelector('[data-cancel-action]').onclick = event => {
+      if (event.detail <= 1) closeConfirmation({ restoreFocus: true });
     };
-    panel.querySelectorAll('[data-command]').forEach((button) => { button.onclick = () => { void command(button.dataset.command); }; });
+    panel.onkeydown = event => {
+      if (confirmation && event.key === 'Escape') closeConfirmation({ restoreFocus: true });
+    };
+    panel.querySelectorAll('[data-command]').forEach((button) => {
+      button.onclick = (event) => { void command(button.dataset.command, event.detail > 0); };
+    });
     panel.querySelectorAll('[data-draft-choice]').forEach((button) => {
       button.onclick = () => { void resolveDraft(button.dataset.draftChoice); };
     });
@@ -461,6 +532,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     unavailable = true;
     pending = null;
     editor = null;
+    displacedDraft = '';
     notice = '';
     draftNotice = '';
     persist();
@@ -477,7 +549,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     render();
     return true;
   };
-  const readModel = async () => {
+  const readModel = async ({ afterAcceptedAction = false } = {}) => {
     if (unavailable) return;
     const reading = ++readSequence;
     try {
@@ -495,6 +567,14 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       }
       appliedRead = reading;
       if (!model) restoreRecovery(next);
+      const localDraft = editor?.dirty ? editor : recovery?.editor;
+      const request = pending?.request;
+      const shownWithReceipt = request?.situation_id === localDraft?.situationId && request?.text === localDraft?.text;
+      if (!afterAcceptedAction && submissionMode(next) && localDraft?.text && !shownWithReceipt &&
+          (next.state !== 'active' || after?.state !== 'active' || after.situation_id !== localDraft.situationId)) {
+        displacedDraft = localDraft.text;
+        if (recovery?.editor === localDraft) recovery.editor = null;
+      }
       const changed = !model || contentKey(next) !== contentKey(model);
       if (model) next.remaining_seconds = Math.min(model.remaining_seconds, next.remaining_seconds);
       model = next;
@@ -510,12 +590,12 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const refresh = async () => {
     if (busy || !current() || unavailable) return;
     try { await readModel(); }
-    catch (error) {
+    catch {
       if (editor?.issue) {
         draftNotice = 'Не удалось прочитать состояние оценки.';
         syncControls();
       } else {
-        feedback(error.message);
+        feedback('Не удалось прочитать состояние оценки. Проверьте соединение и повторите попытку.');
       }
     }
   };
@@ -693,9 +773,11 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!active() || pending !== sent) return;
     pending = null;
     const { request } = sent;
+    clearPendingReceipt(request);
     notice = request.kind === 'skip' ? 'Ситуация пропущена.' :
       writtenMode(model) && request.kind === 'submit'
-        ? (request.text.trim() ? 'Ответ принят.' : 'Ситуация сдана без текста.') : '';
+        ? ((request.confirmation ? request.confirmation === 'answer' : request.text?.trim())
+          ? 'Ответ принят.' : 'Ситуация сдана без текста.') : '';
     if (request.text && editor?.situationId === request.situation_id) {
       acceptedAnswer = sent;
       if (matchesSentAnswer(sent)) {
@@ -706,7 +788,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       }
     }
     persist();
-    await readModel();
+    try { await readModel({ afterAcceptedAction: true }); }
+    catch {
+      if (active()) notice = [notice, 'Не удалось обновить состояние оценки.'].filter(Boolean).join(' ');
+    }
   };
   const conflictMessage = (kind, code) => {
     if (code === 'ASSESSMENT_COLLECTION_CLOSED') return 'Сбор ответов завершён.';
@@ -725,6 +810,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (!active() || pending !== sent) return;
     pending = null;
     if (showUnavailable(error)) return;
+    clearPendingReceipt(sent.request);
     preserveUnacceptedAnswer(sent);
     persist();
     if (error.status === 409) {
@@ -752,6 +838,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const previousCommandExpired = (request) => {
     if (model.state === 'collection_closed' || model.position > request.expected_position) return true;
     const as = model.current_situation;
+    if (request.expected_state) {
+      return request.expected_state !== model.state || request.situation_id !== as?.situation_id ||
+        request.expected_revision !== as?.revision;
+    }
     return ['start', 'next', 'turn', 'submit', 'retry'].includes(request.kind) &&
       Number.isInteger(request.expected_revision) && as?.situation_id === request.situation_id &&
       as.revision > request.expected_revision;
@@ -782,12 +872,13 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
         await accepted(sent);
       } else if (active() && pending === sent) {
         pending = null;
+        clearPendingReceipt(request);
         notice = 'Предыдущая команда не принята. Доступны текущие действия.';
         preserveUnacceptedAnswer(sent);
         persist();
         if (syncEditor()) render();
       }
-    } else if (repeat && !conflictBlocks(request.kind)) {
+    } else if (repeat && sent.body && !conflictBlocks(request.kind)) {
       await deliver(sent, false);
     } else {
       notice = 'Отправка пока не подтверждена.';
@@ -809,7 +900,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       syncControls();
     }
   };
-  const command = async (kind) => {
+  const command = async (kind, openedByPointer) => {
     if (!current() || !canSend(kind) || confirmation) return;
     let text = null;
     if (answerKinds.includes(kind)) {
@@ -820,8 +911,10 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       }
       text = field.value;
     }
-    if (kind === 'finish' || kind === 'skip' || (kind === 'submit' && writtenMode(model) && !text.trim())) {
-      openConfirmation(kind, text);
+    const emptySubmission = kind === 'submit' && writtenMode(model) &&
+      !(submissionMode(model) ? hasAnswerText(text) : text.trim());
+    if (kind === 'finish' || kind === 'skip' || emptySubmission) {
+      openConfirmation(kind, text, null, openedByPointer);
       return;
     }
     await deliverCommand(kind, text);
@@ -846,7 +939,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
       if (editor.editId) request.draft_edit_id = editor.editId;
     }
     if (submissionMode(model) && ['submit', 'skip', 'finish'].includes(kind)) {
-      request.confirmation = kind === 'submit' ? (text.trim() ? 'answer' : 'empty') : kind;
+      request.confirmation = kind === 'submit' ? (hasAnswerText(text) ? 'answer' : 'empty') : kind;
       request.expected_state = model.state;
       if (editor) {
         request.draft_version = editor.base.version;
@@ -855,6 +948,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     }
     const draftWasInFlight = Boolean(request.draft_edit_id && editor?.dirty);
     pending = { request, body: JSON.stringify(request), draftWasInFlight };
+    if (request.expected_state) persistPendingReceipt(request);
     persist();
     notice = 'Отправляем команду.';
     await runExclusive(() => deliver(pending, true));
@@ -862,12 +956,17 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
   const restoreRecovery = (next) => {
     try {
       const stored = JSON.parse(window.sessionStorage.getItem(recoveryKey));
-      if (stored && stored.assignmentId === next.assignment_id) recovery = stored;
+      if (stored && stored.assignmentId === next.assignment_id) {
+        recovery = stored;
+        if (typeof stored.displacedDraft === 'string') displacedDraft = stored.displacedDraft;
+      }
+      if (!recovery?.pending && submissionMode(next)) {
+        const saved = JSON.parse(window.sessionStorage.getItem(receiptKey));
+        if (saved?.assignmentId === next.assignment_id && saved.request?.request_id) pending = { request: saved.request };
+      }
     } catch { /* Storage may be unavailable. */ }
-    if (recovery?.pending) {
-      pending = recovery.pending;
-      notice = 'Отправка пока не подтверждена.';
-    }
+    if (recovery?.pending) pending = recovery.pending;
+    if (pending) notice = 'Отправка пока не подтверждена.';
   };
   const preparePlanned = async () => {
     await readModel();
@@ -883,7 +982,7 @@ export async function openAssessmentRun(identity, { assignmentId, prepare = fals
     if (prepare) await preparePlanned();
     else await readModel();
   } catch (error) {
-    if (!showUnavailable(error)) feedback(error.message);
+    if (!showUnavailable(error)) feedback('Не удалось открыть оценку. Проверьте соединение и повторите попытку.');
   }
   const poll = window.setInterval(() => {
     if (!current() || unavailable) {

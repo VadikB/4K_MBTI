@@ -7,8 +7,7 @@ import hashlib
 from pathlib import Path
 from uuid import UUID
 
-from Api.assessment import assignment, research, storage as db
-from Api.assessment.submission import CONTRACT as WRITTEN_SUBMISSION
+from Api.assessment import addressing, assignment, research, storage as db, submission
 from Api.assessment.validation import require
 from Api.m5_case_runtime import checksum
 
@@ -143,7 +142,7 @@ def resolve_basis(c, result):
     require(saved['results']==result['results'] and saved['assessment_id']==result['assessment_id'],
             'ASSESSMENT_REPORT_RESULT_MISMATCH')
     payload=saved['results']; projections=[]
-    from Api.assessment import addressing, m6, m6_binding, submission
+    from Api.assessment import m6, m6_binding
     written = addressing.one_reply(payload['plan'])
     if written:
         frozen = db.assessment(c, result['assessment_id'], lock=False)
@@ -195,7 +194,7 @@ def resolve_basis(c, result):
 # SQL aliases: "a" is the Assessment and "p" is the saved C-67.
 CLOSED_ASSESSMENT_SQL = f"""a.status='collection_closed' AND a.closed_at IS NOT NULL
     AND (a.started_at IS NOT NULL OR (a.close_reason='participant_finished'
-        AND a.plan_json->>'submission_contract'='{WRITTEN_SUBMISSION}'))
+        AND a.plan_json->>'submission_contract'='{submission.CONTRACT}'))
     AND a.close_reason IS DISTINCT FROM 'assignment_revoked'
     AND a.plan_json->>'test_research' IS NULL"""
 _VALID_FROZEN_ROUTE_SQL = f"""EXISTS (
@@ -457,20 +456,37 @@ def owned_history(c, user_id, *, assessments=None):
 
 
 def status(c, identity):
-    row = c.execute(f"""SELECT a.status,a.closed_at,a.close_reason,{CABINET_RESULT_FIELDS_SQL}
+    row = c.execute(f"""SELECT a.status,a.closed_at,a.close_reason,
+        CASE WHEN a.status='collection_closed' AND a.plan_json->>'submission_contract'=%s
+            AND a.plan_json->'execution'->>'contract'=%s
+            AND jsonb_typeof(a.collection_json->'presented')='array' THEN (
+                SELECT jsonb_build_object(
+                    'answers_submitted',count(*) FILTER (WHERE item->>'close_reason'=%s),
+                    'empty_submissions',count(*) FILTER (WHERE item->>'close_reason'=%s))
+                FROM jsonb_array_elements(a.collection_json->'presented') AS closed(item)
+            ) END AS written_submission_progress,
+        {CABINET_RESULT_FIELDS_SQL}
         FROM assessments a {assignment.CABINET_BINDING_JOINS_SQL}
         {CABINET_RESULT_JOINS_SQL} WHERE a.assessment_id=%s""",
-        (UUID(str(identity)),)).fetchone()
+        (submission.CONTRACT, addressing.ONE_REPLY, submission.TEXT, submission.EMPTY, UUID(str(identity)))).fetchone()
     require(row is not None, "ASSESSMENT_NOT_FOUND")
     outcome = cabinet_outcome(row)
     ready = bool(outcome["report_id"])
     failure = outcome["failure_stage"]
-    message = ("Отчёт готов." if ready else
-               "Обработка не завершена. Ответы сохранены. Обратитесь к администратору организации." if failure else
-               "Готовим результат. Он будет доступен в ваших оценках.")
+    progress = row["written_submission_progress"]
+    if ready:
+        message = "Отчёт готов."
+    elif failure:
+        message = "Обработка не завершена. "
+        if progress is None or progress["answers_submitted"] > 0:
+            message += "Ответы сохранены. "
+        message += "Обратитесь к администратору организации."
+    else:
+        message = "Готовим результат. Он будет доступен в ваших оценках."
     from Api.assessment import incidents
 
     return {**outcome, "assessment_id": str(identity), "cycle_id": str(identity),
+            **({"written_submission_progress": progress} if progress is not None else {}),
             "collection_status": row["status"], "collection_closed_at": row["closed_at"],
             "close_reason": row["close_reason"], "problems": incidents.list_active(c, assessment_id=identity),
             "results_status": "ready" if outcome["latest_results_revision_id"] else "failed" if failure else "processing",

@@ -1949,6 +1949,49 @@ test('OR-05 знакомство с назначенной программой 
   expect(writes.filter((path) => /resolve-profile|prepare/.test(path))).toEqual([]);
 });
 
+test('P4K-S24-02 preserves unsaved text for reading after another tab advances the Assessment', async ({ page }) => {
+  const view = await writtenView();
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1',
+    accepted_answers: 0, allowed_actions: ['submit', 'skip', 'finish'] });
+  const heldSave = Promise.withResolvers();
+  backend.draft = async (route) => { await heldSave.promise; await route.abort('connectionreset').catch(() => {}); };
+  const ui = await openControls(page, backend);
+  const text = 'Несохранённая правка этой вкладки.\nВторая строка ответа.';
+  const summary = ui.panel.getByText('Несохранённый текст закрытой ситуации', { exact: true });
+  const fragment = ui.panel.locator('details > p').filter({ hasText: 'Несохранённая правка этой вкладки.' });
+  try {
+    await ui.editor.fill(text);
+    await expect.poll(() => backend.requests.drafts.length).toBe(1);
+    await ui.button('finish').click();
+    const confirmation = ui.panel.locator('[data-action-confirmation]');
+    await expect(confirmation).toBeVisible();
+
+    backend.view = { ...backend.view, state: 'between', position: 1, current_situation: null,
+      allowed_actions: ['next', 'finish'], accepted_answers: 1 };
+    await ui.panel.locator('[data-refresh]').click();
+    await expect(confirmation).toBeHidden();
+    await expect(ui.editor).toHaveCount(0);
+    await summary.click();
+    await expect(fragment).toBeVisible();
+    expect(await fragment.textContent()).toBe(text);
+
+    const next = await writtenView(1);
+    backend.view = { ...backend.view, state: 'active', allowed_actions: ['submit', 'skip', 'finish'],
+      current_situation: { ...next.current_situation, situation_id: nextSituation,
+        draft: { ...next.current_situation.draft, text: 'Текст новой ситуации' } } };
+    await ui.panel.locator('[data-refresh]').click();
+    await expect(ui.editor).toHaveCount(1);
+    await expect(ui.editor).toHaveValue('Текст новой ситуации');
+    await page.reload();
+    await expect(ui.editor).toHaveValue('Текст новой ситуации');
+    await summary.click();
+    await expect(fragment).toBeVisible();
+    expect(await fragment.textContent()).toBe(text);
+    expect(backend.requests.commands).toEqual([]);
+    expect(backend.requests.drafts).toHaveLength(1);
+  } finally { heldSave.resolve(); }
+});
+
 test('P4K-S24-02 sends text with one action after cancelled confirmation and during autosave', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 660 });
   const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1',
@@ -1959,7 +2002,7 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
   backend.submit = (route) => route.abort('connectionreset');
   const ui = await openControls(page, backend);
   const review = ui.panel.locator('[data-action-confirmation]');
-  const cancel = review.getByRole('button', { name: 'Отмена', exact: true });
+  const cancelFinish = review.getByRole('button', { name: 'Продолжить оценку', exact: true });
   const before = 'Последний текст ответа\n'.repeat(180);
   expect(before.length).toBeGreaterThan(4000);
   try {
@@ -1984,12 +2027,13 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
 
     await ui.button('finish').click();
     await expect(review).toContainText('Ответов с текстом принято: 2 из 8');
-    await expect(cancel).toBeFocused();
+    await expect(cancelFinish).toBeFocused();
     await page.screenshot({ path: info.outputPath('p4k-s24-02-confirmation-390.png'), fullPage: true });
     expect(backend.requests.commands).toEqual([]);
-    await cancel.click();
+    await cancelFinish.click();
     await expect(ui.editor).toHaveAttribute('data-review-editor', 'original');
     await expect(ui.editor).toHaveValue(latest);
+    await expect(ui.editor).toBeFocused();
     expect(await ui.editor.evaluate(element => [
       element.selectionStart, element.selectionEnd, element.selectionDirection, element.scrollTop,
     ])).toEqual(selection);
@@ -1997,7 +2041,7 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
 
     await ui.button('skip').click();
     await expect(review).toContainText('Пропустить ситуацию?');
-    await cancel.click();
+    await review.getByRole('button', { name: 'Отмена', exact: true }).click();
     expect(backend.requests.commands).toHaveLength(0);
     await ui.button('submit').click();
     await expect.poll(() => backend.requests.commands.length).toBe(1);
@@ -2014,8 +2058,8 @@ test('P4K-S24-02 sends text with one action after cancelled confirmation and dur
 });
 
 for (const action of [
-  { kind: 'submit', confirmation: 'empty', title: 'Сдать ситуацию без текста?', label: 'Сдать без текста', text: '' },
-  { kind: 'skip', confirmation: 'skip', title: 'Пропустить ситуацию?', label: 'Пропустить ситуацию' },
+  { kind: 'submit', confirmation: 'empty', title: 'Сдать ситуацию без текста?', label: 'Сдать без текста', cancel: 'Вернуться к ответу', text: '' },
+  { kind: 'skip', confirmation: 'skip', title: 'Пропустить ситуацию?', label: 'Пропустить ситуацию', cancel: 'Отмена' },
 ]) test(`P4K-S24-02 uses the shared inline confirmation for ${action.kind}`, async ({ page }) => {
   const view = await writtenView();
   const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 0,
@@ -2028,7 +2072,7 @@ for (const action of [
   await ui.button(action.kind).click();
   const review = ui.panel.locator('[data-action-confirmation]');
   await expect(review).toContainText(action.title);
-  await expect(review.getByRole('button', { name: 'Отмена', exact: true })).toBeFocused();
+  await expect(review.getByRole('button', { name: action.cancel, exact: true })).toBeFocused();
   expect(backend.requests.commands).toEqual([]);
   await review.getByRole('button', { name: action.label, exact: true }).click();
   const { kind, confirmation, text } = action;
@@ -2037,6 +2081,66 @@ for (const action of [
   ]);
   if (kind === 'skip') expect(backend.requests.commands[0].command).not.toHaveProperty('text');
   else await expect(ui.panel).toContainText('Ситуация сдана без текста');
+});
+
+for (const width of [1440, 390]) test(`P4K-S24-02 requires confirmation for an invisible-only answer at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 660 : 1000 });
+  const view = await writtenView(7);
+  const backend = controlsRuntime({ ...view,
+    submission_contract: 'written-submission/1', accepted_answers: 0, allowed_actions: ['submit', 'finish'] });
+  backend.submit = (route) => {
+    backend.view = { ...backend.view, state: 'collection_closed', position: view.planned_total,
+      current_situation: null, waiting_for_result: true, allowed_actions: [] };
+    return json(route, backend.view);
+  };
+  const ui = await openControls(page, backend);
+  const review = ui.panel.locator('[data-action-confirmation]');
+  await ui.button('finish').click();
+  await expect(review).toContainText('Нет принятых ответов. Баллов не будет.');
+  await expect(review).toContainText('Вернуться к оценке после завершения нельзя.');
+  await page.keyboard.press('Escape');
+  await expect(ui.editor).toBeFocused();
+
+  const invisible = '\u200b\u2060\ufeff\u0085\ufe0f';
+  await ui.editor.fill(invisible);
+  await ui.button('submit').dblclick();
+  await expect(review).toContainText('Это последняя ситуация. Сбор ответов закончится.');
+  await expect(review.getByRole('button', { name: 'Вернуться к ответу' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(ui.editor).toHaveValue(invisible);
+  expect(backend.requests.commands).toEqual([]);
+
+  await ui.button('submit').click();
+  await review.getByRole('button', { name: 'Сдать без текста' }).click();
+  await expect(ui.panel).toContainText('Ситуация сдана без текста');
+  expect(backend.requests.commands.map(({ command }) => command)).toEqual([
+    expect.objectContaining({ kind: 'submit', text: invisible, confirmation: 'empty' }),
+  ]);
+});
+
+test('P4K-S24-02 discards a confirmation after the count changes or the deadline closes the situation', async ({ page }) => {
+  const view = await writtenView(2);
+  const backend = controlsRuntime({ ...view, submission_contract: 'written-submission/1', accepted_answers: 2 });
+  const ui = await openControls(page, backend);
+  const review = ui.panel.locator('[data-action-confirmation]');
+
+  await ui.button('finish').click();
+  await expect(review).toContainText('Ответов с текстом принято: 2 из 8');
+  backend.view = { ...backend.view, accepted_answers: undefined };
+  await ui.refresh.click();
+  await expect(review).toBeHidden();
+  await ui.button('finish').click();
+  await expect(ui.panel).toContainText('Число принятых ответов пока недоступно');
+  await expect(review).toBeHidden();
+
+  await ui.button('submit').click();
+  await expect(review).toBeVisible();
+  backend.view = { ...backend.view, state: 'collection_closed', current_situation: null, remaining_seconds: 0,
+    waiting_for_result: true, close_reason: 'calendar_deadline', allowed_actions: [] };
+  await ui.refresh.click();
+  await expect(review).toBeHidden();
+  await expect(ui.editor).toHaveCount(0);
+  expect(backend.requests.commands).toEqual([]);
 });
 
 test('P4K-S24-02 cancellation of ordinary navigation keeps the draft in the same Assessment', async ({ page }) => {
@@ -2056,6 +2160,7 @@ test('P4K-S24-02 cancellation of ordinary navigation keeps the draft in the same
     await expect(ui.editor).toHaveValue('Черновик для продолжения ситуации');
     await chooseAccountItem(page, 'Выйти');
     await expect(review).toContainText('Выйти из кабинета?');
+    await expect(review).toContainText('Время на ответ продолжит идти.');
     await expect(ui.panel.getByRole('dialog')).toHaveCount(0);
     await review.getByRole('button', { name: 'Остаться', exact: true }).click();
     await expect(ui.editor).toHaveValue('Черновик для продолжения ситуации');
@@ -2092,4 +2197,80 @@ test('P4K-S24-02 cancels inline navigation when the session expires', async ({ p
     await expect(page.getByRole('dialog', { name: 'Выйти из кабинета?' })).toBeVisible();
     expect(backend.requests.commands).toEqual([]);
   } finally { pendingSave.resolve(); }
+});
+
+test('P4K-S24-02 reauthenticates and reads the original receipt without retaining the answer', async ({ page }) => {
+  const backend = controlsRuntime({ ...await writtenView(), submission_contract: 'written-submission/1',
+    accepted_answers: 0 });
+  const user = { id: 8, email: 'synthetic@example.test', full_name: 'Synthetic participant' };
+  const other = { id: 9, email: 'other@example.test', full_name: 'Other synthetic participant' };
+  let signedUser = user;
+  const account = () => ({ user: signedUser, is_admin: false, dashboard: {} });
+  let signedIn = true;
+  let committed = false;
+  backend.submit = (route) => route.abort('connectionreset');
+  backend.receipt = (route, requestId) => json(route, { request_id: requestId, accepted: committed,
+    ...(committed ? { kind: 'submit' } : {}) });
+  const ui = await openControls(page, backend);
+  await page.route('**/users/session/restore', (route) => json(route, { authenticated: signedIn, ...account() }));
+  await page.route('**/users/session/logout', (route) => {
+    signedIn = false;
+    return json(route, {});
+  });
+  await page.route('**/users/9/session-bootstrap', (route) => json(route, account()));
+  await page.route('**/users/9/journey-state', (route) => json(route, {
+    next_action: 'show_dashboard', profile: { status: 'complete' },
+  }));
+  await page.route('**/users/auth/email/request-link', (route) => json(route, {
+    email: route.request().postDataJSON().email, auth_mode: 'password',
+  }));
+  await page.route('**/users/auth/email/password-login', (route) => {
+    signedUser = route.request().postDataJSON().email === other.email ? other : user;
+    signedIn = true;
+    return json(route, { exists: true, ...account() });
+  });
+  const signOut = async () => {
+    await chooseAccountItem(page, 'Выйти');
+    await ui.panel.locator('[data-action-confirmation]').getByRole('button', { name: 'Выйти', exact: true }).click();
+    await expect(page.locator('#auth-panel')).toBeVisible();
+  };
+  const signIn = async (email) => {
+    await page.locator('#email-input').fill(email);
+    await page.locator('#request-magic-link-button').click();
+    await page.locator('#magic-token-input').fill('Synthetic-password-42');
+    await page.locator('#verify-magic-link-button').click();
+    await expect(page.locator('#dashboard-panel')).toBeVisible();
+    await page.goto(`${base}/?screen=assessment-run&assessment_id=${identity}`);
+    await expect(ui.refresh).toBeVisible();
+  };
+
+  const answer = 'Синтетический текст для проверки повторного входа';
+  await ui.editor.fill(answer);
+  await ui.button('submit').click();
+  await expect(ui.verify).toBeEnabled();
+  const [{ command }] = backend.requests.commands;
+  expect(backend.requests.receipts).toEqual([command.request_id]);
+
+  await signOut();
+  expect(await page.evaluate(text => Object.values(sessionStorage).some(value => value.includes(text)), answer)).toBe(false);
+
+  committed = true;
+  backend.view = { ...backend.view, state: 'collection_closed', close_reason: 'calendar_deadline',
+    current_situation: null, accepted_answers: 1, waiting_for_result: true, allowed_actions: [] };
+  await signIn(other.email);
+  await expect(ui.verify).toBeHidden();
+  await expect(ui.panel).not.toContainText(answer);
+  expect(backend.requests.receipts).toEqual([command.request_id]);
+  await signOut();
+  await signIn(user.email);
+
+  await expect(ui.verify).toBeEnabled();
+  await expect(ui.retryDelivery).toBeHidden();
+  await expect(ui.panel).not.toContainText(answer);
+  await expect(ui.editor).toHaveCount(0);
+  await ui.verify.click();
+  await expect(ui.panel.getByRole('status')).toContainText('Ответ принят.');
+  await expect(ui.verify).toBeHidden();
+  expect(backend.requests.receipts).toEqual([command.request_id, command.request_id]);
+  expect(backend.requests.commands).toHaveLength(1);
 });
