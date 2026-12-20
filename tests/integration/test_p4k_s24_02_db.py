@@ -137,6 +137,8 @@ def test_zero_text_results_publish_without_m6_or_model(one_reply_ready, empty_ca
     ready = payload(s.owner.get(status_url))
     assert ready["written_submission_progress"] == expected_progress
     assert ready["report_id"] == published["id"] and ready["report_has_no_skill_results"] is True
+    assert ready["result_summary"]["label"] == ("Ситуации сданы без текста ответа" if empty_cases else
+                                                "Ни одна ситуация не сдана")
     url = "/users/assessment/m8/reports/" + published["id"]
     view = payload(s.owner.get(url))["c67"]
     assert view["partial_result"]["progress"]["empty_submissions"] == empty_cases

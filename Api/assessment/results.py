@@ -371,6 +371,11 @@ def cabinet_outcome(row):
         outcomes = {value for value in (row["outcomes"] or ()) if isinstance(value, str)}
         if outcomes == {"no_result"} or (not outcomes and row["report_status"] == "no_result"):
             kind, label = "insufficient", "Недостаточно оснований для результата"
+            progress = partial.get("progress")
+            if (isinstance(progress, dict) and progress.get("answers_submitted") == 0
+                    and type(progress.get("empty_submissions")) is int):
+                label = ("Ситуации сданы без текста ответа" if progress["empty_submissions"] else
+                         "Ни одна ситуация не сдана")
         elif "result_without_score" in outcomes and not outcomes.intersection({"full_score", "partial_score"}):
             kind, label = "without_score", "Есть наблюдения без общего балла"
         elif limited or "partial_score" in outcomes:
