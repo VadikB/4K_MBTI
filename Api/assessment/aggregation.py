@@ -28,12 +28,13 @@ def _coverage(required,present,reasons,version):
             'composition_version':version}
 
 
-def calculate(*,hierarchy,observations,planned_indicator_ids,composition_version,package):
+def calculate(*,hierarchy,observations,planned_indicator_ids,composition_version,package,unassessed=None):
     rules=package['rules'];levels=rules['level_values']
     require(rules['formulas']=={'indicator':'arithmetic_mean_of_all_accepted_level_results',
         'component':'arithmetic_mean_of_available_indicator_contributions',
         'skill':'equal_weight_arithmetic_mean_of_available_component_scores'} and rules['rounding']=='none'
         and not rules['confidence_weighting'], 'TOTAL_RULE_UNSUPPORTED')
+    unassessed = unassessed or {}
     all_indicators={i for s in hierarchy for c in s['components'] for i in c['indicator_ids']}
     require(len(all_indicators)==sum(len(c['indicator_ids']) for s in hierarchy for c in s['components']), 'TOTAL_DUPLICATE_INDICATOR')
     identities=[(x['indicator_id'],x['assessment_situation_id']) for x in observations]
@@ -57,7 +58,8 @@ def calculate(*,hierarchy,observations,planned_indicator_ids,composition_version
                 'minimum':min(values),'maximum':max(values),'spread':max(values)-min(values)}
         else:
             # Все причины сохраняются в observations; агрегат не заменяет их уровнем.
-            reasons[indicator]=','.join(sorted({x['outcome'] for x in rows})) if rows else 'NOT_PRESENTED'
+            missing = {x['outcome'] for x in rows} | set(unassessed.get(indicator, ()))
+            reasons[indicator]=','.join(sorted(missing)) if missing else 'NOT_PRESENTED'
             opportunity_reasons[indicator]=reasons[indicator]
 
     skill_results, components_with_score, complete_components = [], set(), set()

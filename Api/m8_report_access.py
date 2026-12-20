@@ -309,7 +309,8 @@ def public_projection(report: dict, *, audience: str = "assessee") -> dict:
         c67["partial_result"] = _select(partial, ("contract_version", "is_incomplete", "plan_completed", "plan_scope_limited",
             "observation_limited", "context_limited", "source_limited", "technical_failure", "close_reason"))
         c67["partial_result"]["progress"] = _select(partial.get("progress"),
-            ("completed", "planned", "presented", "interrupted", "not_presented"))
+            ("completed", "planned", "presented", "interrupted", "not_presented",
+             "answers_submitted", "empty_submissions", "skipped"))
         c67["partial_result"]["messages"] = _select(partial.get("messages"), ("title", "confirmed", "not_inferred"))
         c67["partial_result"]["limitation_reasons"] = [_select(value, ("code", "message"))
             for value in partial.get("limitation_reasons") or []]

@@ -27,6 +27,13 @@ class Command(BaseModel):
     failure_version: int | None=Field(default=None,gt=0,strict=True)
     draft_version: int | None=Field(default=None,ge=0,strict=True)
     draft_edit_id: UUID | None=None
+    draft_predecessor_id: UUID | None=None
+    expected_state: str | None=None
+    confirmation: Literal['answer','empty','skip','finish'] | None=None
+
+
+class CommandWithdrawal(BaseModel):
+    request_id: str = Field(min_length=1, max_length=160)
 
 
 class OperatorRetry(BaseModel):
@@ -78,7 +85,7 @@ def invoke(request,identity,operation,*args,**kwargs):
             if scope.get("is_withdrawn") and (operation is not runtime.read or scope["status"] != "collection_closed"):
                 raise ValueError(retirement.ERROR)
             command = args[1].get('kind') if operation is runtime.command else None
-            stage = ('transition' if command in {'start','next'} else 'closure' if command in {'submit','finish'}
+            stage = ('transition' if command in {'start','next'} else 'closure' if command in {'submit','skip','finish'}
                      else 'prepare' if operation is runtime.prepare else 'clock' if operation is runtime.read else None)
             operation_id = f"http:{scope['position']}" if scope else 'http'
             try:
@@ -159,16 +166,31 @@ def read_receipt(assessment_id: UUID, request: Request, request_id: str = Query(
     return JSONResponse({'request_id': request_id, **receipt}, headers=headers)
 
 
+@router.post('/{assessment_id}/runtime/receipt/withdraw')
+def withdraw_receipt(assessment_id: UUID, payload: CommandWithdrawal, request: Request):
+    user = owner(request)
+    headers = {'Cache-Control': 'no-store'}
+    try:
+        with database.get_connection() as c:
+            receipt = runtime.withdraw_command(c, assessment_id, int(user.id), payload.request_id)
+    except PermissionError as exc:
+        raise HTTPException(404, detail=str(exc), headers=headers) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc), headers=headers) from exc
+    return JSONResponse({'request_id': payload.request_id, **receipt}, headers=headers)
+
+
 @router.post('/{assessment_id}/runtime/commands')
 def command(assessment_id:UUID,payload:Command,request:Request):
     if payload.kind == 'retry':
         value = payload.model_dump(mode='json', exclude={'request_id','draft_version','draft_edit_id'}, exclude_none=True)
         return invoke_recovery(request, assessment_id, payload.request_id, value)
     excluded = {'request_id','work_id','action_id','failure_version'}
-    if payload.kind not in {'turn','submit'}:
+    if payload.kind not in {'turn','submit','skip','finish'}:
         excluded.update(('draft_version','draft_edit_id'))
     value=payload.model_dump(mode='json',exclude=excluded,exclude_none=True)
-    return invoke(request,assessment_id,runtime.command,payload.request_id,value)
+    return invoke(request,assessment_id,runtime.command,payload.request_id,value,
+                  text_provided='text' in payload.model_fields_set)
 
 
 def invoke_recovery(request, assessment_id, request_id, value, *, problem_reference=None, path_work_id=None):

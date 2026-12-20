@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from Api.assessment import clock, storage as db
-from Api.assessment import addressing, retirement
+from Api.assessment import addressing, retirement, submission
 from Api.assessment.passport import prepare_input
 from Api.assessment.validation import require
 from Api.llm.provider_contract import load_provider_contract
@@ -85,6 +85,8 @@ def _participant_actions(c, row, situation, at, timing):
         if not addressing.one_reply(row['plan_json']):
             allowed.append('turn')
         allowed.append('submit')
+        if submission.enabled(row['plan_json']):
+            allowed.append('skip')
     elif not _transition_error(row, situation):
         allowed.append('start' if row['position'] == 0 else 'next')
 
@@ -181,7 +183,14 @@ def project(c,row,at):
                 history=visible_history(c,situation,'participant') if presented else [])
     allowed,message,target,pending=_participant_actions(c,row,situation,at,timing)
     from Api.assessment import incidents
+    submission_state = {}
+    if submission.enabled(row['plan_json']):
+        accepted = c.execute("""SELECT count(*) AS accepted FROM assessment_situations
+            WHERE assessment_id=%s AND state='closed' AND close_reason=%s""",
+            (row['assessment_id'], submission.TEXT)).fetchone()['accepted']
+        submission_state = {'submission_contract': submission.CONTRACT, 'accepted_answers': accepted}
     return db.encoded({'assessment_id':str(row['assessment_id']),'assignment_id':row['assignment_id'],
+        **submission_state,
         **({'execution_contract': addressing.ONE_REPLY, 'timing': row['plan_json']['timing']} if written else {}),
         'problems':incidents.list_active(c,assessment_id=row['assessment_id']),
         'state':row['status'],'position':row['position'],'planned_total':len(row['plan_json']['route']),
@@ -296,7 +305,7 @@ def close_case(c,row,situation,at,reason,*,submitted_text=None):
     closing = {'reason': reason}
     if addressing.one_reply(row['plan_json']):
         body = _written_body(row, situation)
-        closing.update(event_id=body['end_event'], submission=reason == 'explicit_submission',
+        closing.update(event_id=body['end_event'], submission=reason in {submission.TEXT, submission.EMPTY},
                        has_text=bool(submitted_text))
     db.event(c,situation['situation_id'],'closed',at,payload=closing)
     c.execute('''UPDATE assessment_clock_intervals SET ended_at=%s
@@ -314,8 +323,9 @@ def close_case(c,row,situation,at,reason,*,submitted_text=None):
     digest=checksum(final)
     c.execute("""UPDATE assessment_situations SET state='closed',closed_at=%s,close_reason=%s,final_json=%s::jsonb,
         final_checksum=%s WHERE situation_id=%s""",(at,reason,db.dump(final),digest,situation['situation_id']))
-    db.enqueue(c,row,kind='m6',key=f"m6:{situation['situation_id']}",situation_id=situation['situation_id'],
-        payload={'contract':'assessment-closed-as/1','snapshot':final,'checksum':digest})
+    if not submission.enabled(row['plan_json']) or reason == submission.TEXT:
+        db.enqueue(c,row,kind='m6',key=f"m6:{situation['situation_id']}",situation_id=situation['situation_id'],
+            payload={'contract':'assessment-closed-as/1','snapshot':final,'checksum':digest})
     situation.update(state='closed',closed_at=at,close_reason=reason,final_json=final,final_checksum=digest)
     return final
 
@@ -387,25 +397,47 @@ def _lock_participant_assessment(c, identity, owner):
     return row
 
 
-def command(c,identity,owner,request_id,request,*,at=None):
+def withdraw_command(c, identity, owner, request_id):
+    row = _lock_participant_assessment(c, identity, owner)
+    receipt = db.participant_receipt(c, identity, owner, request_id)
+    if receipt is None:
+        raise PermissionError('ASSESSMENT_NOT_AVAILABLE')
+    require(submission.enabled(row['plan_json']), 'ASSESSMENT_WITHDRAWAL_UNAVAILABLE')
+    if receipt['accepted'] or receipt.get('withdrawn'):
+        return receipt
+    # Reserve the original key while holding the same Assessment lock as command().
+    # A transport retry that arrives afterward must never submit the old payload.
+    db.new_action(c, row, request_id, {'kind': db.WITHDRAWN_ACTION}, state=db.WITHDRAWN_ACTION)
+    return {'accepted': False, 'withdrawn': True}
+
+
+def command(c,identity,owner,request_id,request,*,at=None,text_provided=None):
     kind=request['kind']
     if kind=='retry':
         from Api.assessment import recovery
 
         return recovery.retry(c,identity,owner,request_id,request,at=at)
     row=_lock_participant_assessment(c,identity,owner)
+    new_written = submission.enabled(row['plan_json'])
+    if new_written and text_provided is False:
+        request = {key: value for key, value in request.items() if key != 'text'}
+    elif not new_written and kind == 'finish':
+        # Keep the canonical request shape used for receipts before №02.
+        request = {key: value for key, value in request.items() if key not in {'draft_version', 'draft_edit_id'}}
     if db.recovery_receipt(c,identity,'participant',owner,request_id):
         raise ValueError('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
     saved=db.receipt(c,row,request_id,request)
     if saved:
         return saved['result_json'] or {'action_id':str(saved['id']),'state':saved['state'],'accepted':True}
-    require(kind != 'skip', 'ASSESSMENT_SKIP_UNAVAILABLE')
+    require(kind != 'skip' or new_written, 'ASSESSMENT_SKIP_UNAVAILABLE')
     at=at or db.now(c)
     expire(c,row,at)
     if row['status']=='collection_closed':raise CollectionClosed(project(c,row,at))
     require(request.get('expected_position')==row['position'],'ASSESSMENT_POSITION_CONFLICT')
     situation=db.current(c,row)
     written = addressing.one_reply(row['plan_json'])
+    if new_written and kind in submission.CONFIRMATIONS:
+        submission.validate_command(row, situation, request, _draft_view(situation) if situation else {})
     if written and kind not in {'turn', 'submit'}:
         require('recipients' not in request, addressing.COMMAND_CODE)
     if kind != 'finish':
@@ -418,7 +450,7 @@ def command(c,identity,owner,request_id,request,*,at=None):
         recipients = addressing.command_recipients(situation['input_json'], body, request)
         text=request.get('text','')
         require(isinstance(text,str) and (bool(text.strip()) or kind=='submit'),'ASSESSMENT_TEXT_REQUIRED')
-        if written and not text.strip():
+        if written and (not submission.has_answer_text(text) if new_written else not text.strip()):
             text = ''
     action_id=db.new_action(c,row,request_id,request,situation_id=situation['situation_id'] if situation else None)
     if kind in {'start','next'}:
@@ -446,7 +478,8 @@ def command(c,identity,owner,request_id,request,*,at=None):
         situation['draft_json']=updated_draft
         from Api.assessment.compiled_dialogue import submission_needs_dialogue
         if written:
-            close_case(c, row, situation, at, 'explicit_submission', submitted_text=text)
+            reason = submission.EMPTY if new_written and not text else submission.TEXT
+            close_case(c, row, situation, at, reason, submitted_text=text)
             advance(c, row, situation, at)
         elif kind=='submit' and not (text.strip() and submission_needs_dialogue(c,situation,recipients)):
             close_case(c,row,situation,at,'explicit_submission')
@@ -458,6 +491,10 @@ def command(c,identity,owner,request_id,request,*,at=None):
                        payload={'phase':'after_submission' if kind=='submit' else 'after_participant',
                                 'recipients':recipients,'text':text})
             return {'action_id':str(action_id),'state':'pending','accepted':True}
+    elif kind=='skip':
+        require(row['status']=='active' and situation and situation['state']=='active','ASSESSMENT_CASE_NOT_ACTIVE')
+        close_case(c, row, situation, at, submission.SKIPPED)
+        advance(c, row, situation, at)
     elif kind=='finish':
         close_collection(c,row,at,'participant_finished')
     else:
@@ -477,7 +514,9 @@ def draft(c,identity,owner,situation_id,*,value=None,at=None):
     if value is not None:
         require(row['status']=='active' and situation['state']=='active','ASSESSMENT_COLLECTION_CLOSED')
         expected_revision=value.get('expected_revision')
-        require(expected_revision is None or expected_revision==situation['revision'],'ASSESSMENT_REVISION_CONFLICT')
+        require(expected_revision==situation['revision'] or
+                (expected_revision is None and not submission.enabled(row['plan_json'])),
+                'ASSESSMENT_REVISION_CONFLICT')
         version=previous.get('version',0)
         require(value['expected_version']==version,'DRAFT_VERSION_CONFLICT')
         if addressing.one_reply(row['plan_json']):

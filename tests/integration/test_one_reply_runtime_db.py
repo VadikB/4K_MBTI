@@ -14,7 +14,7 @@ from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
 from tests.integration.test_assessment_runtime_db import drain
 from tests.integration.test_assessment_u03_recipients_db import _command, _read, _receipt, _scope, _snapshot
-from tests.one_reply_stand import controlled_as, one_reply_ready, or_db, user  # noqa: F401
+from tests.one_reply_stand import controlled_as, historical_one_reply_ready, or_db, user  # noqa: F401
 
 
 pytestmark = pytest.mark.integration
@@ -66,8 +66,8 @@ def _close_record(s, position, reason, text=None):
         return final
 
 
-def test_http_eight_cases_and_early_stale_writes(one_reply_ready, monkeypatch):
-    s = one_reply_ready
+def test_http_eight_cases_and_early_stale_writes(historical_one_reply_ready, monkeypatch):
+    s = historical_one_reply_ready
     monkeypatch.setattr(compiled_dialogue, "submission_needs_dialogue", lambda *_: pytest.fail("dialogue"))
     calls, snapshots = [], []
     for pos, index in enumerate([1, 2, 3, 4, 5, 6, 7, 9]):
@@ -123,8 +123,8 @@ def test_http_eight_cases_and_early_stale_writes(one_reply_ready, monkeypatch):
         (folder / "views.json").write_text(json.dumps(snapshots + [response], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def test_two_tabs_exact_replay_after_restart_and_late_draft(one_reply_ready):
-    s = one_reply_ready
+def test_two_tabs_exact_replay_after_restart_and_late_draft(historical_one_reply_ready):
+    s = historical_one_reply_ready
     initial = _open(s, [])
     current = initial["current_situation"]
     draft_url = s.url + "/runtime/" + current["situation_id"] + "/draft"
@@ -166,8 +166,8 @@ def test_two_tabs_exact_replay_after_restart_and_late_draft(one_reply_ready):
 
 
 @pytest.mark.parametrize("event", ["before_start", "finish", "timeout"])
-def test_finish_does_not_consume_a_draft(one_reply_ready, event):
-    s = one_reply_ready
+def test_finish_does_not_consume_a_draft(historical_one_reply_ready, event):
+    s = historical_one_reply_ready
     if event == "before_start":
         payload(_command(s, dict(kind="finish", request_id="before", expected_position=0)))
         with s.connect() as c:

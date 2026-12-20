@@ -667,6 +667,8 @@ async function cabinets(browser, base, { program, role, planned, finish }) {
     const send = async kind => {
       const response = page.waitForResponse(item => item.url() === url + '/commands');
       await panel.locator('[data-command="' + kind + '"]').click();
+      const confirmation = panel.locator('[data-action-confirmation]');
+      if (await confirmation.isVisible()) await confirmation.locator('[data-confirm-action]').click();
       return json(await response);
     };
     const submit = async () => {
@@ -889,14 +891,12 @@ async function completedCabinets({ base, context, management, page, panel, card,
   const { assessment_id: assessmentId, assignment_id: assignmentId, owner_id: ownerId,
     organization_id: organizationId } = target;
   const finish = panel.getByRole('button', { name: 'Завершить оценку с сохранёнными ответами' });
-  const denied = page.waitForEvent('dialog');
-  const firstClick = finish.click();
-  await (await denied).dismiss();
-  await firstClick;
+  await finish.click();
+  await panel.locator('[data-cancel-action]').click();
   expect(requests.filter(kind => kind === 'finish')).toHaveLength(0);
   expect((await read()).state).toBe('between');
-  page.once('dialog', dialog => void dialog.accept());
   await finish.click();
+  await panel.locator('[data-confirm-action]').click();
   await expect(panel.getByRole('button', { name: 'Перейти к результату' })).toBeVisible();
   expect(requests.filter(kind => kind === 'finish')).toHaveLength(1);
   const closed = await facts();

@@ -15,7 +15,7 @@ from tests.assessment_assignment_fixtures import payload
 from tests.integration.test_assessment_m6_db import pairs
 from tests.integration.test_assessment_runtime_db import drain
 from tests.one_reply_m6 import evaluate, evaluate_mixed, publish_registered_result
-from tests.one_reply_stand import controlled_as, one_reply_ready, or_db  # noqa: F401
+from tests.one_reply_stand import controlled_as, historical_one_reply_ready, or_db  # noqa: F401
 
 pytestmark = pytest.mark.integration
 
@@ -84,8 +84,8 @@ def _concurrent_fanout(scenario):
 
 
 @pytest.mark.parametrize(('interrupt', 'expected'), [(False, 12), (True, 16)])
-def test_closed_subset_is_exact(one_reply_ready, interrupt, expected, monkeypatch):
-    scenario = one_reply_ready
+def test_closed_subset_is_exact(historical_one_reply_ready, interrupt, expected, monkeypatch):
+    scenario = historical_one_reply_ready
     monkeypatch.setattr(incidents.observations, 'delay_seconds', lambda: 0)
     _finish(scenario, 2, interrupt=interrupt)
     assert len(_concurrent_fanout(scenario)) == expected
@@ -141,8 +141,8 @@ def _evidence(scenario, kind, report, history, pdf):
 
 
 @pytest.mark.parametrize(('count', 'expected'), [(7, 35), (8, 40)])
-def test_progress_coverage_recovery_and_publication(one_reply_ready, count, expected):
-    scenario = one_reply_ready
+def test_progress_coverage_recovery_and_publication(historical_one_reply_ready, count, expected):
+    scenario = historical_one_reply_ready
     _finish(scenario, count)
     planned = _concurrent_fanout(scenario)
     assert len(planned) == expected and len({indicator for _, indicator in planned}) == 29

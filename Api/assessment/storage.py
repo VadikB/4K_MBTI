@@ -7,9 +7,11 @@ from uuid import UUID, uuid4
 
 from fastapi.encoders import jsonable_encoder
 from Api.m5_case_runtime import checksum
+from Api.assessment.submission import EMPTY
 
 
-COMPLETED_AS_REASONS = ("explicit_submission", "clear_submission", "passport_alternative")
+COMPLETED_AS_REASONS = ("explicit_submission", "clear_submission", "passport_alternative", EMPTY)
+WITHDRAWN_ACTION = 'withdrawn'
 
 
 def encoded(value):
@@ -192,14 +194,16 @@ def enqueue(c, row, *, kind, key, payload, situation_id=None, action_id=None):
 def receipt(c, row, request_id, request):
     saved = c.execute('SELECT * FROM assessment_actions WHERE assessment_id=%s AND request_id=%s',
                        (row['assessment_id'],request_id)).fetchone()
+    if saved and saved['state'] == WITHDRAWN_ACTION:
+        raise ValueError('ASSESSMENT_COMMAND_WITHDRAWN')
     if saved and saved['request_checksum'] != checksum(encoded(request)):
         raise ValueError('ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT')
     return dict(saved) if saved else None
 
 
 def participant_receipt(c, identity, owner, request_id):
-    row = c.execute('''SELECT (action.id IS NOT NULL OR recovery.work_id IS NOT NULL) AS accepted,
-            CASE WHEN recovery.work_id IS NOT NULL THEN 'retry' ELSE action.request_json->>'kind' END AS kind
+    row = c.execute('''SELECT action.state AS action_state, action.request_json->>'kind' AS kind,
+            recovery.work_id IS NOT NULL AS retry
         FROM assessments assessment
         JOIN organization_assessment_assignments assignment ON assignment.id=assessment.assignment_id
         LEFT JOIN assessment_actions action ON action.assessment_id=assessment.assessment_id AND action.request_id=%s
@@ -215,7 +219,11 @@ def participant_receipt(c, identity, owner, request_id):
         (request_id, request_id, identity, owner)).fetchone()
     if row is None:
         return None
-    result = {'accepted': row['accepted']}
+    if row['retry']:
+        return {'accepted': True, 'kind': 'retry'}
+    if row['action_state'] == WITHDRAWN_ACTION:
+        return {'accepted': False, 'withdrawn': True}
+    result = {'accepted': row['action_state'] is not None}
     if row['kind'] is not None:
         result['kind'] = row['kind']
     return result

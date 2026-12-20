@@ -7,7 +7,7 @@ from Api.assessment.validation import require
 from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION, FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION, DECISION_VERSIONS, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment import addressing, m6_fragments, m6_observation
+from Api.assessment import addressing, m6_fragments, m6_observation, submission
 from Api.assessment.m6_result import ONE_REPLY_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -144,11 +144,11 @@ def _written_recording(final, history):
     require(order and len(set(order)) == len(order) and set(order) == items.keys()
             and reply['material_id'] == order[-1], 'M6_OPENING_DELIVERY_UNCONFIRMED')
     end = history[-1]['payload']
-    submitted = final['close_reason'] == 'explicit_submission'
+    submitted = final['close_reason'] in {submission.TEXT, submission.EMPTY}
     has_text = end.get('has_text')
     require(end.get('event_id') == body['end_event'] and end.get('reason') == final['close_reason']
             and end.get('submission') is submitted and isinstance(has_text, bool)
-            and (submitted or not has_text), 'M6_SUBMISSION_MISMATCH')
+            and (not has_text or final['close_reason'] == submission.TEXT), 'M6_SUBMISSION_MISMATCH')
     kinds = ['opened', *(['material'] * len(order)), *(['turn'] if has_text else []), 'closed']
     require([h['kind'] for h in history] == kinds, 'M6_RECORDING_INCOMPLETE')
     if has_text:
