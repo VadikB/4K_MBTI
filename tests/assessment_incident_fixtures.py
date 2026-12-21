@@ -104,7 +104,7 @@ def verify_result_chain(connect, identity, monkeypatch):
         assert support_preparation.read(c,issue['reference'])['outcome']=='resolved'
         published=results.latest_report(c,identity)
         assert published['results_revision_id']==saved['revision_id']
-    def unavailable_pdf(_report):
+    def unavailable_pdf(_report, *, audience):
         raise routes.TypstRenderError('synthetic PDF failure')
 
     monkeypatch.setattr(routes, 'get_connection', connect)
