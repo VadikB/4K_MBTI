@@ -9,7 +9,7 @@ from uuid import uuid4
 from Api.assessment import storage as db, runtime, problems, as_review, llm_retry, incidents, addressing, compiled_as, compiled_dialogue, m6_observation, substantive_review
 from Api.assessment.recovery import accepted_work, active_assignment, assignment_scope, lock_purge
 from Api.assessment.passport import messages
-from Api.assessment import one_reply_templates, retirement
+from Api.assessment import one_reply_templates, participant_opening, retirement
 from Api.assessment.validation import require, validate_generated, review, evidence, nonempty, decode_json
 from Api.config import settings
 from Api import database
@@ -246,9 +246,14 @@ def apply(c,row,situation,job,value,at,*,previous_review=None):
             db.enqueue(c,row,kind='prepare',key=f"repair:{job['id']}",situation_id=situation['situation_id'],
                        payload=repair)
             return
+        # A command from before admission cannot open the ready revision on delivery or replay.
+        revision_increment = int(situation['state'] == 'preparing' and participant_opening.enabled(row['plan_json']))
         c.execute("""UPDATE assessment_situations SET state='ready',generated_json=%s::jsonb,generated_checksum=%s,
-            admission_json=%s::jsonb WHERE situation_id=%s""",(db.dump(candidate),checksum(candidate),db.dump(result),situation['situation_id']))
+            admission_json=%s::jsonb,revision=revision+%s WHERE situation_id=%s""",
+            (db.dump(candidate),checksum(candidate),db.dump(result),revision_increment,situation['situation_id']))
         situation.update(state='ready',generated_json=candidate,generated_checksum=checksum(candidate),admission_json=result)
+        if revision_increment:
+            situation['revision'] += revision_increment
         problems.finish_admission(c,row,situation,at)
         if situation['position']==row['position']:
             if row['continue_requested']:runtime.open_case(c,row,situation,at)
@@ -446,18 +451,31 @@ def process(connect,job,provider,*,at=None):
         problems.reconcile(c)
 
 
+def _serial_m6_sql():
+    return """(w.kind<>'m6_indicator' OR NOT EXISTS (
+        SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs other
+          ON other.situation_id=p.situation_id AND other.id<>p.id
+        JOIN assessment_work previous ON previous.id=other.work_id
+        WHERE p.work_id=w.id AND (previous.state='running'
+          OR (previous.state='queued' AND other.ordinal<p.ordinal))))"""
+
+
 def claim(c,identity,*,at=None):
+    # Захваты фоновых пар одной AS сериализуются также при адресном повторе
+    # старой пары, когда следующая уже могла получить место в очереди.
+    slot = c.execute("""SELECT s.situation_id FROM assessment_work w
+        LEFT JOIN assessment_situations s ON s.situation_id=w.situation_id
+        WHERE w.id=%s AND w.kind='m6_indicator'""", (identity,)).fetchone()
+    if slot and not c.execute("""SELECT 1 FROM assessment_situations
+        WHERE situation_id=%s FOR NO KEY UPDATE SKIP LOCKED""", (slot['situation_id'],)).fetchone():
+        return None
     at=at or db.now(c)
     value=c.execute(f"""UPDATE assessment_work w SET state='running',attempt=attempt+1,attempt_token=%s,lease_until=%s
         WHERE id=%s AND state='queued' AND {_eligible_work_sql()}
         AND (NOT ((kind='m6_indicator' AND payload ? 'm6_transport_retried')
                   OR (kind='review' AND payload ? 'review_transport_retried'))
              OR lease_until IS NULL OR lease_until<=%s)
-        AND (kind<>'m6_indicator' OR NOT EXISTS (
-            SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior
-            ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
-            JOIN assessment_work previous ON previous.id=prior.work_id
-            WHERE p.work_id=w.id AND previous.state IN ('queued','running')))
+        AND {_serial_m6_sql()}
         RETURNING *""",(uuid4(),at+timedelta(minutes=15),identity,at)).fetchone()
     if value:
         incidents.transition(c,incidents.assessment_scope(c,value['assessment_id']),
@@ -475,8 +493,10 @@ class Dispatcher:
             with database.get_connection() as c:
                 from Api.assessment import m6
                 m6.fanout_pending(c)
+            with database.get_connection() as c:
                 from Api.assessment import total
                 total.pending(c)
+            with database.get_connection() as c:
                 active=c.execute(f"""SELECT assessment_id FROM assessments a WHERE started_at IS NOT NULL
                     AND status<>'collection_closed' AND ({retirement.active_sql('a')})
                     ORDER BY assessment_id""").fetchall() if maintenance else []
@@ -494,25 +514,25 @@ class Dispatcher:
             with database.get_connection() as c:
                 clock = monotonic()
                 if maintenance and (self.last_watchdog is None or clock-self.last_watchdog>=30):
-                    incidents.watchdog(c)
+                    self.refresh_tickets(c)
+                    incidents.watchdog(c, m6_available_for=self.slots.analysis_available_for())
                     self.last_watchdog = clock
                 c.execute(f"""UPDATE assessment_work w SET state='queued' WHERE state='running'
                     AND lease_until<clock_timestamp() AND kind=ANY(%s) AND {_eligible_work_sql()}""",(list(KINDS),))
-                rows=c.execute(f"""SELECT w.id,w.priority FROM assessment_work w
-                    WHERE w.state='queued' AND w.kind=ANY(%s) AND {_eligible_work_sql()}
-                    AND (NOT ((w.kind='m6_indicator' AND w.payload ? 'm6_transport_retried')
-                              OR (w.kind='review' AND w.payload ? 'review_transport_retried'))
-                         OR w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
-                    AND (w.kind<>'m6_indicator' OR NOT EXISTS (
-                        SELECT 1 FROM assessment_m6_pairs p JOIN assessment_m6_pairs prior ON prior.situation_id=p.situation_id AND prior.ordinal<p.ordinal
-                        JOIN assessment_work previous ON previous.id=prior.work_id
-                        WHERE p.work_id=w.id AND previous.state IN ('queued','running')))
-                    ORDER BY w.priority,w.created_at,w.id""",(list(KINDS),)).fetchall()
-            current={str(x['id']) for x in rows}
-            for key in self.tickets-current:self.slots.unregister(key)
-            for item in rows:self.slots.register(str(item['id']),item['priority'])
-            self.tickets=current
-            return rows
+                return self.refresh_tickets(c)
+    def refresh_tickets(self, c):
+        rows=c.execute(f"""SELECT w.id,w.priority FROM assessment_work w
+            WHERE w.state='queued' AND w.kind=ANY(%s) AND {_eligible_work_sql()}
+            AND (NOT ((w.kind='m6_indicator' AND w.payload ? 'm6_transport_retried')
+                      OR (w.kind='review' AND w.payload ? 'review_transport_retried'))
+                 OR w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
+            AND {_serial_m6_sql()}
+            ORDER BY w.priority,w.created_at,w.id""",(list(KINDS),)).fetchall()
+        current={str(x['id']) for x in rows}
+        for key in self.tickets-current:self.slots.unregister(key)
+        for item in rows:self.slots.register(str(item['id']),item['priority'])
+        self.tickets=current
+        return rows
     def stats(self):
         with database.get_connection() as c:
             rows=c.execute(f"""SELECT state,count(*) AS n FROM assessment_work w
@@ -520,7 +540,6 @@ class Dispatcher:
         counts={x['state']:x['n'] for x in rows}
         return {key:counts.get(key,0) for key in ('queued','running','failed')}
     def notify(self):
-        self.sync(maintenance=False)
         self.wake.set()
     def provider(self,request,job):
         with database.get_connection() as c:
@@ -557,6 +576,7 @@ class Dispatcher:
             self.wake.set()
     def run(self):
         while not self.stop_event.is_set():
+            self.wake.clear()
             try:
                 for row in self.sync():
                     key=str(row['id'])
@@ -569,10 +589,16 @@ class Dispatcher:
                     except Exception:
                         self.slots.release()
                         raise
-                    if job:threading.Thread(target=self.run_job,args=(job,),daemon=True,name='assessment-request').start()
-                    else:self.slots.release()
+                    if not job:
+                        self.slots.release()
+                        continue
+                    threading.Thread(target=self.run_job,args=(job,),daemon=True,name='assessment-request').start()
+                    # Перед следующим слотом перечитать долговечную очередь.
+                    if self.slots.has_capacity():
+                        self.wake.set()
+                    break
             except Exception:logger.exception('Assessment queue dispatch failed')
-            self.wake.wait(.5);self.wake.clear()
+            self.wake.wait(.5)
     def start(self):
         if self.thread and self.thread.is_alive():return
         self.stop_event.clear();self.thread=threading.Thread(target=self.run,daemon=True,name='assessment-dispatch');self.thread.start()

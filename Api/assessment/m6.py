@@ -4,7 +4,8 @@ from json import JSONDecodeError
 from uuid import UUID, uuid4
 from pydantic import ValidationError
 from Api.assessment import storage as db
-from Api.assessment import addressing, m6_binding, m6_input, m6_result, m6_retry, problems, research, retirement, submission
+from Api.assessment import addressing, m6_binding, m6_input, m6_policy, m6_result, m6_retry, problems, retirement, submission
+from Api.assessment.m6_policy import waiting as _waiting
 from Api.assessment.validation import require, decode_json
 from Api.m5_case_runtime import checksum
 
@@ -35,16 +36,10 @@ def related_problems(c,situation_id):
         'finding':x['payload']['finding'],'outcome':x['payload']['outcome']} for x in rows])
 
 
-def _waiting(row):
-    policy = row['plan_json'].get('execution', {}).get('m6_start')
-    return row['status'] != 'collection_closed' and (
-        retirement.unavailable(row) or research.marked(row)
-        or policy == 'after_collection_closed' or addressing.one_reply(row['plan_json']))
-
-
 def fanout(c,row,root):
     # Прямой вызов мог получить устаревшие данные до закрытия сбора.
-    row = db.assessment(c, row['assessment_id'])
+    early = m6_policy.starts_after_as(row['plan_json'])
+    row = db.assessment(c, row['assessment_id'], lock=not early)
     if _waiting(row):
         return
     require(root['assessment_id'] == row['assessment_id'] and root['kind'] == 'm6', 'M6_PAIR_OWNER_MISMATCH')
@@ -52,7 +47,9 @@ def fanout(c,row,root):
     situation = c.execute('SELECT * FROM assessment_situations WHERE situation_id=%s AND assessment_id=%s',
                          (root['situation_id'],row['assessment_id'])).fetchone()
     require(situation is not None and situation['state'] == 'closed', 'M6_AS_NOT_CLOSED')
-    if addressing.one_reply(row['plan_json']):
+    if early:
+        m6_binding.verify_closed_as(row, situation)
+    if addressing.one_reply(row['plan_json']) and row['status'] == 'collection_closed':
         m6_binding.verify_situation(row, situation)
     final = situation['final_json']
     require(situation['final_checksum'] == root['payload']['checksum'] == checksum(root['payload']['snapshot'])
@@ -92,19 +89,18 @@ def fanout(c,row,root):
 
 
 def fanout_pending(c, *, limit=50):
-    candidates = c.execute(f"""SELECT w.id,w.assessment_id FROM assessment_work w
+    candidates = c.execute(f"""SELECT w.id,w.assessment_id,a.plan_json FROM assessment_work w
         JOIN assessments a ON a.assessment_id=w.assessment_id
         WHERE w.kind='m6' AND w.state='queued'
           AND ({retirement.active_sql('a')})
-          AND (a.status='collection_closed' OR (
-              a.plan_json->>'test_research' IS DISTINCT FROM %s
-              AND a.plan_json->'execution'->>'m6_start' IS DISTINCT FROM 'after_collection_closed'
-              AND a.plan_json->'execution'->>'contract' IS DISTINCT FROM %s))
-        ORDER BY w.created_at,w.id LIMIT %s""", (research.ASSIGNMENT_REF, addressing.ONE_REPLY, limit)).fetchall()
+          AND (a.status='collection_closed' OR NOT {m6_policy.deferred_sql('a')})
+        ORDER BY w.created_at,w.id LIMIT %s""", (limit,)).fetchall()
     for candidate in candidates:
-        row = db.assessment(c,candidate['assessment_id'])
-        root = c.execute('SELECT * FROM assessment_work WHERE id=%s FOR UPDATE',(candidate['id'],)).fetchone()
-        if root['state'] != 'queued':
+        early = m6_policy.starts_after_as(candidate['plan_json'])
+        row = db.assessment(c,candidate['assessment_id'],lock=not early)
+        root = c.execute("""SELECT * FROM assessment_work WHERE id=%s AND state='queued'
+            FOR UPDATE SKIP LOCKED""", (candidate['id'],)).fetchone()
+        if root is None:
             continue
         try:
             with c.transaction():
@@ -188,13 +184,16 @@ def process(connect,job,provider):
     try:
         with connect() as c:
             row = db.assessment(c, job['assessment_id'], lock=False)
-            if _waiting(row):
+            if _waiting(row) or not c.execute("""SELECT 1 FROM assessment_work
+                WHERE id=%s AND state='running' AND attempt_token=%s""",
+                (job['id'], job['attempt_token'])).fetchone():
                 return
             item = pair(c,job)
             saved = c.execute('SELECT * FROM assessment_m6_results WHERE pair_id=%s',(item['id'],)).fetchone()
             m6_binding.verify_pair(c, row, item, accepted=saved)
             if saved:
-                c.execute("UPDATE assessment_work SET state='completed',finished_at=clock_timestamp() WHERE id=%s",(job['id'],))
+                c.execute("""UPDATE assessment_work SET state='completed',finished_at=clock_timestamp(),error_code=NULL
+                    WHERE id=%s AND state='running' AND attempt_token=%s""", (job['id'], job['attempt_token']))
                 return
             source = item['input_json']
             addressable = m6_input.is_addressable(source)
@@ -242,6 +241,8 @@ def process(connect,job,provider):
                     if error:
                         raise ValueError(error)
                     item = pair(c,job)
+                    if m6_policy.starts_after_as(row['plan_json']):
+                        m6_binding.verify_pair(c, row, item)
                     wire_audit = []
                     try:
                         result, alignment = decode_result(response, item['input_json'], previous_value, wire_audit=wire_audit)
@@ -307,7 +308,7 @@ def retry(c,identity,work_id,*,revalidate=False):
                 'M6_REVALIDATION_RESPONSE_UNAVAILABLE')
         decode_result(prior['response_json'],item['input_json'],previous)
         payload.update(revalidate_attempt_id=str(prior['id']),max_attempts=work['attempt']+1)
-    c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+    c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=clock_timestamp(),
         payload=(payload-ARRAY['revalidate_attempt_id','m6_repair','m6_repair_attempt_token','m6_transport_retried'])||%s::jsonb WHERE id=%s""",
               (db.dump(payload),work['id']))
     problems.update_m6(c, row)
@@ -332,15 +333,18 @@ def recover_missing_results(c, row):
             _, previous = replay_context(c, work['id'], prior, source)
             decode_result(prior['response_json'], source, previous)
             payload.update(revalidate_attempt_id=str(prior['id']), max_attempts=work['attempt'] + 1)
-        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,
+        c.execute("""UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=clock_timestamp(),
             payload=(payload-ARRAY['revalidate_attempt_id','m6_repair','m6_repair_attempt_token',
                                    'm6_transport_retried'])||%s::jsonb WHERE id=%s""",
             (db.dump(payload), work['id']))
 
 
 def collection(c,identity):
-    row = db.assessment(c,identity)
-    closed = c.execute("SELECT situation_id,position,case_id,case_version,final_json,final_checksum FROM assessment_situations WHERE assessment_id=%s AND state='closed' ORDER BY position",(identity,)).fetchall()
+    row = db.assessment(c,identity,lock=False)
+    early = m6_policy.starts_after_as(row['plan_json'])
+    closed = c.execute("""SELECT situation_id,position,case_id,case_version,final_json,final_checksum,
+        presented_at,closed_at,close_reason FROM assessment_situations
+        WHERE assessment_id=%s AND state='closed' ORDER BY position""", (identity,)).fetchall()
     written = addressing.one_reply(row['plan_json']) and row['status'] == 'collection_closed'
     current_contract = submission.enabled(row['plan_json'])
     if written:
@@ -348,12 +352,20 @@ def collection(c,identity):
                 [item['situation_id'] for item in m6_binding.presented(row)], 'M6_PRESENTED_SOURCE_MISMATCH')
     roots = c.execute("""SELECT id,situation_id,state,error_code FROM assessment_work
         WHERE assessment_id=%s AND kind='m6' ORDER BY created_at,id""", (identity,)).fetchall()
+    if row['status'] != 'collection_closed':
+        # Следующая AS могла закрыться между двумя чтениями. Её работа
+        # попадёт в следующий снимок, а окончательный состав проверяется целиком.
+        closed_ids = {item['situation_id'] for item in closed}
+        roots = [root for root in roots if root['situation_id'] in closed_ids]
     root_states = {root['situation_id']: root['state'] for root in roots}
     expected_roots = set()
     output = []
+    criteria = None
     total = 0
     accepted = 0
     for situation in closed:
+        if early:
+            m6_binding.verify_closed_as(row, situation)
         if written:
             m6_binding.verify_situation(row, situation)
         final = situation['final_json']
@@ -373,7 +385,7 @@ def collection(c,identity):
         expected = [] if excluded else target_ids
         total += len(expected)
         rows = c.execute('''SELECT p.id,p.work_id,p.indicator_id,p.source_checksum,p.input_checksum,
-            p.input_json->'target' AS target,p.input_json->'criterion' AS criterion,w.state,w.error_code,
+            p.assessment_id,p.situation_id,p.ordinal,p.input_json,p.input_json->'target' AS target,p.input_json->'criterion' AS criterion,w.state,w.error_code,
             r.result_json,r.result_checksum FROM assessment_m6_pairs p JOIN assessment_work w ON w.id=p.work_id
             LEFT JOIN assessment_m6_results r ON r.pair_id=p.id WHERE p.situation_id=%s ORDER BY p.ordinal''',(situation['situation_id'],)).fetchall()
         found = [record['indicator_id'] for record in rows]
@@ -387,10 +399,15 @@ def collection(c,identity):
                 require(value['result_json'] is None or value['state'] == 'completed', 'M6_RESULT_SET_MISMATCH')
             if value['result_json'] is not None:
                 require(checksum(value['result_json']) == value['result_checksum'], 'M6_RESULT_CHECKSUM_MISMATCH')
+                if early:
+                    if criteria is None:
+                        criteria = m6_input.resolve_criteria(c, row)
+                    m6_binding.verify_pair(c, row, value, criterion=criteria[value['indicator_id']], accepted=value)
                 accepted += 1
         output.append({'as_id':str(situation['situation_id']),'case_id':situation['case_id'],'case_version':situation['case_version'],
             'source_checksum':situation['final_checksum'],'expected_targets':expected,
-            'records':[dict(x) for x in rows], 'problems':related_problems(c,situation['situation_id']),
+            'records':[{k: v for k, v in x.items()
+                        if k not in {'assessment_id','situation_id','ordinal','input_json'}} for x in rows], 'problems':related_problems(c,situation['situation_id']),
             **({'unassessed_targets': [submission.unassessed(key, excluded) for key in target_ids]} if excluded else {})})
     if current_contract:
         require(len(roots) == len(expected_roots) and root_states.keys() == expected_roots, 'M6_RESULT_SET_MISMATCH')

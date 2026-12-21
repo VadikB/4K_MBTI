@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from Api.assessment import one_reply, one_reply_presentation, research, retirement
+from Api import m5_one_reply_catalog
+from Api.assessment import one_reply, one_reply_presentation, participant_opening, research, retirement
 from Api.m5_case_runtime import checksum
 from Api.pilot_plan_admission import PUBLISHER_CONTRACT
 
@@ -126,7 +127,7 @@ def record_assignment(connection, assignment: dict, program: dict | None) -> Non
     if not program or not assignable(program):
         raise ValueError("PROGRAM_NOT_AVAILABLE_FOR_NEW_ASSIGNMENTS")
     if one_reply.selected(program):
-        one_reply.require_environment(connection)
+        one_reply.require_program_environment(connection, one_reply.package_version(program))
     connection.execute("""INSERT INTO assessments
         (assessment_id,assignment_id,owner_user_id,program_definition_id,program_checksum,catalog_version_id)
         VALUES (%s,%s,%s,%s,%s,%s)""",
@@ -292,7 +293,7 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     execution = _execution(program)
     common_mechanism = program["code"] in _ORDINARY_PROGRAMS and supports_program(program)
     if one_reply.selected(program):
-        one_reply.require_environment(connection)
+        one_reply.require_program_environment(connection, one_reply.package_version(program))
         mechanism = {**execution["mechanism"], "execution": execution["execution"], "admission": execution["admission"]}
     else:
         mechanism = _standard_mechanism() if common_mechanism else {}
@@ -310,10 +311,14 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     from Api.m8_descriptive_report import freeze_w02_wire
 
     content = profile["content_json"]
+    wire = freeze_w02_wire(content)
+    if (one_reply.package_version(program) == m5_one_reply_catalog.RELEASE_PACKAGE_VERSION
+            and wire.get("m8_descriptive_wire") != execution["m8_descriptive_wire"]):
+        raise ValueError("ONE_REPLY_RELEASE_W02_WIRE_REQUIRED")
     plan = {
         "schema_version": 1,
         **mechanism,
-        **freeze_w02_wire(content),
+        **wire,
         "program": {"id": program["id"], "code": program["code"], "version": program["version"],
                     "checksum": row["program_checksum"]},
         "catalog": {"db_id": catalog["id"], "id": catalog["catalog_id"], "version": catalog["catalog_version"],
@@ -333,6 +338,8 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
         from Api.assessment.one_reply_templates import preflight
 
         plan.update(submission.freeze())
+        if submission.enabled(plan):
+            plan[participant_opening.FIELD] = participant_opening.CONTRACT
         from Api.m5_catalog_integrity import publication_plan
         ref = plan["catalog"]["package"]
         if (ref["id"], ref["version"]) != (execution["package"]["id"], execution["package"]["version"]):
@@ -380,7 +387,9 @@ def read_assignment(connection, *, assignment_id: int, owner_user_id: int,
     if one_reply.selected(row):
         definition = row["source_refs_json"]["assessment_execution"]
         try:
-            if definition.get("admission") != one_reply.require_environment(connection):
+            if definition.get("admission") != one_reply.require_program_environment(
+                connection, one_reply.package_version(row)
+            ):
                 return None
         except PermissionError:
             return None

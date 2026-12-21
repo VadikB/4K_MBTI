@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from enum import IntEnum
 import itertools
 import threading
-import time
+from time import monotonic
 
 
 class Priority(IntEnum):
@@ -35,25 +35,41 @@ class PrioritySlots:
         self._sequence = itertools.count()
         self._waiting = []
         self._external = {}
+        self._analysis_available_since = monotonic()
+
+    def _update_analysis_capacity(self):
+        # Свободная мощность М6 начинается после ожидания P1 и P2.
+        higher = sum(priority < Priority.ANALYSIS for priority, _ in self._waiting)
+        if self._value <= higher:
+            self._analysis_available_since = None
+        elif self._analysis_available_since is None:
+            self._analysis_available_since = monotonic()
+
+    def analysis_available_for(self):
+        with self._condition:
+            since = self._analysis_available_since
+            return None if since is None else monotonic() - since
 
     def acquire(self, blocking=True, timeout=None):
         if not blocking and timeout is not None:
             raise ValueError('timeout is incompatible with non-blocking acquire')
-        end = None if timeout is None else time.monotonic() + timeout
+        end = None if timeout is None else monotonic() + timeout
         ticket = (int(_current.get()), next(self._sequence))
         with self._condition:
             self._waiting.append(ticket)
+            self._update_analysis_capacity()
             try:
                 while True:
                     if self._value and ticket == min(self._waiting):
                         self._value -= 1
                         return True
-                    remaining = None if end is None else end - time.monotonic()
+                    remaining = None if end is None else end - monotonic()
                     if not blocking or (remaining is not None and remaining <= 0):
                         return False
                     self._condition.wait(remaining)
             finally:
                 self._waiting.remove(ticket)
+                self._update_analysis_capacity()
                 self._condition.notify_all()
 
     def register(self, key, priority):
@@ -63,12 +79,15 @@ class PrioritySlots:
                 ticket=(int(Priority(priority)),next(self._sequence))
                 self._external[key]=ticket
                 self._waiting.append(ticket)
+                self._update_analysis_capacity()
             self._condition.notify_all()
 
     def unregister(self, key):
         with self._condition:
             ticket=self._external.pop(key,None)
-            if ticket is not None:self._waiting.remove(ticket)
+            if ticket is not None:
+                self._waiting.remove(ticket)
+                self._update_analysis_capacity()
             self._condition.notify_all()
 
     def take(self, key):
@@ -78,13 +97,19 @@ class PrioritySlots:
             self._value-=1
             self._waiting.remove(ticket)
             del self._external[key]
+            self._update_analysis_capacity()
             return True
+
+    def has_capacity(self):
+        with self._condition:
+            return self._value > 0
 
     def release(self):
         with self._condition:
             if self._value == self.capacity:
                 raise ValueError('LLM slot released too many times')
             self._value += 1
+            self._update_analysis_capacity()
             self._condition.notify_all()
 
 

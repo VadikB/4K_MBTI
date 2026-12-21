@@ -11,6 +11,62 @@ def test_project_context_rejects_contact_fields_before_database(field):
                         organization_id=17)
 
 
+def test_existing_educational_assessment_does_not_read_new_admission_catalog(monkeypatch):
+    snapshot = {"schema_version": 1, "kind": "educational_project_assessment_context",
+                "assignment_ref": "old-project", "participant": {"external_subject_ref": "synthetic"},
+                "role": {"agent4k_role_profile_version_id": 45, "agent4k_role_profile_checksum": "frozen-role"}}
+    digest = channel.checksum(snapshot)
+    persisted = {"id": 80, "assignment_ref": "old-project", "snapshot_checksum": digest,
+                 "organization_id": 17, "recipient_user_id": 99, "archived_at": None,
+                 "assessment_assignment_id": 72, "external_cycle_id": None}
+
+    class Connection:
+        def execute(self, query, _params):
+            self.result = persisted if "FROM external_educational_contexts WHERE" in query else None
+            return self
+
+        def fetchone(self):
+            return self.result
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("A persisted assignment must not use new admission")
+
+    monkeypatch.setattr(channel.telegram_subjects, "load", lambda *_args: {"runtime_owner_id": 99})
+    monkeypatch.setattr(channel, "load_published_role_profile", lambda *_args: {"checksum": "frozen-role"})
+    monkeypatch.setattr(channel, "list_published_configurations", forbidden)
+    monkeypatch.setattr(channel.assessment_programs, "resolve", forbidden)
+    monkeypatch.setattr(channel, "_read_assignment_assessment", lambda _c, ident, owner: (ident, owner) == (72, 99))
+    monkeypatch.setattr(channel.acquaintance, "preparation_scope",
+                        lambda _c, **_kwargs: {"assignment_id": 72})
+    value = channel.prepare(Connection(), snapshot=snapshot, snapshot_checksum=digest, organization_id=17)
+    assert value["assignment_id"] == 72 and value["status"] == "preparing"
+    assert value["preparation_request"] == {"assignment_id": 72}
+
+    monkeypatch.setattr(channel, "_read_assignment_assessment", lambda *_args: None)
+    with pytest.raises(ValueError, match="ASSIGNMENT_EXECUTION_UNAVAILABLE"):
+        channel.prepare(Connection(), snapshot=snapshot, snapshot_checksum=digest, organization_id=17)
+
+
+def test_existing_educational_program_connection_receipt_still_replays(monkeypatch):
+    class Connection:
+        def execute(self, _query, params):
+            self.previous = params == (17, "confirmed")
+            return self
+
+        def fetchone(self):
+            return {"present": True} if self.previous else None
+
+    monkeypatch.setattr(channel, "_active_context", lambda *_args: {"organization_id": 17})
+    monkeypatch.setattr(channel, "_compatible_programs", lambda *_args: [])
+    monkeypatch.setattr(channel, "service_actor", lambda *_args: 21)
+    monkeypatch.setattr(channel.assessment_programs, "connect",
+                        lambda _c, **_kwargs: {"program_code": "student_pilot", "program_version": "1.0"})
+    assert channel.connect_program(Connection(), assignment_ref="old-project",
+                                   program_definition_id=72, operation_id="confirmed")["status"] == "connected"
+    with pytest.raises(ValueError, match="EDUCATIONAL_CONTEXT_PROGRAM_NOT_COMPATIBLE"):
+        channel.connect_program(Connection(), assignment_ref="old-project", program_definition_id=72, operation_id="new")
+
+
 def test_changed_project_preview_cannot_be_confirmed(monkeypatch):
     monkeypatch.setattr(channel, "context", lambda *args, **kwargs: {
         "archived_at": None, "organization_id": 17, "runtime_assignment_ref": "canonical", "snapshot_checksum": "a" * 64})

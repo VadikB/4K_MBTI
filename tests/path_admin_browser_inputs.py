@@ -169,8 +169,13 @@ def seed_cabinet(scope, *, visual_states=False):
     scoped_members = {key: member for key, member in members.items()
                       if key not in {'assign', 'unknown', 'sent', 'old_batch', 'unverified_invitation'}}
     with session(scope['admin']) as client:
-        response = client.post(f"/users/admin/organizations/{scope['org']}/assessment-assignments",
-                               json=payload(scope, user_ids=list(scoped_members.values()), role_profile_version_id=scope['role']))
+        request = payload(
+            scope,
+            user_ids=list(scoped_members.values()),
+            role_profile_version_id=scope['role'],
+            program_definition_id=current['program_definition_id'],
+        )
+        response = client.post(f"/users/admin/organizations/{scope['org']}/assessment-assignments", json=request)
         assert response.status_code == 200, response.text
         assignments = {item['user_id']: item['assignment_id'] for item in response.json()['items']}
     reports = {}

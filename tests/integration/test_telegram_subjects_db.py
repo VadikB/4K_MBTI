@@ -354,7 +354,7 @@ def test_prepare_preserves_external_ref_and_waits_for_canonical_admission(db, mo
     assert channel.context(c, "external-bot-ref")["snapshot_json"] == snapshot
     assert channel.program_options(c, channel.context(c, "external-bot-ref"))[0]["id"] == 1
     assert channel.prepare(c, snapshot=snapshot, snapshot_checksum=channel.checksum(snapshot), organization_id=17) == value
-    assert bound[1]["new_assignment"] is False
+    assert len(bound) == 1
     assert c.execute("SELECT assessment_id,assignment_id FROM assessments").fetchall() == [assessment]
     old_id = assignment["id"]
     next_snapshot = {**snapshot, "assignment_ref": "external-next-ref"}

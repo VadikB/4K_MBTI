@@ -8,6 +8,7 @@ import unicodedata
 
 from Api import m5_one_reply_catalog as catalog
 from Api.assessment import one_reply_presentation
+from Api.assessment.one_reply import package_version
 from Api.assessment.compiled_as import MissingContent
 from Api.assessment.validation import decode_json, nonempty, require
 from Api.m5_case_runtime import checksum
@@ -108,7 +109,9 @@ def prepare_input(plan, position, operation_id):
     package = prompts()
     require(plan["as_prompt_package"] == package["ref"], "ASSESSMENT_PROMPT_CHECKSUM_MISMATCH")
     entry = plan["route"][position]
-    manifest = catalog.trusted_manifest()
+    version = package_version(plan["program"])
+    require(version is not None, "ASSESSMENT_PROGRAM_SCOPE_MISMATCH")
+    manifest = catalog.trusted_manifest(version)
     require(plan["execution"] == manifest["execution"]
             and all(plan["program"][k] == manifest["program"][k] for k in ("code", "version"))
             and all(plan["catalog"][k] == manifest["catalog"][k] for k in ("id", "version")),

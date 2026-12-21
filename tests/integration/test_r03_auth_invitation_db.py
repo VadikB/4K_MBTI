@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from Api import routes
+from Api import assessment_programs, routes
 from Api import web_session_service as session_module
 from Api.org_access import AdminScope
 from Api.organization_invitation_service import hash_invitation_token
@@ -38,6 +38,12 @@ def invitation_database(test_database_url, monkeypatch, request):
             platform_role_id BIGINT NOT NULL, permission_id BIGINT NOT NULL)""")
         connection.execute("CREATE TABLE auth_password_credentials(email TEXT PRIMARY KEY)")
         connection.execute("CREATE TABLE organizations(id BIGSERIAL PRIMARY KEY, code TEXT UNIQUE, name TEXT, invitation_intro TEXT, is_active BOOLEAN NOT NULL DEFAULT TRUE)")
+        connection.execute("""CREATE TABLE assessment_configurations(
+            id BIGINT PRIMARY KEY, catalog_version_id BIGINT, methodology_version_id BIGINT,
+            scenario_version_id BIGINT, prompt_bundle_checksum TEXT)""")
+        connection.execute("CREATE TABLE m5_catalogs(id BIGINT PRIMARY KEY)")
+        connection.execute("CREATE TABLE assessment_role_profile_versions(id BIGINT PRIMARY KEY)")
+        assessment_programs.ensure_schema(connection)
         connection.execute("""CREATE TABLE organization_memberships(
             organization_id BIGINT NOT NULL REFERENCES organizations(id), user_id BIGINT NOT NULL REFERENCES users(id),
             role TEXT NOT NULL, admission_source TEXT NOT NULL, PRIMARY KEY(organization_id,user_id))""")

@@ -100,9 +100,14 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       assignment_ref: 'pilot-11', program_code: 'specialist_pilot', program_name: 'Специалист',
       program_version: state.program === 11 ? '2.4' : '2.4-test', planned_total: 8,
     });
-    if (state.rolesMode === 'retired' && state.program === 11) Object.assign(current, {
-      program_code: 'specialist_pilot', program_version: '2.3', program_name: 'Прежний специалист',
-      planned_total: 9, available_for_new_assignments: true,
+    if (state.rolesMode === 'specialist-editions') Object.assign(current, {
+      assignment_ref: 'pilot-11', program_code: 'specialist_pilot', program_name: 'Специалист',
+      program_version: state.program === 11 ? '2.3-edu' : '2.4.1',
+    });
+    if (['retired', 'withdrawn'].includes(state.rolesMode) && state.program === 11) Object.assign(current, {
+      program_code: 'specialist_pilot', program_version: state.rolesMode === 'retired' ? '2.3' : '2.4',
+      program_name: 'Прежний специалист', planned_total: 9,
+      available_for_new_assignments: state.rolesMode === 'retired',
     });
     if (state.rolesMode === 'none') { current.roles = []; current.role_capabilities = []; }
     if (state.rolesMode === 'unavailable') current.role_capabilities = current.role_capabilities.map((role) => ({
@@ -136,9 +141,10 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
       ...(state.unknown ? {} : { assessment_program: fixtureConnection() }) };
   };
   const listing = () => ({ is_superadmin: superadmin,
-    assessment_programs: state.rolesMode === 'retired' ? [
-      { id: 11, code: 'specialist_pilot', name: 'Прежний специалист', version: '2.3' },
-      { id: 12, code: 'specialist_pilot', name: 'Специалист', version: '2.4', planned_total: 8 },
+    assessment_programs: ['retired', 'withdrawn'].includes(state.rolesMode) ? [
+      { id: 11, code: 'specialist_pilot', name: 'Прежний специалист',
+        version: state.rolesMode === 'retired' ? '2.3' : '2.4', available_for_new_assignments: state.rolesMode === 'retired' },
+      { id: 12, code: 'specialist_pilot', name: 'Специалист', version: '2.4.1', planned_total: 8 },
       { id: 13, code: 'student_pilot', name: 'Студент', version: '1.0', planned_total: 5 },
     ] : [11, 12].map((id) => ({ id, name: `Синтетическая программа ${id}`, version: `synthetic-${id}` })),
     items: [organization(3, 'Синтетическая организация'),
@@ -263,15 +269,15 @@ async function fixture(page, { superadmin = true, program = 11, saved = [], unkn
   return state;
 }
 
-test('OR-05 устаревший каталог не предлагает отключённого специалиста', async ({ page }, info) => {
-  const state = await fixture(page, { rolesMode: 'retired', unknown: true });
+for (const rolesMode of ['retired', 'withdrawn']) test('OR-05 устаревший каталог исключает снятую программу ' + rolesMode, async ({ page }, info) => {
+  const state = await fixture(page, { rolesMode, unknown: true });
   await connectForm(page).locator('[data-action="check-program-connection"]').click();
   await expect(connectForm(page)).toContainText('Сохранённое подключение больше не позволяет назначать оценки');
   expect(state.reads).toBe(1);
   const select = connectForm(page).locator('select[name="program_definition_id"]');
   await expect(select.locator('option')).toHaveCount(3);
   await expect(select).toHaveValue('');
-  await expect(select).not.toContainText('2.3');
+  await expect(select).not.toContainText('Прежний специалист');
   await expect(select).toContainText('Специалист · ситуаций в плане — 8');
   await expect(select).toContainText('Студент · ситуаций в плане — 5');
   await expect(connectForm(page)).toContainText('Прежняя программа недоступна');
@@ -689,6 +695,29 @@ test('student program uses the ordinary member and assignment forms without a jo
       program_definition_id: 11 });
   expect(state.requests.some((request) => request.path.endsWith('/assessment-source-options'))).toBe(false);
 });
+
+for (const program of [11, 12]) test(
+  `ADM-PROGRAM rendered Specialist assignment pins edition ${program}`, async ({ page }) => {
+    const state = await fixture(page, { superadmin: false, program, rolesMode: 'specialist-editions',
+      saved: [revision('pilot-11')] });
+    const organization = card(page);
+    await organization.locator('input[name="invitation_email"]').check();
+    const form = organization.locator('form[data-action="assign-member-assessment"]');
+    await expect(form).toHaveAttribute('data-assessment-program-id', String(program));
+    const stale = program === 11 ? 12 : 11;
+    await form.evaluate((node, id) => { node.dataset.assessmentProgramId = String(id); }, stale);
+    await form.getByRole('button', { name: 'Назначить оценку', exact: true }).click();
+    await expect(organization.locator('[data-operation-status]')).toHaveText(
+      'Программа оценки изменилась. Проверьте подключение и выберите участников заново.',
+    );
+    expect(scopedPosts(state)).toEqual([]);
+    await form.evaluate((node, id) => { node.dataset.assessmentProgramId = String(id); }, program);
+    await form.getByRole('button', { name: 'Назначить оценку', exact: true }).click();
+    await expect.poll(() => scopedPosts(state)[0]?.body).toMatchObject({
+      assignment_ref: 'pilot-11', program_definition_id: program, user_ids: [28],
+    });
+  },
+);
 
 test('REMAIN-03 unknown invitation survives reload and reads the same operation', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-17T12:00:00Z') });
@@ -1238,4 +1267,54 @@ test('F16 organization administrator processing dialog is read only across Escap
   await view(page, 'Участники оценки');
   await expect(card(page).locator('[data-action="open-member-processing"]')).toHaveCount(0);
   expect(state.requests.filter((request) => request.method === 'POST')).toEqual([]);
+});
+
+for (const rolesMode of ['retired', 'withdrawn']) test(
+  'U1 снятая программа исключает новые приглашения ' + rolesMode, async ({ page }) => {
+    const state = await fixture(page, { superadmin: false, program: 11, rolesMode,
+      saved: [revision('pilot-11')], additionalMembers: [{
+        user_id: 29, email: 'previous-invite@example.test', full_name: 'Участник с прежней ссылкой',
+        invitation_id: 201, invitation_assignment_ref: 'pilot-11',
+        invitation_delivery_status: 'accepted', invitation_link_status: 'expired',
+      }, {
+        user_id: 30, email: 'active-invite@example.test', full_name: 'Участник с действующей ссылкой',
+        invitation_id: 202, invitation_assignment_ref: 'pilot-11',
+        invitation_delivery_status: 'accepted', invitation_link_status: 'active',
+      }] });
+    const organization = card(page);
+    await expect(organization.locator('.admin-organization-head')).toContainText('Прежняя программа недоступна');
+    await expect(organization.locator('[data-action="send-member-invitation"]:enabled')).toHaveCount(0);
+    await expect(organization.locator('input[name="invitation_email"][data-bulk-for~="invite"]:enabled')).toHaveCount(0);
+    await expect(organization.locator('form[data-action="send-member-invitations"] button:enabled')).toHaveCount(0);
+    await expect(organization.locator('[data-member-user-id="29"]')).toContainText('Срок ссылки истёк');
+    await expect(organization.locator('[data-member-user-id="29"]')).not.toContainText('Можно отправить новое приглашение');
+    await expect(organization.locator('[data-member-user-id="30"] [data-action="revoke-member-invitation"]')).toHaveCount(1);
+    expect(state.invitationPosts).toBe(0);
+  },
+);
+
+test('U1 снятая программа позволяет проверить прежнее приглашение без повторной отправки', async ({ page }) => {
+  const state = await fixture(page, { superadmin: false, saved: [revision('pilot-11')] });
+  state.invitationLoseBeforeCommit = true;
+  await card(page).locator('[data-action="send-member-invitation"]').click();
+  await expect(page.locator('.admin-invitation-recovery')).toBeVisible();
+  expect(state.invitationPosts).toBe(1);
+  const send = state.requests.find((request) => request.path.endsWith('/personal-invitations') && request.method === 'POST');
+  state.rolesMode = 'withdrawn';
+  state.invitationLoseBeforeCommit = false;
+  await page.reload();
+  const button = page.locator('.admin-invitation-recovery [data-action="recover-member-invitation"]');
+  await expect(button).toHaveAttribute('data-receipt-only', '');
+  await button.click();
+  const status = page.locator('#admin-organizations-status');
+  await expect(status).toContainText('Результат этой попытки пока не найден');
+  expect(state.invitationPosts).toBe(1);
+  expect(state.requests.some((request) => request.method === 'GET' &&
+    request.path.endsWith('/personal-invitations/operations/' + send.body.operation_id))).toBe(true);
+
+  // An old control that still requests a resend must pass the same current-state check.
+  await button.evaluate((element) => element.removeAttribute('data-receipt-only'));
+  await button.click();
+  await expect(status).toContainText('Для новых приглашений подключите действующую программу');
+  expect(state.invitationPosts).toBe(1);
 });

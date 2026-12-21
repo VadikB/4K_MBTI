@@ -132,8 +132,19 @@ function assessmentAlarmSections(model, recovery) {
     ];
   });
   const jobs = (diagnosis.work || []).map((work) => [
-    [work.case_id, work.indicator_id].filter(Boolean).join(' · '),
-    [work.error_code, work.work_id].filter(Boolean).join(' · '),
+    [
+      'Ситуация ' + (knownPosition(work.position_number)
+        ? positionLabel(work.position_number, model.route_length) : 'не установлена'),
+      [work.case_id, work.case_version].filter(Boolean).join(' ') || 'Кейс не установлен',
+      work.indicator_id || 'Индикатор не установлен',
+    ].join(' · '),
+    [
+      'AS ' + (work.situation_id || 'не установлена'),
+      'Попытка ' + (knownPosition(work.attempt) ? work.attempt : 'не установлена'),
+      work.package ? 'Пакет ' + versionLabel(work.package) : 'Пакет не установлен',
+      work.error_code || 'Причина не установлена',
+      work.work_id,
+    ].filter(Boolean).join(' · '),
   ]);
   return '<section class="support-card"><h2>Диагностика Assessment</h2>' + definitions([
     ...(model.assessment_id ? [['Assessment', model.assessment_id]] : []),

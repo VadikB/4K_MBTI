@@ -337,7 +337,10 @@ def test_technical_total_failure_retries_without_re_evaluating_m6(assessed,monke
     close_current(assessed);fanout(connect);pairs(connect)
     with connect() as c:runtime.close_collection(c,db.assessment(c,identity),T,'participant_finish')
     load=total.aggregation.load_package
-    def unavailable():raise ValueError('TOTAL_RULE_TEMPORARILY_UNAVAILABLE_FIXTURE')
+    def unavailable(package):
+        assert package == total.aggregation.PACKAGES[total.aggregation.LEGACY_VERSION]
+        raise ValueError('TOTAL_RULE_TEMPORARILY_UNAVAILABLE_FIXTURE')
+
     monkeypatch.setattr(total.aggregation,'load_package',unavailable)
     with connect() as c:
         before=c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']

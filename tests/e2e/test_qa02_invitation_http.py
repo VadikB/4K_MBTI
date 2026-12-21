@@ -54,6 +54,24 @@ def test_exact_normalized_batch_identity_and_no_repeated_effect(monkeypatch):
     assert len(sent)==1
 
 
+def test_withdrawn_program_refuses_new_invitation_but_keeps_existing_receipt(monkeypatch):
+    database = _InvitationConnection()
+    sent = []
+    client = _client(monkeypatch, database, sent)
+    original = {"emails": ["person@example.test"], "operation_id": "qa02-before-withdrawal"}
+    assert client.post(BASE, json=original).json()["items"][0]["outcome"] == "accepted"
+    database.program_connection = {
+        "program_definition_id": 13, "program_code": "specialist_pilot", "program_version": "2.4",
+        "program_status": "retired", "assignment_ref": "competencies_4k",
+    }
+
+    new = client.post(BASE, json={**original, "operation_id": "qa02-after-withdrawal"}).json()["items"][0]
+    assert new["reason_code"] == "program_unavailable"
+    old = client.post(BASE, json=original).json()["items"][0]
+    assert old["outcome"] == "accepted" and old["replayed"]
+    assert len(database.rows) == len(sent) == 1
+
+
 def test_initial_acl_is_checked_before_configuration_and_effect(monkeypatch):
     db=_InvitationConnection();sent=[];client=_client(monkeypatch,db,sent)
     def denied(*a,**k): raise HTTPException(403,'private access reason')

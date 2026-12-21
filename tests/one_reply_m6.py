@@ -1,6 +1,7 @@
 """Управляемый ответ проверяет протокол и расчёт, без оценки содержания."""
 import json
 
+from Api.m8_results import PROGRAM_PARTIAL_CONTRACT
 from tests.assessment_report_fixture import ControlledReportGateway, process_registered_report
 
 
@@ -11,15 +12,36 @@ class OneReplyReportGateway(ControlledReportGateway):
         body = json.loads(messages[1]['content'])
         if 'candidate' in body:
             return super().chat(messages, **kwargs)
-        scope, = [item['message'] for item in body['partial_result']['limitation_reasons']
-                  if item['code'] == 'written_coverage']
-        ref, = [key for key, text in body['limitation_catalog'].items() if text == scope]
-        limitation = {'kind': 'limitation', 'skill_ids': [body['bases'][0]['skill_id']],
-                      'basis_refs': [], 'source_ref': ref, 'limitation_refs': [], 'context_refs': []}
-        claims = [limitation]
+        partial = body['partial_result']
+        reasons = partial['limitation_reasons']
+        claims = []
+        if partial['contract_version'] == PROGRAM_PARTIAL_CONTRACT:
+            assert not any(reason['code'] == 'written_coverage' for reason in reasons)
+            for basis in body['bases']:
+                rationale = basis.get('rationale')
+                if isinstance(rationale, str) and rationale.strip() and (
+                    basis['fragments'] or basis.get('outcome') == 'L0'
+                ):
+                    claims.append({'kind': 'explanation', 'skill_ids': [basis['skill_id']],
+                                   'basis_refs': [basis['ref']], 'text': rationale.strip(),
+                                   'limitation_refs': [], 'context_refs': []})
+                    break
+            if not claims and reasons:
+                claims.append(self._limitation_claim(body, reasons[0]['message']))
+        else:
+            scope, = [item['message'] for item in reasons if item['code'] == 'written_coverage']
+            claims.append(self._limitation_claim(body, scope))
+
+        summary = [0] if claims else []
         if any(basis['fragments'] for basis in body['bases']):
             claims.extend(json.loads(super().chat(messages, **kwargs))['claims'])
-        return json.dumps({'summary_claim_indexes': [0], 'claims': claims})
+        return json.dumps({'summary_claim_indexes': summary, 'claims': claims})
+
+    @staticmethod
+    def _limitation_claim(body, message):
+        source_ref, = [key for key, text in body['limitation_catalog'].items() if text == message]
+        return {'kind': 'limitation', 'skill_ids': [body['bases'][0]['skill_id']], 'basis_refs': [],
+                'source_ref': source_ref, 'limitation_refs': [], 'context_refs': []}
 
 
 def publish_registered_result(connect, saved, *, at):

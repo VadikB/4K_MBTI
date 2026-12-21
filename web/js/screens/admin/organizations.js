@@ -259,7 +259,8 @@ const exactBatch = (items, expected, identity, statuses) => {
     returned.every((value) => expectedSet.has(value)) && items.every((item) => statuses.includes(item.status));
 };
 const programIdentity = (program) => program?.program_name || 'Программа оценки';
-const selectablePrograms = (data) => (data?.assessment_programs || []).filter((program) => !isRetiredSpecialist(program));
+const programUnavailable = (program) => program?.available_for_new_assignments === false || isRetiredSpecialist(program);
+const selectablePrograms = (data) => (data?.assessment_programs || []).filter((program) => !programUnavailable(program));
 const programLength = (program) => Number.isInteger(program?.planned_total) ? ' · ситуаций в плане — ' + program.planned_total : '';
 const roleIdentity = (roles = []) => roles.map((role) => role.name || role.code).filter(Boolean).join(', ') || 'не выбрана';
 const organizationProgramState = (organizationId) => {
@@ -275,7 +276,7 @@ const organizationProgramState = (organizationId) => {
   if (!program) return { status: 'absent', assessmentRef: '', message: state.adminOrganizations?.is_superadmin
     ? 'Программа оценки не подключена. Подключите опубликованную программу.'
     : 'Программа оценки не подключена. Обратитесь к суперадминистратору.' };
-  if (isRetiredSpecialist(program) || program.available_for_new_assignments === false) return { status: 'unavailable', assessmentRef, program,
+  if (programUnavailable(program)) return { status: 'unavailable', assessmentRef, program,
     message: 'Подключённая программа больше не принимает новые назначения.' };
   return { status: 'confirmed', assessmentRef, program, message: '' };
 };
@@ -1640,6 +1641,10 @@ export const sendAdminOrganizationMemberInvitation = async (
     return;
   }
   if (readOnly && !existing) return;
+  if (!existing && programUnavailable(organizationById(organizationId)?.assessment_program)) {
+    if (isCurrent()) setStatus('Для новых приглашений подключите действующую программу.', 'error');
+    return;
+  }
   const operationId = existing?.operationId || createOperationId();
   const attemptCreatedAt = existing?.createdAt || new Date().toISOString();
   if (!existing && !savePendingInvitationOperation({ requestKey, operationId, organizationId: Number(organizationId),
@@ -1722,6 +1727,10 @@ export const sendAdminOrganizationMemberInvitation = async (
       }
     }
     if (!isCurrent()) return;
+    if (programUnavailable(organizationById(organizationId)?.assessment_program)) {
+      setStatus('Для новых приглашений подключите действующую программу.', 'error');
+      return;
+    }
     readingPrevious = false;
     const response = await fetch('/users/admin/organizations/' + organizationId + '/personal-invitations', {
       method: 'POST', credentials: 'same-origin',
@@ -1779,10 +1788,15 @@ export const recoverAdminOrganizationInvitation = async (requestKey, options) =>
   await sendAdminOrganizationMemberInvitation(operation.organizationId, operation.emails, operation.assignmentRef, options);
 };
 
-export const assignAdminOrganizationAssessment = async (organizationId, userIds, assignmentRef, roleProfileVersionId = null) => {
+export const assignAdminOrganizationAssessment = async (organizationId, userIds, assignmentRef, roleProfileVersionId, programDefinitionId) => {
   const selected = [...new Set((userIds || []).map(Number).filter(Boolean))];
   const assessment = String(assignmentRef || '').trim();
   if (!requireOrganizationProgramScope(organizationId, assessment)) return false;
+  const programId = Number(programDefinitionId);
+  if (!Number.isSafeInteger(programId) || programId <= 0 || programId !== connectedProgramId(organizationId)) {
+    setStatus('Программа оценки изменилась. Проверьте подключение и выберите участников заново.', 'error');
+    return false;
+  }
   if (!selected.length) {
     setStatus('Выберите хотя бы одного участника.', 'error');
     return false;
@@ -1793,7 +1807,6 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     return false;
   }
   const requestKey = assessmentKey(organizationId, assessment);
-  const programId = Number(organizationById(organizationId)?.assessment_program?.program_definition_id || 0);
   const operationKey = requestKey + ':' + selected.slice().sort((left, right) => left - right).join(',') +
     ':role:' + String(Number(roleProfileVersionId) || 'auto') + ':program:' + String(programId);
   const operationId = assignmentOperationIds.get(operationKey) || createOperationId();
@@ -1817,7 +1830,7 @@ export const assignAdminOrganizationAssessment = async (organizationId, userIds,
     const response = await fetch('/users/admin/organizations/' + organizationId + '/assessment-assignments', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_ids: selected, assignment_ref: assessment, operation_id: operationId,
-        ...(programId ? { program_definition_id: programId } : {}),
+        program_definition_id: programId,
         ...(roleProfileVersionId ? { role_profile_version_id: Number(roleProfileVersionId) } : {}) }),
     });
     const result = await readApiResponse(response, 'Не удалось назначить оценку.');
@@ -2569,7 +2582,7 @@ const refreshAdminOrganizationQuestionnaireInBackground = (organizationId, ident
 };
 
 const isExactProgramConnection = (connection, organizationId, programDefinitionId) =>
-  !isRetiredSpecialist(connection) &&
+  !programUnavailable(connection) &&
   Number(connection?.organization_id) === Number(organizationId) &&
   Number(connection?.program_definition_id) === Number(programDefinitionId) &&
   Boolean(String(connection?.assignment_ref || '').trim());
@@ -2593,7 +2606,7 @@ const saveProgramConnectionAttempt = (organizationId, attempt) => {
 };
 const describeProgramReadback = (connection, attempt) => {
   if (!connection) return { message: 'Проверено: программа не подключена.', tone: 'muted' };
-  if (isRetiredSpecialist(connection)) return {
+  if (programUnavailable(connection)) return {
     message: 'Сохранённое подключение больше не позволяет назначать оценки.', tone: 'error',
   };
   if (attempt && !isExactProgramConnection(connection, attempt.organizationId, attempt.programDefinitionId)) {
@@ -2644,7 +2657,7 @@ export const checkAdminOrganizationProgram = async (organizationId) => {
 const programConnectionStateMarkup = (organizationId, connection) =>
   '<p data-program-connection-state>' + (organizationProgramState(organizationId).status === 'unknown'
     ? 'Результат подключения пока не подтверждён.'
-    : isRetiredSpecialist(connection) ? 'Прежняя программа недоступна. Выберите действующую программу.'
+    : programUnavailable(connection) ? 'Прежняя программа недоступна. Выберите действующую программу.'
     : connection ? 'Подключено: <strong>' + escapeHtml(connection.program_name) + ' · ' +
       escapeHtml(connection.program_version) + '</strong>' : 'Программа ещё не подключена.') + '</p>';
 
@@ -3054,7 +3067,8 @@ const renderMemberList = (items, {
         const invitationCandidate = activeOrganization && !registered && awaitingParticipant && !otherVersion && !executionUnavailable &&
           !checkInvitation && !(separateReceipt && savedReceiptUnresolved && !linkClosed) &&
           (!['unknown', 'pending'].includes(delivery) || linkClosed);
-        const canSend = invitationCandidate && selectedAssessmentRef;
+        const invitationBlocked = invitationCandidate && (!selectedAssessmentRef || programUnavailable(selectedProgram));
+        const canSend = invitationCandidate && !invitationBlocked;
         const send = canSend ? '<button type="button" data-action="send-member-invitation" data-value="' + escapeHtml(email) + '">' +
           (resend ? 'Отправить письмо повторно' : ['revoked', 'expired'].includes(link) ? 'Пригласить снова' :
             delivery === 'failed' ? 'Повторить отправку' : 'Пригласить') + '</button>' : '';
@@ -3067,7 +3081,8 @@ const renderMemberList = (items, {
         const assignmentCandidate = activeOrganization && !hasActiveAssignment && (!scopedStage || preparationStatus === 'cancelled');
         const canAssignMember = canAssign && assignmentCandidate;
         const assign = canAssignMember ? '<button type="button" data-action="open-member-assignment" data-user-id="' + Number(item.user_id) +
-            '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '">Назначить оценку</button>' : '';
+            '" data-assessment-ref="' + escapeHtml(selectedAssessmentRef) + '" data-assessment-program-id="' +
+            programId + '">Назначить оценку</button>' : '';
         const primary = checkPreparationButton || processingButton || checkInvitation || (resend ? assign : send || assign);
 
         const invitationStage = !otherVersion && !executionUnavailable && !separateReceipt && !registered && !scopedStage && !hasAssignment && (link === 'revoked' ? 'Приглашение отозвано' :
@@ -3077,7 +3092,7 @@ const renderMemberList = (items, {
         const invitationNote = registered ? (link === 'used' ? 'Ссылка использована · ' : '') + 'Регистрация: завершена' :
           separateReceipt ? [linkLabel, registrationLabel].join(' · ') :
           resend ? [linkLabel, registrationLabel].join(' · ') :
-          linkClosed ? 'Можно отправить новое приглашение.' :
+          linkClosed ? (canSend ? 'Можно отправить новое приглашение.' : linkLabel) :
           delivery !== 'not_attempted' ? invitationMessage(invitation, { compact: true }) : '';
         const cardDescription = invitationStage
           ? resend ? linkLabel : invitationNote || (send ? 'Отправьте участнику письмо со ссылкой для входа.' : stageDescription)
@@ -3116,7 +3131,6 @@ const renderMemberList = (items, {
             '" aria-label="Выбрать ' + escapeHtml(participantName) + '"></label>'
           : '';
         const assignmentBlocked = assignmentCandidate && !canAssign && assignmentHelp;
-        const invitationBlocked = invitationCandidate && !selectedAssessmentRef;
         const actionHelp = assignmentBlocked
           ? '<details class="admin-member-action-help"><summary>' + (invitationBlocked
             ? 'Приглашение и назначение недоступны' : 'Назначение недоступно') + '</summary>' + assignmentHelp + '</details>'
@@ -3651,11 +3665,12 @@ export const renderAdminOrganizations = () => {
       '<p>Исход предыдущей отправки ещё не подтверждён. Проверьте ту же операцию.</p>' +
       pendingInvitations.map((operation) => {
         const previousScope = !isSuperadmin && operation.assignmentRef !== organizationProgramState(operation.organizationId).assessmentRef;
+        const receiptOnly = previousScope || programUnavailable(organizationById(operation.organizationId)?.assessment_program);
         return '<div class="admin-account-row"><span>' +
           escapeHtml(operation.emails.map((email) => participantLabel(operation.organizationId, { email })).join(', ')) +
           '</span><button class="ghost-button compact-ghost" type="button" data-action="recover-member-invitation" data-request-key="' +
-          escapeHtml(operation.requestKey) + '"' + (previousScope ? ' data-receipt-only' : '') + '>' +
-          (isSuperadmin ? 'Проверить исход' : previousScope ? 'Проверить прежнюю попытку' : 'Восстановить отправку') +
+          escapeHtml(operation.requestKey) + '"' + (receiptOnly ? ' data-receipt-only' : '') + '>' +
+          (isSuperadmin ? 'Проверить исход' : receiptOnly ? 'Проверить прежнюю попытку' : 'Восстановить отправку') +
           '</button></div>';
       }).join('') + '</section>' : '';
   if (showingCard) {
@@ -3953,7 +3968,7 @@ export const renderAdminOrganizations = () => {
         '">Отчёты организации</button>' : '';
       const programName = escapeHtml(programIdentity(currentProgram));
       const programLine = programConnectionUnverified ? 'Подключение не подтверждено'
-        : isRetiredSpecialist(currentProgram) ? 'Прежняя программа недоступна для назначения' : currentProgram
+        : programUnavailable(currentProgram) ? 'Прежняя программа недоступна для назначения' : currentProgram
         ? 'Программа «' + programName + '»' + ' · версия ' + escapeHtml(currentProgram.program_version) + programLength(currentProgram)
         : 'Программа не подключена';
       const peopleContext = '<section class="admin-organization-head" aria-label="Выбранная оценка">' +
@@ -3983,7 +3998,9 @@ export const renderAdminOrganizations = () => {
       const inviteForm = '<form class="admin-organization-bulk-invitation-form" data-action="send-member-invitations" data-bulk-for="invite">' +
         '<button class="text-button" type="submit" disabled>Отправить приглашения</button>' +
         '<p data-bulk-recipients role="status" hidden></p></form>';
-      const assignForm = '<form class="admin-organization-bulk-assignment-form" data-action="assign-member-assessment" data-bulk-for="assign">' +
+      const assignForm = '<form class="admin-organization-bulk-assignment-form" data-action="assign-member-assessment" data-bulk-for="assign"' +
+        ' data-assessment-ref="' + escapeHtml(selectedRef) + '" data-assessment-program-id="' +
+        Number(currentProgram?.program_definition_id || 0) + '">' +
         roleSelectionMarkup + '<button class="text-button" type="submit" disabled>Назначить оценку</button>' +
         '<p data-bulk-recipients role="status" hidden></p></form>';
       const participantTools = members.batchInvite || members.batchAssign

@@ -1,0 +1,198 @@
+{
+  "schema_version": 2,
+  "id": "m5-specialist-passports",
+  "version": "1.5.0",
+  "status": "draft",
+  "source_status": "WORKING",
+  "CURRENT": false,
+  "catalog": {
+    "id": "specialist-pilot",
+    "version": "1.9.0"
+  },
+  "program": {
+    "code": "specialist_pilot",
+    "version": "2.4.1",
+    "name": "Специалист 2.4"
+  },
+  "passport_schema_version": "1.6",
+  "source": {
+    "attachment": "M5_SPEC_8_Cases_and_Passports_WORKING.zip",
+    "attachment_sha256": "7a4d4e45d75804eff4119661bfcf0a198ed09f3c8641f53a36605f5bbaaa025a",
+    "manifest_entry": "manifest.json",
+    "manifest_sha256": "2cf0a009033663a449ed20a2bb63ea4a6b3734b2fff200525a1ad35b35d8c0bb",
+    "dictionary_entry": "reference/M5_Case_Passport_v1.6_FROZEN.json",
+    "dictionary_sha256": "9c83e268c1a6eaf75aeeaac75c711b85d8518901cc94633d06f47fa13d3d1ebf"
+  },
+  "program_timing": {
+    "time_budget_seconds": 7200,
+    "calendar_window_seconds": 259200
+  },
+  "execution": {
+    "contract": "one_reply_v1",
+    "material_preparation": "template_values_v1",
+    "presentation": "all_in_passport_order",
+    "reply_to": "first_line_author",
+    "submit": "explicit",
+    "m6_start": "after_as_closed"
+  },
+  "cases": [
+    {
+      "position": 1,
+      "case_id": "CASE.SPEC.01",
+      "case_version": "v0.13",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.01_v0.13_Case_v1.6.json",
+      "sha256": "1517dcc3e0453b0c0884e04fc33d5fe84c8ccb89d27ef2da450f957258413a1a",
+      "source_entry": "cases/SPEC.01_v0.13_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M04",
+        "author": "Заказчик",
+        "label": {
+          "slot": "заказчик"
+        }
+      }
+    },
+    {
+      "position": 2,
+      "case_id": "CASE.SPEC.02",
+      "case_version": "v0.14",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.02_v0.14_Case_v1.6.json",
+      "sha256": "2baf83a4befc0601a0a1f1405b163009c19fae0bb350f4f439d9ab7699f84cb5",
+      "source_entry": "cases/SPEC.02_v0.14_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M06",
+        "author": "Коллега",
+        "label": {
+          "text": "Коллега"
+        }
+      }
+    },
+    {
+      "position": 3,
+      "case_id": "CASE.SPEC.03",
+      "case_version": "v0.10",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.03_v0.10_Case_v1.6.json",
+      "sha256": "dfe3f7575cdff5705261fa5ba26c5d96ad79bd48f08fbcd788258ed37d14943f",
+      "source_entry": "cases/SPEC.03_v0.10_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M04",
+        "author": "Коллега, отвечающий за стоимость (C1)",
+        "label": {
+          "slot": "роль_c1"
+        }
+      }
+    },
+    {
+      "position": 4,
+      "case_id": "CASE.SPEC.04",
+      "case_version": "v0.13",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.04_v0.13_Case_v1.6.json",
+      "sha256": "9d5788b2ed473e2ab8d0c49cc1a31043165f04dbdfc797d602e2b1a59384416b",
+      "source_entry": "cases/SPEC.04_v0.13_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M05",
+        "author": "Заказчик",
+        "label": {
+          "slot": "заказчик"
+        }
+      }
+    },
+    {
+      "position": 5,
+      "case_id": "CASE.SPEC.05",
+      "case_version": "v0.10",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.05_v0.10_Case_v1.6.json",
+      "sha256": "362009aa316db66765fb9c77c30de738a4cb49328b068e90cf4278e7ec67ea62",
+      "source_entry": "cases/SPEC.05_v0.10_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M05",
+        "author": "Коллега",
+        "label": {
+          "slot": "коллега"
+        }
+      }
+    },
+    {
+      "position": 6,
+      "case_id": "CASE.SPEC.06",
+      "case_version": "v0.9",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.06_v0.9_Case_v1.6.json",
+      "sha256": "e99e269da8675ddc297ff0bfacbb11594dd1d2bb2e5505a27af8d20e3d3f84cf",
+      "source_entry": "cases/SPEC.06_v0.9_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M04",
+        "author": "Автор запроса о расширении проверки (C3)",
+        "label": {
+          "slot": "роль_c3"
+        }
+      }
+    },
+    {
+      "position": 7,
+      "case_id": "CASE.SPEC.07",
+      "case_version": "v0.9",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.07_v0.9_Case_v1.6.json",
+      "sha256": "db7073eb2cc78eb3e9c4672aa8fb07f7ea7dd7a5dd20c1790b28d3aa8cc095b3",
+      "source_entry": "cases/SPEC.07_v0.9_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M04",
+        "author": "Владелец процесса",
+        "label": {
+          "slot": "владелец"
+        }
+      }
+    },
+    {
+      "position": 8,
+      "case_id": "CASE.SPEC.09",
+      "case_version": "v0.9",
+      "allowed_base_roles": [
+        "Специалист / эксперт"
+      ],
+      "name": "passports/SPEC.09_v0.9_Case_v1.6.json",
+      "sha256": "be818e10302cd13e2abf718f54c557592d06377d21121688f092733bcaeb616c",
+      "source_entry": "cases/SPEC.09_v0.9_Case_v1.6_OneReply_WORKING.json",
+      "reply": {
+        "material_id": "M03",
+        "author": "Руководитель",
+        "label": {
+          "text": "Руководитель"
+        }
+      }
+    }
+  ],
+  "passport_source": {
+    "version": "1.4.0",
+    "sha256": "424a50f447a03a3672da5166fe0d9259c69de228e844628613e92a7f17bad64f"
+  },
+  "material_presentation": {
+    "id": "specialist-one-reply-presentation",
+    "version": "1.2.0",
+    "checksum": "e4fc1dcbb609d75f4460bbda1fd512b871069e468d64541d11309f0d97360f69"
+  },
+  "m8_descriptive_wire": {
+    "id": "m8-descriptive-wire",
+    "version": "1.1.0",
+    "checksum": "734e6e39a9449d90219deb38f18fa602c9cfa232e41cf8f307201e678ea9c304"
+  }
+}

@@ -539,3 +539,31 @@ test('S02 скрывает несвязанные цели и сохраняет
   await expect(root.getByRole('status')).toHaveText('Повтор поставлен в очередь.');
   expect(posts).toEqual([{ method: 'POST', body: null }]);
 });
+
+test('M6 problem shows every failed situation and actual package', async ({ page }) => {
+  const issue = {
+    ...nativeProblem(3, 21), reference, case_id: null, stage_label: 'М6', route_length: 8,
+    summary: 'Подготовка результата М6 остановилась',
+  };
+  const work = [
+    { position_number: 2, situation_id: 'as-second', case_id: 'CASE.SPEC.02', case_version: 'v0.14',
+      indicator_id: 'K2.I04', attempt: 3, package: { id: 'assessment-m6', version: '3.9.0' },
+      error_code: 'M6_PROVIDER_FAILED', work_id: 'work-second' },
+    { position_number: 4, situation_id: 'as-fourth', case_id: 'CASE.SPEC.04', case_version: 'v0.13',
+      error_code: 'M6_PROCESSING_FAILED', work_id: 'work-fourth' },
+  ];
+  await page.route('**' + endpoint + '**', route => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path === endpoint ? { items: [issue], next_before: null }
+      : { ...issue, diagnosis: { reason: issue.summary, work }, history: [], handoff_text: reference } });
+  });
+  const root = page.locator('#platform-problems');
+  await page.goto(preview.base + '/demo/superadmin/confirmed/');
+  await page.getByRole('link', { name: 'Проблемы', exact: true }).click();
+  await root.getByRole('link', { name: 'М6', exact: true }).click();
+  await expect(root).toContainText('Ситуация 2 из 8 · CASE.SPEC.02 v0.14 · K2.I04');
+  await expect(root).toContainText('AS as-second · Попытка 3 · Пакет assessment-m6 · 3.9.0 · M6_PROVIDER_FAILED');
+  await expect(root).toContainText('Ситуация 4 из 8 · CASE.SPEC.04 v0.13 · Индикатор не установлен');
+  await expect(root).toContainText('AS as-fourth · Попытка не установлена · Пакет не установлен');
+  await expect(root).not.toContainText('Ситуация 1 из 8');
+});

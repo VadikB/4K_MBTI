@@ -322,6 +322,7 @@ test('ADM-VIS-02 · Состояние, карточка и точная отм�
         await expect(status(second)).toHaveText('Отмена подтверждена чтением после потери ответа команды.');
         const reassigned = await second.request.post(`${listUrl}/${id}/assessment-assignments`, { data: {
           user_ids: [fixture.members.unknown_failure], assignment_ref: fixture.ref,
+          program_definition_id: fixture.program_id,
           role_profile_version_id: fixture.role, operation_id: randomUUID(),
         } });
         expect(reassigned.status()).toBe(200);

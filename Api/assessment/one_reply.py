@@ -1,4 +1,4 @@
-"""Два независимых контура Specialist 2.4 WORKING. Методический статус не меняется."""
+"""Закреплённые версии Specialist 2.4 WORKING и допуск контуров."""
 import os
 import re
 
@@ -8,9 +8,18 @@ from Api.m5_case_runtime import checksum
 from Api.one_reply_profile import MANDATE_FIELD, MANDATE_SCHEMA_VERSION, read_mandate
 
 
+# The original written 2.4 remains readable for its existing TEST assignments.
+_SHARED_PACKAGES = (bank.PACKAGE_VERSION, bank.RELEASE_PACKAGE_VERSION)
+
+
 def selected(program):
-    return (program.get("program_code", program.get("code")),
-            program.get("program_version", program.get("version"))) == (bank.PROGRAM_CODE, bank.PROGRAM_VERSION)
+    return package_version(program) is not None
+
+
+def package_version(program):
+    if program.get("program_code", program.get("code")) != bank.PROGRAM_CODE:
+        return None
+    return bank.PROGRAM_PACKAGES.get(program.get("program_version", program.get("version")))
 
 
 def synthetic():
@@ -75,29 +84,69 @@ def permitted_sql(alias):
     if not alias.isidentifier():
         raise ValueError("ASSESSMENT_SQL_ALIAS_INVALID")
     mode = admission()
-    expected = {"shared_test": "'shared_test'", "synthetic_only": "'synthetic_only'"}.get(mode, "NULL")
+    versions = ", ".join(f"'{version}'" for version in bank.PROGRAM_PACKAGES)
+    if mode == "synthetic_only":
+        allowed = versions
+    elif mode == "shared_test":
+        allowed = ", ".join(f"'{version}'" for version, package in bank.PROGRAM_PACKAGES.items()
+                            if package in _SHARED_PACKAGES)
+    else:
+        allowed = None
+    compatible = "FALSE"
+    if allowed:
+        compatible = (f"restricted.version IN ({allowed}) AND "
+                      f"restricted.source_refs_json->'assessment_execution'->>'admission' = '{mode}'")
     return f"""NOT EXISTS (SELECT 1 FROM assessment_program_definitions restricted
-        WHERE restricted.id={alias}.program_definition_id AND restricted.code='specialist_pilot'
-          AND restricted.version='2.4'
-          AND (restricted.source_refs_json->'assessment_execution'->>'admission' = {expected}) IS NOT TRUE)"""
+        WHERE restricted.id={alias}.program_definition_id AND restricted.code='{bank.PROGRAM_CODE}'
+          AND restricted.version IN ({versions}) AND ({compatible}) IS NOT TRUE)"""
 
 
 def require_plan(connection, plan):
     if selected(plan.get("program", {})):
         # Plans created before shared TEST was available were synthetic by construction.
-        if plan.get("admission", "synthetic_only") != require_environment(connection):
+        if plan.get("admission", "synthetic_only") != require_program_environment(connection, package_version(plan["program"])):
             raise PermissionError("ONE_REPLY_ENVIRONMENT_MISMATCH")
 
 
-def mechanism():
-    from Api.assessment import m6_input, one_reply_templates
+def require_program_environment(connection, version):
+    mode = require_environment(connection)
+    if version not in _SHARED_PACKAGES and mode != "synthetic_only":
+        raise PermissionError("ONE_REPLY_SYNTHETIC_STAND_REQUIRED")
+    return mode
+
+
+def require_publication_version(connection, version):
+    mode = require_program_environment(connection, version)
+    if mode == "shared_test" and version != bank.RELEASE_PACKAGE_VERSION:
+        raise ValueError("ONE_REPLY_SUPERSEDED_PUBLICATION")
+    return mode
+
+
+def mechanism(package_version=bank.PACKAGE_VERSION):
+    from Api.assessment import aggregation, m6_input, m6_result, one_reply_templates
     from Api.m8_report_package import one_reply_scope
 
     as_ref = one_reply_templates.prompts()["ref"]
-    m6_ref = m6_input.prompt_package(m6_input.ONE_REPLY_VERSION)["ref"]
-    if m6_ref["checksum"] != "ea72fd59a2d4be372f0dda25cfa320e4e68bed0251801722d5f07c8f34806aa4":
+    current = (m6_result.ONE_REPLY_VERSION, "ea72fd59a2d4be372f0dda25cfa320e4e68bed0251801722d5f07c8f34806aa4")
+    opportunity = (m6_result.ONE_REPLY_OPPORTUNITY_VERSION,
+                   "37937a16d73ca48c7e132639227c56668299f82cc77db6b405f9fd5203d53577")
+    version, expected = {
+        bank.PACKAGE_VERSION: current,
+        bank.BACKGROUND_PACKAGE_VERSION: current,
+        bank.OPPORTUNITY_PACKAGE_VERSION: opportunity,
+        bank.COMPLETENESS_PACKAGE_VERSION: opportunity,
+        bank.RELEASE_PACKAGE_VERSION: opportunity,
+    }[package_version]
+    m6_ref = m6_input.prompt_package(version)["ref"]
+    if m6_ref["checksum"] != expected:
         raise ValueError("M6_PROMPT_CHECKSUM_MISMATCH")
-    return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
+    refs = {"as_prompt_package": as_ref, "m6_mechanism": m6_ref, "report_scope": one_reply_scope()}
+    if package_version in (bank.COMPLETENESS_PACKAGE_VERSION, bank.RELEASE_PACKAGE_VERSION):
+        rule = {"id": "assessment_total", "version": aggregation.PROGRAM_VERSION,
+                "checksum": "cbe40808e93dd4c1e34380f34867f39fab117bfc8708bfe87267997369fa76ee"}
+        aggregation.load_pinned({"calculation_rule": rule})
+        refs["calculation_rule"] = rule
+    return refs
 
 
 def execution(source, catalog_checksum, *, admission="synthetic_only", material_presentation=None):
@@ -109,7 +158,8 @@ def execution(source, catalog_checksum, *, admission="synthetic_only", material_
         "timing": manifest["program_timing"], "execution": manifest["execution"],
         "admission": admission, "source_status": manifest["source_status"], "CURRENT": manifest["CURRENT"],
         **({one_reply_presentation.FIELD: material_presentation} if material_presentation is not None else {}),
-        "mechanism": mechanism(),
+        **({"m8_descriptive_wire": manifest["m8_descriptive_wire"]} if "m8_descriptive_wire" in manifest else {}),
+        "mechanism": mechanism(manifest["version"]),
         "route": [{"id": item["case_id"], "version": item["case_version"], "reply": item["reply"],
                    "checksum": checksum(source["cases"][item["case_id"], item["case_version"]])}
                   for item in manifest["cases"]],
@@ -120,8 +170,13 @@ def validate(program, definition):
     mode = admission()
     if not (selected(program) and mode and program.get("assignment_ref") == "specialist-pilot"):
         raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
-    source = bank.load_catalog(bank.ROOT / bank.CATALOG_PATH)
+    version = package_version(program)
+    if version not in _SHARED_PACKAGES and mode != "synthetic_only":
+        raise ValueError("ONE_REPLY_PROGRAM_BINDING_INVALID")
+    source = bank.load_catalog(bank.ROOT / bank.package_path(version), package_version=version)
     field = one_reply_presentation.FIELD
+    if version == bank.RELEASE_PACKAGE_VERSION and definition.get(field) != source["manifest"][field]:
+        raise ValueError("ONE_REPLY_RELEASE_PRESENTATION_REQUIRED")
     if field in definition:
         one_reply_presentation.validate_reference(definition[field], source)
     if (program.get("program_name", program.get("name")) != source["manifest"]["program"]["name"]

@@ -62,7 +62,8 @@ def _fresh_worker(s, expected):
 def _snapshot(s):
     with s.connect() as c:
         case, = c.execute("""SELECT input_json,input_checksum,generated_json,generated_checksum,admission_json,
-            presented_at FROM assessment_situations WHERE assessment_id=%s AND position=0""", (s.identity,)).fetchall()
+            presented_at,situation_id,revision FROM assessment_situations WHERE assessment_id=%s AND position=0""",
+            (s.identity,)).fetchall()
         attempts = c.execute("""SELECT w.kind,w.payload->>'generation' AS generation,a.messages_json,
             a.error_code,a.disposition FROM assessment_llm_attempts a JOIN assessment_work w ON a.work_id=w.id
             JOIN assessment_situations s ON w.situation_id=s.situation_id
@@ -94,6 +95,7 @@ def test_repair_one_value_in_fresh_worker_without_regenerating_materials(one_rep
     assert checksum(saved) == case["generated_checksum"]
     opened = payload(s.owner.post(s.url + "/runtime/commands", json={
         "kind": "start", "request_id": "start-after-repair", "expected_position": 0,
+        "situation_id": str(case["situation_id"]), "expected_revision": case["revision"],
     }))["current_situation"]
     assert opened["reply_to"] == BUNDLES[0]["заказчик"]
     _fresh_worker(s, 0)

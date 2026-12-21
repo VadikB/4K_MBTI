@@ -7,8 +7,8 @@ from Api.assessment.validation import require
 from Api.assessment.m6_result import ACTION_PROOF_VERSION, IDENTICAL_KEYS_VERSION, FRAGMENT_REFERENCE_VERSION, FRAGMENT_DECISION_VERSION, FRAGMENT_RANGE_VERSION, WIRE_RECOVERY_VERSION, DECISION_VERSIONS, EPISODE_ANCHOR_VERSION, EPISODE_DECISION_VERSION, MANIFESTATION_VERSION, PROJECTED_WIRE_VERSION
 from Api.assessment_configuration import definition_checksum
 from Api.m5_case_runtime import checksum
-from Api.assessment import addressing, m6_fragments, m6_observation, submission
-from Api.assessment.m6_result import ONE_REPLY_VERSION
+from Api.assessment import addressing, m6_fragments, m6_observation, m6_policy, submission
+from Api.assessment.m6_result import ONE_REPLY_OPPORTUNITY_VERSION, ONE_REPLY_VERSION, ONE_REPLY_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT/'assessment_definitions/prompts/assessment_m6/v1'
@@ -29,7 +29,7 @@ def prompt_package(version=LEGACY_VERSION):
                    FACTUAL_INITIAL_VERSION: 'v3', FACTUAL_PREVIOUS_VERSION: 'v4',
                    FACTUAL_PROOF_VERSION: 'v5', FACTUAL_RUBRIC_VERSION: 'v6',
                    ACTION_PROOF_VERSION: 'v7', MANIFESTATION_VERSION: 'v8', EPISODE_DECISION_VERSION: 'v9', EPISODE_ANCHOR_VERSION: 'v10', PROJECTED_WIRE_VERSION: 'v11', IDENTICAL_KEYS_VERSION: 'v12', FRAGMENT_REFERENCE_VERSION: 'v13', FRAGMENT_DECISION_VERSION: 'v14', FRAGMENT_RANGE_VERSION: 'v15', WIRE_RECOVERY_VERSION: 'v16'}
-    directories[ONE_REPLY_VERSION] = 'v17'
+    directories.update({ONE_REPLY_VERSION: 'v17', ONE_REPLY_OPPORTUNITY_VERSION: 'v18'})
     require(version in directories, 'M6_PROMPT_PACKAGE_INVALID')
     directory = PACKAGE.with_name(directories[version])
     raw = (directory/'manifest.json').read_bytes()
@@ -222,7 +222,7 @@ def build(row,final,source_checksum,target,criterion,problems,package):
     version = package['ref']['version']
     factual = version in FACTUAL_VERSIONS
     written = addressing.one_reply(row['plan_json'])
-    require(written == (version == ONE_REPLY_VERSION) == addressing.one_reply(final['source']),
+    require(written == (version in ONE_REPLY_VERSIONS) == addressing.one_reply(final['source']),
             'M6_EXECUTION_MISMATCH')
     observation_enabled = version == WIRE_RECOVERY_VERSION or written
     episode = (factual_recording(final, before_submission=observation_enabled)
@@ -242,7 +242,9 @@ def build(row,final,source_checksum,target,criterion,problems,package):
     observation = (m6_observation.project(final, episode, target_data, problems)
                    if observation_enabled else None)
     return {'schema_version':3 if written else 2 if factual else 1,'assessment_id':str(row['assessment_id']),
-        **({'collection_checksum': row['collection_checksum'], 'plan_checksum': row['plan_checksum']} if written else {}),
+        **({'plan_checksum': row['plan_checksum']} if written else {}),
+        **({'collection_checksum': row['collection_checksum']}
+           if written and not m6_policy.starts_after_as(row['plan_json']) else {}),
         'as':{'id':final['situation_id'],'case':deepcopy(final['source']['case']),
             'snapshot_checksum':source_checksum, 'recording':episode},
         **({'observation': observation} if observation is not None else {}),
@@ -272,7 +274,7 @@ def messages(source, *, repair=None, previous=None):
         opening['unconfirmed_count'] = len(opening.pop('unconfirmed_material_ids'))
     files = source['mechanism']['files']
     request = files['request.txt']
-    if 'observation' in source and source['mechanism']['ref']['version'] != ONE_REPLY_VERSION:
+    if 'observation' in source and source['mechanism']['ref']['version'] not in ONE_REPLY_VERSIONS:
         request += ('\nПроверь место, условие и самостоятельное действие из target по фактической истории. '
                     'Граница наблюдения указана в observation.boundary_history_id. '
                     'Для условной цели absent означает отсутствие необходимой опоры: укажи no_opportunity '

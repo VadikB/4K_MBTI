@@ -17,6 +17,7 @@ def evidence(tmp_path):
         "chromium": True, "same_assessment": True, "same_assignment": True, "cabinet_entry": True,
         "response_after_reload_matches": True, "presentation": "1.2.0", "m8_descriptive_wire": "1.1.0",
         "w02_in_runtime_or_timeline": False, "editor_count": 1, "assignment_count": 1, "assessment_writes": 0,
+        "program_version": "2.4.1", "saved_plan": "a" * 64,
     }))
     (case_dir / "cleanup.json").write_text(json.dumps({
         "owner_verified": True, "database_absent": True, "state_absent": True, "force": False,
@@ -51,6 +52,8 @@ def test_rejects_missing_case_or_bad_xml(evidence, report):
     ("live-written-browser.json", None, "требуется одна квитанция Chromium"),
     ("live-written-browser.json", "same_assessment", "не подтверждает сквозной сценарий"),
     ("live-written-browser.json", "chromium", "не подтверждает сквозной сценарий"),
+    ("live-written-browser.json", "program_version", "не подтверждает сквозной сценарий"),
+    ("live-written-browser.json", "saved_plan", "не подтверждает сквозной сценарий"),
     ("cleanup.json", None, "квитанция очистки"),
     ("cleanup.json", "database_absent", "очистка временной БД не подтверждена"),
 ])

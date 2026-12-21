@@ -31,14 +31,30 @@ def require_installable(package_version=PACKAGE_VERSION):
 def _bank(connection, package_version):
     if package_version == PACKAGE_VERSION:
         return m5_specialist_passport_catalog
-    if package_version == m5_one_reply_catalog.PACKAGE_VERSION:
-        one_reply.require_environment(connection)
+    if package_version in m5_one_reply_catalog.PACKAGE_VERSIONS:
+        one_reply.require_program_environment(connection, package_version)
         return m5_one_reply_catalog
     raise ValueError("SPECIALIST_PACKAGE_VERSION_UNSUPPORTED")
 
 
-def _configuration(bank):
-    return CONFIGURATION if bank is m5_specialist_passport_catalog else "specialist_pilot_v2_4"
+def _source(bank, package_version):
+    if bank is m5_one_reply_catalog:
+        return bank.load_catalog(ROOT / bank.package_path(package_version), package_version=package_version)
+    return bank.load_catalog(ROOT / bank.CATALOG_PATH)
+
+
+def _configuration(bank, package_version):
+    if bank is m5_specialist_passport_catalog:
+        return CONFIGURATION
+    if package_version == m5_one_reply_catalog.BACKGROUND_PACKAGE_VERSION:
+        return "specialist_pilot_v2_4_s24_03_draft"
+    if package_version == m5_one_reply_catalog.OPPORTUNITY_PACKAGE_VERSION:
+        return "specialist_pilot_v2_4_s24_03a_draft"
+    if package_version == m5_one_reply_catalog.COMPLETENESS_PACKAGE_VERSION:
+        return "specialist_pilot_v2_4_s24_03b_draft"
+    if package_version == m5_one_reply_catalog.RELEASE_PACKAGE_VERSION:
+        return "specialist_pilot_v2_4_1"
+    return "specialist_pilot_v2_4"
 
 
 def _targets(case, m2):
@@ -55,7 +71,7 @@ def _targets(case, m2):
 def import_passports(connection, *, package_version=PACKAGE_VERSION):
     require_installable(package_version)
     bank = _bank(connection, package_version)
-    catalog = bank.load_catalog(ROOT / bank.CATALOG_PATH)
+    catalog = _source(bank, package_version)
     manifest = catalog['manifest']
     content = {'cases': list(catalog['cases'].values())}
     digest = checksum({'manifest': manifest, 'package': content})
@@ -87,7 +103,7 @@ def import_passports(connection, *, package_version=PACKAGE_VERSION):
 
 def publication_plan(connection, package, selected, usage_scope):
     bank = _bank(connection, package["package_version"])
-    catalog = bank.load_catalog(ROOT / bank.CATALOG_PATH)
+    catalog = _source(bank, package["package_version"])
     expected = catalog['cases']
     content = {'cases': list(expected.values())}
     rows = connection.execute('SELECT * FROM m5_case_versions WHERE package_id=%s ORDER BY id', (package['id'],)).fetchall()
@@ -160,9 +176,18 @@ def _program(connection, source, keys, baseline, config, catalog):
         "timing": source["manifest"]["program_timing"],
         "catalog_checksum": catalog["manifest_checksum"],
     }
-    if source["manifest"]["version"] == m5_one_reply_catalog.PACKAGE_VERSION:
-        execution = one_reply.execution(source, catalog["manifest_checksum"],
-                                        admission=one_reply.require_environment(connection))
+    package_version = source["manifest"]["version"]
+    if package_version == m5_one_reply_catalog.RELEASE_PACKAGE_VERSION:
+        from Api.m8_descriptive_report import WIRE_FULL_W02_PACKAGE, load_wire_package
+
+        if load_wire_package(WIRE_FULL_W02_PACKAGE)[1] != source["manifest"]["m8_descriptive_wire"]:
+            raise ValueError("ONE_REPLY_RELEASE_W02_WIRE_MISMATCH")
+    if package_version in m5_one_reply_catalog.PACKAGE_VERSIONS:
+        execution = one_reply.execution(
+            source, catalog["manifest_checksum"],
+            admission=one_reply.require_program_environment(connection, package_version),
+            material_presentation=source["manifest"].get(one_reply.one_reply_presentation.FIELD),
+        )
     return {
         **source["manifest"]["program"], "name": baseline["name"],
         "assignment_ref": "specialist-pilot", "mode": "dialogue",
@@ -177,10 +202,13 @@ def _program(connection, source, keys, baseline, config, catalog):
 
 
 def _read_existing(connection, existing, source, keys, baseline, role_id, bank):
+    source_manifest = source["manifest"]
+    package_version = source_manifest["version"]
+    catalog_id, catalog_version = source_manifest["catalog"]["id"], source_manifest["catalog"]["version"]
     config = connection.execute("SELECT * FROM assessment_configurations WHERE id=%s",
                                 (existing["assessment_configuration_id"],)).fetchone()
     if (existing["status"] != "published" or config is None or config["status"] != "published"
-            or config["code"] != _configuration(bank) or config["name"] != baseline["name"] or config["is_default"]
+            or config["code"] != _configuration(bank, package_version) or config["name"] != baseline["name"] or config["is_default"]
             or config["catalog_version_id"] != existing["catalog_version_id"]
             or any(config[key] != baseline[key] for key in ("methodology_version_id", "scenario_version_id"))
             or not isinstance(config["prompt_bundle_json"], dict)
@@ -192,12 +220,12 @@ def _read_existing(connection, existing, source, keys, baseline, role_id, bank):
         JOIN m5_packages p ON p.id=c.package_db_id WHERE c.id=%s""", (catalog["id"],)).fetchone()
     manifest = catalog["manifest"]
     if ((catalog["catalog_id"], catalog["catalog_version"], catalog["status"]) !=
-            (bank.CATALOG_ID, bank.CATALOG_VERSION, "published") or package is None
-            or package["package_version"] != bank.PACKAGE_VERSION):
+            (catalog_id, catalog_version, "published") or package is None
+            or package["package_version"] != package_version):
         raise ValueError("PROGRAM_VERSION_CONFLICT")
     plan = publication_plan(connection, package, manifest["case_version_ids"], "assessment")
     expected_manifest = {
-        "schema_version": 1, "catalog_id": bank.CATALOG_ID, "catalog_version": bank.CATALOG_VERSION,
+        "schema_version": 1, "catalog_id": catalog_id, "catalog_version": catalog_version,
         "package_ref": {"id": plan["package_id"], "version": plan["package_version"],
                         "checksum": plan["package_checksum"]},
         "m2_checksum": plan["m2_checksum"], "organization_id": None,
@@ -215,22 +243,33 @@ def _read_existing(connection, existing, source, keys, baseline, role_id, bank):
         configuration_id=config["id"], catalog_version_id=catalog["id"],
         role_version_ids=[role_id], source_refs=expected["source_refs_json"],
     )
-    if (any(existing[key] != value for key, value in expected.items())
-            or roles != [{"role_profile_version_id": role_id}] or existing["definition_checksum"] != digest):
-        raise ValueError("PROGRAM_VERSION_CONFLICT")
+    differences = [key for key, value in expected.items() if existing[key] != value]
+    if roles != [{"role_profile_version_id": role_id}]:
+        differences.append("roles")
+    if existing["definition_checksum"] != digest:
+        differences.append("definition_checksum")
+    if differences:
+        raise ValueError("PROGRAM_VERSION_CONFLICT: " + ", ".join(sorted(differences)))
     return config, catalog, package["id"]
 
 
-def publish(connection, *, publisher, role_id, route, reason, baseline_configuration_id=None, package_version=PACKAGE_VERSION):
+def publish(connection, *, publisher, role_id, route, reason, baseline_configuration_id=None,
+            package_version=PACKAGE_VERSION, verify_only=False):
     """Publish the approved program or verify its exact existing definition."""
     require_installable(package_version)
-    require_release_publisher(connection, publisher)
+    require_release_publisher(
+        connection, publisher, require_superadmin=package_version == m5_one_reply_catalog.RELEASE_PACKAGE_VERSION,
+    )
     with connection.transaction():
         bank = _bank(connection, package_version)
-        if bank is m5_one_reply_catalog and baseline_configuration_id is not None:
-            raise ValueError("ONE_REPLY_SHARED_SOURCES_REQUIRED")
-        connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"{bank.CATALOG_ID}@{bank.CATALOG_VERSION}",))
-        source = bank.load_catalog(ROOT / bank.CATALOG_PATH)
+        if bank is m5_one_reply_catalog:
+            one_reply.require_publication_version(connection, package_version)
+            if baseline_configuration_id is not None:
+                raise ValueError("ONE_REPLY_SHARED_SOURCES_REQUIRED")
+        source = _source(bank, package_version)
+        manifest = source["manifest"]
+        catalog_id, catalog_version = manifest["catalog"]["id"], manifest["catalog"]["version"]
+        connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"{catalog_id}@{catalog_version}",))
         keys = [(ref["id"], ref["version"]) for ref in route]
         if (not keys or len(keys) != len(set(keys)) or any(key not in source["cases"] for key in keys)
                 or (baseline_configuration_id is None and keys != list(source["cases"]))):
@@ -248,16 +287,18 @@ def publish(connection, *, publisher, role_id, route, reason, baseline_configura
             raise ValueError("SPECIALIST_ROLE_NOT_SUPPORTED")
 
         program = connection.execute("""SELECT * FROM assessment_program_definitions
-            WHERE code=%s AND version=%s""", (bank.PROGRAM_CODE, bank.PROGRAM_VERSION)).fetchone()
+            WHERE code=%s AND version=%s""", (manifest["program"]["code"], manifest["program"]["version"])).fetchone()
         if program is None:
+            if verify_only:
+                raise ValueError("SPECIALIST_TEST_PUBLICATION_NOT_FOUND")
             package_id = import_passports(connection, package_version=package_version)
             cases = connection.execute("SELECT id FROM m5_case_versions WHERE package_id=%s ORDER BY id",
                                        (package_id,)).fetchall()
-            publication = publish_catalog(connection, catalog_id=bank.CATALOG_ID, catalog_version=bank.CATALOG_VERSION,
+            publication = publish_catalog(connection, catalog_id=catalog_id, catalog_version=catalog_version,
                 package_db_id=package_id, case_version_ids=[row["id"] for row in cases], usage_scope="assessment",
-                published_by=publisher, decision_basis=reason, idempotency_key=f"{bank.CATALOG_ID}-{bank.CATALOG_VERSION}")
+                published_by=publisher, decision_basis=reason, idempotency_key=f"{catalog_id}-{catalog_version}")
             catalog = catalog_readback(connection, publication["catalog_db_id"])
-            config = assessment_programs.publish_catalog_configuration(connection, code=_configuration(bank), baseline=baseline,
+            config = assessment_programs.publish_catalog_configuration(connection, code=_configuration(bank, package_version), baseline=baseline,
                 catalog_id=catalog["id"], publisher=publisher, reason=reason)
             if baseline_configuration_id is None and config["name"] != baseline["name"]:
                 raise ValueError("PROGRAM_VERSION_CONFLICT")
@@ -270,7 +311,7 @@ def publish(connection, *, publisher, role_id, route, reason, baseline_configura
                 raise ValueError("SPECIALIST_TEST_READBACK_MISMATCH")
         # Verify the same immutable data on first publication and on read-only replay.
         config, catalog, package_id = _read_existing(connection, program, source, keys, baseline, role_id, bank)
-    return {
+    result = {
         "program_id": program["id"], "program_version": program["version"],
         "program_checksum": program["definition_checksum"], "configuration_id": config["id"],
         "catalog_db_id": catalog["id"], "catalog_version": catalog["catalog_version"],
@@ -278,3 +319,6 @@ def publish(connection, *, publisher, role_id, route, reason, baseline_configura
         "package_checksum": catalog["manifest"]["package_ref"]["checksum"],
         "m2_checksum": catalog["manifest"]["m2_checksum"],
     }
+    if package_version == m5_one_reply_catalog.RELEASE_PACKAGE_VERSION:
+        result["assessment_execution"] = program["source_refs_json"]["assessment_execution"]
+    return result

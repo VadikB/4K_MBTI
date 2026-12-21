@@ -107,6 +107,21 @@ def install(c, publisher):
     return release_specialist_test.install_working_on_stand(c, publisher=publisher)
 
 
+def install_archived_shared(c, publisher, monkeypatch):
+    """Create the original shared 2.4 definition for compatibility tests."""
+    from Api import specialist_publication
+    from Api.assessment import one_reply
+
+    contract = release_specialist_test.preview(one_reply=True)
+    with monkeypatch.context() as archived:
+        archived.setattr(one_reply, "require_publication_version", one_reply.require_program_environment)
+        return specialist_publication.publish(
+            c, publisher=publisher, role_id=release_specialist_test._role(c, contract),
+            route=contract["route"], reason="Archived shared 2.4 compatibility fixture",
+            package_version=bank.PACKAGE_VERSION,
+        )
+
+
 def controlled_as(request, job):
     assert job["kind"] in ("prepare", "review")
     return {"content": json.dumps(provider_response(request), ensure_ascii=False)}

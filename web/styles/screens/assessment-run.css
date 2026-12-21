@@ -76,6 +76,12 @@
 .assessment-draft-variants dt, .assessment-pending-command dt { font-weight: var(--fw-semibold); }
 .assessment-draft-variants dd, .assessment-pending-command dd { margin: 0 0 8px; }
 
+.assessment-run-panel.assessment-run-written,
+#assessment-run-panel.assessment-written-actions {
+  --assessment-written-primary-hover: #12afbd;
+  --assessment-written-primary-active: #0da5b3;
+}
+
 .assessment-run-panel.assessment-run-written:not(.hidden) {
   --assessment-written-thread-width: min(83%, 792px);
   --assessment-written-indent: 48px;
@@ -394,9 +400,6 @@
 }
 
 .assessment-run-written .assessment-written-composer .primary-button[data-command="submit"] {
-  --assessment-written-submit-fill: var(--participant-primary);
-  --assessment-written-submit-hover: #12afbd;
-  --assessment-written-submit-active: #0da5b3;
   flex: 0 0 auto;
   width: auto;
   min-height: 48px;
@@ -407,15 +410,15 @@
 }
 
 .assessment-run-written .assessment-written-composer .primary-button[data-command="submit"]:not(:disabled):not(.disabled) {
-  background: var(--assessment-written-submit-fill);
+  background: var(--participant-primary);
 }
 
 .assessment-run-written .assessment-written-composer .primary-button[data-command="submit"]:hover:not(:disabled):not(.disabled) {
-  background: var(--assessment-written-submit-hover);
+  background: var(--assessment-written-primary-hover);
 }
 
 .assessment-run-written .assessment-written-composer .primary-button[data-command="submit"]:active:not(:disabled):not(.disabled) {
-  background: var(--assessment-written-submit-active);
+  background: var(--assessment-written-primary-active);
 }
 
 .assessment-run-written :is(summary, button, [data-written-assignment-link]):focus-visible {
@@ -463,6 +466,210 @@
   padding: 12px 16px;
   border-radius: 12px;
   background: var(--palette-cyan-050);
+}
+
+#assessment-run-panel.assessment-written-actions :is(
+  .assessment-written-action-card, .assessment-written-pending:has(> [data-receipt]:not([hidden]))
+) {
+  width: fit-content;
+  max-width: min(var(--assessment-written-thread-width, 83%), calc(100% - var(--assessment-written-indent, 0px)));
+  margin: 12px 0 0 var(--assessment-written-indent, 0px);
+  padding: 14px 20px 16px;
+  border: 0;
+  border-radius: 4px var(--radius-lg) var(--radius-lg);
+  color: var(--participant-text);
+  background: var(--panel);
+  font: 400 16px/24px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-actions :is(
+  .assessment-written-action-card h2, .assessment-written-pending:has(> [data-receipt]:not([hidden])) [data-written-pending-status]
+) {
+  margin: 0 0 6px;
+  font: 700 20px/28px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-action-card p {
+  margin: 0;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-action-card [data-written-action-byline]:not([hidden]),
+#assessment-run-panel.assessment-written-actions .assessment-written-outgoing > strong:not([hidden]) {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--participant-focus);
+  font: 700 14px/20px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-action-buttons:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 16px;
+}
+
+#assessment-run-panel.assessment-written-actions :is(.assessment-written-action-buttons, .assessment-written-pending) > button {
+  width: auto;
+  min-height: 48px;
+  margin: 0;
+  padding: 11px 22px;
+  font: 600 16px/24px var(--font-body);
+  white-space: normal;
+}
+
+#assessment-run-panel.assessment-written-actions :is(
+  .assessment-written-action-buttons > .primary-button, .assessment-written-pending > [data-receipt]
+):not(:disabled):not(.disabled) {
+  border-color: transparent;
+  color: var(--participant-text);
+  background: var(--participant-primary);
+}
+
+#assessment-run-panel.assessment-written-actions :is(
+  .assessment-written-action-buttons > .primary-button, .assessment-written-pending > [data-receipt]
+):hover:not(:disabled):not(.disabled) {
+  background: var(--assessment-written-primary-hover);
+}
+
+#assessment-run-panel.assessment-written-actions :is(
+  .assessment-written-action-buttons > .primary-button, .assessment-written-pending > [data-receipt]
+):active:not(:disabled):not(.disabled) {
+  background: var(--assessment-written-primary-active);
+}
+
+#assessment-run-panel.assessment-written-actions :is(.assessment-written-action-buttons > .ghost-button, .assessment-written-pending > [data-withdraw-delivery]) {
+  border-color: var(--participant-border);
+  color: var(--participant-text);
+  background: var(--panel);
+}
+
+#assessment-run-panel.assessment-written-actions :is(.assessment-written-action-buttons > .ghost-button, .assessment-written-pending > [data-withdraw-delivery]):hover:not(:disabled):not(.disabled) {
+  background: var(--bg-soft);
+}
+
+#assessment-run-panel.assessment-written-actions :is(.assessment-written-action-buttons > [data-confirm-action], .assessment-written-pending > [data-withdraw-delivery]) {
+  color: var(--danger);
+}
+
+#assessment-run-panel.assessment-written-actions :is(.assessment-written-action-buttons, .assessment-written-feedback, .assessment-written-pending) button:focus-visible,
+#assessment-run-panel.assessment-written-actions [data-written-conflict-text]:focus-visible {
+  outline: 2px solid var(--participant-focus);
+  outline-offset: 2px;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-action-card [data-written-conflict-text] {
+  max-height: min(9rem, 24dvh);
+  margin-top: 12px;
+  padding: 10px 14px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  font: 400 14px/20px var(--font-body);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-displaced {
+  margin-block: 8px;
+}
+
+#assessment-run-panel.assessment-written-actions [data-displaced-text] {
+  max-height: min(8rem, 24dvh);
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+#assessment-run-panel.assessment-written-actions :is([data-command="skip"], [data-copy-displaced]):not(:disabled) {
+  color: var(--participant-focus);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-feedback:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  margin: 0 0 8px;
+  color: var(--danger);
+  font: 400 14px/20px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-feedback p {
+  margin: 0;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-feedback button {
+  width: fit-content;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: 600 14px/20px var(--font-body);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: normal;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-outgoing {
+  align-self: flex-end;
+  width: fit-content;
+  max-width: var(--assessment-written-thread-width, 83%);
+  margin-inline-start: auto;
+  padding: 14px 20px 16px;
+  border-radius: var(--radius-lg) 4px var(--radius-lg) var(--radius-lg);
+  color: var(--participant-text);
+  background: var(--palette-cyan-050);
+  font: 400 16px/24px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-outgoing > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-run-history > .assessment-written-outgoing {
+  margin-block-start: 14px;
+  margin-inline-end: 10px;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-outgoing[data-written-outgoing-draft] {
+  background: var(--bg-soft);
+}
+
+#assessment-run-panel.assessment-written-actions [data-written-outgoing-draft] > strong {
+  color: var(--text-muted);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-pending:not([data-written-closure-pending], :has(> [data-receipt]:not([hidden]))) {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+  color: var(--text-muted);
+  font: 400 14px/20px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-pending:not([data-written-closure-pending], :has(> [data-receipt]:not([hidden]))) [data-written-pending-status],
+#assessment-run-panel.assessment-written-actions [data-written-pending-hint] {
+  margin: 0;
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-pending:not([data-written-closure-pending], :has(> [data-receipt]:not([hidden]))) [data-written-pending-status]:not(:empty)::before {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-inline-end: 29px;
+  border-radius: 50%;
+  background: var(--participant-focus);
+  box-shadow: 9px 0 var(--participant-focus), 18px 0 var(--participant-focus);
+  vertical-align: 2px;
+  content: "";
+}
+
+#assessment-run-panel.assessment-written-actions .assessment-written-pending > button {
+  margin-block-start: 16px;
+  margin-inline-end: 18px;
 }
 
 @media (min-width: 768px) {
@@ -521,6 +728,44 @@
 }
 
 @media (max-width: 600px) {
+  #assessment-run-panel.assessment-written-actions :is(
+    .assessment-written-action-card, .assessment-written-pending:has(> [data-receipt]:not([hidden]))
+  ) {
+    width: 100%;
+    max-width: 100%;
+    margin-inline-start: 0;
+    padding: 12px 14px;
+  }
+
+  #assessment-run-panel.assessment-written-actions :is(
+    .assessment-written-action-card h2, .assessment-written-pending:has(> [data-receipt]:not([hidden])) [data-written-pending-status]
+  ) {
+    font-size: 17px;
+    line-height: 24px;
+  }
+
+  #assessment-run-panel.assessment-written-actions .assessment-written-action-buttons {
+    flex-direction: column;
+  }
+
+  #assessment-run-panel.assessment-written-actions :is(.assessment-written-action-buttons, .assessment-written-pending) > button {
+    width: 100%;
+    padding-inline: 14px;
+  }
+
+  #assessment-run-panel.assessment-written-actions .assessment-written-pending > button {
+    margin-inline-end: 0;
+  }
+
+  #assessment-run-panel.assessment-written-actions .assessment-written-outgoing {
+    max-width: 97%;
+    padding: 12px 14px 14px;
+  }
+
+  #assessment-run-panel.assessment-written-actions .assessment-run-history > .assessment-written-outgoing {
+    margin-inline-end: 2px;
+  }
+
   .assessment-run-written .assessment-run-controls {
     padding-top: 9px;
   }
@@ -566,4 +811,242 @@
   .assessment-run-written .assessment-run-controls {
     padding-top: 6px;
   }
+}
+
+#assessment-run-panel.assessment-written-actions :is([hidden], .hidden) {
+  display: none;
+}
+
+#assessment-run-panel.assessment-written-actions:is([data-written-paused], [data-written-awaiting]) .assessment-written-timer[data-timer] {
+  color: var(--text-muted);
+}
+
+#assessment-run-panel.assessment-written-actions[data-written-paused] .assessment-written-timer:not(:empty)::before {
+  width: 10px;
+  height: 13px;
+  border-inline: 3px solid currentColor;
+  background: none;
+  mask: none;
+}
+
+#assessment-run-panel.assessment-written-opening:not([data-written-awaiting]) .assessment-written-timer[data-written-low-time] {
+  color: var(--danger);
+}
+
+#assessment-run-panel.assessment-written-opening[data-written-paused] .assessment-written-timer:not(:empty)::before {
+  width: 17px;
+  height: 17px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px, currentColor 4px 6px)
+    center / 6px 7px no-repeat;
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage {
+  position: relative;
+  width: fit-content;
+  max-width: min(var(--assessment-written-thread-width), calc(100% - var(--assessment-written-indent)));
+  margin: 12px 0 0 var(--assessment-written-indent);
+  padding: 14px 20px 16px;
+  border-radius: 4px var(--radius-lg) var(--radius-lg);
+  color: var(--participant-text);
+  background: var(--panel);
+  font: 400 16px/24px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening :is([data-written-start], [data-written-expiry]) {
+  margin-block: auto;
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-start] {
+  width: min(100%, 620px);
+  max-width: none;
+  margin-inline: auto;
+  padding: clamp(24px, 4vw, 42px) clamp(20px, 4vw, 42px);
+  border-radius: var(--radius-lg);
+  text-align: center;
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-expiry] {
+  padding: 18px 22px 20px;
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-expiry-title] {
+  margin: 24px 0 0;
+  font: 700 23px/32px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-stage-emblem] {
+  display: grid;
+  position: absolute;
+  inset: 0 auto auto calc(-1 * var(--assessment-written-indent));
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--participant-text);
+  background: var(--palette-cyan-200);
+  font: 700 13px/20px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-start] [data-written-stage-emblem] {
+  position: static;
+  width: 46px;
+  height: 46px;
+  margin: 0 auto 16px;
+  font-size: 16px;
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-stage-wait] {
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: var(--participant-focus);
+  box-shadow: -10px 0 var(--participant-focus), 10px 0 var(--participant-focus);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage [data-written-stage-byline] {
+  margin: 0 0 4px;
+  color: var(--participant-focus);
+  font: 700 14px/20px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage h1 {
+  margin: 0 0 12px;
+  font: 700 clamp(23px, 3vw, 28px)/1.3 var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage h2 {
+  margin: 0 0 6px;
+  font: 700 20px/28px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage p:not([data-written-stage-byline]) {
+  margin: 6px 0 0;
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage p + p:not([data-written-stage-byline]) {
+  color: var(--text-muted);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-top: 16px;
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-start] .assessment-written-stage-actions {
+  justify-content: center;
+  margin-top: 24px;
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage button {
+  min-height: 48px;
+  width: auto;
+  margin: 0;
+  padding: 11px 22px;
+  font: 600 16px/24px var(--font-body);
+  white-space: normal;
+}
+
+#assessment-run-panel.assessment-written-opening [data-written-expiry] > button {
+  margin-top: 16px;
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage .primary-button:not(:disabled) {
+  border-color: transparent;
+  color: var(--participant-text);
+  background: var(--participant-primary);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage .primary-button:hover:not(:disabled) {
+  background: var(--assessment-written-primary-hover);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage .primary-button:active:not(:disabled) {
+  background: var(--assessment-written-primary-active);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage :is([data-command="retry"], .ghost-button[data-readiness-check]) {
+  color: var(--participant-focus);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage [data-written-home] {
+  min-height: 44px;
+  padding: 6px 0;
+  border: 0;
+  color: var(--participant-focus);
+  background: transparent;
+  font: 600 15px/22px var(--font-body);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 600px) {
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage {
+    max-width: 100%;
+    margin-inline: 0;
+  }
+
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage:not([data-written-start]) {
+    width: 100%;
+  }
+
+  #assessment-run-panel.assessment-written-opening [data-written-expiry-title] {
+    font-size: 20px;
+    line-height: 28px;
+  }
+
+  #assessment-run-panel.assessment-written-opening [data-written-stage-emblem]:not([data-written-start] *) {
+    display: none;
+  }
+
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage [data-result] {
+    width: 100%;
+  }
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command] {
+  padding: 18px 22px 20px;
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage > [data-written-pending-status] {
+  margin: 0 0 6px;
+  font: 700 20px/28px var(--font-body);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage > [data-written-pending-guidance] {
+  color: var(--participant-text);
+}
+
+#assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command] > button {
+  margin: 12px 12px 0 0;
+}
+
+@media (max-width: 600px) {
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command]:has(> [data-receipt][hidden]) {
+    width: fit-content;
+  }
+
+  #assessment-run-panel.assessment-written-opening .assessment-written-stage[data-pending-command] > button {
+    width: 100%;
+    margin-inline-end: 0;
+  }
+}
+
+#assessment-run-panel[data-written-closing] .assessment-written-assignment-nav {
+  display: none;
+}
+
+#assessment-run-panel [data-written-outcome] .ghost-button {
+  color: var(--participant-focus);
 }
