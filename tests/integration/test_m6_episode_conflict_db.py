@@ -80,7 +80,7 @@ def test_written_conflict_keeps_pair_and_existing_budgets(or_db, monkeypatch, re
                 raise LlmGatewayError('synthetic timeout', sent={}, provider={
                     'transport_attempts': [{'outcome': 'timeout'}]})
             if len(calls) == 1 and resolution == 'after_repair':
-                response = evaluate(messages, job)
+                response = evaluate(messages, job, decision='L0')
                 return {**response, 'content': json.dumps({**json.loads(response['content']), 'unknown': True})}
             if len(calls) == 1 or resolution in {'repeated_conflict', 'after_repair'} or (
                     resolution == 'transport' and len(calls) == 2):

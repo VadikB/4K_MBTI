@@ -55,7 +55,9 @@ def previous_wire(source, repair, value):
     feedback = repair['m6_repair']
     if feedback['class'] == 'reassessment':
         return None
-    if uses_wire_recovery(source) and not feedback.get('previous_decision'):
+    if 'previous_decision' in feedback:
+        return feedback['previous_decision']
+    if uses_wire_recovery(source):
         return None
     return value
 
