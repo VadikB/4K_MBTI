@@ -79,7 +79,7 @@ def _snapshot(index=0, *, text=ANSWER, reason='explicit_submission', mechanism_v
         event('material', recipients=['participant'], author='system', material_id=key, text=value, complete=True)
     if text:
         event('turn', author='participant', recipients=[reply['author']], value=text, submission=True)
-    event('closed', event_id='E_END', submission=reason == 'explicit_submission', has_text=bool(text), reason=reason)
+    event('closed', event_id='E_END', submission=reason in {submission.TEXT, submission.EMPTY}, has_text=bool(text), reason=reason)
     final = {'position': index, 'assessment_id': 'assessment', 'situation_id': 'as-id', 'plan_checksum': checksum(plan),
              'source': {'case': case['case'], 'targets': case['targets'], 'execution': manifest['execution'],
                         'provider': {}, 'request_parameters': {}, 'allowed_context': 'Скрытый профиль'},
@@ -463,3 +463,69 @@ def test_process_reassesses_invalid_proof_and_revalidates_saved_pair(opportunity
     assert evidence['indicator_id'] == pair['indicator_id']
     assert evidence['package'] == package['ref']
     assert evidence['error_code'] == job['error_code']
+
+@pytest.mark.parametrize('index', [5, 6], ids=['spec06-v0.9', 'spec07-v0.9'])
+@pytest.mark.parametrize('text', [ANSWER, ''], ids=['text', 'empty'])
+def test_written_m6_preserves_history_with_service_events(index, text):
+    row, final, package = _snapshot(index, text=text, reason=submission.TEXT if text else submission.EMPTY,
+                                    mechanism_version=m6_result.ONE_REPLY_OPPORTUNITY_VERSION)
+    history = final['history']
+    for offset, phase in [(0, 'admission'), (3, 'participant_report')]:
+        history.insert(offset, {'kind': 'problem', 'id': f'problem-{offset}', 'situation_id': final['situation_id'],
+                                'author': None, 'recipients': [], 'text': None, 'payload': {'phase': phase}})
+    for number, event in enumerate(history, 1):
+        event['sequence_no'] = number
+    original = deepcopy(final)
+
+    source = _source(row, final, package)
+    payload = json.loads(m6_input.messages(source)[1]['content'].split('\n')[-1])
+    visible = payload['as']['recording']['history']
+    expected = [entry for entry in history if entry['kind'] != 'problem']
+    assert [(entry['id'], entry['sequence_no'], entry['kind']) for entry in visible] == [
+        (entry['id'], entry['sequence_no'], entry['kind']) for entry in expected]
+    assert payload['allowed_refs']['history_ids'] == [entry['id'] for entry in expected]
+    assert [entry['text'] for entry in visible if entry['kind'] == 'turn'] == ([text] if text else [])
+    assert original == final and source['as']['snapshot_checksum'] == checksum(original)
+
+
+@pytest.mark.parametrize(('defect', 'code'), [
+    ('foreign_problem', 'M6_RECORDING_CROSS_AS'),
+    ('duplicate_problem_id', 'M6_RECORDING_DUPLICATE_ID'),
+    ('duplicate_problem_sequence', 'M6_RECORDING_DUPLICATE_ID'),
+    ('missing_sequence', 'M6_RECORDING_INCOMPLETE'),
+    ('foreign_material', 'M6_RECORDING_CROSS_AS'),
+    ('swapped_materials', 'M6_OPENING_DELIVERY_UNCONFIRMED'),
+    ('missing_material', 'M6_RECORDING_INCOMPLETE'),
+    ('extra_turn', 'M6_RECORDING_INCOMPLETE'),
+    ('unexpected_event', 'M6_RECORDING_INCOMPLETE'),
+    ('wrong_author', 'M6_SUBMISSION_MISMATCH'),
+])
+def test_written_projection_rejects_damaged_history(defect, code):
+    _, final, _ = _snapshot(5)
+    history = final['history']
+    problem = {'kind': 'problem', 'id': 'admission-note', 'situation_id': final['situation_id']}
+    history.insert(0, problem)
+    if defect == 'foreign_problem':
+        problem['situation_id'] = 'another-as'
+    elif defect == 'duplicate_problem_id':
+        problem['id'] = history[1]['id']
+    elif defect == 'foreign_material':
+        history[2]['situation_id'] = 'another-as'
+    elif defect == 'swapped_materials':
+        history[2]['payload'], history[3]['payload'] = history[3]['payload'], history[2]['payload']
+    elif defect == 'missing_material':
+        history.pop(2)
+    elif defect == 'extra_turn':
+        history.insert(-1, {**history[-2], 'id': 'extra-turn'})
+    elif defect == 'unexpected_event':
+        problem['kind'] = 'unregistered_event'
+    elif defect == 'wrong_author':
+        history[-2]['author'] = 'system'
+    for number, event in enumerate(history, 1):
+        event['sequence_no'] = number
+    if defect == 'duplicate_problem_sequence':
+        problem['sequence_no'] = history[1]['sequence_no']
+    elif defect == 'missing_sequence':
+        history[-1]['sequence_no'] += 1
+    with pytest.raises(ValueError, match=code):
+        m6_input.recording(final, [])
