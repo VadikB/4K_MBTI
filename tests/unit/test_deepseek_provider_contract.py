@@ -95,3 +95,47 @@ def test_assessment_step_releases_capacity_after_one_transport_attempt(monkeypat
     assert len(failure.value.provider['transport_attempts'])==1
     assert gateway.request_slots.acquire(blocking=False)
     gateway.request_slots.release()
+
+
+@pytest.mark.parametrize("reserved", [False, True], ids=["gateway-slot", "reserved-slot"])
+def test_compact_json_encoding_error_preserves_single_slot(monkeypatch, reserved):
+    from contextlib import nullcontext
+
+    from Api.llm import deepseek_gateway
+    from Api.llm.priority import PrioritySlots, reserved_slot
+
+    sent = []
+
+    def send(request, *, timeout):
+        sent.append(request.data)
+        return Response({"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr(deepseek_gateway.request, "urlopen", send)
+    monkeypatch.setattr(deepseek_gateway.settings, "deepseek_queue_timeout_seconds", 0.1)
+    gateway = DeepSeekGateway(api_keys=["offline-fixture"])
+    slots = gateway.request_slots = PrioritySlots(1)
+    if reserved:
+        assert slots.acquire(blocking=False)
+    try:
+        with reserved_slot(slots) if reserved else nullcontext():
+            broken = [{"role": "user", "content": "Некорректный символ " + chr(0xD800)}]
+            with pytest.raises(UnicodeEncodeError) as failure:
+                gateway.chat_with_trace(broken, compact_json=True)
+            assert failure.value.object[failure.value.start:failure.value.end] == chr(0xD800)
+            assert sent == []
+            if reserved:
+                assert not slots.has_capacity()
+
+            messages = [{"role": "user", "content": "Корректный UTF-8"}]
+            assert gateway.chat_with_trace(messages, compact_json=True).content == "{}"
+            assert len(sent) == 1
+            body = json.loads(sent[0])
+            assert body["messages"] == messages
+            assert sent[0] == json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            assert slots.has_capacity() is not reserved
+    finally:
+        if reserved:
+            slots.release()
+    assert slots.acquire(blocking=False)
+    assert not slots.acquire(blocking=False)
+    slots.release()
