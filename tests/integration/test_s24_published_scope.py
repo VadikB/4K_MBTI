@@ -10,6 +10,7 @@ from tests.integration.test_assessment_program_assignment_http_db import (
     assignment_context, assessment_programs, release_db, pytestmark,
     publish_test_release, load_test_release,
 )
+from tests.integration.test_s3_students import publish_earlier_student
 
 
 @pytest.mark.parametrize("assignment_context", ["educational"], indirect=True)
@@ -50,6 +51,28 @@ def test_nonassignable_published_specialist_requires_an_explicit_decision(
             service.apply(c, reviewed={**review, "blockers": []}, approved=approved, actor_user_id=ctx.publisher)
         assert service._inventory(c)[0][omitted["id"]]["status"] == "published"
         scope.append({**service._identity(omitted), "action": "retire_pre_24_specialist", "basis": "Approved example"})
+        review = service.preview(c, scope=scope, approved=approved)
+        assert not review["blockers"] and not review["deferred"]
+        reviewed = json.loads(json.dumps(review))
+        student = rows[approved["keep_student"]["id"]]
+
+    with release_db() as c:
+        role_id, = approved["keep_student"]["role_version_ids"]
+        late = publish_earlier_student(c, student, role_id=role_id, publisher=ctx.publisher)
+        assert assessment_programs.assignable(late)
+    with release_db() as c:
+        statuses = "SELECT id,status FROM assessment_program_definitions ORDER BY id"
+        audit = "SELECT count(*) AS total FROM assessment_definition_audit_log"
+        before_statuses = c.execute(statuses).fetchall()
+        before_audit = c.execute(audit).fetchone()
+        with pytest.raises(ValueError, match="PROGRAM_RETIREMENT_BLOCKED"):
+            service.apply(c, reviewed=reviewed, approved=approved, actor_user_id=ctx.publisher)
+        assert c.execute(statuses).fetchall() == before_statuses
+        assert c.execute(audit).fetchone() == before_audit
+        assert service.preview(c, scope=scope, approved=approved)["blockers"] == [
+            {"id": late["id"], "reason": "UNCLASSIFIED_ASSIGNABLE_PROGRAM"},
+        ]
+        scope.append({**service._identity(late), "action": "retire_older_student", "basis": "Approved example"})
         review = service.preview(c, scope=scope, approved=approved)
         assert not review["blockers"] and not review["deferred"]
         reviewed = json.loads(json.dumps(review))

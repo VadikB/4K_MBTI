@@ -8,11 +8,11 @@ import pytest
 from Api import m5_one_reply_catalog as bank, m8_descriptive_report, specialist_publication
 from Api.assessment import m6, one_reply, one_reply_presentation, one_reply_templates, participant_opening, results, storage, submission
 from Api.m5_case_runtime import checksum
-from tests.assessment_assignment_fixtures import payload
+from tests.assessment_assignment_fixtures import ROOT, payload
 from scripts.release_specialist_test import install_working_on_stand, publish_test_one_reply
 from tests.integration.test_one_reply_journey_db import drive, read, step, submit
 from tests.one_reply_m6 import evaluate
-from tests.one_reply_stand import controlled_as, issue, or_db, organization, prepare  # noqa: F401
+from tests.one_reply_stand import ANSWERS, controlled_as, issue, or_db, organization, prepare  # noqa: F401
 from tests.one_reply_support import FUNCTION
 
 
@@ -56,21 +56,79 @@ def _prepare_assessment(s, answers):
     }))
     path = f"/users/{s.participant}/acquaintance"
     initial = payload(s.owner.get(path))
-    offer = initial["one_reply_mandate"]
-    assert offer["assignment_id"] == s.assignment and len(offer["cases"]) == 8
-    consent = payload(s.owner.post(path + "/consent", json={
+    assert initial["assignment_id"] == s.assignment and "one_reply_mandate" not in initial
+    payload(s.owner.post(path + "/consent", json={
         "version": initial["readiness"]["briefing"]["consent_version"],
     }))
+    consent = payload(s.owner.get(path))["state"]
     confirmed = payload(s.owner.put(path + "/answers", json={
         "answers": answers, "confirm": True, "expected_answers_revision": consent["answers_revision"],
-        "one_reply_mandate": {"revision": offer["revision"], "assignment_id": s.assignment,
-                             "confirmed_cases": [case["id"] for case in offer["cases"]]},
     }))
     assert confirmed["answers_confirmed_at"] and confirmed["answers_json"] == answers
     assert payload(s.owner.post(path + "/resolve-profile"))["late_readiness"]["status"] == "ready_to_prepare"
     prepared = payload(s.owner.post(f"/users/assessment/assignments/{s.assignment}/prepare"))
     s.identity = prepared["assessment_id"]
     s.url = f"/users/assessment/{s.identity}"
+
+
+def test_w02_organization_name_follows_pinned_context(or_db, monkeypatch):
+    program = _publish_release(or_db, monkeypatch)
+    with organization(or_db, monkeypatch, program) as s:
+        s.assignment = issue(s, program, s.participant, "w02-organization-name")
+        member = {"email": "training-member@example.test", "full_name": "Синтетический участник",
+                  "role_description": FUNCTION}
+        payload(s.admin.post(s.path + "/members", json=member))
+        path = f"/users/{s.participant}/acquaintance"
+        ready = payload(s.owner.get(path))["readiness"]
+        consent = payload(s.owner.post(path + "/consent", json={"version": ready["briefing"]["consent_version"]}))
+        payload(s.owner.put(path + "/answers", json={
+            "answers": ANSWERS, "confirm": False, "expected_answers_revision": consent["answers_revision"],
+        }))
+        initial = payload(s.owner.get(path))
+        stale = {"answers": ANSWERS, "confirm": True,
+                 "expected_answers_revision": initial["state"]["answers_revision"]}
+
+        position = "Координатор проекта"
+        payload(s.admin.post(s.path + "/members", json={**member, "role_description": position}))
+        before = payload(s.owner.get(path))
+        fields = {item["key"]: item["value"] for item in before["readiness"]["briefing"]["provided_participant_fields"]}
+        assert fields["position"] == position
+        for key in ("profile_revision", "answers_revision"):
+            assert before["state"][key] != initial["state"][key]
+        refused = payload(s.owner.put(path + "/answers", json=stale), 409)
+        assert refused["detail"].startswith("W02_ANSWERS_STALE:")
+        assert not payload(s.owner.get(path))["mandatory_complete"]
+
+        pinned = before["readiness"]
+        new_name = "Новое имя синтетической организации"
+        questionnaire = (ROOT / "assessment_definitions/questionnaires/corporate/0.1/example.synthetic.csv")
+        original_csv = questionnaire.read_text(encoding="utf-8")
+        renamed_csv = original_csv.replace("C01,name,Синтетическая организация", f"C01,name,{new_name}", 1)
+        assert renamed_csv != original_csv
+        draft = payload(s.admin.post(s.path + "/questionnaire/preview", json={
+            "assignment_ref": pinned["assignment_ref"], "idempotency_key": "w02-rename-organization",
+            "channel": "csv", "source_author": "Синтетическая организация", "csv_text": renamed_csv,
+        }), 201)
+        payload(s.admin.post(s.path + f"/questionnaire/{draft['id']}/confirm", json={"recipients": ["participant"]}))
+
+        after = payload(s.owner.get(path))
+        for key in ("organization_id", "questionnaire_revision_id", "organization_context_version_id", "organization_name"):
+            assert after["readiness"][key] == pinned[key]
+        for key in ("profile_revision", "answers_revision"):
+            assert after["state"][key] == before["state"][key]
+        assert after["assignment_id"] == before["assignment_id"] == s.assignment
+        assert not after["mandatory_complete"] and pinned["organization_name"] != new_name
+        confirmed = payload(s.owner.put(path + "/answers", json={
+            **stale, "expected_answers_revision": before["state"]["answers_revision"],
+        }))
+        assert confirmed["answers_confirmed_at"] and confirmed["answers_json"] == ANSWERS
+        with s.connect() as c:
+            assert c.execute("SELECT name FROM organizations WHERE id=%s", (s.organization,)).fetchone()["name"] == new_name
+            row = c.execute("SELECT status,plan_json FROM assessments WHERE assignment_id=%s", (s.assignment,)).fetchone()
+        profile = row["plan_json"]["profile"]
+        assert row["status"] == "planned" and payload(s.owner.get(path))["mandatory_complete"]
+        assert profile["sources"]["organization_context"] == pinned["organization_context_version_id"]
+        assert profile["content"]["organization_context"]["name"] == pinned["organization_name"]
 
 
 def _m8_input(plan, assessment_id):
@@ -124,6 +182,8 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             assert plan["participant_opening"] == participant_opening.CONTRACT
             _, expected_wire = m8_descriptive_report.load_wire_package(m8_descriptive_report.WIRE_FULL_W02_PACKAGE)
             assert plan["m8_descriptive_wire"] == expected_wire and expected_wire["version"] == "1.1.0"
+            profile = plan["profile"]["content"]["user_context"]
+            assert "one_reply_mandate" not in profile and profile["acquaintance_answers"]["assignment_id"] == s.assignment
         context = {item["ref"]: item["text"] for item in _m8_input(plan, s.identity)["context"]}
         keys = ("regular_tasks", "decision_situations", "constraints_and_interactions")
         assert [context[f"user_context.{key}"] for key in keys] == list(answers.values())

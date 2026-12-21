@@ -28,7 +28,6 @@ let generation = 0;
 let dialogState = null;
 let dialogReturnFocus = null;
 const issueDrafts = new Map();
-const confirmedCases = new Set();
 let progressTail = Promise.resolve();
 const draftKeys = new Set();
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -53,10 +52,9 @@ const unsavedAnswers = () => Object.fromEntries(Object.entries(answers).filter((
   }
   return value !== saved;
 }));
-const writeDraft = () => {
+const writeDraft = (dirty = unsavedAnswers()) => {
   if (!scopeKey) return;
   const key = draftKey(); draftKeys.add(key);
-  const dirty = unsavedAnswers();
   try {
     if (Object.keys(dirty).length) window.sessionStorage.setItem(key, JSON.stringify(dirty));
     else window.sessionStorage.removeItem(key);
@@ -86,6 +84,7 @@ const answerLabels = () => {
     schema.questions.every((item, index) => item.key === keys[index] && item.text === questions()[index]);
   return canonical ? ['Задачи и рабочие ситуации', 'Решения в вашей роли', 'Ограничения и взаимодействия'] : questions();
 };
+const displayedPosition = () => model?.readiness?.briefing?.provided_participant_fields?.find(item => item.key === 'position')?.value;
 const fieldsHtml = () => {
   const fields = model?.readiness?.briefing?.provided_participant_fields || [];
   const known = fields.some((item) => item.key === 'full_name');
@@ -106,30 +105,6 @@ const summaryHtml = () => answerLabels().map((label, index) =>
   '<div class="onboarding-summary-answer">' + escape(answers[`answer_${index + 1}`] || (optionalAnswers() ? 'Пропущено' : '')) + '</div></div>').join('') +
   '<p class="onboarding-summary-note">' + escape(model?.mandatory_complete ? 'Сведения подтверждены. Здесь сохранены ваши ответы.' :
     'После подтверждения эти сведения будут использованы для подготовки вашей оценки.') + '</p>';
-
-// Keep explicit checks only for the current review. A fresh server projection always starts unchecked.
-const currentMandate = () => model?.mandatory_complete ? null : model?.one_reply_mandate;
-const validMandate = (mandate) => mandate.assignment_id === model.assignment_id && mandate.revision &&
-  mandate.position?.trim() && Array.isArray(mandate.cases) && mandate.cases.length > 0 &&
-  (!model.assigned_assessment?.planned_total || mandate.cases.length === model.assigned_assessment.planned_total) &&
-  mandate.cases.every((item) => item.id && item.condition?.trim()) &&
-  new Set(mandate.cases.map((item) => item.id)).size === mandate.cases.length;
-const mandateComplete = (mandate) => validMandate(mandate) && mandate.cases.every(({ id }) => confirmedCases.has(id));
-const mandateHtml = (mandate) => {
-  if (!validMandate(mandate)) {
-    return '<p class="onboarding-warning">' + (mandate.position?.trim()
-      ? 'Не удалось проверить список ситуаций. Обновите сведения или сообщите о неточности организатору.'
-      : 'Должность не указана. Нажмите «Сообщить о неточности» и укажите вашу должность. Когда организатор её уточнит, обновите сведения.') + '</p>';
-  }
-  return '<fieldset class="onboarding-mandate"' + (busy ? ' disabled' : '') + '><legend>Какие действия входят в ваши полномочия?</legend>' +
-    '<p>Ваша должность — <strong>' + escape(mandate.position) + '</strong>.</p>' +
-    paragraph('Отметьте только те действия, которые вы вправе выполнять в этой должности. Для начала оценки нужно подтвердить каждый пункт.') +
-    mandate.cases.map(({ id, condition }) => '<label><input type="checkbox" autocomplete="off" value="' + escape(id) + '"' +
-      (confirmedCases.has(id) ? ' checked' : '') + '><span>' + escape(condition) + '</span></label>').join('') +
-    '<output aria-live="polite"></output>' +
-    paragraph('Если какой-то пункт не подходит или вы сомневаетесь, оставьте его без отметки и нажмите «Сообщить о неточности». Организатор сможет уточнить вашу роль.') +
-    '</fieldset>';
-};
 
 // Approved W02 presentation copy; this does not change the assigned methodology or assessment rules.
 const competencyCopy = {
@@ -180,7 +155,7 @@ const readinessStep = () => {
   if (hasAssignedPlan(model)) return {title:'Оценка назначена',
     description:'Ситуаций в плане: '+assigned.route.length+'. '+Math.ceil(assigned.timing.time_budget_seconds/60)+' мин на ответы. План и профиль закреплены.',
     button:'Перейти к оценке',action:'assessment_run'};
-  if (preparationError?.kind === 'mandate') return {title:'Требуется уточнение профиля',
+  if (preparationError?.kind === 'profile_confirmation') return {title:'Требуется уточнение профиля',
     description:preparationError.message,button:'Проверить ещё раз',action:'refresh'};
   if (preparationError?.kind === 'assigned_profile') return {title:'Готовность к оценке',
     description:'Ответы для профиля сохранены. Не удалось закрепить профиль и план оценки.',
@@ -240,6 +215,14 @@ const api = async (suffix, options = {}) => {
     { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...options.headers } },
   ), 'Не удалось сохранить или загрузить состояние. Ваш текст оставлен для повтора.');
   if (!isCurrent(owner, epoch, run)) throw Object.assign(new Error('Сессия изменилась.'), { name: 'PreparationWaitStopped' });
+  if (suffix === '/acquaintance/answers' || suffix === '/acquaintance/consent') {
+    const expected = model?.readiness?.assignment_id ?? model?.assignment_id;
+    const shownProfile = model?.state?.profile_revision;
+    if ((expected != null && result?.assignment_id != null && result.assignment_id !== expected) ||
+        (shownProfile && result?.profile_revision !== shownProfile)) {
+      throw new ApiResponseError('W02_ANSWERS_STALE', 409, { code: 'W02_ANSWERS_STALE' });
+    }
+  }
   checkAssignedProgram(result?.assigned_assessment);
   return result;
 };
@@ -258,7 +241,7 @@ const answersPayload = (values, confirm, revision = model.state?.answers_revisio
   confirm,
   ...(!optionalAnswers() && revision ? { expected_answers_revision: revision } : {}),
 });
-const answersStale = (error) => error?.code === 'W02_ANSWERS_STALE' || String(error?.message).startsWith('W02_ANSWERS_STALE:');
+const answersStale = (error) => error?.code === 'W02_ANSWERS_STALE' || String(error?.message).split(':', 1)[0] === 'W02_ANSWERS_STALE';
 
 const loadAcquaintance = async () => {
   const owner = identity(), epoch = state.identityEpoch, run = generation;
@@ -267,11 +250,13 @@ const loadAcquaintance = async () => {
   if (!isCurrent(owner, epoch, run) || requestNo !== acquaintanceRequest) {
     throw Object.assign(new Error('Состояние знакомства изменилось.'), { name: 'PreparationWaitStopped' });
   }
-  if (dashboardEntryAssignmentId != null && next.assignment_id !== dashboardEntryAssignmentId) {
+  const assignedId = next.readiness?.assignment_id ?? next.assignment_id;
+  if ((dashboardEntryAssignmentId != null && next.assignment_id !== dashboardEntryAssignmentId) ||
+      (assignedId != null && [next.assignment_id, next.state?.assignment_id, next.assigned_assessment?.assignment_id]
+        .some(id => id != null && id !== assignedId))) {
     throw new Error('Назначение изменилось. Откройте актуальную карточку в «Моих оценках».');
   }
   const nextScope = onboardingScopeKey(owner, next);
-  if (next.one_reply_mandate || model?.one_reply_mandate) confirmedCases.clear();
   const dirty = nextScope === scopeKey && !next.mandatory_complete ? unsavedAnswers() : {};
   scopeKey = nextScope;
   model = next;
@@ -327,10 +312,14 @@ const matchesIssueReceipt = (receipt, command) => Boolean(receipt?.id && receipt
   receipt.operation_id === command.operation_id && receipt.assignment_id === command.assignment_id &&
   receipt.questionnaire_revision_id === command.questionnaire_revision_id);
 
-const closeDialog = () => {
+const closeDialog = ({ refreshSummary = false } = {}) => {
   const dialog = document.getElementById('onboarding-dialog');
+  const trigger = dialogReturnFocus;
   dialog.close(); dialogState = null;
-  dialogReturnFocus?.focus({ preventScroll: true }); dialogReturnFocus = null;
+  dialogReturnFocus = null;
+  if (refreshSummary) renderOnboarding();
+  const focus = refreshSummary && trigger?.id ? document.getElementById(trigger.id) : trigger;
+  focus?.focus({ preventScroll: true });
 };
 const openDialog = (kind, trigger) => {
   if (busy || reviewMode || (kind === 'answers' && model?.mandatory_complete)) return;
@@ -340,6 +329,7 @@ const openDialog = (kind, trigger) => {
   dialogReturnFocus = trigger;
   dialogState = { kind, pending: false };
   const isAnswers = kind === 'answers';
+  const draftBeforeEdit = isAnswers && !optionalAnswers() ? unsavedAnswers() : null;
   let answersRevision = model.state?.answers_revision;
   let editorBase = { ...savedAnswers };
   const issueFields = ['ФИО', optionalAnswers() ? 'Учебное заведение' : 'Организация', ...(optionalAnswers() ? [] : ['Должность']), 'Роль'];
@@ -368,8 +358,7 @@ const openDialog = (kind, trigger) => {
   if (!issueDraft) {
     try { issueDraft = JSON.parse(window.sessionStorage.getItem(issueKey) || 'null'); } catch { /* Memory fallback. */ }
   }
-  if (field) field.value = issueFields.includes(issueDraft?.field) ? issueDraft.field
-    : currentMandate() && state.onboardingIndex === summaryIndex() ? (currentMandate().position ? 'Роль' : 'Должность') : 'ФИО';
+  if (field) field.value = issueFields.includes(issueDraft?.field) ? issueDraft.field : 'ФИО';
   const saveIssueDraft = () => {
     const prior = issueDrafts.get(scope) || issueDraft;
     const draft = { field: field.value, text: inputs[0].value,
@@ -382,9 +371,18 @@ const openDialog = (kind, trigger) => {
     input.value = isAnswers ? answers[input.name] || '' : issueDraft?.text || '';
     if (!isAnswers) input.addEventListener('input', saveIssueDraft);
   }
-  dialog.querySelector('[data-cancel]').addEventListener('click', closeDialog);
-  dialog.querySelector('.onboarding-dialog-close').addEventListener('click', closeDialog);
-  const cancel = (event) => { event.preventDefault(); if (!dialogState?.pending) closeDialog(); };
+  const discard = () => {
+    const refreshSummary = isAnswers && current();
+    if (refreshSummary && draftBeforeEdit) {
+      // При конфликте повторное чтение может включить отклонённую правку в черновик.
+      answers = { ...savedAnswers, ...draftBeforeEdit };
+      writeDraft();
+    }
+    closeDialog({ refreshSummary });
+  };
+  dialog.querySelector('[data-cancel]').addEventListener('click', discard);
+  dialog.querySelector('.onboarding-dialog-close').addEventListener('click', discard);
+  const cancel = (event) => { event.preventDefault(); if (!dialogState?.pending) discard(); };
   dialog.oncancel = cancel;
   dialog.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -403,7 +401,7 @@ const openDialog = (kind, trigger) => {
       return;
     }
     if (empty && !(isAnswers && optionalAnswers())) { errorNode.textContent = isAnswers ? 'Заполните ответ. Можно написать «Не знаю».' : 'Опишите неточность.'; errorNode.hidden = false; empty.focus(); return; }
-    if (isAnswers && !Object.keys(changes).length) { closeDialog(); return; }
+    if (isAnswers && !Object.keys(changes).length) { discard(); return; }
     const message = isAnswers ? '' : 'Поле: ' + field.value + '\n' + inputs[0].value;
     const showIssueReceipt = () => {
       issueDrafts.delete(scope);
@@ -423,6 +421,10 @@ const openDialog = (kind, trigger) => {
     dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = true; });
     try {
       if (isAnswers) {
+        if (!optionalAnswers()) writeDraft({ ...unsavedAnswers(), ...changes });
+        const status = dialog.querySelector('[role="status"]');
+        status.textContent = 'Сохраняем ответы. Подтверждение сводки станет доступно после ответа сервера.';
+        status.hidden = false;
         const payload = answersPayload(changes, false, answersRevision);
         const result = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(payload) });
         if (!current()) return;
@@ -430,7 +432,7 @@ const openDialog = (kind, trigger) => {
           throw new Error('Сохранение ответов не подтверждено. Ваш текст оставлен для повтора.');
         }
         model.state = result; savedAnswers = { ...result.answers_json }; answers = { ...savedAnswers }; writeDraft();
-        closeDialog(); renderOnboarding(); document.getElementById('onboarding-edit-answers')?.focus();
+        closeDialog({ refreshSummary: true });
       } else {
         const prior = issueDrafts.get(scope) || issueDraft;
         const command = prior?.command?.message === message ? prior.command
@@ -447,13 +449,21 @@ const openDialog = (kind, trigger) => {
       if (isAnswers && current() && answersStale(error)) {
         try {
           await loadAcquaintance();
-          if (current()) {
-            for (const input of inputs) {
-              if (!(input.name in changes)) input.value = savedAnswers[input.name] || '';
-            }
-            editorBase = { ...savedAnswers };
-            answersRevision = model.state?.answers_revision;
+          if (!isCurrent(owner, epoch, run) || state.currentScreen !== 'onboarding') return;
+          if (scopeKey !== scope || model.mandatory_complete) {
+            closeDialog();
+            if (model.readiness.status !== 'ready') return openAcquaintanceWaiting(model.readiness);
+            state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
+            errorMessage = scopeKey !== scope ? 'Назначение изменилось. Проверьте сведения для новой оценки.'
+              : acquaintanceErrorMessage({ code: 'W02_ANSWERS_FROZEN' });
+            renderOnboarding({ focus: true });
+            return;
           }
+          for (const input of inputs) {
+            if (!(input.name in changes)) input.value = savedAnswers[input.name] || '';
+          }
+          editorBase = { ...savedAnswers };
+          answersRevision = model.state?.answers_revision;
         } catch { /* Leave the draft open for another attempt. */ }
       }
       if (!isAnswers && current()) {
@@ -473,7 +483,11 @@ const openDialog = (kind, trigger) => {
       }
       if (current()) { errorNode.textContent = acquaintanceErrorMessage(error); errorNode.hidden = false; errorNode.focus(); }
     } finally {
-      if (current() && dialogState) { dialogState.pending = false; dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = false; }); }
+      if (current() && dialogState) {
+        dialogState.pending = false;
+        if (isAnswers) dialog.querySelector('[role="status"]').hidden = true;
+        dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = false; });
+      }
     }
   });
   dialog.showModal(); (field || inputs[0])?.focus();
@@ -510,8 +524,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
   const bubble = onboardingPanel.querySelector('.onboarding-copy > .onboarding-bubble');
   const readinessActions = document.getElementById('onboarding-actions');
   if (featureList.contains(readinessActions)) bubble.append(readinessActions);
-  const mandate = step.action === 'confirm' && currentMandate();
-  featureList.innerHTML = (step.body || '') + (mandate ? mandateHtml(mandate) : '');
+  featureList.innerHTML = step.body || '';
   const input = onboardingPanel.querySelector('.onboarding-answer');
   if (optionalAnswers()) input.maxLength = 4000;
   else input.removeAttribute('maxlength');
@@ -555,7 +568,6 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     }
     if (step.action === 'confirm' && !model?.mandatory_complete) secondary('onboarding-edit-answers', 'Изменить мои ответы', 'answers');
     if (step.action === 'consent' || step.action === 'confirm') secondary('onboarding-report-issue', 'Сообщить о неточности', 'issue');
-    if (mandate) secondary('onboarding-refresh-mandate', 'Обновить сведения', 'refresh');
   }
   document.getElementById('onboarding-messages').innerHTML = standalone ? '' : all.slice(0, reviewMode ? readinessIndex() : index).map((prior, priorIndex) => {
     const historical = priorIndex === summaryIndex() ? { ...prior, body: summaryHtml() } : prior;
@@ -570,19 +582,6 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     : step.button || 'Далее';
   onboardingNext.hidden = historyOnly;
   onboardingNext.disabled = loading || busy || (!loadFailed && step.action === 'consent' && !model?.readiness?.briefing?.consent_text);
-  if (mandate) {
-    const group = featureList.querySelector('.onboarding-mandate');
-    const update = () => {
-      onboardingNext.disabled = busy || !mandateComplete(mandate);
-      if (group) group.querySelector('output').textContent = 'Отмечено ' + confirmedCases.size + ' из ' + mandate.cases.length;
-    };
-    group?.addEventListener('change', ({ target }) => {
-      if (target.checked) confirmedCases.add(target.value);
-      else confirmedCases.delete(target.value);
-      update();
-    });
-    update();
-  }
   onboardingSkip.hidden = true;
   const primaryAction = !standalone || ['start', 'retry', 'dashboard'].includes(step.action);
   onboardingNext.classList.toggle('primary-button', primaryAction);
@@ -597,7 +596,7 @@ export const renderOnboarding = ({ focus = false } = {}) => {
     if (onboardingPanel.classList.contains('hidden')) return;
     const current = onboardingPanel.querySelector('.onboarding-copy');
     const error = document.getElementById('onboarding-error');
-    if (mandate && errorMessage) error.scrollIntoView({ block: 'center' });
+    if (errorMessage) error.scrollIntoView({ block: 'center' });
     else if (!standalone) {
       const history = document.getElementById('onboarding-history');
       history.scrollTop += current.getBoundingClientRect().top - history.getBoundingClientRect().top;
@@ -645,7 +644,7 @@ const beginPreparation = () => {
         } catch { /* The original conflict remains distinct from a job failure. */ }
         if (!current()) return;
       }
-      preparationError = error.code === 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' ? { kind: 'mandate', message: error.message }
+      preparationError = error.code === 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED' ? { kind: 'profile_confirmation', message: error.message }
         : error.code === 'ASSESSMENT_PROFILE_PREPARE_FAILED' ? { kind: 'assigned_profile' }
         : error.status === 403 ? { kind: 'access' } : error.status === 409 ? { kind: 'conflict' }
           : error.status >= 500 ? { kind: 'service' } : { kind: 'network' };
@@ -704,7 +703,7 @@ export const goBackInOnboarding = () => {
 };
 
 const advance = async (override = null) => {
-  if (loading || busy || (menuEntry && reviewMode)) return;
+  if (loading || busy || dialogState || (menuEntry && reviewMode)) return;
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   captureInput();
   const step = override || steps()[state.onboardingIndex];
@@ -759,17 +758,13 @@ const advance = async (override = null) => {
       state.onboardingIndex += 1; persistProgress();
     } else if (step.action === 'confirm') {
       if (!model.mandatory_complete) {
-        const mandate = currentMandate();
-        if (mandate && !mandateComplete(mandate)) return;
+        if (model.readiness.briefing?.question_schema?.variant === 'corporate' && !model.state?.answers_revision) {
+          throw new ApiResponseError('W02_ANSWERS_STALE', 409, { code: 'W02_ANSWERS_STALE' });
+        }
         const overLimit = answerTooLong(answers);
         if (overLimit) throw new Error(overLimit.message);
         const payload = answersPayload(answers, true);
-        if (mandate) payload.one_reply_mandate = {
-          assignment_id: mandate.assignment_id, revision: mandate.revision,
-          confirmed_cases: mandate.cases.map(({ id }) => id),
-        };
         model.state = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(payload) });
-        confirmedCases.clear();
         savedAnswers = { ...model.state.answers_json }; model.mandatory_complete = true;
         writeDraft();
       }
@@ -803,15 +798,17 @@ const advance = async (override = null) => {
     if (isCurrent(owner, epoch, run)) {
       if (isRetiredSpecialistError(error)) return leaveRetiredAssignment(owner, epoch, run);
       errorMessage = acquaintanceErrorMessage(error);
-      if (answersStale(error) || (step.action === 'confirm' && ['ONE_REPLY_MANDATE_STALE', 'ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED'].includes(error.code))) {
-        confirmedCases.clear();
+      if (answersStale(error)) {
+        const previousScope = scopeKey;
+        const previousPosition = displayedPosition();
         try {
           await loadAcquaintance();
           if (!isCurrent(owner, epoch, run)) return;
           if (model.readiness.status !== 'ready') return openAcquaintanceWaiting(model.readiness);
           state.onboardingIndex = resumeOnboardingIndex(model, model.onboarding);
-          errorMessage = model.mandatory_complete ? ''
-            : (answersStale(error) ? acquaintanceErrorMessage(error) : error.message);
+          if (previousScope !== scopeKey) errorMessage = 'Назначение изменилось. Проверьте сведения для новой оценки.';
+          else if (previousPosition !== displayedPosition()) errorMessage = 'Должность изменилась. Проверьте обновлённые сведения перед подтверждением.';
+          else if (model.mandatory_complete) errorMessage = '';
         } catch {
           if (isCurrent(owner, epoch, run)) loadFailed = true;
         }
@@ -852,7 +849,7 @@ export const initOnboarding = () => {
   });
   onboardingStepBackButton.addEventListener('click', goBackInOnboarding);
   window.addEventListener('agent4k:assessment-context-cleared', () => {
-    closeDialog(); issueDrafts.clear(); confirmedCases.clear();
+    closeDialog(); issueDrafts.clear();
     generation += 1; preparationTask?.controller.abort(); preparationTask = null;
     progressTail = Promise.resolve();
     for (const key of draftKeys) { try { window.sessionStorage.removeItem(key); } catch { /* No storage access. */ } }

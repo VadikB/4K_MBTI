@@ -35,18 +35,17 @@ def w02(or_db, monkeypatch):
         }))
         s.acquaintance = f"/users/{s.participant}/acquaintance"
         initial = payload(s.owner.get(s.acquaintance))
-        offer = initial["one_reply_mandate"]
-        s.mandate = {"revision": offer["revision"], "assignment_id": s.assignment,
-                     "confirmed_cases": [case["id"] for case in offer["cases"]]}
-        s.consent = payload(s.owner.post(s.acquaintance + "/consent", json={
+        assert initial["assignment_id"] == s.assignment and "one_reply_mandate" not in initial
+        payload(s.owner.post(s.acquaintance + "/consent", json={
             "version": initial["readiness"]["briefing"]["consent_version"],
         }))
+        s.consent = payload(s.owner.get(s.acquaintance))["state"]
         yield s
 
 
 def _confirm(s, state, answers):
     return payload(s.owner.put(s.acquaintance + "/answers", json={
-        "answers": answers, "confirm": True, "one_reply_mandate": s.mandate,
+        "answers": answers, "confirm": True,
         "expected_answers_revision": state["answers_revision"],
     }))
 
@@ -82,6 +81,11 @@ def test_old_tab_cannot_overwrite_saved_w02(w02):
 
     # Повтор без ревизии со всеми уже принятыми значениями не меняет квитанцию.
     assert payload(s.owner.put(route, json={"answers": current, "confirm": False}))["answers_revision"] == saved["answers_revision"]
+    # Даже если три текста уже сохранены, чужая вкладка не может подтвердить их без текущей ревизии.
+    for fields in ({}, {"expected_answers_revision": initial["answers_revision"]}):
+        body = {"answers": current, "confirm": True, **fields}
+        assert payload(s.owner.put(route, json=body), 409)["detail"].startswith("W02_ANSWERS_STALE")
+    assert not payload(s.owner.get(s.acquaintance))["mandatory_complete"]
     corrected = {**current, "answer_2": old["answers"]["answer_2"]}
     rebased = payload(s.owner.put(route, json={"answers": corrected, "confirm": False,
                                              "expected_answers_revision": saved["answers_revision"]}))
@@ -97,6 +101,7 @@ def test_old_tab_cannot_overwrite_saved_w02(w02):
         assert before["profile_id"] == after["profile_id"]
         assert before["plan_checksum"] == after["plan_checksum"]
         context = after["plan_json"]["profile"]["content"]["user_context"]
+        assert "one_reply_mandate" not in context and context["acquaintance_answers"]["assignment_id"] == s.assignment
         assert [context[k] for k in ("regular_tasks", "decision_situations", "constraints_and_interactions")] == list(corrected.values())
 
 

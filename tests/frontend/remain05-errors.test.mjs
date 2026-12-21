@@ -15,6 +15,7 @@ for (const action of ['answer', 'consent', 'progress']) {
         name === 'opaque409' ? { status: 409, requestId: 'reference-only' } : { name });
       const context = vm.createContext({
         loading: false, busy: false, reviewMode: false, menuEntry: false, loadFailed: false, generation: 1,
+        dialogState: null,
         answers: { answer_1: 'Unsaved synthetic answer' }, savedAnswers: {},
         errorMessage: '', notice: '', model: { mandatory_complete: false, readiness: { briefing: { consent_version: 1 } } },
         state: { identityEpoch: 1, onboardingIndex: 2, currentScreen: 'onboarding' },

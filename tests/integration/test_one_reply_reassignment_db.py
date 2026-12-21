@@ -1,7 +1,7 @@
-"""Подтверждённые ответы прежнего назначения не подтверждают полномочия нового."""
+"""Прежняя анкета остаётся в истории. Для новой выдачи участник подтверждает только три ответа."""
 import pytest
 
-from Api import acquaintance, m8_descriptive_report
+from Api import m5_one_reply_catalog as catalog, m8_descriptive_report, participant_profile
 from Api.assessment import one_reply, one_reply_confirmation, one_reply_templates
 from Api.m8_descriptive_report import _profile_context
 from tests.assessment_assignment_fixtures import payload
@@ -14,13 +14,14 @@ from tests.one_reply_support import FUNCTION
 pytestmark = pytest.mark.integration
 
 
-def _submit(offer):
-    return {"answers": ANSWERS, "confirm": True, "one_reply_mandate": {
-        "assignment_id": offer["assignment_id"], "revision": offer["revision"],
-        "confirmed_cases": [case["id"] for case in offer["cases"]]}}
+def _submit(form):
+    assert "one_reply_mandate" not in form
+    return {"answers": ANSWERS, "confirm": True, "expected_answers_revision": form["state"]["answers_revision"]}
 
 
 def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, monkeypatch):
+    # Имя сценария входит в обязательную квитанцию UI-05/06. В текущей форме
+    # проверяем свежую ревизию ответов, а прежние полномочия читаем только из истории.
     def simulated_test(connection):
         one_reply.require_stand(connection)
         return "shared_test"
@@ -38,19 +39,32 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
         first = issue(s, program, s.participant, "test-24-first")
         initial = payload(s.owner.get(path))
         payload(s.owner.post(path + "/consent", json={"version": initial["readiness"]["briefing"]["consent_version"]}))
-        submitted = _submit(initial["one_reply_mandate"])
-        confirmed = one_reply_confirmation.confirmed
+        original = _submit(payload(s.owner.get(path)))
+        with s.connect() as c:
+            scope = one_reply_confirmation.scope(c, s.participant, initial["readiness"])
+            offer = one_reply_confirmation.public(scope, FUNCTION)
+        old_form = {"assignment_id": first, "revision": offer["revision"],
+                    "confirmed_cases": [case["id"] for case in offer["cases"]]}
+        submitted = {"answers": ANSWERS, "confirm": True, "one_reply_mandate": old_form}
+        assert payload(s.owner.put(answers, json=submitted), 409)["detail"] == "ONE_REPLY_MANDATE_STALE"
+        corporate_answers = participant_profile.corporate_answers
 
-        def legacy_confirmation(*args):
-            return {key: value for key, value in confirmed(*args).items() if key != "schema_version"}
+        def historical_answers(items):
+            return {**corporate_answers(items), "decision_situations": {
+                "function": FUNCTION, "assignment_id": first, "revision": offer["revision"],
+                "conditions_checksum": one_reply_confirmation.CONDITIONS_SHA256,
+                "confirmed_cases": [item["sha256"] for item in catalog.trusted_manifest()["cases"]], "facts": {},
+            }}
 
-        # Write the 2.2.33 shape once. Read and replay it with the current readers.
+        # Один профиль формата 2.2.33. Повтор читается штатным кодом после снятия подмены.
         with monkeypatch.context() as legacy:
-            legacy.setattr(acquaintance, "MANDATE_FIELD", "decision_situations")
-            legacy.setattr(one_reply_confirmation, "confirmed", legacy_confirmation)
+            legacy.setattr(participant_profile, "corporate_answers", historical_answers)
             legacy.setattr(m8_descriptive_report, "freeze_w02_wire", lambda _content: {})
-            payload(s.owner.put(answers, json=submitted))
+            payload(s.owner.put(answers, json=original))
         payload(s.owner.put(answers, json=submitted))
+        invalid = {**old_form, "revision": "0" * 64}
+        assert payload(s.owner.put(answers, json={**submitted, "one_reply_mandate": invalid}),
+                       409)["detail"] == "ONE_REPLY_MANDATE_STALE"
         assert payload(s.owner.post(path + "/resolve-profile"))["mandatory_complete"]
         with s.connect() as c:
             before = c.execute("SELECT profile_id,plan_checksum,plan_json FROM assessments WHERE assignment_id=%s",
@@ -64,12 +78,13 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
         payload(s.admin.post(f"{s.assign_path}/{first}/cancel", json={"operation_id": "test-24-cancel"}))
         second = issue(s, program, s.participant, "test-24-second")
         current = payload(s.owner.get(path))
-        assert second != first and current["one_reply_mandate"]["assignment_id"] == second
+        assert second != first and current["assignment_id"] == second
         assert not current["mandatory_complete"] and current["state"]["answers_confirmed_at"] is None
         assert current["state"]["answers_json"] == ANSWERS
         assert payload(s.owner.put(answers, json=submitted), 409)["detail"] == "ONE_REPLY_MANDATE_STALE"
+        assert payload(s.owner.put(answers, json=original), 409)["detail"].startswith("W02_ANSWERS_STALE")
         payload(s.owner.post(path + "/resolve-profile"), 409)
-        data = _submit(current["one_reply_mandate"])
+        data = _submit(current)
         with monkeypatch.context() as foreign_scope:
             with organization(or_db, foreign_scope, program, code="foreign") as foreign:
                 foreign_id = issue(foreign, program, foreign.participant, "test-24-foreign")
@@ -77,20 +92,27 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
                 foreign_state = payload(foreign.owner.get(foreign_path))
                 payload(foreign.owner.post(foreign_path + "/consent", json={
                     "version": foreign_state["readiness"]["briefing"]["consent_version"]}))
-                foreign_data = {**data, "one_reply_mandate": {**data["one_reply_mandate"], "assignment_id": foreign_id}}
+                assert foreign_id != second
+                assert payload(foreign.owner.put(foreign_path + "/answers", json=data),
+                               409)["detail"].startswith("W02_ANSWERS_STALE")
+                foreign_data = {**submitted, "one_reply_mandate": {**old_form, "assignment_id": foreign_id}}
                 assert payload(foreign.owner.put(foreign_path + "/answers", json=foreign_data),
                                409)["detail"] == "ONE_REPLY_MANDATE_STALE"
                 assert not payload(foreign.owner.get(foreign_path))["mandatory_complete"]
         payload(s.admin.post(s.path + "/members", json={**member, "role_description": "Руководитель проекта"}))
-        assert payload(s.owner.put(answers, json=data), 409)["detail"] == "ONE_REPLY_MANDATE_STALE"
+        assert payload(s.owner.put(answers, json=data), 409)["detail"].startswith("W02_ANSWERS_STALE")
         latest = payload(s.owner.get(path))
-        data = _submit(latest["one_reply_mandate"])
-        data["expected_answers_revision"] = latest["state"]["answers_revision"]
+        assert latest["state"]["answers_revision"] != data["expected_answers_revision"]
+        assert latest["state"]["profile_revision"] != current["state"]["profile_revision"]
+        # Квитанция повтора сохранённого поля не должна незаметно подтвердить новую должность.
+        replay = payload(s.owner.put(answers, json={**data, "confirm": False}))
+        assert replay["profile_revision"] == latest["state"]["profile_revision"]
+        data = _submit(latest)
         long_answer = "  " + "я" * 3995 + "Я  "
         assert len(long_answer) == 4000
         data["answers"] = {**ANSWERS, "answer_3": long_answer}
 
-        def reject(*args):
+        def reject(*args, **kwargs):
             raise ValueError("ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED")
 
         with monkeypatch.context() as fault:
@@ -115,8 +137,9 @@ def test_new_assignment_requires_fresh_mandate_even_with_same_answers(or_db, mon
             assert row["profile_id"] != before["profile_id"]
             assert row["plan_json"]["m8_descriptive_wire"]["version"] == "1.1.0"
             user = row["plan_json"]["profile"]["content"]["user_context"]
-            assert user["one_reply_mandate"]["assignment_id"] == second
-            assert user["one_reply_mandate"]["function"] == "Руководитель проекта"
+            assert "one_reply_mandate" not in user
+            assert user["acquaintance_answers"]["assignment_id"] == second
+            assert user["position_or_status"] == "Руководитель проекта"
             assert user["decision_situations"] == ANSWERS["answer_2"]
             assert user["constraints_and_interactions"] == long_answer
             assert [item["raw_answer"] for item in user["acquaintance_answers"]["items"]] == list(data["answers"].values())
@@ -150,7 +173,7 @@ def test_pause_new_m4_profiles_preserves_started_assessment(or_db, monkeypatch):
         for uid, (client, path) in paths.items():
             state = payload(client.get(path))
             payload(client.post(path + "/consent", json={"version": state["readiness"]["briefing"]["consent_version"]}))
-            forms[uid] = state["one_reply_mandate"]
+            forms[uid] = payload(client.get(path))
 
         payload(s.owner.put(paths[s.participant][1] + "/answers", json=_submit(forms[s.participant])))
         s.identity = payload(s.owner.post(f"/users/assessment/assignments/{started}/prepare"))["assessment_id"]
@@ -175,10 +198,12 @@ def test_pause_new_m4_profiles_preserves_started_assessment(or_db, monkeypatch):
         }), 409)["detail"] == "PROGRAM_ASSIGNMENT_REF_MISMATCH"
 
         pending_path = paths[pending_user][1]
-        assert payload(pending_owner.get(pending_path))["one_reply_mandate"] == forms[pending_user]
+        still_pending = payload(pending_owner.get(pending_path))
+        assert still_pending["assignment_id"] == pending
+        assert _submit(still_pending) == _submit(forms[pending_user])
         payload(s.admin.post(f"{s.assign_path}/{pending}/cancel", json={"operation_id": "pause-cancel-pending"}))
         assert payload(pending_owner.put(pending_path + "/answers", json=_submit(forms[pending_user])), 409)[
-            "detail"] == "ONE_REPLY_MANDATE_STALE"
+            "detail"] == "W02_ACQUAINTANCE_NOT_READY"
         assert payload(s.admin.post(f"{s.assign_path}/{started}/cancel", json={"operation_id": "pause-protect-started"}),
                        409)["detail"] == "ASSIGNMENT_ALREADY_STARTED"
 

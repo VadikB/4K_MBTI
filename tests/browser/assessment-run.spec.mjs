@@ -1914,7 +1914,7 @@ for (const stage of ['read', 'draft', 'submit']) {
   });
 }
 
-test('OR-05 знакомство с назначенной программой и уточнение полномочий', async ({ page }) => {
+test('OR-05 знакомство с назначенной программой и уточнение профиля', async ({ page }) => {
   const user = { id: 8, email: 'synthetic@example.test', full_name: 'Участник' };
   const assigned = { assessment_id: identity, assignment_id: 1, status: 'awaiting_profile',
     timing: { time_budget_seconds: 7200, calendar_window_seconds: 259200 }, execution_contract: 'one_reply_v1', planned_total: 8 };
@@ -1943,7 +1943,7 @@ test('OR-05 знакомство с назначенной программой 
   await expect(panel).not.toContainText('виртуальный собеседник');
   acquaintance.onboarding = { status: 'completed', current_step: 8 };
   await page.reload();
-  await expect(panel).toContainText('роль и полномочия для всех ситуаций');
+  await expect(panel).toContainText('Проверьте должность и роль в оценке');
   await expect(panel.getByRole('button', { name: 'Проверить ещё раз' })).toBeVisible();
   // Cached acquaintance from before retirement must not re-open the old instructions or request a new plan.
   const writes = [];
