@@ -36,6 +36,20 @@ class UnprovenDialogueWork(ValueError):
     pass
 
 
+def review_messages(c, source, job):
+    payload = job['payload']
+    repair = payload.get('review_repair')
+    previous = None
+    if repair and as_review.uses_catalog(source):
+        prior = c.execute(
+            "SELECT response_json FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s",
+            (job['id'], payload['review_repair_attempt_token'])).fetchone()
+        require(prior is not None, 'AS_REVIEW_REPAIR_SOURCE_MISSING')
+        previous = prior['response_json'].get('content')
+    return messages(source, 'review', candidate=payload['candidate'], previous_error=payload.get('repair'),
+                    review_repair=repair, previous_output=previous)
+
+
 def context(c,job):
     lock_purge(c)
     assignment = assignment_scope(c, job['assessment_id'], lock=True)
@@ -60,16 +74,7 @@ def context(c,job):
         return messages(source,'generation',previous_error=payload.get('repair'),
                         content_patch=payload.get('content_patch'))
     if kind=='review':
-        repair = payload.get('review_repair')
-        previous = None
-        if repair and as_review.uses_catalog(source):
-            prior = c.execute(
-                "SELECT response_json FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s",
-                (job['id'], payload['review_repair_attempt_token'])).fetchone()
-            require(prior is not None, 'AS_REVIEW_REPAIR_SOURCE_MISSING')
-            previous = prior['response_json'].get('content')
-        return messages(source,'review',candidate=payload['candidate'],previous_error=payload.get('repair'),
-                        review_repair=repair,previous_output=previous)
+        return review_messages(c, source, job)
     if kind=='dialogue':
         if compiled_as.enabled(source):
             return messages(source,'dialogue',action=compiled_dialogue.context(

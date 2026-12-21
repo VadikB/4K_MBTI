@@ -20,6 +20,20 @@ from Api.llm.priority import shared_slots, owns_slot
 logger = logging.getLogger("agent4k.deepseek.gateway")
 
 
+def completion_payload(model, messages, parameters):
+    """Тело запроса из применённых параметров, общих для отправки и её квитанции."""
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": parameters["temperature"],
+        "thinking": parameters["thinking"],
+        "response_format": parameters["response_format"],
+    }
+    if parameters["max_tokens"] is not None:
+        payload["max_tokens"] = int(parameters["max_tokens"])
+    return payload
+
+
 def _read_completion(response, *, sent, transport_attempts, started_at):
     raw = b""
     try:
@@ -184,15 +198,6 @@ class DeepSeekGateway:
                 sent={}, provider={"transport_attempts": [], "queue_wait_ms": queue_wait_ms},
             )
 
-        request_payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "thinking": thinking,
-            "response_format": response_format,
-        }
-        if max_tokens is not None:
-            request_payload["max_tokens"] = int(max_tokens)
         sent = {
             "provider": "deepseek",
             "endpoint": f"{self.base_url}/chat/completions",
@@ -204,6 +209,7 @@ class DeepSeekGateway:
             "gateway_version": GATEWAY_VERSION,
             "contract": {"version": contract["version"], "checksum": contract["checksum"]},
         }
+        request_payload = completion_payload(self.model, messages, sent["parameters"])
         payload = json.dumps(request_payload).encode("utf-8")
         last_error: Exception | None = None
         transport_attempts: list[dict[str, object]] = []

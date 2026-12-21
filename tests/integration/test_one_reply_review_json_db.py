@@ -12,7 +12,7 @@ from psycopg.conninfo import conninfo_to_dict
 import pytest
 
 from Api import auth_service, routes, web_session_service
-from Api.assessment import one_reply, one_reply_confirmation, one_reply_templates, runtime, storage, worker
+from Api.assessment import one_reply, one_reply_confirmation, one_reply_templates, recovery, runtime, storage, worker
 from Api.config import settings
 from scripts.release_specialist_test import publish_test_one_reply
 from tests.assessment_assignment_fixtures import LOCAL_SUPERADMIN_EMAIL, payload, release_db  # noqa: F401
@@ -168,6 +168,26 @@ def _attempts(scenario, work):
             FROM assessment_llm_attempts WHERE work_id=%s ORDER BY created_at,id""", (work["id"],)).fetchall()
 
 
+def _retry_commands(scenario, work, view, card):
+    target = {"work_id": str(work["id"]), "situation_id": str(work["situation_id"]),
+              "failure_version": work["attempt"]}
+    participant = {**target, "kind": "retry", "expected_position": view["position"],
+                   "expected_revision": view["current_situation"]["revision"]}
+    operator = {**target, "problem_reference": card["reference"]}
+    return ((scenario.owner, scenario.url + "/runtime/commands", participant),
+            (scenario.platform, f"{scenario.url}/work/{work['id']}/retry", operator))
+
+
+def _assert_same_request_blocked(scenario, work, view, card):
+    assert view["retry_target"] is None and "retry" not in view["allowed_actions"]
+    assert not card.get("operator_actions")
+    for client, url, command in _retry_commands(scenario, work, view, card):
+        response = payload(client.post(url, json={**command, "request_id": "same-review"}), expected=409)
+        assert response["detail"] == recovery.REVIEW_REQUEST_UNCHANGED
+        assert "recovery_receipt" not in response
+        assert "response_example" not in str(response) and "attempt_token" not in str(response)
+
+
 def test_permanent_400_manual_series_and_restart_of_saved_review(written_assignment, transport, monkeypatch):
     _, bodies = transport
     with written_assignment() as scenario:
@@ -188,46 +208,44 @@ def test_permanent_400_manual_series_and_restart_of_saved_review(written_assignm
             request[0]["content"] = json.dumps(system, ensure_ascii=False)
             return request
 
-        def retry(index):
-            view = payload(scenario.owner.get(scenario.url + "/runtime"))
-            current = view["current_situation"]
-            assert current["state"] == "failed" and view["elapsed_seconds"] == 0
-            command = {**view["retry_target"], "request_id": f"review-recovery-{index}", "kind": "retry",
-                       "expected_position": view["position"], "expected_revision": current["revision"]}
-            url = scenario.url + "/runtime/commands"
-            receipt = payload(scenario.owner.post(url, json=command))["recovery_receipt"]
-            assert payload(scenario.owner.post(url, json=command))["recovery_receipt"] == receipt
-            assert receipt["work_id"] == str(review["id"])
-
         with monkeypatch.context() as earlier:
             earlier.setattr(worker, "messages", earlier_review_messages)
-            for attempt in range(1, 4):
-                if attempt > 1:
-                    retry(attempt)
-                _run_dispatcher(review["id"])
-                failed = _work(scenario, 0, "review")
-                assert (failed["id"], failed["state"], failed["attempt"]) == (review["id"], "failed", attempt)
-                with scenario.connect() as connection:
-                    assert worker.claim(connection, review["id"]) is None
-                card = _card(scenario, failed)
-                diagnosis = card["history"][-1]["diagnosis"]
-                assert diagnosis["attempts"] == {"number": 1, "limit": 3}
-                assert (diagnosis["http_status"], diagnosis["error_code"]) == (400, "AS_REVIEW_PROVIDER_FAILED")
+            _run_dispatcher(review["id"])
+            failed = _work(scenario, 0, "review")
+            assert (failed["id"], failed["state"], failed["attempt"]) == (review["id"], "failed", 1)
+            view = payload(scenario.owner.get(scenario.url + "/runtime"))
+            card = _card(scenario, failed)
+            diagnosis = card["history"][-1]["diagnosis"]
+            assert diagnosis["attempts"] == {"number": 1, "limit": 3}
+            assert (diagnosis["http_status"], diagnosis["error_code"]) == (400, "AS_REVIEW_PROVIDER_FAILED")
+            _assert_same_request_blocked(scenario, failed, view, card)
+            assert _work(scenario, 0, "review") == failed
+            with scenario.connect() as connection:
+                assert worker.claim(connection, review["id"]) is None
 
         previous = _attempts(scenario, review)
-        assert len(bodies) == 4 and len(previous) == 3
-        assert all(row["disposition"] == "rejected" for row in previous)
-        assert all(len(row["response_json"]["provider"]["transport_attempts"]) == 1 for row in previous)
-        assert all(row["messages_json"] == previous[0]["messages_json"] for row in previous)
+        assert len(bodies) == 2 and len(previous) == 1
+        assert previous[0]["disposition"] == "rejected"
+        assert len(previous[0]["response_json"]["provider"]["transport_attempts"]) == 1
         assert _snapshot(scenario) == before
 
-        retry(4)
+        view = payload(scenario.owner.get(scenario.url + "/runtime"))
+        assert view["retry_target"]["work_id"] == str(review["id"])
+        card = _card(scenario, failed)
+        owner, operator = _retry_commands(scenario, failed, view, card)
+        client, url, command = owner
+        command = {**command, "request_id": "review-recovery-fixed"}
+        receipt = payload(client.post(url, json=command))["recovery_receipt"]
+        assert payload(client.post(url, json=command))["recovery_receipt"] == receipt
+        other_client, other_url, other_command = operator
+        assert other_client.post(other_url, json={**other_command, "request_id": "review-recovery-race"}).status_code == 409
+        assert receipt["work_id"] == str(review["id"])
         _run_dispatcher(review["id"])
         completed = _work(scenario, 0, "review")
-        assert (completed["id"], completed["state"], completed["attempt"]) == (review["id"], "completed", 4)
+        assert (completed["id"], completed["state"], completed["attempt"]) == (review["id"], "completed", 2)
         assert completed["payload"]["candidate"] == candidate
         after = _attempts(scenario, review)
-        assert after[:3] == previous
+        assert after[:-1] == previous
         recovered = after[-1]
         assert recovered["disposition"] == "applied"
         assert explicit_json_instruction(recovered["response_json"]["sent"]["messages"])
@@ -236,16 +254,16 @@ def test_permanent_400_manual_series_and_restart_of_saved_review(written_assignm
         with scenario.connect() as connection:
             works = connection.execute("""SELECT kind,attempt FROM assessment_work WHERE assessment_id=%s
                 ORDER BY kind""", (scenario.identity,)).fetchall()
-            assert works == [{"kind": "prepare", "attempt": 1}, {"kind": "review", "attempt": 4}]
+            assert works == [{"kind": "prepare", "attempt": 1}, {"kind": "review", "attempt": 2}]
             assert connection.execute("""SELECT count(*) AS n FROM assessment_recovery_receipts
-                WHERE work_id=%s""", (review["id"],)).fetchone()["n"] == 3
+                WHERE work_id=%s""", (review["id"],)).fetchone()["n"] == 1
         for _ in range(2):
             view = payload(scenario.owner.get(scenario.url + "/runtime"))
             assert view["state"] == "ready" and view["elapsed_seconds"] == 0
             current = view["current_situation"]
             assert current["materials"] == [] and current["reply_to"] is None and "presentation" not in current
         assert _snapshot(scenario) == before
-        assert len(bodies) == 5
+        assert len(bodies) == 3 and bodies[1] != bodies[2]
 
 
 @pytest.mark.parametrize("status", [429, 503])
@@ -348,8 +366,8 @@ def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignm
 
 
 @pytest.mark.skipif(not hasattr(one_reply_templates, "W02_ROLE"), reason="Проверка общей копии с W02")
-def test_w02_role_reaches_review_and_safe_diagnostics(written_assignment, transport):
-    intercept, _ = transport
+def test_w02_role_reaches_review_and_safe_diagnostics(written_assignment, transport, monkeypatch):
+    intercept, bodies = transport
     with written_assignment(new_w02=True) as scenario:
         with scenario.connect() as connection:
             plan = storage.assessment(connection, scenario.identity)["plan_json"]
@@ -364,11 +382,42 @@ def test_w02_role_reaches_review_and_safe_diagnostics(written_assignment, transp
 
         intercept(failed_review)
         _step(scenario, review)
+        failed = _work(scenario, 0, "review")
         view = payload(scenario.owner.get(scenario.url + "/runtime"))
         assert view["elapsed_seconds"] == 0 and view["current_situation"]["state"] == "failed"
-        assert view["status_message"] and "retry" in view["allowed_actions"]
+        assert view["status_message"]
         assert "AS_REVIEW_PROVIDER_FAILED" not in str(view) and "synthetic-private-diagnostic" not in str(view)
-        card = _card(scenario, review)
+        card = _card(scenario, failed)
         assert card["diagnosis"]["http_status"] == 400
         assert card["diagnosis"]["error_code"] == "AS_REVIEW_PROVIDER_FAILED"
         assert "synthetic-private-diagnostic" not in str(card) and "response_example" not in str(card)
+        _assert_same_request_blocked(scenario, failed, view, card)
+        assert _work(scenario, 0, "review") == failed
+        previous = _attempts(scenario, review)
+        assert len(previous) == 1 and len(bodies) == 2
+
+        original_messages = worker.messages
+
+        def fixed_review_messages(source, kind, **kwargs):
+            messages = original_messages(source, kind, **kwargs)
+            if kind == "review":
+                system = json.loads(messages[0]["content"])
+                system["instruction"] += "\nВыведи JSON без внешней разметки."
+                messages[0]["content"] = json.dumps(system, ensure_ascii=False)
+            return messages
+
+        monkeypatch.setattr(worker, "messages", fixed_review_messages)
+        intercept(_controlled_completion)
+        card = _card(scenario, failed)
+        client, url, command = _retry_commands(scenario, failed, view, card)[1]
+        assert [action["path"] for action in card["operator_actions"]] == [url]
+        command = {**command, "request_id": "operator-review-fixed"}
+        receipt = payload(client.post(url, json=command))["recovery_receipt"]
+        assert payload(client.post(url, json=command))["recovery_receipt"] == receipt
+        _step(scenario, failed)
+        assert payload(client.post(url, json=command))["recovery_receipt"] == receipt
+        completed = _work(scenario, 0, "review")
+        assert (completed["id"], completed["state"], completed["attempt"]) == (failed["id"], "completed", 2)
+        assert completed["payload"]["candidate"] == review["payload"]["candidate"]
+        assert _attempts(scenario, review)[:-1] == previous
+        assert len(bodies) == 3 and bodies[-1] != bodies[-2]

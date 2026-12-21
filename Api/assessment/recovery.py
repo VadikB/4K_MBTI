@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from Api.assessment import addressing, incidents, participant_opening, passport, retirement, storage as db
+from Api.llm.deepseek_gateway import completion_payload
 from Api.m5_case_runtime import checksum
 
 
@@ -13,6 +14,8 @@ _LABELS = {
     'character': 'Повторить ответ персонажа',
 }
 _PREPARATION_KINDS = ('prepare', 'review')
+_REVIEW_SERIES_FIELDS = ('review_repair', 'review_repair_attempt_token', 'review_transport_retried')
+REVIEW_REQUEST_UNCHANGED = 'ASSESSMENT_REVIEW_REQUEST_UNCHANGED'
 _STATUSES = {
     'queued': 'Повтор поставлен',
     'running': 'Выполняется',
@@ -30,6 +33,7 @@ _REASONS = {
     'ASSESSMENT_ACTION_IDEMPOTENCY_CONFLICT': 'Этот ключ уже привязан к другому запросу.',
     'ASSESSMENT_RECOVERY_SOURCE_MISSING': 'Сохранённое основание исходной операции недоступно.',
     'ASSESSMENT_RECOVERY_SNAPSHOT_UNAVAILABLE': 'Закреплённый комплект недоступен или несовместим.',
+    REVIEW_REQUEST_UNCHANGED: 'Поставщик уже отклонил этот запрос. Повтор станет доступен после исправления запроса.',
 }
 
 
@@ -166,6 +170,36 @@ def accepted_work(c, row, situation, work, *, action_state):
             and payload.get('recipients') in (turn['recipients'], list(dict.fromkeys(['participant', *turn['recipients']]))))
 
 
+def _retry_payload(work):
+    payload = {key: value for key, value in work['payload'].items() if key not in _REVIEW_SERIES_FIELDS}
+    return {**payload, 'max_attempts': work['attempt'] + 3}
+
+
+def _review_retry_error(c, source, work):
+    from Api.assessment.worker import review_messages
+
+    attempt = c.execute('''SELECT response_json->'sent' AS sent, response_json->'provider' AS provider
+        FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s AND disposition='rejected' ''',
+        (work['id'], work['attempt_token'])).fetchone()
+    if not attempt or incidents.provider_http_status(attempt['provider']) != 400:
+        return None
+
+    sent = attempt['sent']
+    if (not isinstance(sent, dict) or not isinstance(sent.get('messages'), list) or not sent['messages']
+            or not all(isinstance(sent.get(key), str) and sent[key] for key in ('provider', 'endpoint', 'model'))):
+        return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
+    try:
+        previous = completion_payload(sent['model'], sent['messages'], sent['parameters'])
+        provider = source['provider']
+        messages = review_messages(c, source, {**work, 'payload': _retry_payload(work)})
+        proposed = completion_payload(provider['model'], messages, source['request_parameters'])
+    except (KeyError, TypeError, ValueError, OSError):
+        return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
+    if (sent['provider'], sent['endpoint'], previous) == (provider['provider'], provider['endpoint'], proposed):
+        return REVIEW_REQUEST_UNCHANGED
+    return None
+
+
 def _eligibility(c, row, assignment, situation, work, at):
     stopped = _active_scope(c, row, assignment, at)
     if stopped:
@@ -186,6 +220,8 @@ def _eligibility(c, row, assignment, situation, work, at):
         if (type(work['payload'].get('generation')) is not int or work['payload']['generation'] < 1
                 or (work['kind'] == 'review' and not work['payload'].get('candidate'))):
             return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
+        if work['kind'] == 'review' and work['attempt_token'] is not None:
+            return _review_retry_error(c, situation['input_json'], work)
     elif (situation['state'] != 'active' or situation['position'] != row['position']
           or not accepted_work(c, row, situation, work, action_state='failed')):
         return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
@@ -411,9 +447,10 @@ def retry(c, identity, actor_id, request_id, request, *, problem_reference=None,
     db.save_recovery_receipt(c, assessment_id=identity, work_id=work['id'], failure_version=work['attempt'],
                              organization_id=row['organization_id'], actor_kind=actor_kind, actor_user_id=actor_id,
                              request_id=request_id, request_fingerprint=fingerprint, receipt=receipt, at=at)
+    series = {'max_attempts': _retry_payload(work)['max_attempts']}
     c.execute('''UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,attempt_token=NULL,
-        payload=(payload-ARRAY['review_repair','review_repair_attempt_token','review_transport_retried'])||%s::jsonb
-        WHERE id=%s''', (db.dump({'max_attempts': work['attempt'] + 3}), work['id']))
+        payload=(payload-%s::text[])||%s::jsonb WHERE id=%s''',
+        (list(_REVIEW_SERIES_FIELDS), db.dump(series), work['id']))
     if work['kind'] in _PREPARATION_KINDS:
         c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s", (work['situation_id'],))
     elif work['action_id']:
