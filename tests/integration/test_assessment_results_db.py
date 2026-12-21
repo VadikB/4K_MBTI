@@ -396,3 +396,94 @@ def test_full_saved_m6_set_aggregates_repeated_indicator_and_keeps_non_numeric_o
         assert saved['partial_result']['plan_completed']
         assert len(saved['actual_route'])==9
         assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts a JOIN assessment_work w ON w.id=a.work_id WHERE w.kind='m6_indicator'").fetchone()['n']==55
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+def test_retry_m8_after_validation_limit_publishes_same_results_revision(assessed, monkeypatch):
+    from datetime import UTC, datetime
+    from io import BytesIO
+    import json
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from Api import routes, support_preparation
+    from Api.assessment import incidents, routes as runtime_routes, total, worker
+    from Api.llm import deepseek_gateway
+    from Api.preparation_observation import reference
+    from tests.assessment_report_fixture import process_registered_report
+
+    connect, identity, _, platform, _ = assessed
+    quote = "Сначала проверю записанные предположения и согласую границы." * 26
+    close_current(assessed, text=quote)
+    fanout(connect)
+    pairs(connect)
+    with connect() as connection:
+        runtime.close_collection(connection, db.assessment(connection, identity), T, "participant_finish")
+        saved = total.register(connection, identity)
+        assert saved["results"]["report_dependencies"]["wire_contract"]["version"] == "1.1.0"
+        work = connection.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()["id"]
+        m6_attempts = connection.execute("SELECT count(*) AS n FROM assessment_llm_attempts").fetchone()["n"]
+
+    transport = []
+    answers = ControlledReportGateway()
+
+    def send(request, *, timeout):
+        messages = json.loads(request.data)["messages"]
+        transport.append(json.loads(messages[1]["content"]))
+        output = answers.chat(messages)
+        if len(transport) == 1:
+            candidate = json.loads(output)
+            candidate["claims"] *= 80
+            output = json.dumps(candidate)
+        return BytesIO(json.dumps({"choices": [{"message": {"content": output}, "finish_reason": "stop"}]}).encode())
+
+    monkeypatch.delenv("AGENT4K_SYNTHETIC_ONLY", raising=False)
+    monkeypatch.setattr(deepseek_gateway.request, "urlopen", send)
+    monkeypatch.setattr(deepseek_gateway, "pause_thread_connections_for_external_io", lambda: 0)
+    monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)
+    gateway = deepseek_gateway.DeepSeekGateway(api_keys=["offline-fixture"])
+
+    process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
+    with connect() as connection:
+        failed = connection.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (work,)).fetchone()
+        assert failed == {"state": "failed", "attempt": 1, "error_code": "M8_DESCRIPTION_INPUT_TOO_LARGE"}
+        with pytest.raises(ValueError, match="M8_REPORT_NOT_FOUND"):
+            results.latest_report(connection, identity)
+        incidents.deliver(connection)
+        issue = connection.execute("SELECT operation_id FROM preparation_observations WHERE source='alarm' AND stage='report'").fetchone()
+        issue_ref = reference("alarm", issue["operation_id"])
+        failure = support_preparation.read(connection, issue_ref)
+        size = failure["diagnosis"]["request_size"]
+        assert size["stage"] == "semantic_validation"
+        assert size["actual_bytes"] > size["limit_bytes"] == 160_000
+    assert len(transport) == 1 and "candidate" not in transport[0]
+
+    monkeypatch.setattr(routes, "get_connection", connect)
+    monkeypatch.setattr(routes.web_session_service, "get_user_by_token",
+                        lambda token: SimpleNamespace(id=platform, email=routes.ADMIN_EMAIL) if token == "platform" else None)
+    app = FastAPI()
+    app.include_router(runtime_routes.router)
+    with TestClient(app) as client:
+        client.cookies.set(routes.SESSION_COOKIE_NAME, "platform")
+        queued = client.post(f"/users/assessment/{identity}/report/retry")
+        assert queued.status_code == 200 and queued.json() == {"queued": True, "work_id": str(work)}
+
+    process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
+    assert len(transport) == 3 and transport[0] == transport[1]
+    assert transport[2]["candidate"]["claims"][0]["text"] == quote
+    with connect() as connection:
+        completed = connection.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (work,)).fetchone()
+        assert completed == {"state": "completed", "attempt": 2, "error_code": None}
+        assert results.latest(connection, identity) == saved
+        assert connection.execute("SELECT count(*) AS n FROM m8_result_revisions").fetchone()["n"] == 1
+        assert connection.execute("SELECT count(*) AS n FROM assessment_llm_attempts").fetchone()["n"] == m6_attempts
+        assert connection.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
+        published = results.latest_report(connection, identity)
+        assert published["results_revision_id"] == saved["revision_id"]
+        assert published["c67"]["descriptive"]["status"] == "ready"
+        incidents.deliver(connection)
+        resolved = support_preparation.read(connection, issue_ref)
+        assert resolved["outcome"] == "resolved"
+        assert resolved["history"][0]["diagnosis"]["request_size"] == size

@@ -165,6 +165,7 @@ class DeepSeekGateway:
         operation_budget: OperationBudget | None = None,
         transport_attempts_limit: int | None = None,
         inspect_request=None,
+        compact_json: bool = False,
     ) -> LlmResponse:
         if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1":
             raise RuntimeError("SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN")
@@ -178,6 +179,21 @@ class DeepSeekGateway:
             raise ValueError("DEEPSEEK_THINKING_MODE_UNSUPPORTED")
         if response_format.get("type") not in contract["supported_response_formats"]:
             raise ValueError("DEEPSEEK_RESPONSE_FORMAT_UNSUPPORTED")
+
+        sent = {
+            "provider": "deepseek",
+            "endpoint": f"{self.base_url}/chat/completions",
+            "model": self.model,
+            "parameters": {"temperature": temperature, "timeout_seconds": timeout_seconds,
+                           "max_tokens": max_tokens, "thinking": thinking,
+                           "response_format": response_format},
+            "messages": messages,
+            "gateway_version": GATEWAY_VERSION,
+            "contract": {"version": contract["version"], "checksum": contract["checksum"]},
+        }
+        request_payload = completion_payload(self.model, messages, sent["parameters"])
+        serialization = {"ensure_ascii": False, "separators": (",", ":")} if compact_json else {}
+        payload = json.dumps(request_payload, **serialization).encode("utf-8")
 
         paused_connection_count = pause_thread_connections_for_external_io()
         queue_started_at = time.perf_counter()
@@ -198,23 +214,10 @@ class DeepSeekGateway:
                 sent={}, provider={"transport_attempts": [], "queue_wait_ms": queue_wait_ms},
             )
 
-        sent = {
-            "provider": "deepseek",
-            "endpoint": f"{self.base_url}/chat/completions",
-            "model": self.model,
-            "parameters": {"temperature": temperature, "timeout_seconds": timeout_seconds,
-                           "max_tokens": max_tokens, "thinking": thinking,
-                           "response_format": response_format},
-            "messages": messages,
-            "gateway_version": GATEWAY_VERSION,
-            "contract": {"version": contract["version"], "checksum": contract["checksum"]},
-        }
-        request_payload = completion_payload(self.model, messages, sent["parameters"])
-        payload = json.dumps(request_payload).encode("utf-8")
-        last_error: Exception | None = None
-        transport_attempts: list[dict[str, object]] = []
-        request_started_at = time.perf_counter()
         try:
+            last_error: Exception | None = None
+            transport_attempts: list[dict[str, object]] = []
+            request_started_at = time.perf_counter()
             if inspect_request is not None:
                 audit = inspect_request(payload)
                 sent['input_audit'] = audit

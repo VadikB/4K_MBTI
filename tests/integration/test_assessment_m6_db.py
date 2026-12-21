@@ -41,7 +41,11 @@ def assessed(release_db,monkeypatch,request):
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.FACTUAL_VERSION)['ref']
         if getattr(request, 'param', None) == 'ordinary-observation':
             plan['m6_mechanism'] = m6.m6_input.prompt_package(m6.m6_input.WIRE_RECOVERY_VERSION)['ref']
-        assignment_ref = (program['assignment_ref'] if getattr(request, 'param', None) == 'cabinet'
+        if getattr(request, 'param', None) == 'report-limit-recovery':
+            from Api.m8_descriptive_report import WIRE_FULL_W02_PACKAGE, load_wire_package
+
+            plan['m8_descriptive_wire'] = load_wire_package(WIRE_FULL_W02_PACKAGE)[1]
+        assignment_ref = (program['assignment_ref'] if getattr(request, 'param', None) in {'cabinet', 'report-limit-recovery'}
                           else 'm6-synthetic')
         if getattr(request, 'param', None) == 'research-export':
             from Api.assessment import research

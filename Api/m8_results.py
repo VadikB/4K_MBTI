@@ -357,7 +357,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
     from Api.assessment import results as assessment_results
-    from Api.m8_descriptive_report import generate
+    from Api.m8_descriptive_report import INPUT_TOO_LARGE, DescriptionInputTooLarge, generate
     with connection_factory() as connection:
         results = assessment_results.read(connection, results_revision_id)
         if results["assessment_id"] != str(expected_assessment_id):
@@ -391,6 +391,8 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         frozen_checksum = checksum({"revision_id": results["revision_id"], "results": results["results"]})
         connection.commit()
     descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, wire_package=wire_package)
+    if descriptive.get("failure_code") == INPUT_TOO_LARGE:
+        raise DescriptionInputTooLarge(**descriptive["request_size"])
     if audience == "assessee" and (descriptive.get("status") != "ready"
                                   or not (descriptive.get("summary") or descriptive.get("claims"))):
         raise ValueError("M8_REPORT_CONTENT_NOT_PUBLISHABLE")

@@ -37,7 +37,7 @@ def test_m8_corrects_the_rejected_output_with_one_additional_call():
 
     result = _validated_response(Gateway(), prompt="instruction", body="{}", schema={},
         execution={"timeout_seconds": 1, "max_tokens": 64, "max_attempts": 2},
-        routing_key="m8-description:revision", validate=validate,
+        routing_key="m8-description:revision", stage="generation", validate=validate,
         corrections={"M8_DESCRIPTION_FORMAT_INVALID": "правка"})
     assert result == {"status": "accepted"}
     first, second = calls
