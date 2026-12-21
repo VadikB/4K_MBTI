@@ -2,7 +2,19 @@
 from uuid import uuid4
 from Api.assessment import incidents, storage as db
 from Api.assessment.validation import require
-from Api.m8_input_policy import PERMANENT_REJECTIONS, POLICY
+from Api.m8_input_policy import TERMINAL_ERRORS, POLICY
+
+
+def record_transport(c, *, work_id, attempt_token, work_attempt, revision_id, receipts, error=None):
+    if not receipts:
+        return
+    record = {'policy': POLICY, 'results_revision_id': revision_id,
+              'work_attempt': work_attempt, 'requests': receipts}
+    c.execute("""INSERT INTO assessment_llm_attempts
+        (id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
+        VALUES(%s,%s,%s,'[]'::jsonb,%s::jsonb,%s,'report_transport')
+        ON CONFLICT(work_id,attempt_token) DO NOTHING""",
+        (uuid4(), work_id, attempt_token, db.dump(record), error if error in TERMINAL_ERRORS else None))
 
 
 def process(connect,job,*,gateway=None):
@@ -22,28 +34,25 @@ def process(connect,job,*,gateway=None):
         error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
     with connect() as c:
         c.execute('SELECT 1 FROM assessments WHERE assessment_id=%s FOR UPDATE',(job['assessment_id'],))
+        terminal = error in TERMINAL_ERRORS
         if error is None:
             state = 'completed'
-        elif error in PERMANENT_REJECTIONS or job['attempt'] >= job['payload'].get('max_attempts', 3):
+        elif terminal or job['attempt'] >= job['payload'].get('max_attempts', 3):
             state = 'failed'
         else:
             state = 'queued'
+        if error is not None:
+            record_transport(c, work_id=job['id'], attempt_token=job['attempt_token'], work_attempt=job['attempt'],
+                             revision_id=job['payload']['results_revision_id'], receipts=receipts, error=error)
+        # Expiration preserves the old token and lease while requeuing. A new
+        # claim replaces the token. A manual retry has no expired lease.
         applied = c.execute('''UPDATE assessment_work SET state=%s,error_code=%s,finished_at=clock_timestamp(),lease_until=NULL
-            WHERE id=%s AND state='running' AND attempt_token=%s RETURNING id''',
-            (state,error,job['id'],job['attempt_token'])).fetchone()
-        if not applied:
-            return
-        if receipts:
-            record = {'policy': POLICY, 'results_revision_id': job['payload']['results_revision_id'],
-                      'work_attempt': job['attempt'], 'requests': receipts}
-            c.execute("""INSERT INTO assessment_llm_attempts
-                (id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
-                VALUES(%s,%s,%s,'[]'::jsonb,%s::jsonb,%s,%s)""",
-                (uuid4(), job['id'], job['attempt_token'], db.dump(record),
-                 error if error in PERMANENT_REJECTIONS else None, 'report_transport'))
-        if state != 'queued':
+            WHERE id=%s AND attempt_token=%s
+              AND (state='running' OR (%s AND state='queued' AND lease_until<=clock_timestamp()))
+            RETURNING id''', (state,error,job['id'],job['attempt_token'],terminal)).fetchone()
+        if applied and state != 'queued':
             status = None
-            if error in PERMANENT_REJECTIONS and receipts and receipts[-1]['transport_attempts']:
+            if terminal and receipts and receipts[-1]['transport_attempts']:
                 status = receipts[-1]['transport_attempts'][-1].get('http_status')
             incidents.work_state(c, job, 'failed' if state == 'failed' else 'resolved',
                                  code=error, http_status=status)

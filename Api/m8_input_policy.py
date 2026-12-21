@@ -7,11 +7,12 @@ from http.client import HTTPException
 POLICY = "m8-input-policy/1"
 PROVIDER_BODY_LIMIT = "M8_DESCRIPTION_PROVIDER_BODY_LIMIT"
 PROVIDER_CONTEXT_LIMIT = "M8_DESCRIPTION_PROVIDER_CONTEXT_LIMIT"
-PERMANENT_REJECTIONS = frozenset({PROVIDER_BODY_LIMIT, PROVIDER_CONTEXT_LIMIT})
+PROVIDER_DIAGNOSTIC_LIMIT = "M8_DESCRIPTION_PROVIDER_DIAGNOSTIC_LIMIT"
+TERMINAL_ERRORS = frozenset({PROVIDER_BODY_LIMIT, PROVIDER_CONTEXT_LIMIT, PROVIDER_DIAGNOSTIC_LIMIT})
 
-# Ограничение чтения диагностического конверта ошибки, в байтах. Тело запроса
-# и ответ успешного вызова здесь не ограничиваются.
-ERROR_ENVELOPE_BYTES = 8192
+# Читаем целый JSON диагностики в фиксированном бюджете памяти. При его
+# исчерпании останавливаем работу с отдельной причиной, без разбора префикса.
+ERROR_ENVELOPE_BYTES = 64 * 1024
 _CONTEXT_LENGTH_MESSAGE = re.compile(
     r"This model's maximum context length is (\d{1,12}) tokens\. "
     r"However, you requested (\d{1,12}) tokens(?:[. (].*)?", re.ASCII,
@@ -29,9 +30,11 @@ def provider_input_error(error):
     try:
         payload = error.read(ERROR_ENVELOPE_BYTES + 1)
         if len(payload) > ERROR_ENVELOPE_BYTES:
-            return None
+            return PROVIDER_DIAGNOSTIC_LIMIT
         envelope = json.loads(payload)
-    except (ValueError, OSError, HTTPException, RecursionError):
+    except RecursionError:
+        return PROVIDER_DIAGNOSTIC_LIMIT
+    except (ValueError, OSError, HTTPException):
         return None
     detail = envelope.get("error") if isinstance(envelope, dict) else None
     if not isinstance(detail, dict):

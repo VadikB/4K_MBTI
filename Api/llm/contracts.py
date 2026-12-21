@@ -25,8 +25,8 @@ class LlmGatewayError(RuntimeError):
         self.response_content = response_content
 
 
-class LlmInputRejected(LlmGatewayError):
-    """The provider confirmed a permanent rejection of the submitted input."""
+class LlmRequestStopped(LlmGatewayError):
+    """Stop this request and its automatic retries after a terminal HTTP outcome."""
 
 
 class LlmCapacityError(LlmGatewayError):

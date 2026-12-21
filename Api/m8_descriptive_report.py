@@ -7,7 +7,7 @@ import logging
 import re
 from pathlib import Path
 
-from Api.llm.contracts import LlmGatewayError, LlmInputRejected
+from Api.llm.contracts import LlmGatewayError, LlmRequestStopped
 from Api import m8_input_policy
 from Api.m5_case_runtime import checksum
 from Api.one_reply_profile import decision_answer
@@ -350,7 +350,7 @@ def _with_output_schema(prompt: str, schema: dict) -> str:
 
 
 def _gateway_output_failure(error: LlmGatewayError) -> str | None:
-    if isinstance(error, LlmInputRejected):
+    if isinstance(error, LlmRequestStopped):
         return None
     if error.provider.get("finish_reason") == "length":
         return "M8_DESCRIPTION_PROVIDER_LENGTH"
@@ -411,7 +411,7 @@ def _validated_response(gateway, *, prompt, body, schema, execution, routing_key
 
 def _failure_code(exc):
     if isinstance(exc, LlmGatewayError):
-        if isinstance(exc, LlmInputRejected) and str(exc) in m8_input_policy.PERMANENT_REJECTIONS:
+        if isinstance(exc, LlmRequestStopped) and str(exc) in m8_input_policy.TERMINAL_ERRORS:
             return str(exc)
         return _gateway_output_failure(exc) or "LlmGatewayError"
     code = str(exc) if type(exc) is ValueError else ""
@@ -453,15 +453,17 @@ def _expand_wire(output, quotes, limits, allowed):
                for key in ("skill_ids", "basis_refs", "context_refs")):
             raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
         ref_fields = ("skill_ids", "basis_refs", "context_refs", "limitation_refs")
-        if any(len(set(wire[key])) != len(wire[key]) for key in ref_fields):
-            raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
-        signature = (kind, wire[field], *(tuple(sorted(wire[key])) for key in ref_fields))
+        # Exact duplicates share validity. Keep each distinct ID for _validate,
+        # and compare whole claims independently of reference order or repetition.
+        references = {key: list(dict.fromkeys(wire[key])) for key in ref_fields}
+        signature = (kind, wire[field], *(tuple(sorted(references[key])) for key in ref_fields))
         if signature in seen:
             raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
         seen.add(signature)
-        claims.append({**{key:wire[key] for key in base - {"limitation_refs"}},
+        claims.append({"kind": kind, "skill_ids": references["skill_ids"],
+                       "basis_refs": references["basis_refs"], "context_refs": references["context_refs"],
                        "text": source[wire[field]] if source is not None else wire[field],
-                       "limitations": [limits[ref] for ref in refs]})
+                       "limitations": [limits[ref] for ref in references["limitation_refs"]]})
     indexes = output["summary_claim_indexes"]
     if (len(indexes) > 4 or any(type(i) is not int or not 0 <= i < len(claims) or claims[i]["kind"] == "quote"
                                for i in indexes) or len(set(indexes)) != len(indexes)):

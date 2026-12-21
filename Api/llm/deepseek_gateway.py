@@ -12,7 +12,7 @@ from urllib import error, request
 
 from Api.config import settings
 from Api.database import pause_thread_connections_for_external_io
-from Api.llm.contracts import LlmCapacityError, LlmGatewayError, LlmInputRejected, LlmMessage, LlmResponse
+from Api.llm.contracts import LlmCapacityError, LlmGatewayError, LlmRequestStopped, LlmMessage, LlmResponse
 from Api.llm.provider_contract import GATEWAY_VERSION, load_provider_contract
 from Api.llm.priority import shared_slots, owns_slot
 
@@ -306,7 +306,7 @@ class DeepSeekGateway:
                             reason = classify_input_rejection(exc)
                         if reason:
                             transport_attempts[-1]["outcome"] = "input_rejected"
-                            raise LlmInputRejected(reason, sent=sent,
+                            raise LlmRequestStopped(reason, sent=sent,
                                 provider={"http_status": exc.code, "transport_attempts": transport_attempts}) from None
                 except (error.URLError, RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
                     last_error = RuntimeError(f"DeepSeek request failed: {exc}")

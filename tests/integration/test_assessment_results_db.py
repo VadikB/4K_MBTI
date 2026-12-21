@@ -409,7 +409,7 @@ def report_transport_fixture(assessed, monkeypatch, request):
     from fastapi.testclient import TestClient
 
     from Api import routes
-    from Api.assessment import routes as runtime_routes, total, worker
+    from Api.assessment import report, routes as runtime_routes, total, worker
     from Api.llm import deepseek_gateway
     from tests.assessment_report_fixture import process_registered_report
 
@@ -470,30 +470,35 @@ def report_transport_fixture(assessed, monkeypatch, request):
     app.include_router(runtime_routes.router)
     app.include_router(routes.router)
 
-    def run_report():
-        process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
+    def run_report(job=None):
+        if job is not None:
+            report.process(connect, job, gateway=gateway)
+        else:
+            process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
 
     with TestClient(app) as client:
         yield SimpleNamespace(connect=connect, identity=identity, saved=saved, work_id=work_id, quote=quote,
-            m6_attempts=m6_attempts, sent=sent, transport=transport, run_report=run_report,
+            m6_attempts=m6_attempts, sent=sent, transport=transport, run_report=run_report, large=large,
             client=client, cookie=routes.SESSION_COOKIE_NAME,
             url=f"/users/assessment/{identity}/report", status=f"/users/assessment/m8/cycles/{identity}/status")
 
 
 @pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
-@pytest.mark.parametrize("stage,status,corrective,report_transport_fixture", [
-    ("generation", 413, False, "small"), ("semantic_validation", 413, False, "small"),
-    ("generation", 400, False, "small"), ("semantic_validation", 400, False, "small"),
-    ("semantic_validation", 413, True, "large"),
+@pytest.mark.parametrize("stage,status,corrective,report_transport_fixture,diagnostic_size", [
+    ("generation", 413, False, "small", 0), ("semantic_validation", 413, False, "small", 0),
+    ("generation", 400, False, "small", 0), ("semantic_validation", 400, False, "small", 0),
+    ("semantic_validation", 413, True, "large", 0),
+    ("semantic_validation", 422, True, "small", 8193),
+    ("semantic_validation", 400, False, "small", 65_537),
 ], indirect=["report_transport_fixture"])
-def test_permanent_m8_refusal_stops_report_queue(report_transport_fixture, stage, status, corrective):
+def test_permanent_m8_refusal_stops_report_queue(report_transport_fixture, stage, status, corrective, diagnostic_size):
     from datetime import UTC, datetime
     from io import BytesIO
     from urllib.error import HTTPError
 
     from Api import support_preparation
     from Api.assessment import incidents, worker
-    from Api.m8_input_policy import PROVIDER_BODY_LIMIT, PROVIDER_CONTEXT_LIMIT
+    from Api.m8_input_policy import PROVIDER_BODY_LIMIT, PROVIDER_CONTEXT_LIMIT, PROVIDER_DIAGNOSTIC_LIMIT
     from Api.preparation_observation import reference
 
     f = report_transport_fixture
@@ -505,15 +510,19 @@ def test_permanent_m8_refusal_stops_report_queue(report_transport_fixture, stage
             count += 1
             if corrective and count == 1:
                 return '{"claim_decisions":[],"summary_decisions":[]}'
-            value = b'{"error":{"code":"context_length_exceeded","message":"body must never be logged"}}'
+            prefix = b'{"error":{"code":"context_length_exceeded","message":"body must never be logged'
+            end = b'"}}'
+            value = prefix + b'x' * (diagnostic_size - len(prefix) - len(end)) + end
             raise HTTPError(request.full_url, status, "synthetic", {}, BytesIO(value))
 
     f.transport.on_request = reject
     f.run_report()
     code = PROVIDER_BODY_LIMIT if status == 413 else PROVIDER_CONTEXT_LIMIT
+    if diagnostic_size == 65_537:
+        code = PROVIDER_DIAGNOSTIC_LIMIT
     stages = (["generation"] if stage == "semantic_validation" else []) + [stage] * (1 + corrective)
     assert [stage for stage, _ in f.sent] == stages
-    if corrective:
+    if f.large:
         assert f.sent[-1][1] > 160_000
     with f.connect() as c:
         state = c.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()
@@ -629,3 +638,121 @@ def test_retry_m8_after_historical_limit_publishes_same_results_revision(report_
         assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
         assert results.latest_report(c, f.identity) == published
     assert len(f.sent) == 2
+
+
+def _m8_receipt_readback(f):
+    f.client.cookies.set(f.cookie, "platform")
+    response = f.client.get(f.url + "/receipts")
+    assert response.status_code == 200 and "offline-fixture" not in response.text
+    receipts = response.json()["receipts"]
+    assert all(receipt["results_revision_id"] == f.saved["revision_id"] for receipt in receipts)
+    observed = [(item["stage"], item["actual_bytes"]) for receipt in receipts for item in receipt["requests"]
+                for _ in range(item["dispatched"])]
+    assert observed == f.sent
+    return receipts
+
+
+def _reoffer_expired_report(f):
+    from Api.assessment import worker
+
+    with f.connect() as c:
+        c.execute("""UPDATE assessment_work SET lease_until=clock_timestamp()-interval '1 second'
+            WHERE id=%s AND state='running'""", (f.work_id,))
+    assert any(row["id"] == f.work_id for row in worker.dispatcher.sync(maintenance=False))
+    ticket = str(f.work_id)
+    assert worker.dispatcher.slots.take(ticket)
+    worker.dispatcher.tickets.discard(ticket)
+    worker.dispatcher.slots.release()
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+def test_published_report_and_transport_receipt_survive_interruption_before_work_completion(report_transport_fixture, monkeypatch):
+    from Api.assessment import worker
+
+    class ProcessStopped(BaseException):
+        pass
+
+    f = report_transport_fixture
+    create = m8_results.create_report_detached
+
+    def stop_after_commit(*args, **kwargs):
+        create(*args, **kwargs)
+        raise ProcessStopped()
+
+    with monkeypatch.context() as monkey:
+        monkey.setattr(m8_results, "create_report_detached", stop_after_commit)
+        with pytest.raises(ProcessStopped):
+            f.run_report()
+    with f.connect() as c:
+        published = results.latest_report(c, f.identity)
+        assert c.execute("SELECT state FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()["state"] == "running"
+    assert len(f.sent) == 2
+    before = _m8_receipt_readback(f)
+    assert [item["work_attempt"] for item in before] == [1]
+    _reoffer_expired_report(f)
+    f.run_report()
+    assert _m8_receipt_readback(f) == before
+    with f.connect() as c:
+        assert c.execute("SELECT state, attempt FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone() == {
+            "state": "completed", "attempt": 2}
+        assert results.latest(c, f.identity) == f.saved
+        assert results.latest_report(c, f.identity) == published
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
+    assert all(row["id"] != f.work_id for row in worker.dispatcher.sync(maintenance=False))
+    assert len(f.sent) == 2
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+@pytest.mark.parametrize("late_outcome", ["terminal_queued", "terminal_reclaimed", "valid_reclaimed"])
+def test_late_review_receipt_is_preserved_without_changing_new_claim(report_transport_fixture, late_outcome):
+    from datetime import UTC, datetime
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from Api.assessment import worker
+    from Api.m8_input_policy import PROVIDER_BODY_LIMIT
+
+    f = report_transport_fixture
+    newer = None
+
+    def review_after_expiration(request, stage):
+        nonlocal newer
+        if stage != "semantic_validation":
+            return
+        _reoffer_expired_report(f)
+        if late_outcome != "terminal_queued":
+            with f.connect() as c:
+                newer = worker.claim(c, f.work_id, at=datetime.now(UTC))
+                assert newer and newer["attempt"] == 2
+        if late_outcome != "valid_reclaimed":
+            raise HTTPError(request.full_url, 413, "stub", {}, BytesIO(b'{}'))
+
+    f.transport.on_request = review_after_expiration
+    f.run_report()
+    assert len(f.sent) == 2
+    first, = _m8_receipt_readback(f)
+    assert first["work_attempt"] == 1
+    assert first["error_code"] == (None if late_outcome == "valid_reclaimed" else PROVIDER_BODY_LIMIT)
+    with f.connect() as c:
+        row = c.execute("SELECT state, attempt, attempt_token, lease_until, error_code FROM assessment_work WHERE id=%s",
+                        (f.work_id,)).fetchone()
+        assert results.latest(c, f.identity) == f.saved
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
+        if newer is None:
+            assert row["state"] == "failed" and row["attempt"] == 1 and row["error_code"] == PROVIDER_BODY_LIMIT
+        else:
+            assert row == {"state": "running", "attempt": 2, "attempt_token": newer["attempt_token"],
+                           "lease_until": newer["lease_until"], "error_code": None}
+    assert all(row["id"] != f.work_id for row in worker.dispatcher.sync(maintenance=False))
+    assert len(f.sent) == 2
+    if newer is not None:
+        f.transport.on_request = lambda request, stage: None
+        f.run_report(newer)
+        old, new = _m8_receipt_readback(f)
+        assert old == first and new["work_attempt"] == 2 and new["error_code"] is None
+        assert len(f.sent) == 4
+        with f.connect() as c:
+            assert c.execute("SELECT state FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()["state"] == "completed"
+            assert results.latest(c, f.identity) == f.saved
+            assert results.latest_report(c, f.identity)["results_revision_id"] == f.saved["revision_id"]
+            assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1

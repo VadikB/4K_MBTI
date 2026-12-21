@@ -990,6 +990,7 @@ def test_m8_does_not_expand_duplicate_source_claims_for_review(monkeypatch):
 @pytest.mark.parametrize("kind,repeat_count,expected", [
     (429, 2, "http_error"), (503, 2, "http_error"), (400, 2, "http_error"),
     ("temporary_413", 2, "http_error"), ("timeout", 2, "timeout"),
+    ("malformed_400", 2, "http_error"),
     ("truncated", 1, "truncated"), ("empty", 1, "empty_response"),
     ("unicode", 0, None),
 ])
@@ -1012,6 +1013,9 @@ def test_m8_temporary_and_preparation_failures_release_only_own_slot(monkeypatch
                 raise TimeoutError()
             if kind == "temporary_413":
                 raise HTTPError(request.full_url, 413, "stub", {"Retry-After": "3"}, None)
+            if kind == "malformed_400":
+                broken = b'{"error":{"code":"context_length_exceeded","message":"'
+                raise HTTPError(request.full_url, 400, "stub", {}, BytesIO(broken))
             if isinstance(kind, int):
                 raise HTTPError(request.full_url, kind, "stub", {}, BytesIO(b'{"error":{"code":"invalid_request_error"}}'))
         finish = "length" if failure and kind == "truncated" else "stop"
@@ -1042,16 +1046,93 @@ def test_m8_temporary_and_preparation_failures_release_only_own_slot(monkeypatch
         gateway.request_slots.release()
 
 
-@pytest.mark.parametrize("size,expected", [(8191, True), (8192, True), (8193, False)])
-def test_context_error_envelope_read_boundary(size, expected):
+@pytest.mark.parametrize("size,context", [
+    (8192, True), (8193, True), (65_535, True), (65_536, True), (65_537, False), (131_072, False),
+])
+def test_context_error_envelope_read_boundary(size, context):
     from urllib.error import HTTPError
-    from Api.m8_input_policy import PROVIDER_CONTEXT_LIMIT, provider_input_error
+    from Api.m8_input_policy import PROVIDER_CONTEXT_LIMIT, PROVIDER_DIAGNOSTIC_LIMIT, provider_input_error
 
-    value = b'{"error":{"code":"context_length_exceeded"}}'
-    error = HTTPError("https://offline.invalid/", 400, "stub", {}, BytesIO(value.ljust(size)))
+    prefix, end = b'{"error":{"code":"context_length_exceeded","message":"', b'"}}'
+    value = prefix + b'x' * (size - len(prefix) - len(end)) + end
+    assert len(value) == size
+    error = HTTPError("https://offline.invalid/", 400, "stub", {}, BytesIO(value))
     with error:
-        assert provider_input_error(error) == (PROVIDER_CONTEXT_LIMIT if expected else None)
-        assert error.fp.tell() == size
+        assert provider_input_error(error) == (PROVIDER_CONTEXT_LIMIT if context else PROVIDER_DIAGNOSTIC_LIMIT)
+        assert error.fp.tell() == min(size, 65_537)
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"error":{"code":"context_length_exceeded","message":"',
+    b'context_length_exceeded',
+    b'{"error":{"code":"invalid_request_error","message":"context_length_exceeded"}}',
+])
+def test_context_error_requires_complete_unambiguous_json(payload):
+    from urllib.error import HTTPError
+    from Api.m8_input_policy import provider_input_error
+
+    with HTTPError("https://offline.invalid/", 422, "stub", {}, BytesIO(payload)) as error:
+        assert provider_input_error(error) is None
+
+
+def test_diagnostic_parser_recursion_limit_stops_work(monkeypatch):
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+    from Api import m8_input_policy as policy
+
+    def exceeds_parser_budget(payload):
+        raise RecursionError()
+
+    monkeypatch.setattr(policy, "json", SimpleNamespace(loads=exceeds_parser_budget))
+    with HTTPError("https://offline.invalid/", 400, "stub", {}, BytesIO(b"{}")) as error:
+        assert policy.provider_input_error(error) == policy.PROVIDER_DIAGNOSTIC_LIMIT
+
+
+def test_retry_after_precedes_large_diagnostic_classification():
+    from urllib.error import HTTPError
+    from Api.m8_input_policy import provider_input_error
+
+    value = b'{"error":{"code":"context_length_exceeded"}}'.ljust(75_000)
+    with HTTPError("https://offline.invalid/", 422, "stub", {"Retry-After": "3"}, BytesIO(value)) as error:
+        assert provider_input_error(error) is None
+        assert error.fp.tell() == 0
+
+
+@pytest.mark.parametrize("full_w02", [False, True])
+def test_wire_deduplicates_valid_references_without_changing_review(full_w02, monkeypatch):
+    from Api import m8_descriptive_report as m8
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    results, resolved = _full_m8_wire_fixture()
+    answers = ControlledReportGateway()
+    wire = m8.load_wire_package(m8.WIRE_FULL_W02_PACKAGE if full_w02 else m8.WIRE_PACKAGE)
+    reviewed = []
+    for variant in ("single", "repeated", "unknown", "distinct"):
+        def response(messages):
+            body = json.loads(messages[1]["content"])
+            output = json.loads(answers.chat(messages))
+            if "candidate" not in body:
+                refs = output["claims"][0]["basis_refs"]
+                if variant == "repeated":
+                    refs.extend(refs[:])
+                elif variant == "unknown":
+                    refs.extend([refs[0], "unknown-basis"])
+                elif variant == "distinct":
+                    other = body["bases"][1]["ref"]
+                    refs[:] = [other, refs[0], other]
+            return json.dumps(output)
+
+        gateway, captured, _ = _offline_m8_wire(monkeypatch, response)
+        outcome = generate(results, resolved, gateway=gateway, wire_package=wire)
+        if variant == "unknown":
+            assert outcome["failure_code"] == "M8_DESCRIPTION_BASIS_MISMATCH" and len(captured) == 1
+            continue
+        assert outcome["status"] == "ready" and len(captured) == 2
+        reviewed.append(captured[1])
+        if variant == "distinct":
+            bases = outcome["input"]["bases"]
+            assert outcome["claims"][0]["basis_refs"] == [bases[1]["ref"], bases[0]["ref"]]
+    assert reviewed[0] == reviewed[1] and reviewed[2] != reviewed[0]
 
 
 def test_unavailable_m8_provider_has_preparation_receipt_without_body_size():
