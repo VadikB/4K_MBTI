@@ -132,13 +132,15 @@ def test_public_api_and_pdf_share_compatible_copy_without_rewriting_c67(monkeypa
 
 @pytest.mark.parametrize("channel", ["api", "pdf"])
 @pytest.mark.parametrize("template_version", ["m8-basic-report/1.4.1", "m8-basic-report/1.5.0"])
-def test_report_disclosure_uses_recipient_for_saved_publication(monkeypatch, channel, template_version):
+@pytest.mark.parametrize("review_case", ["existing", "r1-word", "r1-number", "r2-interrupted"])
+def test_report_disclosure_uses_recipient_for_saved_publication(monkeypatch, channel, template_version, review_case):
     from copy import deepcopy
     from io import BytesIO
 
     from pypdf import PdfReader
 
-    from Api.assessment import assignment
+    from Api.assessment import assignment, submission, total
+    from Api.m8_report_package import load_package
 
     report_id, assessment_id = uuid4(), uuid4()
     quote = "Сапфировую сверку вынес в отдельный журнал"
@@ -159,17 +161,55 @@ def test_report_disclosure_uses_recipient_for_saved_publication(monkeypatch, cha
             "skills": [{"skill_id": "K1.1", "skill_name": "Коммуникация", "outcome": "full_score",
                         "score": {"value": 0, "numerator": 0, "denominator": 1}}],
             "coverage": {"cycle_plan": {"indicator_assessments": {"numerator": 1, "denominator": 2}}},
-            "limitations": [f"{limitation} {contaminant}"],
+            "limitations": [limitation],
             "descriptive": {
                 "status": "ready", "input": evidence, "summary": [repeated_quote, explanation],
                 "claims": [{"kind": "quote", "text": quote, "skill_ids": ["K1.1"]},
                            {"kind": "explanation", "text": explanation, "skill_ids": ["K1.1"],
-                            "limitations": [f"{limitation} {repeated_quote}"]},
+                            "limitations": [f"{limitation} {contaminant}", f"{limitation} {repeated_quote}"]},
                            {"kind": "quote", "text": "Бюджет"},
                            {"kind": "quote", "text": "0"}],
             },
         },
     }
+    c67 = report["c67"]
+    descriptive = c67["descriptive"]
+    if review_case in {"r1-word", "r1-number"}:
+        number = "712 459 836"
+        short = "ВнутреннийУникальныйМаркер" if review_case == "r1-word" else number
+        if review_case == "r1-word":
+            left, right = ("«", "»") if legacy else ("„", "“")
+        else:
+            left, right = ('"', '"') if legacy else ("“", "”")
+        quoted_short = f"{left}{short}{right}"
+        allowed = f"В работе 3 заявки. Срок 10:00. Бюджет {number} рублей."
+        displayed_short = short.replace(" ", "\u00a0")
+        echo = f"Пример реплики: {left}{displayed_short}{right}. {allowed}"
+        descriptive["summary"].append(echo)
+        descriptive["claims"].append({"kind": "explanation", "text": echo, "skill_ids": ["K1.1"]})
+        if legacy:
+            descriptive["claims"].append({"kind": "quote", "text": short, "skill_ids": ["K1.1"]})
+        else:
+            evidence["bases"][0]["fragments"].append({"quote": short})
+    elif review_case == "r2-interrupted":
+        row = {"plan_json": {"execution": {"contract": "one_reply_v1"}, **submission.freeze()},
+               "close_reason": "participant_finished", "plan_checksum": "frozen-plan"}
+        route = [{"presented_at": True, "closed_at": True, "reason": submission.TEXT},
+                 {"presented_at": True, "closed_at": True, "reason": "participant_finished"}]
+        cuts = {"indicator_assessments": {"numerator": 1, "denominator": 2}}
+        result = {"coverage": {"full_m2": cuts, "cycle_plan": cuts}}
+        partial = total._partial(row, route, result, load_package()["template"])
+        interrupted, = [reason for reason in partial["limitation_reasons"] if reason["code"] == "interrupted"]
+        message = interrupted["message"]
+        assert message == "Оценка по прерванным ситуациям не выставлена."
+        c67["partial_result"] = partial
+        c67["limitations"] += [reason["message"] for reason in partial["limitation_reasons"]]
+        descriptive["claims"].append({"kind": "quote", "text": message, "skill_ids": ["K1.1"]})
+        echo = f"Фрагмент реплики: «{message}»"
+        descriptive["summary"].append(echo)
+        descriptive["claims"].append({"kind": "explanation", "text": echo, "skill_ids": ["K1.1"],
+                                      "limitations": [message]})
+
     frozen = deepcopy(report)
     accesses = []
 
@@ -222,16 +262,43 @@ def test_report_disclosure_uses_recipient_for_saved_publication(monkeypatch, cha
                 assert view["results_revision_id"] == "frozen-revision"
                 assert view["c67"]["skills"][0]["score"]["value"] == 0
                 assert view["c67"]["coverage"] == frozen["c67"]["coverage"]
-                contents = " ".join([str(view), response.text])
-            assert "Сапфировую" not in contents and "Шафрановую" not in contents
-            assert remainder in " ".join(contents.split())
-            assert limitation in " ".join(contents.split())
+                contents = str(view)
+            normalized = " ".join(contents.split())
+            assert "Сапфировую" not in normalized and "Шафрановую" not in normalized
+            assert remainder in normalized
+            assert limitation in normalized
+            if review_case in {"r1-word", "r1-number"}:
+                visible = [normalized]  # Extracted PDF text.
+                if channel == "api":
+                    description = view["c67"]["descriptive"]
+                    visible = [description["summary"][-1], description["claims"][-1]["text"]]
+                for text in visible:
+                    text = " ".join(text.split())
+                    assert quoted_short not in text
+                    if review_case == "r1-word":
+                        assert short not in text
+                    assert allowed in text
+            elif review_case == "r2-interrupted":
+                if channel == "pdf":
+                    assert normalized.count(message) == 2  # Structured reason and server limitations.
+                else:
+                    public = view["c67"]
+                    assert interrupted in public["partial_result"]["limitation_reasons"]
+                    assert message in public["limitations"]
+                    assert message not in str(public["descriptive"])
         if channel == "pdf":
-            assert quote in " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(owner.content)).pages).split())
+            owner_contents = " ".join(page.extract_text() for page in PdfReader(BytesIO(owner.content)).pages)
+            assert quote in " ".join(owner_contents.split())
         else:
-            assert owner.json()["c67"]["descriptive"]["claims"][0]["text"] == quote
+            owner_descriptive = owner.json()["c67"]["descriptive"]
+            owner_contents = " ".join(owner_descriptive["summary"])
+            assert owner_descriptive["claims"][0]["text"] == quote
             assert all(claim["kind"] != "quote" for claim in customer_reads[0].json()["c67"]["descriptive"]["claims"])
             assert customer_reads[0].json() == customer_reads[1].json()
+        if review_case in {"r1-word", "r1-number"}:
+            assert quoted_short in " ".join(owner_contents.split())
+        elif review_case == "r2-interrupted":
+            assert echo in " ".join(owner_contents.split())
 
     assert report == frozen
     assert accesses == [{"report_id": report_id, "user_id": 20, "channel": channel}] * 2

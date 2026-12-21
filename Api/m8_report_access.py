@@ -186,8 +186,7 @@ def public_descriptive(source: dict) -> dict:
     return result
 
 
-_REPORT_TEXT_FIELDS = {"summary", "text", "limitations", "message", "title",
-                       "confirmed", "not_inferred", "interpretation_notes"}
+_QUOTE_PAIRS = (("«", "»"), ("“", "”"), ("„", "“"), ("„", "”"), ('"', '"'), ("‘", "’"), ("'", "'"))
 
 
 def _quote_matchers(descriptive: dict) -> list[re.Pattern]:
@@ -200,14 +199,19 @@ def _quote_matchers(descriptive: dict) -> list[re.Pattern]:
     ]
     phrases = {
         " ".join(text.split()) for text in texts
-        if isinstance(text, str) and any(char.isalpha() for char in text)
+        if isinstance(text, str) and any(char.isalnum() for char in text)
     }
     matchers = []
-    for phrase in sorted(phrases, key=lambda value: (-len(value), value)):
+    for phrase in sorted(phrases):
         body = r"\s+".join(re.escape(word) for word in phrase.split())
-        if re.fullmatch(r"\w+[.!?…]?", phrase):
-            # A lone word in a longer explanation does not establish a repeated quotation.
-            body = rf"^\s*{body}\s*$"
+        has_letters = any(char.isalpha() for char in phrase)
+        if not has_letters or re.fullmatch(r"\w+[.!?…]?", phrase):
+            # Quotation marks disambiguate a known short fragment from an ordinary word or number.
+            patterns = [rf"(?<={re.escape(left)})\s*{body}\s*(?={re.escape(right)})"
+                        for left, right in _QUOTE_PAIRS]
+            if has_letters:
+                patterns.append(rf"\A\s*{body}\s*\Z")
+            body = "|".join(patterns)
         else:
             if re.match(r"\w", phrase[0]):
                 body = r"(?<!\w)" + body
@@ -217,7 +221,9 @@ def _quote_matchers(descriptive: dict) -> list[re.Pattern]:
     return matchers
 
 
-def _hide_report_quote_copies(section, matchers: list[re.Pattern]) -> None:
+def _customer_descriptive(descriptive: dict) -> dict:
+    matchers = _quote_matchers(descriptive)
+
     def redact(text: str) -> str:
         # Match against the original text so overlapping fragments can both be hidden.
         spans = sorted(match.span() for pattern in matchers for match in pattern.finditer(text))
@@ -232,31 +238,23 @@ def _hide_report_quote_copies(section, matchers: list[re.Pattern]) -> None:
         pieces.append(text[end:])
         return "".join(pieces)
 
-    def visit(value):
-        if isinstance(value, dict):
-            for field, item in value.items():
-                if field in _REPORT_TEXT_FIELDS and isinstance(item, str):
-                    value[field] = redact(item)
-                elif field in _REPORT_TEXT_FIELDS and isinstance(item, list):
-                    value[field] = [redact(text) if isinstance(text, str) else text for text in item]
-                elif field != "input":
-                    visit(item)
-        elif isinstance(value, list):
-            for item in value:
-                visit(item)
-
-    visit(section)
+    claims = []
+    for claim in descriptive.get("claims") or []:
+        if claim.get("kind") == "quote":
+            continue
+        projected = {**claim, "limitations": [redact(text) for text in _strings(claim.get("limitations"))]}
+        if isinstance(claim.get("text"), str):
+            projected["text"] = redact(claim["text"])
+        claims.append(projected)
+    return {**descriptive, "summary": [redact(text) for text in _strings(descriptive.get("summary"))],
+            "claims": claims}
 
 
 def apply_report_disclosure(c67: dict, *, audience: str) -> None:
-    """Project the delivery copy. The authorized route supplies the recipient."""
+    """Filter the descriptive output; saved Results supply the separate factual sections."""
     descriptive = c67.get("descriptive") or {}
     if audience == "customer":
-        matchers = _quote_matchers(descriptive)
-        descriptive["claims"] = [claim for claim in descriptive.get("claims") or []
-                                 if claim.get("kind") != "quote"]
-        if matchers:
-            _hide_report_quote_copies(c67, matchers)
+        descriptive = _customer_descriptive(descriptive)
     c67["descriptive"] = public_descriptive(descriptive)
 
 
