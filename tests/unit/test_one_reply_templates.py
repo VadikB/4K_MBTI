@@ -1,13 +1,19 @@
 from copy import deepcopy
 import json
+from urllib.error import HTTPError
 
 import pytest
 
 from Api import m5_one_reply_catalog as bank
 from Api.assessment import one_reply_templates as templates, passport, substantive_review
 from Api.assessment.validation import decode_json
+from Api.llm.contracts import LlmGatewayError
+from Api.llm.deepseek_gateway import DeepSeekGateway
+from Api.llm.provider_contract import load_provider_contract
 from Api.m5_case_runtime import checksum
-from tests.one_reply_support import user_context, provider_response, logistics_context, logistics_response
+from tests.one_reply_support import (
+    explicit_json_instruction, http_completion, logistics_context, logistics_response, provider_response, user_context,
+)
 
 
 def make_plan(context, *, package_version=bank.PACKAGE_VERSION):
@@ -32,12 +38,86 @@ def plan():
     return make_plan(user_context())
 
 
+@pytest.fixture
+def send_over_wire(monkeypatch):
+    provider = load_provider_contract()
+    endpoint = provider["endpoint"]
+    gateway = DeepSeekGateway(api_keys=["synthetic-control"], base_url=endpoint.removesuffix("/chat/completions"),
+                              model=provider["model"])
+
+    def send(messages, respond):
+        def urlopen(request, timeout):
+            body = json.loads(request.data)
+            assert request.full_url == endpoint
+            assert body["response_format"] == {"type": "json_object"}
+            assert body["model"] == provider["model"] and body["thinking"] == provider["thinking"]
+            assert body["max_tokens"] == provider["defaults"]["max_tokens"]
+            assert timeout == provider["defaults"]["timeout_seconds"]
+            if not explicit_json_instruction(body["messages"]):
+                raise HTTPError(endpoint, 400, "Synthetic JSON Output check", {}, None)
+            return http_completion(json.dumps(respond(body["messages"]), ensure_ascii=False))
+
+        monkeypatch.setattr("Api.llm.deepseek_gateway.request.urlopen", urlopen)
+        result = gateway.chat_with_trace(messages, **provider["defaults"], thinking=provider["thinking"],
+                                         response_format={"type": "json_object"}, transport_attempts_limit=1)
+        same_messages = result.sent["messages"] == messages
+        assert same_messages
+        return decode_json(result.content)
+
+    return send
+
+
+def test_review_declares_json_on_the_wire(plan, send_over_wire):
+    source = passport.prepare_input(plan, 0, "wire-review")
+    candidate = templates.assemble(source, provider_response(passport.messages(source, "generation")))
+    review = passport.messages(source, "review", candidate=candidate)
+    assert substantive_review.evaluate(source, candidate, send_over_wire(review, provider_response))["admitted"]
+
+
+def test_json_in_training_data_does_not_make_an_instruction(send_over_wire):
+    source = passport.prepare_input(make_plan(user_context("Специалист по JSON")), 0, "wire-negative")
+    candidate = templates.assemble(source, provider_response(passport.messages(source, "generation")))
+    review = passport.messages(source, "review", candidate=candidate)
+    system = json.loads(review[0]["content"])
+    system["instruction"] = source["prompts"]["texts"]["review"]
+    review[0]["content"] = json.dumps(system, ensure_ascii=False)
+    assert "JSON" in review[0]["content"]
+    with pytest.raises(LlmGatewayError, match="HTTP 400") as failure:
+        send_over_wire(review, provider_response)
+    assert failure.value.provider["transport_attempts"][0]["status"] == 400
+
+
+def _check_generation_example(messages):
+    body = json.loads(messages[0]["content"])
+    example = body["response_example"]
+    schema = body["response_schema"]
+    assert set(example) == set(schema["required"])
+    for name, value in example.items():
+        assert templates.valid_value(value)
+        assert value == schema["properties"][name].get("const", value)
+
+
+def _check_review_example(messages):
+    body = json.loads(messages[0]["content"])
+    example = body["response_example"]
+    schema = body["response_schema"]["properties"]["answers"]
+    assert set(example) == {"answers"}
+    answers = example["answers"]
+    assert len(answers) == schema["minItems"] == schema["maxItems"]
+    assert [answer["id"] for answer in answers] == schema["items"]["properties"]["id"]["enum"]
+    for answer in answers:
+        assert set(answer) == {"id", "result", "reason"}
+        assert answer["result"] == "insufficient" and isinstance(answer["reason"], str)
+    return example
+
+
+@pytest.mark.parametrize("package_version", [bank.PACKAGE_VERSION, bank.RELEASE_PACKAGE_VERSION])
 @pytest.mark.parametrize("context,respond", [(user_context, provider_response), (logistics_context, logistics_response)])
-def test_end_to_end_preparation_and_frozen_readback(context, respond):
+def test_end_to_end_preparation_and_frozen_readback(context, respond, package_version, send_over_wire):
     professional = context()
     key = professional["decision_situations"]["confirmed_cases"][0]
     professional["decision_situations"]["facts"][key] = {"заказчик": "руководитель группы"}
-    frozen = make_plan(professional)
+    frozen = make_plan(professional, package_version=package_version)
     templates.preflight(frozen["profile"]["content"], frozen["route"])
     texts = fixed = requests = 0
     for i, entry in enumerate(frozen["route"]):
@@ -48,7 +128,11 @@ def test_end_to_end_preparation_and_frozen_readback(context, respond):
         assert substantive_review.enabled(source)
         schema = json.loads(content)["response_schema"]
         assert schema["properties"]["функция"]["const"] == professional["position_or_status"]
-        values = respond(req)
+        def complete_generation(messages):
+            _check_generation_example(messages)
+            return respond(messages)
+
+        values = send_over_wire(req, complete_generation)
         generated = templates.assemble(source, values)
         if i == 0:
             assert values["заказчик"] == "руководитель группы"
@@ -70,7 +154,14 @@ def test_end_to_end_preparation_and_frozen_readback(context, respond):
             texts += 1
         check = passport.messages(source, "review", candidate=generated)
         assert "PRIVATE_" not in check[0]["content"]
-        review = substantive_review.evaluate(source, generated, respond(check))
+
+        def complete_review(messages):
+            example = _check_review_example(messages)
+            with pytest.raises(substantive_review.IncompleteReview):
+                substantive_review.evaluate(source, generated, example)
+            return respond(messages)
+
+        review = substantive_review.evaluate(source, generated, send_over_wire(check, complete_review))
         requests += 2
         assert review["admitted"] and review["status"] == "admitted"
         copy = json.loads(json.dumps(generated, sort_keys=True))
@@ -179,29 +270,39 @@ def test_declaration_contract_and_local_keys():
             bank.validate_templates({**scenario, "Материалы": [{"Содержание": invalid}]})
 
 
-def test_reassess_same_candidate_and_repair_only_dependent_slots(plan):
+def test_reassess_same_candidate_and_repair_only_dependent_slots(plan, send_over_wire):
     source = passport.prepare_input(plan, 2, "op")
     values = provider_response(passport.messages(source, "generation"))
     candidate = templates.assemble(source, {**values, "роль_c1": values["роль_c3"]})
-    responses = provider_response(passport.messages(source, "review", candidate=candidate))
-    dispute, = [a for a in responses["answers"] if a["id"] == "relationships"]
-    dispute.update(result="conflict", refs=["V-роль_c1", "P-start", "A-M04"], reason="Перепутана роль автора.")
+    def report_conflict(messages):
+        responses = provider_response(messages)
+        dispute, = [answer for answer in responses["answers"] if answer["id"] == "relationships"]
+        dispute.update(result="conflict", refs=["V-роль_c1", "P-start", "A-M04"], reason="Перепутана роль автора.")
+        return responses
+
+    responses = send_over_wire(passport.messages(source, "review", candidate=candidate), report_conflict)
+    dispute, = [answer for answer in responses["answers"] if answer["id"] == "relationships"]
     with pytest.raises(substantive_review.IncompleteReview) as error:
         substantive_review.evaluate(source, candidate, responses)
     retry = error.value.details
     assert retry["question_ids"] == ["relationships"]
     req = passport.messages(source, "review", candidate=candidate, review_repair=retry)
-    assert len(json.loads(req[0]["content"])["questions"]) == 1
-    result = substantive_review.evaluate(source, candidate, {"answers": [dispute]}, retry)
+    def confirm_conflict(messages):
+        example = _check_review_example(messages)
+        assert [answer["id"] for answer in example["answers"]] == ["relationships"]
+        return {"answers": [dispute]}
+
+    result = substantive_review.evaluate(source, candidate, send_over_wire(req, confirm_conflict), retry)
     assert not result["admitted"] and result["status"] == "repair_required"
     patch = substantive_review.repair_content(candidate, result)
     assert set(values) - patch.keys() == {"роль_c1"}
     req = passport.messages(source, "generation", previous_error=result, content_patch=patch)
-    repaired = templates.assemble(source, provider_response(req), patch)
+    _check_generation_example(req)
+    repaired = templates.assemble(source, send_over_wire(req, provider_response), patch)
     assert repaired == templates.assemble(source, values)
     with pytest.raises(substantive_review.SnapshotMismatch):
         substantive_review.evaluate(source, repaired, {"answers": [dispute]}, retry)
-    second = provider_response(passport.messages(source, "review", candidate=repaired))
+    second = send_over_wire(passport.messages(source, "review", candidate=repaired), provider_response)
     assert substantive_review.evaluate(source, repaired, second)["admitted"]
     result["issues"][0]["evidence"][0]["pointer"] = "/items/M04"
     with pytest.raises(ValueError, match="FIXED_TEXT_REVIEW_REQUIRED") as error:

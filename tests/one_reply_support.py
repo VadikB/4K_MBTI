@@ -1,6 +1,8 @@
 """Синтетический, явно допущенный профиль и договорённые ответы для изолированных тестов."""
 import json
+from io import BytesIO
 from pathlib import Path
+import re
 
 from Api import m5_one_reply_catalog as catalog
 
@@ -8,6 +10,27 @@ FUNCTION = "HR-бизнес-партнёр"
 ROOT = Path(__file__).resolve().parents[1]
 # Ключи локальны. Примеры составлены для учебной программы отбора и развития.
 BUNDLES = json.loads((ROOT / "tests/fixtures/one-reply/values.json").read_bytes())
+
+
+def explicit_json_instruction(messages):
+    for message in messages:
+        if message["role"] == "system":
+            instruction = json.loads(message["content"])["instruction"]
+        elif message["role"] == "user":
+            instruction = message["content"]
+        else:
+            continue
+        if re.search(r"\bобъект\s+JSON\s+по\s+response_schema\b", instruction, re.IGNORECASE):
+            return True
+    return False
+
+
+def http_completion(content, *, finish_reason="stop"):
+    response = BytesIO(json.dumps({
+        "choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
+    }).encode())
+    response.status = 200
+    return response
 
 
 def user_context(function=FUNCTION):
