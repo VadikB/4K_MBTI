@@ -132,11 +132,14 @@ def test_archive_migration_empty_filled_and_rollback(test_database_url):
 
 def test_public_projection_excludes_nested_private_data():
     report = _report(uuid4(), uuid4())
-    for audience in ('assessee', 'customer'):
-        projected = m8_report_access.public_projection(report, audience=audience)
+    assessee = m8_report_access.public_projection(report, audience='assessee')
+    customer = m8_report_access.public_projection(report, audience='customer')
+    assessee_claims = assessee['c67']['descriptive']['claims']
+    assert [claim['text'] for claim in assessee_claims] == ['Допустимая цитата']
+    assert customer['c67']['descriptive']['claims'] == []
+    for projected in (assessee, customer):
         assert projected['c67']['skills'][0]['score']['value'] == 0
         assert projected['c67']['competencies'][0]['score']['value'] == 0
-        assert projected['c67']['descriptive']['claims'][0]['text'] == 'Допустимая цитата'
         for forbidden in ('validator_trace', 'profile_ref', 'assessment_situations', 'provenance',
                           'components', 'basis_refs', 'checksum'):
             assert forbidden not in str(projected)
