@@ -12,7 +12,8 @@ from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.llm.provider_contract import load_provider_contract
 from Api.m5_case_runtime import checksum
 from tests.one_reply_support import (
-    explicit_json_instruction, http_completion, logistics_context, logistics_response, provider_response, user_context,
+    REVIEW_FORMAT_EXAMPLE, explicit_json_instruction, http_completion, logistics_context, logistics_response,
+    provider_response, user_context,
 )
 
 
@@ -101,13 +102,14 @@ def _check_review_example(messages):
     body = json.loads(messages[0]["content"])
     example = body["response_example"]
     schema = body["response_schema"]["properties"]["answers"]
-    assert set(example) == {"answers"}
-    answers = example["answers"]
-    assert len(answers) == schema["minItems"] == schema["maxItems"]
-    assert [answer["id"] for answer in answers] == schema["items"]["properties"]["id"]["enum"]
-    for answer in answers:
-        assert set(answer) == {"id", "result", "reason"}
-        assert answer["result"] == "insufficient" and isinstance(answer["reason"], str)
+    questions = [question["id"] for question in body["questions"]]
+    assert example == REVIEW_FORMAT_EXAMPLE
+    assert "иллюстрирует только структуру" in body["instruction"]
+    assert "Определи значения самостоятельно" in body["instruction"]
+    assert len(questions) == schema["minItems"] == schema["maxItems"]
+    assert questions == schema["items"]["properties"]["id"]["enum"]
+    assert set(schema["items"]["properties"]) == set(example["answers"][0])
+    assert schema["items"]["properties"]["result"]["enum"] == ["clear", "conflict", "insufficient"]
     return example
 
 
@@ -288,8 +290,9 @@ def test_reassess_same_candidate_and_repair_only_dependent_slots(plan, send_over
     assert retry["question_ids"] == ["relationships"]
     req = passport.messages(source, "review", candidate=candidate, review_repair=retry)
     def confirm_conflict(messages):
-        example = _check_review_example(messages)
-        assert [answer["id"] for answer in example["answers"]] == ["relationships"]
+        _check_review_example(messages)
+        body = json.loads(messages[0]["content"])
+        assert [question["id"] for question in body["questions"]] == ["relationships"]
         return {"answers": [dispute]}
 
     result = substantive_review.evaluate(source, candidate, send_over_wire(req, confirm_conflict), retry)

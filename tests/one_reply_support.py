@@ -10,6 +10,9 @@ FUNCTION = "HR-бизнес-партнёр"
 ROOT = Path(__file__).resolve().parents[1]
 # Ключи локальны. Примеры составлены для учебной программы отбора и развития.
 BUNDLES = json.loads((ROOT / "tests/fixtures/one-reply/values.json").read_bytes())
+REVIEW_FORMAT_EXAMPLE = {"answers": [{
+    "id": "<question_id>", "result": "<result>", "refs": ["<source_id>"], "reason": "<reason>",
+}]}
 
 
 def explicit_json_instruction(messages):

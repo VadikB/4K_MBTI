@@ -19,7 +19,9 @@ from tests.assessment_assignment_fixtures import LOCAL_SUPERADMIN_EMAIL, payload
 from tests.integration.test_assessment_program_installation_db import sources  # noqa: F401
 from tests.integration.test_assessment_recovery_db import _card, _work
 from tests.one_reply_stand import ANSWERS, issue, organization, prepare
-from tests.one_reply_support import FUNCTION, explicit_json_instruction, http_completion, provider_response
+from tests.one_reply_support import (
+    FUNCTION, REVIEW_FORMAT_EXAMPLE, explicit_json_instruction, http_completion, provider_response,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -232,6 +234,8 @@ def test_permanent_400_manual_series_and_restart_of_saved_review(written_assignm
         view = payload(scenario.owner.get(scenario.url + "/runtime"))
         assert view["retry_target"]["work_id"] == str(review["id"])
         card = _card(scenario, failed)
+        assert _work(scenario, 0, "review") == failed and len(bodies) == 2
+        assert _attempts(scenario, review) == previous
         owner, operator = _retry_commands(scenario, failed, view, card)
         client, url, command = owner
         command = {**command, "request_id": "review-recovery-fixed"}
@@ -292,7 +296,8 @@ def test_temporary_transport_failure_has_one_delayed_retry(written_assignment, t
         assert len(bodies) == 3
 
 
-@pytest.mark.parametrize(("content", "finish_reason"), [("", "stop"), ("{", "length"), ("{", "stop")])
+@pytest.mark.parametrize(("content", "finish_reason"), [("", "stop"), ("{", "length"), ("{", "stop")],
+                         ids=["empty", "truncated", "invalid-json"])
 def test_invalid_completion_has_one_json_correction(written_assignment, transport, content, finish_reason):
     intercept, _ = transport
     with written_assignment() as scenario:
@@ -308,7 +313,9 @@ def test_invalid_completion_has_one_json_correction(written_assignment, transpor
         def corrected(endpoint, messages):
             body = json.loads(messages[0]["content"])
             assert "reassess" in body
-            assert [answer["id"] for answer in body["response_example"]["answers"]] == [
+            assert body["response_example"] == REVIEW_FORMAT_EXAMPLE
+            schema = body["response_schema"]["properties"]["answers"]
+            assert schema["items"]["properties"]["id"]["enum"] == [
                 question["id"] for question in body["questions"]
             ]
             return _controlled_completion(endpoint, messages)

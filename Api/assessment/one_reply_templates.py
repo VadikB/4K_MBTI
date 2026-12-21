@@ -214,7 +214,8 @@ def messages(source, kind, candidate=None, previous_error=None, review_repair=No
         body = _generation(source, content_patch or {}, previous_error)
         if body is None:
             return []
-        instruction = texts[kind]
+        instruction = texts[kind] + ("\nПоле response_example показывает форму ответа с условными значениями. "
+                                     "Заполни ответ по заданию и требованиям response_schema.")
         example = {name: field.get("const", "Условное значение")
                    for name, field in body["response_schema"]["properties"].items()}
     elif kind == "review":
@@ -222,16 +223,17 @@ def messages(source, kind, candidate=None, previous_error=None, review_repair=No
         body = substantive_review.request(source, candidate, review_repair)
         if review_repair:
             body["reassess"] = review_repair.get("issues", [])
-        instruction = texts[kind] + "\n\nВерни ровно один объект JSON по response_schema."
-        example = {"answers": [
-            {"id": question["id"], "result": "insufficient", "reason": "Условное обоснование для примера формата."}
-            for question in body["questions"]
-        ]}
+        instruction = texts[kind] + (
+            "\n\nВерни ровно один объект JSON по response_schema. "
+            "Поле response_example иллюстрирует только структуру ответа. "
+            "Определи значения самостоятельно по текущему заданию и требованиям response_schema."
+        )
+        example = {"answers": [{
+            "id": "<question_id>", "result": "<result>", "refs": ["<source_id>"], "reason": "<reason>",
+        }]}
     else:
         raise ValueError("ONE_REPLY_OPERATION_INVALID")
-    # Формат отправки выводится из действующей схемы. Снимок пакета остаётся источником задания.
-    instruction += ("\nПоле response_example показывает форму ответа с условными значениями. "
-                    "Заполни ответ по заданию и требованиям response_schema.")
+    # Техническая инструкция добавляется при отправке поверх сохранённого пакета.
     system = {"instruction": instruction, **body, "response_example": example}
     return [{"role": "system", "content": json.dumps(system, ensure_ascii=False)},
             {"role": "user", "content": texts["requests.json"][kind]}]
