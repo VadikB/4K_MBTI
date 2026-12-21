@@ -526,9 +526,9 @@ def _pdf_coverage(coverage: dict, context: dict | None = None) -> list[dict]:
     return sections
 
 
-def render_pdf(report: dict) -> bytes:
+def render_pdf(report: dict, *, audience: str = "assessee") -> bytes:
     from copy import deepcopy
-    from Api.m8_report_access import public_descriptive
+    from Api.m8_report_access import apply_report_disclosure
     from Api.typst_pdf_renderer import TypstRenderError
     c67 = _present_report(report["c67"])
     # Explicitly supported saved C-67 readers. Never select a legacy PDF using the
@@ -546,6 +546,7 @@ def render_pdf(report: dict) -> bytes:
                 or not (skill.get("skill_name") or skill.get("skill_id"))
                 for skill in c67["skills"])):
         raise TypstRenderError("PDF_REPORT_MODEL_UNSUPPORTED")
+    apply_report_disclosure(c67, audience=audience)
     participant_labels = {
         "full_score": "Результат по полному составу навыка",
         "partial_score": "Результат по части навыка",
@@ -587,6 +588,6 @@ def render_pdf(report: dict) -> bytes:
         "limitations": c67["limitations"],
         "partial_result": c67.get("partial_result"),
         "processing": c67.get("processing", {"status":"completed","message":"Обработка завершена."}),
-        "descriptive": public_descriptive(c67["descriptive"]),
+        "descriptive": c67["descriptive"],
     }
     return render_typst_report(payload, "m8_participant_report_v3.typ")

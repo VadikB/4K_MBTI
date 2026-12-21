@@ -156,8 +156,8 @@ def public_descriptive(source: dict) -> dict:
                 if item.get("ref") in _W02_CONTEXT_REFS
                 for match in _CONTACT.finditer(item.get("text") or "")}
     quotes = set()
-    if contacts:
-        quotes = {(basis["ref"], basis["skill_id"], fragment["quote"])
+    if contacts and any(claim.get("kind") == "quote" for claim in source.get("claims") or []):
+        quotes = {(basis.get("ref"), basis.get("skill_id"), fragment.get("quote"))
                   for basis in evidence.get("bases") or [] for fragment in basis.get("fragments") or []}
 
     def mask(value: str) -> str:
@@ -184,6 +184,80 @@ def public_descriptive(source: dict) -> dict:
                 claim["text"] = mask(text)
         result["claims"].append(claim)
     return result
+
+
+_REPORT_TEXT_FIELDS = {"summary", "text", "limitations", "message", "title",
+                       "confirmed", "not_inferred", "interpretation_notes"}
+
+
+def _quote_matchers(descriptive: dict) -> list[re.Pattern]:
+    evidence = descriptive.get("input") or {}
+    texts = [
+        claim.get("text") for claim in descriptive.get("claims") or [] if claim.get("kind") == "quote"
+    ] + [
+        fragment.get("quote")
+        for basis in evidence.get("bases") or [] for fragment in basis.get("fragments") or []
+    ]
+    phrases = {
+        " ".join(text.split()) for text in texts
+        if isinstance(text, str) and any(char.isalpha() for char in text)
+    }
+    matchers = []
+    for phrase in sorted(phrases, key=lambda value: (-len(value), value)):
+        body = r"\s+".join(re.escape(word) for word in phrase.split())
+        if re.fullmatch(r"\w+[.!?…]?", phrase):
+            # A lone word in a longer explanation does not establish a repeated quotation.
+            body = rf"^\s*{body}\s*$"
+        else:
+            if re.match(r"\w", phrase[0]):
+                body = r"(?<!\w)" + body
+            if re.match(r"\w", phrase[-1]):
+                body += r"(?!\w)"
+        matchers.append(re.compile(body))
+    return matchers
+
+
+def _hide_report_quote_copies(section, matchers: list[re.Pattern]) -> None:
+    def redact(text: str) -> str:
+        # Match against the original text so overlapping fragments can both be hidden.
+        spans = sorted(match.span() for pattern in matchers for match in pattern.finditer(text))
+        if not spans:
+            return text
+        pieces = []
+        end = 0
+        for start, stop in spans:
+            if start >= end:
+                pieces.extend((text[end:start], "[цитата скрыта]"))
+            end = max(end, stop)
+        pieces.append(text[end:])
+        return "".join(pieces)
+
+    def visit(value):
+        if isinstance(value, dict):
+            for field, item in value.items():
+                if field in _REPORT_TEXT_FIELDS and isinstance(item, str):
+                    value[field] = redact(item)
+                elif field in _REPORT_TEXT_FIELDS and isinstance(item, list):
+                    value[field] = [redact(text) if isinstance(text, str) else text for text in item]
+                elif field != "input":
+                    visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(section)
+
+
+def apply_report_disclosure(c67: dict, *, audience: str) -> None:
+    """Project the delivery copy. The authorized route supplies the recipient."""
+    descriptive = c67.get("descriptive") or {}
+    if audience == "customer":
+        matchers = _quote_matchers(descriptive)
+        descriptive["claims"] = [claim for claim in descriptive.get("claims") or []
+                                 if claim.get("kind") != "quote"]
+        if matchers:
+            _hide_report_quote_copies(c67, matchers)
+    c67["descriptive"] = public_descriptive(descriptive)
 
 
 def present_public_copy(source: dict) -> dict:
@@ -253,6 +327,7 @@ def present_public_copy(source: dict) -> dict:
 def public_projection(report: dict, *, audience: str = "assessee") -> dict:
     """Project saved C-67 for HTTP without leaking its nested provenance or prompts."""
     source = present_public_copy(report["c67"])
+    apply_report_disclosure(source, audience=audience)
     c67 = _select(source, ("schema_version", "contract", "message_version", "results_id",
                            "results_revision_id", "cycle_id",
                            "report_id", "report_revision_no", "results_revision_no",
@@ -328,7 +403,7 @@ def public_projection(report: dict, *, audience: str = "assessee") -> dict:
         c67["partial_result"]["limitation_reasons"] = [_select(value, ("code", "message"))
             for value in partial.get("limitation_reasons") or []]
     c67["processing"] = _select(source.get("processing"), ("status", "message"))
-    c67["descriptive"] = public_descriptive(source.get("descriptive") or {})
+    c67["descriptive"] = source["descriptive"]
     if source.get("recommendation_presentation"):
         c67["recommendation_presentation"] = _select(source["recommendation_presentation"], ("status", "message"))
     return {**_select(report, ("id", "revision_no", "status", "cycle_id", "assessment_id", "owner_user_id", "created_at",

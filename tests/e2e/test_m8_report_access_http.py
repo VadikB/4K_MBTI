@@ -31,7 +31,7 @@ def test_customer_direct_report_and_pdf_recheck_access(monkeypatch):
                         lambda value: {**value, "audience": "customer"})
     monkeypatch.setattr(incidents, "report_delivery", lambda *_args: None)
     monkeypatch.setattr(routes.m8_report_access, "record_access", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(routes.m8_results, "render_pdf", lambda value: b"%PDF-synthetic")
+    monkeypatch.setattr(routes.m8_results, "render_pdf", lambda value, *, audience: b"%PDF-synthetic")
     app = FastAPI(); app.include_router(routes.router)
     with TestClient(app) as client:
         url = f"/users/admin/m8-access/reports/{report_id}"
@@ -128,3 +128,110 @@ def test_public_api_and_pdf_share_compatible_copy_without_rewriting_c67(monkeypa
             for message in view["limitations"] + ["Контрольная HTTP программа", "2026-11-17"]:
                 assert message in text
     assert report == original
+
+
+@pytest.mark.parametrize("channel", ["api", "pdf"])
+@pytest.mark.parametrize("template_version", ["m8-basic-report/1.4.1", "m8-basic-report/1.5.0"])
+def test_report_disclosure_uses_recipient_for_saved_publication(monkeypatch, channel, template_version):
+    from copy import deepcopy
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    from Api.assessment import assignment
+
+    report_id, assessment_id = uuid4(), uuid4()
+    quote = "Сапфировую сверку вынес в отдельный журнал"
+    repeated_quote = quote.replace(" ", "\r\n\t\u00a0", 1)
+    fragment = "Шафрановую ведомость сверил с архивом"
+    legacy = template_version.endswith("1.4.1")
+    evidence = {} if legacy else {"bases": [{"fragments": [{"quote": fragment}]}]}
+    remainder = "Срок 10:00. Бюджет 120 000 рублей."
+    limitation = "Нет основания для общего результата."
+    contaminant = repeated_quote if legacy else fragment
+    explanation = f"Участник уточнил порядок. «{contaminant}». {remainder}"
+    report = {
+        "id": str(report_id), "assessment_id": str(assessment_id), "owner_user_id": 10,
+        "results_revision_id": "frozen-revision", "program_name": "Специалист" if legacy else "Student",
+        "c67": {
+            "audience": "assessee", "template_version": template_version,
+            "report_revision_no": 2, "results_revision_no": 1,
+            "skills": [{"skill_id": "K1.1", "skill_name": "Коммуникация", "outcome": "full_score",
+                        "score": {"value": 0, "numerator": 0, "denominator": 1}}],
+            "coverage": {"cycle_plan": {"indicator_assessments": {"numerator": 1, "denominator": 2}}},
+            "limitations": [f"{limitation} {contaminant}"],
+            "descriptive": {
+                "status": "ready", "input": evidence, "summary": [repeated_quote, explanation],
+                "claims": [{"kind": "quote", "text": quote, "skill_ids": ["K1.1"]},
+                           {"kind": "explanation", "text": explanation, "skill_ids": ["K1.1"],
+                            "limitations": [f"{limitation} {repeated_quote}"]},
+                           {"kind": "quote", "text": "Бюджет"},
+                           {"kind": "quote", "text": "0"}],
+            },
+        },
+    }
+    frozen = deepcopy(report)
+    accesses = []
+
+    @contextmanager
+    def connection():
+        yield SimpleNamespace(commit=lambda: None, transaction=nullcontext)
+
+    monkeypatch.setattr(routes, "get_connection", connection)
+    sessions = {"owner": 10, "customer": 20, "outsider": 30, "former": 40}
+    monkeypatch.setattr(routes.web_session_service, "get_user_by_token",
+                        lambda token: SimpleNamespace(id=sessions[token]) if token in sessions else None)
+    monkeypatch.setattr(assignment, "schema_available", lambda _: True)
+    monkeypatch.setattr(routes.assessment_results, "latest_report_id", lambda *_: report_id)
+    monkeypatch.setattr(routes.assessment_results, "report_scope",
+                        lambda *_: {"publishable": True, "owner_user_id": 10})
+    monkeypatch.setattr(routes.assessment_results, "read_report", lambda *_: report)
+    monkeypatch.setattr(routes.m8_report_access, "customer_can_read_report",
+                        lambda _connection, *, report_id, user_id: user_id == 20)
+    monkeypatch.setattr(routes.m8_report_access, "record_access",
+                        lambda _connection, **event: accesses.append(event))
+    monkeypatch.setattr(incidents, "report_delivery", lambda *_: None)
+
+    suffix = "/pdf" if channel == "pdf" else ""
+    customer_path = f"/users/admin/m8-access/reports/{report_id}{suffix}"
+    current_path = f"/users/admin/m8-access/assessments/{assessment_id}/reports/latest"
+    owner_path = f"/users/assessment/m8/reports/{report_id}{suffix}"
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app) as client:
+        assert client.get(customer_path).status_code == 401
+        for session in ("outsider", "former"):
+            client.cookies.set(routes.SESSION_COOKIE_NAME, session)
+            assert client.get(customer_path).status_code == 403
+            assert client.get(current_path).status_code == 403
+            assert client.get(owner_path).status_code == 403
+        client.cookies.set(routes.SESSION_COOKIE_NAME, "owner")
+        owner = client.get(owner_path)
+        assert owner.status_code == 200
+        client.cookies.set(routes.SESSION_COOKIE_NAME, "customer")
+        assert client.get(current_path).json() == {"assessment_id": str(assessment_id), "id": str(report_id)}
+        assert client.get(owner_path).status_code == 403
+        customer_reads = [client.get(customer_path, params={"audience": "assessee"}) for _ in range(2)]
+        for response in customer_reads:
+            assert response.status_code == 200
+            if channel == "pdf":
+                contents = " ".join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
+            else:
+                view = response.json()
+                assert view["audience"] == "customer"
+                assert view["results_revision_id"] == "frozen-revision"
+                assert view["c67"]["skills"][0]["score"]["value"] == 0
+                assert view["c67"]["coverage"] == frozen["c67"]["coverage"]
+                contents = " ".join([str(view), response.text])
+            assert "Сапфировую" not in contents and "Шафрановую" not in contents
+            assert remainder in " ".join(contents.split())
+            assert limitation in " ".join(contents.split())
+        if channel == "pdf":
+            assert quote in " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(owner.content)).pages).split())
+        else:
+            assert owner.json()["c67"]["descriptive"]["claims"][0]["text"] == quote
+            assert all(claim["kind"] != "quote" for claim in customer_reads[0].json()["c67"]["descriptive"]["claims"])
+            assert customer_reads[0].json() == customer_reads[1].json()
+
+    assert report == frozen
+    assert accesses == [{"report_id": report_id, "user_id": 20, "channel": channel}] * 2

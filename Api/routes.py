@@ -7062,11 +7062,11 @@ def download_owned_m8_report_comparison(report_id: UUID, request: Request, previ
     })
 
 
-def _render_saved_report_pdf(report: dict) -> bytes:
+def _render_saved_report_pdf(report: dict, *, audience: str = "assessee") -> bytes:
     from Api.assessment import incidents
     report_id=report.get('id')
     try:
-        pdf=m8_results.render_pdf(report)
+        pdf=m8_results.render_pdf(report, audience=audience)
     except TypstRenderError as exc:
         if report_id and report.get('assessment_id'):
             with get_connection() as connection:
@@ -7139,7 +7139,7 @@ def read_customer_m8_report(report_id: UUID, request: Request):
 @router.get('/admin/m8-access/reports/{report_id}/pdf')
 def download_customer_m8_report(report_id: UUID, request: Request):
     report = _customer_saved_report(request, report_id, channel='pdf')
-    return Response(content=_render_saved_report_pdf(report), media_type='application/pdf',
+    return Response(content=_render_saved_report_pdf(report, audience='customer'), media_type='application/pdf',
                     headers={'Content-Disposition': f'attachment; filename="4k-report-{report_id}.pdf"'})
 
 

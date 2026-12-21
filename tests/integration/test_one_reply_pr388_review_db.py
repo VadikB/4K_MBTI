@@ -161,7 +161,7 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, sourc
     quote = next(claim["text"] for claim in stored["claims"] if claim["kind"] == "quote")
 
     exposed = []
-    for client, url in ((s.owner, owner_url), (s.admin, customer_url)):
+    for client, url, owner in ((s.owner, owner_url, True), (s.admin, customer_url, False)):
         api = payload(client.get(url))
         assert payload(client.get(url)) == api
         descriptive = api["c67"]["descriptive"]
@@ -170,7 +170,10 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, sourc
                     explanation.replace(report_contact, "[контакт скрыт]")]
         assert descriptive["summary"] == expected
         assert [item["text"] for item in descriptive["claims"][:2]] == expected
-        assert quote in [claim["text"] for claim in api["c67"]["descriptive"]["claims"] if claim["kind"] == "quote"]
+        quotes = [claim["text"] for claim in descriptive["claims"] if claim["kind"] == "quote"]
+        assert quotes == ([quote] if owner else [])
+        if not owner:
+            assert quote not in json.dumps(api, ensure_ascii=False)
         assert api["c67"]["coverage"] == report["c67"]["coverage"]
         assert [skill["score"] for skill in api["c67"]["skills"]] == [skill["score"] for skill in report["c67"]["skills"]]
         exposed.append((url, json.dumps(api, ensure_ascii=False)))
@@ -182,7 +185,7 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, sourc
             assert "Обозначен порядок передачи задач" in normalized
             assert "2 задачи в неделю." in normalized
             assert quantities in normalized
-            assert " ".join(quote.split()) in normalized
+            assert (" ".join(quote.split()) in normalized) == owner
             exposed.append((url + "/pdf", "".join(text.split())))
     assert len(seen) == 2
     with s.connect() as c:
