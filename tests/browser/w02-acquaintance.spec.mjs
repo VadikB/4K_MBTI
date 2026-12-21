@@ -40,7 +40,7 @@ async function fixture(page) {
         provided_participant_fields: [{ key: 'full_name', label: 'ФИО', value: user.full_name }, { key: 'position', label: 'Должность', value: null }, { key: 'role', label: 'Роль в оценке', value: 'Специалист из назначения' }],
         consent_text: 'Действующий серверный текст согласия, версия 7.', consent_version: 7 } },
     assigned_timing: { status: 'resolved', calendar_window_seconds: 172800, return_policy_snapshot: { resume_mode: 'replace_assessment_situation' } },
-    assignment_id: 91, state: { answers_json: {} }, mandatory_complete: false,
+    assignment_id: 91, state: { answers_json: {}, answers_revision: 'a'.repeat(64) }, mandatory_complete: false,
     onboarding: { status: 'not_started', current_step: 0 }, late_readiness: { status: 'waiting_for_assessment_data' },
     competency_explanation: { status: 'ready', items: ['Коммуникация', 'Командная работа', 'Креативность', 'Критическое мышление'].map((name) => ({ name, definition: 'Синтетическое назначенное определение' })) },
   };
@@ -78,23 +78,22 @@ async function fixture(page) {
 }
 const next = (page) => page.locator('#onboarding-next');
 const dialog = (page) => page.locator('#onboarding-dialog');
-async function mandateFixture(page, position) {
+async function specialistFixture(page, version = '2.4.1') {
   const run = await fixture(page);
   const { model } = run;
-  const cases = ['01', '02', '03', '04', '05', '06', '07', '09'].map(id =>
-    ({ id: 'CASE.SPEC.' + id, condition: 'Я могу подготовить рекомендации по задаче ' + id + '.' }));
   model.readiness.assignment_id = model.assignment_id;
   model.readiness.assignment_ref = 'specialist-pilot';
+  model.readiness.briefing.provided_participant_fields.find(f => f.key === 'position').value = 'Специалист';
   model.state = { consent_accepted_at: 'synthetic', consent_version: 7,
+    assignment_id: model.assignment_id, answers_revision: 'a'.repeat(64), profile_revision: 'c'.repeat(64),
     answers_json: { answer_1: 'Подготовка заявок', answer_2: 'Сверяю сроки', answer_3: 'Согласую с командой' } };
   model.assigned_assessment = { assessment_id: 'written', assignment_id: model.assignment_id, status: 'awaiting_profile',
-    program: { code: 'specialist_pilot', version: '2.4' }, execution_contract: 'one_reply_v1',
-    timing: { time_budget_seconds: 7200, calendar_window_seconds: 259200 }, planned_total: cases.length };
-  model.one_reply_mandate = { assignment_id: model.assignment_id, position, cases, revision: 'v1' };
+    program: { code: 'specialist_pilot', version }, execution_contract: 'one_reply_v1',
+    timing: { time_budget_seconds: 7200, calendar_window_seconds: 259200 }, planned_total: 8 };
   await page.route('**/users/8/acquaintance/resolve-profile', route => {
     model.assigned_assessment.status = 'planned';
-    model.assigned_assessment.route = cases.map(({ id }) => ({ id, version: '1' }));
-    delete model.one_reply_mandate;
+    model.assigned_assessment.route = ['01', '02', '03', '04', '05', '06', '07', '09']
+      .map(id => ({ id: 'CASE.SPEC.' + id, version: '1' }));
     return json(route, model);
   });
   await page.goto(base);
@@ -102,70 +101,131 @@ async function mandateFixture(page, position) {
   return run;
 }
 
-test('W02 OneReply requires individual checks, clears stale consent and retries unchanged answers', async ({ page }) => {
-  await page.setViewportSize({ width: 320, height: 844 });
-  const run = await mandateFixture(page, 'Специалист <учебная роль>');
-  const mandate = run.model.one_reply_mandate;
-  const original = { ...run.model.state.answers_json };
-  const group = page.getByRole('group', { name: 'Какие действия входят в ваши полномочия?' });
-  const boxes = group.getByRole('checkbox');
-  await expect(group).toContainText(mandate.position);
-  await expect(boxes).toHaveCount(8);
-  await expect(group.locator(':checked')).toHaveCount(0);
-  await expect(next(page)).toBeDisabled();
-  expect(await group.evaluate(node => node.getBoundingClientRect().right <= innerWidth && node.scrollWidth <= node.clientWidth)).toBe(true);
-  for (let i = 0; i < 7; i++) await boxes.nth(i).check();
-  await expect(group.locator('output')).toHaveText('Отмечено 7 из 8');
-  await expect(next(page)).toBeDisabled();
-  expect(run.writes.filter(w => w.path.endsWith('/answers'))).toHaveLength(0);
-  await boxes.last().check();
-  await expect(next(page)).toBeEnabled();
-  await boxes.first().uncheck();
-  await expect(next(page)).toBeDisabled();
-  await boxes.first().check();
-  const expected = { answers: original, confirm: true, one_reply_mandate: {
-    assignment_id: 91, revision: 'v1', confirmed_cases: mandate.cases.map(item => item.id) } };
+for (const [width, version] of [[1440, '2.4.1'], [320, '2.4.1'], [390, '2.4']]) {
+  test(`W02 Specialist ${version} confirms only three editable answers at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    const run = await specialistFixture(page, version);
+    const summary = page.locator('#feature-list .onboarding-summary-answer');
+    const requests = () => run.writes.filter(command => command.path.endsWith('/answers')).map(command => command.body);
+    const original = { ...run.model.state.answers_json };
+    const previous = run.model.state.answers_revision;
+    await expect(summary).toHaveText(Object.values(original));
+    await expect(page.locator('#onboarding-panel input[type="checkbox"]')).toHaveCount(0);
+    await expect(page.locator('#onboarding-panel')).not.toContainText(/входят в ваши полномочия|Отмечено|Я могу/);
+    await expect(page.locator('#onboarding-actions button:visible')).toHaveText([
+      'Подтвердить', 'Изменить мои ответы', 'Сообщить о неточности',
+    ]);
+    await expect(next(page)).toBeEnabled();
+    await page.screenshot({ path: testInfo.outputPath(`W02-${version}-${width}.png`) });
+    await page.locator('#onboarding-edit-answers').click();
+    await expect(dialog(page).locator('textarea')).toHaveCount(3);
+    const change = { answer_2: 'Самостоятельно проверяю даты, перенос согласует руководитель.' };
+    await page.locator('#onboarding-edit-1').fill(change.answer_2);
+    const revision = 'b'.repeat(64);
+    run.model.state.answers_revision = revision;
+    await dialog(page).getByRole('button', { name: 'Сохранить', exact: true }).click();
+    const answers = { ...original, ...change };
+    await expect(summary).toHaveText(Object.values(answers));
+    expect(requests()).toEqual([{ answers: change, confirm: false, expected_answers_revision: previous }]);
+    run.failSave();
+    await next(page).click();
+    await expect(page.locator('#onboarding-error')).toContainText('Не удалось подтвердить действие');
+    await expect(summary).toHaveText(Object.values(answers));
+    await next(page).click();
+    await expect(page.locator('#onboarding-title')).toHaveText('Что такое 4К');
+    const expected = { answers, confirm: true, expected_answers_revision: revision };
+    expect(requests().slice(1)).toEqual([expected, expected]);
+    await expect(page.locator('#onboarding-panel input[type="checkbox"]')).toHaveCount(0);
+    expect(run.unexpected).toEqual([]);
+  });
+}
+
+test('W02 Specialist reviews changed position before explicitly retrying confirmation', async ({ page }) => {
+  const run = await specialistFixture(page);
+  const answers = { ...run.model.state.answers_json };
+  const expected = { answers, confirm: true, expected_answers_revision: run.model.state.answers_revision };
   await page.route('**/users/8/acquaintance/answers', async route => {
     expect(route.request().postDataJSON()).toEqual(expected);
-    mandate.revision = 'v2';
-    mandate.position = 'Ведущий специалист';
-    return json(route, { detail: 'ONE_REPLY_MANDATE_STALE' }, 409);
+    run.model.readiness.briefing.provided_participant_fields.find(f => f.key === 'position').value = 'Ведущий специалист';
+    run.model.state.answers_revision = 'c'.repeat(64);
+    return json(route, { detail: 'W02_ANSWERS_STALE' }, 409);
   }, { times: 1 });
   await next(page).click();
-  await expect(page.locator('#onboarding-error')).toContainText('Сведения об оценке изменились');
-  await expect(page.locator('#onboarding-error')).toBeInViewport();
-  await expect(group).toContainText('Ведущий специалист');
-  await expect(group.locator(':checked')).toHaveCount(0);
-  await expect(next(page)).toBeDisabled();
-  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(original));
-  for (let i = 0; i < 8; i++) await boxes.nth(i).check();
-  run.failSave();
-  await next(page).click();
-  await expect(page.locator('#onboarding-error')).toContainText('Не удалось подтвердить действие');
-  await expect(page.locator('#onboarding-error')).toBeInViewport();
-  await expect(group.locator(':checked')).toHaveCount(8);
-  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(original));
+  await expect(page.locator('#onboarding-error')).toContainText('Должность изменилась');
+  await expect(page.locator('#onboarding-panel')).toContainText('Ведущий специалист');
+  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(answers));
+  expect(run.model.mandatory_complete).toBe(false);
   await next(page).click();
   await expect(page.locator('#onboarding-title')).toHaveText('Что такое 4К');
-  await expect(page.getByRole('checkbox')).toHaveCount(0);
-  expected.one_reply_mandate.revision = 'v2';
-  expect(run.writes.filter(w => w.path.endsWith('/answers')).map(w => w.body)).toEqual([expected, expected]);
-  expect(run.unexpected).toEqual([]);
+  expect(run.writes.filter(w => w.path.endsWith('/answers')).map(w => w.body))
+    .toEqual([{ ...expected, expected_answers_revision: run.model.state.answers_revision }]);
 });
 
-test('W02 OneReply missing position offers a correction and a new check without accepting on behalf of the user', async ({ page }) => {
-  const run = await mandateFixture(page, '');
-  await expect(page.locator('#feature-list')).toContainText('Должность не указана');
-  await expect(next(page)).toBeDisabled();
-  await page.locator('#onboarding-report-issue').click();
-  await expect(dialog(page).getByLabel('Какие сведения нужно проверить?')).toHaveValue('Должность');
-  await dialog(page).getByRole('button', { name: 'Отмена' }).click();
-  Object.assign(run.model.one_reply_mandate, { position: 'Координатор', revision: 'v2' });
-  await page.getByRole('button', { name: 'Обновить сведения' }).click();
-  await expect(page.getByRole('checkbox')).toHaveCount(8);
-  await expect(page.locator('#feature-list :checked')).toHaveCount(0);
-  await expect(next(page)).toBeDisabled();
+test('W02 Specialist does not carry an open edit into a new assignment', async ({ page }) => {
+  const run = await specialistFixture(page);
+  const { model } = run;
+  await page.locator('#onboarding-edit-answers').click();
+  await page.locator('#onboarding-edit-1').fill('Черновик предыдущей оценки');
+  await page.route('**/users/8/acquaintance/answers', async route => {
+    expect(route.request().postDataJSON().expected_answers_revision).toBe(model.state.answers_revision);
+    model.assignment_id = model.readiness.assignment_id = model.assigned_assessment.assignment_id = 92;
+    model.state = { assignment_id: 92, consent_accepted_at: 'synthetic', consent_version: 7,
+      answers_json: {}, answers_revision: 'd'.repeat(64) };
+    return json(route, { detail: 'W02_ANSWERS_STALE' }, 409);
+  }, { times: 1 });
+  await dialog(page).getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(dialog(page)).not.toBeVisible();
+  await expect(page.locator('#onboarding-error')).toContainText('Назначение изменилось');
+  await expect(page.locator('#onboarding-title')).toHaveText(schema.questions[0].text);
+  await expect(page.locator('#onboarding-panel .onboarding-answer')).toHaveValue('');
+  await expect(page.locator('#onboarding-panel')).not.toContainText(/Черновик предыдущей оценки|Подготовка заявок/);
   expect(run.writes.filter(w => w.path.endsWith('/answers'))).toHaveLength(0);
+  expect(model.mandatory_complete).toBe(false);
+});
+
+test('W02 Specialist reloads a missing revision without sending or auto-confirming the answers', async ({ page }) => {
+  const run = await specialistFixture(page);
+  delete run.model.state.answers_revision;
+  await page.reload();
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  const current = 'e'.repeat(64);
+  run.model.state.answers_revision = current;
+  await next(page).click();
+  await expect(page.locator('#onboarding-error')).toContainText('Ответы изменились');
+  const requests = () => run.writes.filter(command => command.path.endsWith('/answers'));
+  expect(requests()).toHaveLength(0);
+  await next(page).click();
+  await expect(page.locator('#onboarding-title')).toHaveText('Что такое 4К');
+  expect(requests()).toHaveLength(1);
+  expect(requests()[0].body.expected_answers_revision).toBe(current);
+});
+
+test('W02 Specialist rejects an answer receipt from another assignment before preparing a plan', async ({ page }) => {
+  const run = await specialistFixture(page);
+  const { model } = run;
+  await page.route('**/users/8/acquaintance/answers', route => json(route, {
+    ...model.state, assignment_id: 93, answers_confirmed_at: 'synthetic', answers_revision: 'f'.repeat(64),
+  }), { times: 1 });
+  await next(page).click();
+  await expect(page.locator('#onboarding-error')).toContainText('Ответы изменились');
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(model.state.answers_json));
+  expect(model.assigned_assessment.status).toBe('awaiting_profile');
+  expect(model.mandatory_complete).toBe(false);
+});
+
+test('W02 Specialist rejects an answer receipt from a changed profile before preparing a plan', async ({ page }) => {
+  const run = await specialistFixture(page);
+  const { model } = run;
+  await page.route('**/users/8/acquaintance/answers', route => json(route, {
+    ...model.state, profile_revision: 'e'.repeat(64), answers_confirmed_at: 'synthetic', answers_revision: 'f'.repeat(64),
+  }), { times: 1 });
+  await next(page).click();
+  await expect(page.locator('#onboarding-error')).toContainText('Ответы изменились');
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  await expect(page.locator('#feature-list .onboarding-summary-answer')).toHaveText(Object.values(model.state.answers_json));
+  expect(model.assigned_assessment.status).toBe('awaiting_profile');
+  expect(model.mandatory_complete).toBe(false);
 });
 
 async function checkIssue(page, run, fail = false, screenshot = null) {
@@ -447,7 +507,7 @@ test('ADM-FIX-03 stale conflict and substituted receipt keep the draft and comma
 });
 
 test('W02 retains an old long draft and validates UTF-16 before sending a revisioned edit', async ({ page }) => {
-  const run = await mandateFixture(page, 'Синтетический специалист');
+  const run = await specialistFixture(page);
   const { model } = run;
   const revision = 'a'.repeat(64);
   const draft = 'я'.repeat(3998) + '😀\n';
@@ -480,7 +540,7 @@ test('W02 retains an old long draft and validates UTF-16 before sending a revisi
 });
 
 test('W02 remaps untouched answers after a concurrent edit without discarding the local change', async ({ page }) => {
-  const run = await mandateFixture(page, 'Синтетический специалист');
+  const run = await specialistFixture(page);
   const originalRevision = 'a'.repeat(64);
   const concurrentRevision = 'b'.repeat(64);
   const localAnswer = 'Уточняю условия заявки';
@@ -590,7 +650,7 @@ test('W02 native paste keeps overflow visible in the question and the shared edi
 for (const withLocalDraft of [false, true]) {
   const suffix = withLocalDraft ? ' and keeps the local draft' : '';
   test('W02 refreshes untouched answers on successful repeated submission of one field' + suffix, async ({ page }) => {
-    const run = await mandateFixture(page, 'Синтетический специалист');
+    const run = await specialistFixture(page);
     const previous = 'a'.repeat(64);
     const current = 'b'.repeat(64);
     const initial = { ...run.model.state.answers_json };
@@ -624,9 +684,7 @@ for (const withLocalDraft of [false, true]) {
     expect.soft(await summary.allTextContents()).toEqual(Object.values(expected));
     expect(run.model.state.answers_json).toEqual(remote);
 
-    const boxes = page.getByRole('group', { name: 'Какие действия входят в ваши полномочия?' }).getByRole('checkbox');
-    await expect(boxes).toHaveCount(run.model.one_reply_mandate.cases.length);
-    for (const box of await boxes.all()) await box.check();
+    await expect(page.locator('#onboarding-panel input[type="checkbox"]')).toHaveCount(0);
     await next(page).click();
     await expect.poll(() => requests().filter(body => body.confirm).length).toBe(1);
     const confirmation = requests().find(body => body.confirm);
