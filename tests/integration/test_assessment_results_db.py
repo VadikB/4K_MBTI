@@ -652,13 +652,13 @@ def _m8_receipt_readback(f):
     return receipts
 
 
-def _reoffer_expired_report(f):
+def _reoffer_expired_report(f, *, maintenance=False):
     from Api.assessment import worker
 
     with f.connect() as c:
         c.execute("""UPDATE assessment_work SET lease_until=clock_timestamp()-interval '1 second'
             WHERE id=%s AND state='running'""", (f.work_id,))
-    assert any(row["id"] == f.work_id for row in worker.dispatcher.sync(maintenance=False))
+    assert any(row["id"] == f.work_id for row in worker.dispatcher.sync(maintenance=maintenance))
     ticket = str(f.work_id)
     assert worker.dispatcher.slots.take(ticket)
     worker.dispatcher.tickets.discard(ticket)
@@ -756,3 +756,104 @@ def test_late_review_receipt_is_preserved_without_changing_new_claim(report_tran
             assert results.latest(c, f.identity) == f.saved
             assert results.latest_report(c, f.identity)["results_revision_id"] == f.saved["revision_id"]
             assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+@pytest.mark.parametrize("new_claim", [False, True])
+def test_terminal_report_resolves_only_the_queue_alarm_it_owns(report_transport_fixture, monkeypatch, new_claim):
+    from datetime import UTC, datetime
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from Api.assessment import incidents, worker
+    from Api.m8_input_policy import PROVIDER_BODY_LIMIT
+    from Api.preparation_observation import reference
+
+    f = report_transport_fixture
+    dispatcher = worker.dispatcher
+    monkeypatch.setattr(dispatcher, "last_watchdog", None)
+    with f.connect() as c:
+        scope = incidents.assessment_scope(c, f.identity)
+        neighbor = c.execute("""SELECT id FROM assessment_work WHERE assessment_id=%s AND kind='m6_indicator'
+            ORDER BY id LIMIT 1""", (f.identity,)).fetchone()["id"]
+        incidents.transition(c, scope, "queue", neighbor, "failed", code="ASSESSMENT_WORK_DELAYED", work_id=neighbor)
+    support_url = f"/users/admin/support/preparation?organization_id={scope['organization_id']}"
+
+    def queue_reference(c, work_id):
+        row = c.execute("""SELECT operation_id FROM preparation_observations WHERE source='alarm' AND stage='queue'
+            AND scope_json->'finding'->'evidence'->>'operation'=%s""", (str(work_id),)).fetchone()
+        return reference("alarm", row["operation_id"])
+
+    def support_detail(ref):
+        f.client.cookies.set(f.cookie, "platform")
+        response = f.client.get(f"/users/admin/support/preparation/{ref}")
+        assert response.status_code == 200
+        return response.json()
+
+    queue_before = None
+    neighbor_before = None
+    newer = None
+
+    def late_refusal(request, stage):
+        nonlocal queue_before, neighbor_before, newer
+        if stage != "semantic_validation":
+            return
+        _reoffer_expired_report(f, maintenance=True)
+        with f.connect() as c:
+            if new_claim:
+                newer = worker.claim(c, f.work_id, at=datetime.now(UTC))
+                assert newer and newer["attempt"] == 2
+                c.execute("""UPDATE assessment_work SET lease_until=clock_timestamp()-interval '1 second'
+                    WHERE id=%s""", (f.work_id,))
+                incidents.watchdog(c)
+            incidents.deliver(c)
+            work_ref = queue_reference(c, f.work_id)
+            neighbor_ref = queue_reference(c, neighbor)
+        queue_before = support_detail(work_ref)
+        neighbor_before = support_detail(neighbor_ref)
+        assert queue_before["outcome"] == "failed"
+        assert queue_before["history"][-1]["diagnosis"]["error_code"] == "ASSESSMENT_LEASE_EXPIRED"
+        raise HTTPError(request.full_url, 413, "stub", {}, BytesIO(b"{}"))
+
+    f.transport.on_request = late_refusal
+    f.run_report()
+    if not new_claim:
+        for _ in range(2):
+            dispatcher.last_watchdog = None
+            assert all(row["id"] != f.work_id for row in dispatcher.sync(maintenance=True))
+    with f.connect() as c:
+        incidents.deliver(c)
+        row = c.execute("SELECT state, attempt, attempt_token, error_code FROM assessment_work WHERE id=%s",
+                        (f.work_id,)).fetchone()
+        if new_claim:
+            assert row == {"state": "running", "attempt": 2, "attempt_token": newer["attempt_token"], "error_code": None}
+        else:
+            assert row["state"] == "failed" and row["attempt"] == 1 and row["error_code"] == PROVIDER_BODY_LIMIT
+        assert results.latest(c, f.identity) == f.saved
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
+
+    receipt, = _m8_receipt_readback(f)
+    assert receipt["work_attempt"] == 1 and receipt["error_code"] == PROVIDER_BODY_LIMIT and len(f.sent) == 2
+    queue_ref, neighbor_ref = queue_before["reference"], neighbor_before["reference"]
+    after = support_detail(queue_ref)
+    assert support_detail(neighbor_ref)["history"] == neighbor_before["history"]
+    if new_claim:
+        assert after["outcome"] == "failed" and after["history"] == queue_before["history"]
+    else:
+        assert after["outcome"] == "resolved"
+        assert after["history"][:-1] == queue_before["history"] and after["history"][-1]["outcome"] == "resolved"
+    support = f.client.get(support_url)
+    assert support.status_code == 200
+    active = {item["reference"] for item in support.json()["items"]}
+    if new_claim:
+        assert active == {queue_ref, neighbor_ref}
+        expected = {queue_ref: "queue", neighbor_ref: "queue"}
+    else:
+        report_ref, = active - {neighbor_ref}
+        assert active == {report_ref, neighbor_ref}
+        assert support_detail(report_ref)["diagnosis"]["error_code"] == PROVIDER_BODY_LIMIT
+        expected = {report_ref: "report", neighbor_ref: "queue"}
+    f.client.cookies.set(f.cookie, "owner")
+    owner = f.client.get(f"/users/assessment/{f.identity}/problems")
+    assert owner.status_code == 200 and PROVIDER_BODY_LIMIT not in owner.text
+    assert {item["reference"]: item["stage"] for item in owner.json()["items"]} == expected

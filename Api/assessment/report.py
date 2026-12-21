@@ -51,6 +51,9 @@ def process(connect,job,*,gateway=None):
               AND (state='running' OR (%s AND state='queued' AND lease_until<=clock_timestamp()))
             RETURNING id''', (state,error,job['id'],job['attempt_token'],terminal)).fetchone()
         if applied and state != 'queued':
+            if terminal:
+                incidents.transition(c, incidents.assessment_scope(c, job['assessment_id']),
+                                     'queue', job['id'], 'resolved')
             status = None
             if terminal and receipts and receipts[-1]['transport_attempts']:
                 status = receipts[-1]['transport_attempts'][-1].get('http_status')
