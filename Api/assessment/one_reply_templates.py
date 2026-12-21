@@ -57,17 +57,38 @@ def valid_value(value):
             and all(unicodedata.category(char) not in {"Cf", "Cs", "Zl", "Zp"} for char in value))
 
 
-def _context(profile_content, source):
-    """Только подтверждённая функция и адресные факты, привязанные к байтам паспорта."""
+W02_ROLE = "w02_assigned_role_v1"
+
+
+def assigned_role(plan):
+    """Только новый зафиксированный путь W02. Отсутствие отметок само по себе его не включает."""
+    if "one_reply_context" not in plan:
+        return None
+    role, profile = plan["role"], plan["profile"]
+    name = role.get("name")
+    require(plan["one_reply_context"] == W02_ROLE and plan["admission"] == "shared_test"
+            and profile["sources"]["role_profile"] == role["id"] and nonempty(name)
+            and profile["content"]["role_profile"]["description"]["name"] == name, PROFILE_REQUIRED)
+    return name
+
+
+def _context(profile_content, source, *, role=None):
+    """М4 даёт должность. Границы задания определяет паспорт для назначенной роли."""
     user = profile_content.get("user_context") or {}
     authority, authority_field = read_mandate(user)
     function = user.get("position_or_status")
     key = source["ref"]["checksum"]
-    require(isinstance(authority, dict) and valid_value(function)
-            and authority.get("function") == function, PROFILE_REQUIRED)
-    confirmed = authority.get("confirmed_cases")
-    require(isinstance(confirmed, list) and key in confirmed, PROFILE_REQUIRED)
-    facts = authority.get("facts", {})
+    require(valid_value(function), PROFILE_REQUIRED)
+    if role is not None:
+        require("one_reply_mandate" not in user and authority is None
+                and role in source["passport"]["Шапка"]["Допустимые базовые роли"], PROFILE_REQUIRED)
+        facts = {}
+    else:
+        # Исторические планы и отдельный синтетический профиль сохраняют прежний контракт.
+        require(isinstance(authority, dict) and authority.get("function") == function, PROFILE_REQUIRED)
+        confirmed = authority.get("confirmed_cases")
+        require(isinstance(confirmed, list) and key in confirmed, PROFILE_REQUIRED)
+        facts = authority.get("facts", {})
     require(isinstance(facts, dict) and isinstance(facts.get(key, {}), dict), PROFILE_REQUIRED)
     facts = facts.get(key, {})
     fields = catalog.validate_templates(source["passport"]["Сценарий"])
@@ -87,10 +108,12 @@ def _context(profile_content, source):
             path = None
         provenance[name] = {"declared": declared, "origin": catalog.M4 if path else catalog.TRAINING,
                             "profile_path": path}
+    if role is not None:
+        return {"function": function, "locked": locked}, provenance
     return {"function": function, "authority_confirmed": True, "locked": locked}, provenance
 
 
-def preflight(profile_content, route):
+def preflight(profile_content, route, *, role=None):
     """До freeze проверяем весь несокращаемый маршрут, без подстановок и вызовов провайдера."""
     expected = catalog.load_catalog(catalog.ROOT / catalog.CATALOG_PATH)
     entries = expected["manifest"]["cases"]
@@ -102,7 +125,7 @@ def preflight(profile_content, route):
         require((case["id"], case["version"]) == key and source == expected["cases"][key]
                 and checksum(source) == case["checksum"] and entry["reply"] == item["reply"],
                 "ASSESSMENT_CASE_CHECKSUM_MISMATCH")
-        _context(profile_content, source)
+        _context(profile_content, source, role=role)
 
 
 def prepare_input(plan, position, operation_id):
@@ -123,7 +146,7 @@ def prepare_input(plan, position, operation_id):
             and (entry["case"]["id"], entry["case"]["version"]) == (descriptor["case_id"], descriptor["case_version"]),
             "ASSESSMENT_CASE_CHECKSUM_MISMATCH")
     profile = plan["profile"]
-    context, origins = _context(profile["content"], source)
+    context, origins = _context(profile["content"], source, role=assigned_role(plan))
     field = one_reply_presentation.FIELD
     presentation = {field: one_reply_presentation.snapshot(plan[field], descriptor, source, position)} if field in plan else {}
     return deepcopy({

@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from pypdf import PdfReader
 
-from Api.assessment import one_reply, one_reply_presentation, participant_opening, storage, submission
+from Api.assessment import one_reply, one_reply_confirmation, one_reply_presentation, participant_opening, storage, submission
 from Api.m8_descriptive_report import _profile_context, WIRE_FULL_W02_PACKAGE, load_wire_package
 from scripts.release_specialist_test import publish_test_one_reply
 from tests.assessment_assignment_fixtures import payload
@@ -43,10 +43,12 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         s.assignment = issue(s, program, s.participant, "test-24-issue")
         path = f"/users/{s.participant}/acquaintance"
         initial = payload(s.owner.get(path))
-        offer = initial["one_reply_mandate"]
-        assert offer["position"] == "" and offer["assignment_id"] == s.assignment
+        assert "one_reply_mandate" not in initial and initial["assignment_id"] == s.assignment
         briefing = initial["readiness"]["briefing"]
-        consent = payload(s.owner.post(path + "/consent", json={"version": briefing["consent_version"]}))
+        assert len(briefing["question_schema"]["questions"]) == 3
+        assert not next(item["value"] for item in briefing["provided_participant_fields"] if item["key"] == "position")
+        payload(s.owner.post(path + "/consent", json={"version": briefing["consent_version"]}))
+        consent = payload(s.owner.get(path))["state"]
         answers = {f"answer_{i}": mark.rjust(size, "я")
                    for i, (mark, size) in enumerate(zip(ANSWER_MARKS, (999, 1000, 1001), strict=True), 1)}
         before = consent["answers_revision"]
@@ -68,10 +70,7 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         historical = payload(s.owner.get(path))["state"]
         assert historical["answers_json"]["answer_1"] == oversized
         submit = {"answers": answers, "confirm": True, "expected_answers_revision": historical["answers_revision"]}
-        initial_mandate = {"revision": offer["revision"], "assignment_id": s.assignment,
-                           "confirmed_cases": [case["id"] for case in offer["cases"]]}
-        assert payload(s.owner.put(path + "/answers", json={**submit, "one_reply_mandate": initial_mandate}),
-                       409)["detail"] == "ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED"
+        assert payload(s.owner.put(path + "/answers", json=submit), 409)["detail"] == "ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED"
         payload(s.owner.post(f"/users/assessment/assignments/{s.assignment}/prepare"), 409)
 
         issue_path = f"{s.path}/members/{s.participant}/issues"
@@ -90,27 +89,29 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         payload(s.admin.post(f'{issue_path}/{receipt["id"]}/reply', json={"message": "Должность внесена."}))
         assert any(item["id"] == receipt["id"] for item in payload(s.owner.get(path + "/issues"))["items"])
         ready = payload(s.owner.get(path))
-        offer = ready["one_reply_mandate"]
+        assert "one_reply_mandate" not in ready and ready["assignment_id"] == s.assignment
+        fields = ready["readiness"]["briefing"]["provided_participant_fields"]
+        assert next(item["value"] for item in fields if item["key"] == "position") == FUNCTION
+        assert ready["state"]["answers_revision"] != historical["answers_revision"]
+        assert payload(s.owner.put(path + "/answers", json=submit), 409)["detail"].startswith("W02_ANSWERS_STALE")
         submit["expected_answers_revision"] = ready["state"]["answers_revision"]
-        assert offer["position"] == FUNCTION and offer["assignment_id"] == s.assignment
-        assert len(offer["cases"]) == 8 and all(set(x) == {"id", "condition"} for x in offer["cases"])
-        assert [case["id"] for case in offer["cases"]] == initial_mandate["confirmed_cases"]
+        missing_revision = {"answers": answers, "confirm": True}
+        assert payload(s.owner.put(path + "/answers", json=missing_revision), 409)["detail"].startswith("W02_ANSWERS_STALE")
+        # Даже корректно оформленная старая анкета не создаёт новый профиль с полномочиями.
+        with s.connect() as c:
+            scope = one_reply_confirmation.scope(c, s.participant, ready["readiness"])
+            offer = one_reply_confirmation.public(scope, FUNCTION)
         mandate = {"revision": offer["revision"], "assignment_id": s.assignment,
                    "confirmed_cases": [case["id"] for case in offer["cases"]]}
-        for candidate, code in (
-            (None, "ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED"),
-            ({**mandate, "revision": "0"*64}, "ONE_REPLY_MANDATE_STALE"),
-            (initial_mandate, "ONE_REPLY_MANDATE_STALE"),
-            ({**mandate, "assignment_id": s.assignment+1}, "ONE_REPLY_MANDATE_STALE"),
-            ({**mandate, "confirmed_cases": mandate["confirmed_cases"][:-1]}, "ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED"),
-        ):
+        assert len(mandate["confirmed_cases"]) == 8
+        for candidate in (mandate, {**mandate, "revision": "0" * 64}, {**mandate, "assignment_id": s.assignment + 1},
+                          {**mandate, "confirmed_cases": mandate["confirmed_cases"][:-1]}):
             body = {**submit, "one_reply_mandate": candidate}
-            assert payload(s.owner.put(path + "/answers", json=body), 409)["detail"] == code
+            assert payload(s.owner.put(path + "/answers", json=body), 409)["detail"] == "ONE_REPLY_MANDATE_STALE"
         assert not payload(s.owner.get(path))["mandatory_complete"]
         with s.connect() as c:
             fresh = c.execute("SELECT plan_json,profile_id FROM assessments WHERE assignment_id=%s", (s.assignment,)).fetchone()
             assert fresh == {"plan_json": None, "profile_id": None}
-        submit["one_reply_mandate"] = mandate
         premature = {**submit, "answers": {"answer_2": answers["answer_2"], "answer_3": answers["answer_3"]}}
         assert payload(s.owner.put(path + "/answers", json=premature), 409)["detail"].startswith("W02_ANSWER_TOO_LONG_1:")
         assert payload(s.owner.get(path))["state"]["answers_json"]["answer_1"] == oversized
@@ -142,12 +143,10 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
                 (question["key"], briefing["question_schema"]["version"], answer)
                 for question, answer in zip(briefing["question_schema"]["questions"], answers.values(), strict=True)
             ]
-            saved_mandate = profile["one_reply_mandate"]
-            assert saved_mandate["function"] == FUNCTION
-            assert saved_mandate["revision"] == mandate["revision"]
-            assert saved_mandate["assignment_id"] == s.assignment
+            assert "one_reply_mandate" not in profile and "confirmed_cases" not in profile
+            assert profile["acquaintance_answers"]["assignment_id"] == s.assignment
             assert plan["profile"]["sources"]["role_profile"] == plan["role"]["id"]
-            assert saved_mandate["confirmed_cases"] == [entry["source"]["ref"]["checksum"] for entry in plan["route"]]
+            assert len(plan["route"]) == 8
             assert [item["text"] for item in _profile_context(plan["profile"])[:3]] == [
                 answer[:1000] for answer in answers.values()]
             with monkeypatch.context() as outside:
@@ -168,7 +167,7 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
                 body = json.loads(content)
                 assert [item["text"] for item in body.get("evidence", body)["context"][:3]] == [
                     answer for answer in answers.values()]
-                assert all(value not in content for value in [DUTIES, member_email, saved_mandate["revision"]])
+                assert all(value not in content for value in [DUTIES, member_email, "one_reply_mandate", "confirmed_cases"])
                 return super().chat(messages, **kwargs)
 
         def verify_m6(request, job):
@@ -181,7 +180,9 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         def verify_preparation(request, job):
             assert all(value not in str(request) for value in [DUTIES, member_email, *ANSWER_MARKS])
             if job["kind"] == "prepare":
-                assert json.loads(request[0]["content"])["allowed_context"]["function"] == FUNCTION
+                context = json.loads(request[0]["content"])["allowed_context"]
+                assert context["function"] == FUNCTION
+                assert "authority_confirmed" not in context and "confirmed_cases" not in context
             return controlled_as(request, job)
 
         monkeypatch.setattr(one_reply_m6, "OneReplyReportGateway", VerifyReport)

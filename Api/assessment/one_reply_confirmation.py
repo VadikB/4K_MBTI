@@ -1,4 +1,4 @@
-"""Подтверждение полномочий в W02 для назначения «Специалист» 2.4 на TEST."""
+"""Привязка W02 к назначению. Старая форма с отметками нужна только для проверки исторического повтора."""
 
 from Api import assessment_assignment_sources, m5_one_reply_catalog as catalog
 from Api.assessment import one_reply

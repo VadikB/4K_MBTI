@@ -56,15 +56,13 @@ def _prepare_assessment(s, answers):
     }))
     path = f"/users/{s.participant}/acquaintance"
     initial = payload(s.owner.get(path))
-    offer = initial["one_reply_mandate"]
-    assert offer["assignment_id"] == s.assignment and len(offer["cases"]) == 8
-    consent = payload(s.owner.post(path + "/consent", json={
+    assert initial["assignment_id"] == s.assignment and "one_reply_mandate" not in initial
+    payload(s.owner.post(path + "/consent", json={
         "version": initial["readiness"]["briefing"]["consent_version"],
     }))
+    consent = payload(s.owner.get(path))["state"]
     confirmed = payload(s.owner.put(path + "/answers", json={
         "answers": answers, "confirm": True, "expected_answers_revision": consent["answers_revision"],
-        "one_reply_mandate": {"revision": offer["revision"], "assignment_id": s.assignment,
-                             "confirmed_cases": [case["id"] for case in offer["cases"]]},
     }))
     assert confirmed["answers_confirmed_at"] and confirmed["answers_json"] == answers
     assert payload(s.owner.post(path + "/resolve-profile"))["late_readiness"]["status"] == "ready_to_prepare"
@@ -124,6 +122,8 @@ def test_corporate_w02_and_presentation_share_one_saved_assessment(or_db, monkey
             assert plan["participant_opening"] == participant_opening.CONTRACT
             _, expected_wire = m8_descriptive_report.load_wire_package(m8_descriptive_report.WIRE_FULL_W02_PACKAGE)
             assert plan["m8_descriptive_wire"] == expected_wire and expected_wire["version"] == "1.1.0"
+            profile = plan["profile"]["content"]["user_context"]
+            assert "one_reply_mandate" not in profile and profile["acquaintance_answers"]["assignment_id"] == s.assignment
         context = {item["ref"]: item["text"] for item in _m8_input(plan, s.identity)["context"]}
         keys = ("regular_tasks", "decision_situations", "constraints_and_interactions")
         assert [context[f"user_context.{key}"] for key in keys] == list(answers.values())

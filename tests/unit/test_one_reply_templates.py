@@ -284,3 +284,29 @@ def test_opportunity_draft_prepares_pinned_materials_and_rejects_mismatched_m6(m
     with pytest.raises(ValueError, match='ONE_REPLY_PROGRAM_BINDING_INVALID'):
         one_reply.validate(program, {**definition, 'admission': 'shared_test'})
     assert bank.OPPORTUNITY_PROGRAM_VERSION in one_reply.permitted_sql('a')
+
+
+def test_w02_role_comes_from_the_pinned_plan_without_personal_authority():
+    name = "Специалист / эксперт"
+    context = {"position_or_status": "Координатор", "decision_situations": "PRIVATE_MY_DECISIONS"}
+    plan = make_plan(context, package_version=bank.RELEASE_PACKAGE_VERSION)
+    plan.update(admission="shared_test", one_reply_context=templates.W02_ROLE)
+    plan["role"]["id"] = 17
+    profile = plan["profile"]
+    profile["sources"]["role_profile"] = 17
+    profile["content"]["role_profile"] = {"description": {"name": name}}
+    profile["content_checksum"] = checksum(profile["content"])
+    templates.preflight(profile["content"], plan["route"], role=templates.assigned_role(plan))
+    for index in range(len(plan["route"])):
+        source = templates.prepare_input(plan, index, "w02-no-mandate")
+        assert source["allowed_context"] == {"function": "Координатор", "locked": {"функция": "Координатор"}}
+        assert "PRIVATE_MY_DECISIONS" not in json.dumps(source)
+
+    for key, value in (("admission", "synthetic_only"), ("one_reply_context", "unknown"),
+                       ("role", {"id": 18, "name": name})):
+        with pytest.raises(ValueError, match=templates.PROFILE_REQUIRED):
+            templates.prepare_input({**plan, key: value}, 0, "w02-wrong-source")
+    # Нельзя снять старое требование, просто удалив объект полномочий из старого плана.
+    del plan["one_reply_context"]
+    with pytest.raises(ValueError, match=templates.PROFILE_REQUIRED):
+        templates.prepare_input(plan, 0, "old-plan-without-mandate")

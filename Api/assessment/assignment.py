@@ -260,7 +260,8 @@ def _standard_mechanism() -> dict:
     return {"as_prompt_package": as_ref, "m6_mechanism": m6_ref}
 
 
-def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, profile_id: int) -> None:
+def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, profile_id: int,
+                     w02_assigned_role: bool = False) -> None:
     from Api.m5_catalog_integrity import catalog_readback
     from Api.participant_profile import profile_for_start
 
@@ -335,7 +336,7 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     }
     if one_reply.selected(program):
         from Api.assessment import submission
-        from Api.assessment.one_reply_templates import preflight
+        from Api.assessment.one_reply_templates import W02_ROLE, assigned_role, preflight
 
         plan.update(submission.freeze())
         if submission.enabled(plan):
@@ -350,7 +351,18 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                                  case_version_ids=catalog["manifest"]["case_version_ids"], usage_scope="assessment")
         if audit["package_checksum"] != ref["checksum"] or audit["m2_checksum"] != plan["catalog"]["m2_checksum"]:
             raise ValueError("ASSESSMENT_PACKAGE_MISMATCH")
-        preflight(content, plan["route"])
+        if w02_assigned_role:
+            from Api.participant_profile import corporate_answers, CORPORATE_ANSWER_FIELDS
+
+            user = content["user_context"]
+            answers = user["acquaintance_answers"]
+            values = corporate_answers(answers["items"])
+            if (answers.get("assignment_id") != assignment_id or len(answers["items"]) != 3
+                    or set(values) != set(CORPORATE_ANSWER_FIELDS.values())
+                    or any(not v.strip() or user.get(k) != v for k, v in values.items())):
+                raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
+            plan["one_reply_context"] = W02_ROLE
+        preflight(content, plan["route"], role=assigned_role(plan))
         if one_reply_presentation.FIELD in execution:
             plan[one_reply_presentation.FIELD] = execution[one_reply_presentation.FIELD]
     connection.execute("""UPDATE assessments SET profile_id=%s,plan_json=%s::jsonb,plan_checksum=%s,status='planned'
