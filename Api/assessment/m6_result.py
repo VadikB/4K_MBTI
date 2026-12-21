@@ -247,7 +247,12 @@ def apply_episode_decision(result, source, *, allow_opportunity_anchors):
     manifestation = result.action_proof.manifestation
     if manifestation == 'absent_in_complete_episode':
         if source.get('schema_version') == 3:
-            require(result.level == 'L0' and not result.fragments, 'M6_EPISODE_DECISION_CONFLICT')
+            if result.level != 'L0':
+                raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['decision'],
+                                    'reassess a decision that conflicts with certified complete absence')
+            if result.fragments:
+                raise ResponseIssue('M6_EPISODE_DECISION_CONFLICT', ['fragments'],
+                                    'reassess the evidence; certified complete absence requires an empty evidence array')
         extra_ids = {fragment.turn_id for fragment in result.fragments}
         anchors_only = allow_opportunity_anchors and extra_ids <= set(result.opportunity.history_ids)
         if (result.opportunity.status != 'present' or (extra_ids and not anchors_only)
