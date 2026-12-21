@@ -40,6 +40,10 @@ POSTGRES_CASES = {
         "test_w02_role_reaches_review_and_safe_diagnostics",
     ),
 }
+REVIEW_REGRESSIONS = (
+    ("test_one_reply_ui_presentation_w02_db", "test_w02_organization_name_follows_pinned_context"),
+    ("test_one_reply_review_json_db", "test_corrective_review_400_requires_changed_request"),
+)
 BROWSER_CASE = ("w02_live_browser", "test_w02_chromium_postgresql_worker")
 BROWSER_STEPS = [
     "consent_and_three_saved_answers",
@@ -102,8 +106,9 @@ def main():
             verify_browser(report, args.browser_proof)
         else:
             required = [(module, name) for module, names in POSTGRES_CASES.items() for name in names]
+            required.extend(REVIEW_REGRESSIONS)
             verify_cases(report, required)
-            print("\n### W02 + AS · PostgreSQL 16, дополнительные 12/12 и J3–J6 8/8 PASS\n")
+            print("\n### W02 + AS · PostgreSQL 16, дополнительные 12/12, J3–J6 8/8 и W02-R2/AS-R1 2/2 PASS\n")
             for module, name in required:
                 print(f"- `tests/integration/{module}.py::{name}` PASS")
     except (OSError, ValueError, ElementTree.ParseError) as error:

@@ -159,6 +159,17 @@ def early_readiness(connection, *, user_id: int) -> dict:
                 waiting = _waiting('participant_fields:' + ','.join(missing),
                                    university=organization_kind == 'university', organization=organization)
                 return waiting
+            organization_name = organization["name"]
+            if binding and not student:
+                # Тот же опубликованный контекст, из которого будет собран профиль назначения.
+                context = connection.execute("""SELECT v.definition_json->>'name' AS name
+                    FROM assessment_organization_context_versions v
+                    JOIN assessment_organization_contexts c ON c.id=v.organization_context_id
+                    WHERE v.id=%s AND c.organization_id=%s AND v.status='published'""",
+                    (assignment["organization_context_version_id"], organization["id"])).fetchone()
+                if not context or not (context["name"] or "").strip():
+                    return _waiting("organization_context_version", university=False, organization=organization)
+                organization_name = context["name"]
             safe_briefing = {key: briefing[key] for key in REQUIRED_BRIEFING_FIELDS}
             if briefing.get("organizer"):
                 safe_briefing["organizer"] = briefing["organizer"]
@@ -172,7 +183,7 @@ def early_readiness(connection, *, user_id: int) -> dict:
             return {
                 "status": "ready", "reason": None, "message": "",
                 "organization_id": int(organization["id"]),
-                "organization_name": str(organization["name"]),
+                "organization_name": str(organization_name),
                 "organization_context_version_id": assignment["organization_context_version_id"],
                 "assignment_ref": assignment["assignment_ref"],
                 "assignment_id": int(binding["assignment_id"]) if binding else None,
@@ -436,7 +447,8 @@ def _with_answers_revision(state: dict, readiness: dict, scope: dict | None = No
     # Изменение должности, назначения или источника роли аннулирует старую сводку.
     participant = {}
     if scope:
-        participant = {"briefing": readiness["briefing_checksum"], "binding": scope["binding_id"],
+        participant = {"briefing": readiness["briefing_checksum"], "organization_name": readiness["organization_name"],
+                       "binding": scope["binding_id"],
                        "program": scope["program_checksum"], "owner": scope["owner_user_id"]}
     revision = _checksum({
         **participant,

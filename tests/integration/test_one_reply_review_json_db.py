@@ -326,6 +326,85 @@ def test_invalid_completion_has_one_json_correction(written_assignment, transpor
         assert [row["disposition"] for row in _attempts(scenario, review)] == ["rejected", "applied"]
 
 
+def test_corrective_review_400_requires_changed_request(written_assignment, transport, monkeypatch):
+    intercept, bodies = transport
+    with written_assignment() as scenario:
+        _step(scenario, _work(scenario, 0, "prepare"))
+        review = _work(scenario, 0, "review")
+        before = _snapshot(scenario)
+        intercept(lambda *_: http_completion("{"))
+        _step(scenario, review)
+        corrective = _work(scenario, 0, "review")
+        stage = {key: corrective["payload"][key] for key in ("review_repair", "review_repair_attempt_token")}
+        assert corrective["state"] == "queued" and stage["review_repair"]["class"] == "response"
+
+        def reject_correction(endpoint, messages):
+            assert "reassess" in json.loads(messages[0]["content"])
+            raise HTTPError(endpoint, 400, "Synthetic corrective review rejection", {}, None)
+
+        intercept(reject_correction)
+        _step(scenario, corrective)
+        failed = _work(scenario, 0, "review")
+        assert (failed["id"], failed["state"], failed["attempt"]) == (review["id"], "failed", 2)
+        previous = _attempts(scenario, review)
+        assert [attempt["disposition"] for attempt in previous] == ["rejected", "rejected"]
+        assert previous[-1]["error_code"] == "AS_REVIEW_PROVIDER_FAILED"
+        assert len(bodies) == 3 and bodies[1] != bodies[2]
+
+        runtime_url = scenario.url + "/runtime"
+        view = payload(scenario.owner.get(runtime_url))
+        card = _card(scenario, failed)
+        assert card["diagnosis"]["http_status"] == 400
+        _assert_same_request_blocked(scenario, failed, view, card)
+        assert payload(scenario.owner.get(runtime_url))["retry_target"] is None
+        assert _work(scenario, 0, "review") == failed and len(bodies) == 3
+        assert _attempts(scenario, review) == previous
+        with scenario.connect() as c:
+            assert worker.claim(c, review["id"]) is None
+            assert not c.execute("SELECT 1 FROM assessment_recovery_receipts WHERE work_id=%s", (review["id"],)).fetchone()
+
+        original_messages = worker.messages
+
+        def fixed_correction(source, kind, **kwargs):
+            messages = original_messages(source, kind, **kwargs)
+            if kind == "review" and kwargs.get("review_repair"):
+                system = json.loads(messages[0]["content"])
+                system["instruction"] += "\nВыведи исправленный JSON без внешней разметки."
+                messages[0]["content"] = json.dumps(system, ensure_ascii=False)
+            return messages
+
+        monkeypatch.setattr(worker, "messages", fixed_correction)
+        intercept(_controlled_completion)
+        view = payload(scenario.owner.get(runtime_url))
+        card = _card(scenario, failed)
+        assert view["retry_target"]["work_id"] == str(review["id"]) and card["operator_actions"]
+        (owner, url, command), (operator, operator_url, operator_command) = _retry_commands(scenario, failed, view, card)
+        command = {**command, "request_id": "corrective-review-fixed"}
+        receipt = payload(owner.post(url, json=command))["recovery_receipt"]
+        assert payload(owner.post(url, json=command))["recovery_receipt"] == receipt
+        assert operator.post(operator_url, json={**operator_command, "request_id": "corrective-review-race"}).status_code == 409
+        queued = _work(scenario, 0, "review")
+        assert queued["state"] == "queued" and all(queued["payload"][key] == value for key, value in stage.items())
+        _step(scenario, queued)
+
+        done = _work(scenario, 0, "review")
+        assert (done["id"], done["state"], done["attempt"]) == (review["id"], "completed", 3)
+        assert done["payload"]["candidate"] == review["payload"]["candidate"]
+        after = _attempts(scenario, review)
+        assert after[:-1] == previous and after[-1]["disposition"] == "applied"
+        assert len(bodies) == 4 and bodies[-1] != bodies[2]
+        rejected, accepted = (json.loads(body["messages"][0]["content"]) for body in bodies[2:])
+        assert accepted["reassess"] == rejected["reassess"]
+        assert accepted["response_schema"] == rejected["response_schema"]
+        for _ in range(2):
+            ready = payload(scenario.owner.get(runtime_url))
+            assert ready["state"] == "ready" and ready["elapsed_seconds"] == 0
+        assert _snapshot(scenario) == before and len(bodies) == 4
+        with scenario.connect() as c:
+            assert c.execute("SELECT count(*) AS n FROM assessment_recovery_receipts WHERE work_id=%s",
+                             (review["id"],)).fetchone()["n"] == 1
+
+
 def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignment, transport):
     intercept, _ = transport
     with written_assignment() as scenario:

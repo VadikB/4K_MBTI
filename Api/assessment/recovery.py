@@ -170,18 +170,22 @@ def accepted_work(c, row, situation, work, *, action_state):
             and payload.get('recipients') in (turn['recipients'], list(dict.fromkeys(['participant', *turn['recipients']]))))
 
 
-def _retry_payload(work):
-    payload = {key: value for key, value in work['payload'].items() if key not in _REVIEW_SERIES_FIELDS}
-    return {**payload, 'max_attempts': work['attempt'] + 3}
+def _failed_review_http_400(c, work):
+    if work['kind'] != 'review' or work['attempt_token'] is None:
+        return None
+    attempt = c.execute('''SELECT response_json->'sent' AS sent, response_json->'provider' AS provider
+        FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s AND disposition='rejected' ''',
+        (work['id'], work['attempt_token'])).fetchone()
+    if attempt and incidents.provider_http_status(attempt['provider']) == 400:
+        return attempt
+    return None
 
 
 def _review_retry_error(c, source, work):
     from Api.assessment.worker import review_messages
 
-    attempt = c.execute('''SELECT response_json->'sent' AS sent, response_json->'provider' AS provider
-        FROM assessment_llm_attempts WHERE work_id=%s AND attempt_token=%s AND disposition='rejected' ''',
-        (work['id'], work['attempt_token'])).fetchone()
-    if not attempt or incidents.provider_http_status(attempt['provider']) != 400:
+    attempt = _failed_review_http_400(c, work)
+    if not attempt:
         return None
 
     sent = attempt['sent']
@@ -191,7 +195,7 @@ def _review_retry_error(c, source, work):
     try:
         previous = completion_payload(sent['model'], sent['messages'], sent['parameters'])
         provider = source['provider']
-        messages = review_messages(c, source, {**work, 'payload': _retry_payload(work)})
+        messages = review_messages(c, source, work)
         proposed = completion_payload(provider['model'], messages, source['request_parameters'])
     except (KeyError, TypeError, ValueError, OSError):
         return 'ASSESSMENT_RECOVERY_SOURCE_MISSING'
@@ -447,10 +451,15 @@ def retry(c, identity, actor_id, request_id, request, *, problem_reference=None,
     db.save_recovery_receipt(c, assessment_id=identity, work_id=work['id'], failure_version=work['attempt'],
                              organization_id=row['organization_id'], actor_kind=actor_kind, actor_user_id=actor_id,
                              request_id=request_id, request_fingerprint=fingerprint, receipt=receipt, at=at)
-    series = {'max_attempts': _retry_payload(work)['max_attempts']}
+    # После HTTP 400 продолжаем ту же стадию рецензии, включая её основание коррекции.
+    # Иначе сброс отправит первичный запрос и снова приведёт к отклонённой коррекции.
+    cleared = _REVIEW_SERIES_FIELDS
+    if work['payload'].get('review_repair') and _failed_review_http_400(c, work):
+        cleared = ('review_transport_retried',)
+    series = {'max_attempts': work['attempt'] + 3}
     c.execute('''UPDATE assessment_work SET state='queued',error_code=NULL,lease_until=NULL,attempt_token=NULL,
         payload=(payload-%s::text[])||%s::jsonb WHERE id=%s''',
-        (list(_REVIEW_SERIES_FIELDS), db.dump(series), work['id']))
+        (list(cleared), db.dump(series), work['id']))
     if work['kind'] in _PREPARATION_KINDS:
         c.execute("UPDATE assessment_situations SET state='preparing' WHERE situation_id=%s", (work['situation_id'],))
     elif work['action_id']:

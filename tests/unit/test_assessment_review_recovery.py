@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from Api.assessment import one_reply_templates, passport, problems, recovery, runtime, worker
+from Api.assessment import llm_retry, one_reply_templates, passport, problems, recovery, runtime, substantive_review, worker
 from Api.llm.contracts import LlmGatewayError
 from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.llm.provider_contract import load_provider_contract
@@ -104,10 +104,20 @@ def _record_rejection(monkeypatch, scenario, status):
 
 
 @pytest.mark.parametrize("operator", [False, True], ids=["participant", "superadmin"])
-def test_review_recovery_checks_wire_request_and_preserves_delivery_receipt(saved_review, monkeypatch, operator):
+@pytest.mark.parametrize("corrective", [False, True], ids=["initial", "corrective"])
+def test_review_recovery_checks_wire_request_and_preserves_delivery_receipt(saved_review, monkeypatch, operator, corrective):
     s = saved_review
-    capture = _record_rejection(monkeypatch, s, 400)
     c, work, row = s.connection, s.work, s.row
+    initial = worker.review_messages(c, s.source, work)
+    if corrective:
+        invalid = "{"
+        with pytest.raises(json.JSONDecodeError) as error:
+            json.loads(invalid)
+        feedback = substantive_review.feedback(error.value, invalid, source=s.source, candidate=work["payload"]["candidate"])
+        work["payload"], delayed = llm_retry.next_attempt(work["payload"], feedback, uuid4(), prefix="review")
+        assert not delayed
+    capture = _record_rejection(monkeypatch, s, 400)
+    assert (capture[0]["messages"] != initial) is corrective
     command = {"work_id": str(work["id"]), "situation_id": str(work["situation_id"]), "failure_version": 4}
     if not operator:
         command = {**command, "expected_position": 0, "expected_revision": 0}
@@ -136,7 +146,10 @@ def test_review_recovery_checks_wire_request_and_preserves_delivery_receipt(save
     assert send() == result
     assert len(s.receipts) == 1 and len(c.writes) == 2 and len(capture) == 1
     keys, recorded_budget, work_id = c.writes[0][1]
-    assert set(keys) == {"review_repair", "review_repair_attempt_token", "review_transport_retried"}
+    expected_keys = {"review_transport_retried"}
+    if not corrective:
+        expected_keys.update(("review_repair", "review_repair_attempt_token"))
+    assert set(keys) == expected_keys
     assert json.loads(recorded_budget) == {"max_attempts": 7} and work_id == work["id"]
     assert result["recovery_receipt"]["failure_version"] == work["attempt"] == 4
 

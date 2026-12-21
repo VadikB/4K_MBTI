@@ -312,10 +312,14 @@ const matchesIssueReceipt = (receipt, command) => Boolean(receipt?.id && receipt
   receipt.operation_id === command.operation_id && receipt.assignment_id === command.assignment_id &&
   receipt.questionnaire_revision_id === command.questionnaire_revision_id);
 
-const closeDialog = () => {
+const closeDialog = ({ refreshSummary = false } = {}) => {
   const dialog = document.getElementById('onboarding-dialog');
+  const trigger = dialogReturnFocus;
   dialog.close(); dialogState = null;
-  dialogReturnFocus?.focus({ preventScroll: true }); dialogReturnFocus = null;
+  dialogReturnFocus = null;
+  if (refreshSummary) renderOnboarding();
+  const focus = refreshSummary && trigger?.id ? document.getElementById(trigger.id) : trigger;
+  focus?.focus({ preventScroll: true });
 };
 const openDialog = (kind, trigger) => {
   if (busy || reviewMode || (kind === 'answers' && model?.mandatory_complete)) return;
@@ -325,6 +329,7 @@ const openDialog = (kind, trigger) => {
   dialogReturnFocus = trigger;
   dialogState = { kind, pending: false };
   const isAnswers = kind === 'answers';
+  const draftBeforeEdit = isAnswers && !optionalAnswers() ? unsavedAnswers() : null;
   let answersRevision = model.state?.answers_revision;
   let editorBase = { ...savedAnswers };
   const issueFields = ['ФИО', optionalAnswers() ? 'Учебное заведение' : 'Организация', ...(optionalAnswers() ? [] : ['Должность']), 'Роль'];
@@ -367,8 +372,13 @@ const openDialog = (kind, trigger) => {
     if (!isAnswers) input.addEventListener('input', saveIssueDraft);
   }
   const discard = () => {
-    if (isAnswers && !optionalAnswers()) writeDraft();
-    closeDialog();
+    const refreshSummary = isAnswers && current();
+    if (refreshSummary && draftBeforeEdit) {
+      // При конфликте повторное чтение может включить отклонённую правку в черновик.
+      answers = { ...savedAnswers, ...draftBeforeEdit };
+      writeDraft();
+    }
+    closeDialog({ refreshSummary });
   };
   dialog.querySelector('[data-cancel]').addEventListener('click', discard);
   dialog.querySelector('.onboarding-dialog-close').addEventListener('click', discard);
@@ -391,7 +401,7 @@ const openDialog = (kind, trigger) => {
       return;
     }
     if (empty && !(isAnswers && optionalAnswers())) { errorNode.textContent = isAnswers ? 'Заполните ответ. Можно написать «Не знаю».' : 'Опишите неточность.'; errorNode.hidden = false; empty.focus(); return; }
-    if (isAnswers && !Object.keys(changes).length) { closeDialog(); return; }
+    if (isAnswers && !Object.keys(changes).length) { discard(); return; }
     const message = isAnswers ? '' : 'Поле: ' + field.value + '\n' + inputs[0].value;
     const showIssueReceipt = () => {
       issueDrafts.delete(scope);
@@ -422,7 +432,7 @@ const openDialog = (kind, trigger) => {
           throw new Error('Сохранение ответов не подтверждено. Ваш текст оставлен для повтора.');
         }
         model.state = result; savedAnswers = { ...result.answers_json }; answers = { ...savedAnswers }; writeDraft();
-        closeDialog(); renderOnboarding(); document.getElementById('onboarding-edit-answers')?.focus();
+        closeDialog({ refreshSummary: true });
       } else {
         const prior = issueDrafts.get(scope) || issueDraft;
         const command = prior?.command?.message === message ? prior.command

@@ -652,6 +652,51 @@ test('W02 remaps untouched answers after a concurrent edit without discarding th
   expect(run.model.state.answers_json.answer_2).toBe(concurrentAnswer);
 });
 
+for (const [action, close] of [
+  ['cancel', (page) => dialog(page).getByRole('button', { name: 'Отмена', exact: true }).click()],
+  ['Escape', (page) => page.keyboard.press('Escape')],
+  ['close', (page) => dialog(page).getByRole('button', { name: 'Закрыть', exact: true }).click()],
+]) {
+  test(`W02-R1 shows the revision that will be confirmed after closing the editor with ${action}`, async ({ page }) => {
+    const run = await specialistFixture(page);
+    const previous = { ...run.model.state.answers_json };
+    const oldRevision = run.model.state.answers_revision;
+    const newRevision = 'd'.repeat(64);
+    const localAnswer = 'Проверю сроки вместе с руководителем';
+    const concurrentAnswer = 'Окончательное решение принимает руководитель';
+    const summary = page.locator('#feature-list .onboarding-summary-answer');
+    const edit = page.locator('#onboarding-edit-answers');
+    const editor = dialog(page);
+    const confirmations = () => run.writes.filter(command => command.path.endsWith('/answers') && command.body.confirm);
+
+    await expect(summary).toHaveText(Object.values(previous));
+    await edit.click();
+    await editor.locator('#onboarding-edit-1').fill(localAnswer);
+    await page.route('**/users/8/acquaintance/answers', async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ answers: { answer_2: localAnswer },
+        confirm: false, expected_answers_revision: oldRevision });
+      run.model.state.answers_json.answer_3 = concurrentAnswer;
+      run.model.state.answers_revision = newRevision;
+      await json(route, { detail: 'W02_ANSWERS_STALE: Ответы изменились.' }, 409);
+    }, { times: 1 });
+    await editor.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('Ответы изменились');
+    await expect(editor.locator('#onboarding-edit-1')).toHaveValue(localAnswer);
+    await expect(editor.locator('#onboarding-edit-2')).toHaveValue(concurrentAnswer);
+    await close(page);
+    await expect(editor).toBeHidden();
+    await expect(edit).toBeFocused();
+    const updated = { ...previous, answer_3: concurrentAnswer };
+    await expect(summary).toHaveText(Object.values(updated));
+    expect(confirmations()).toEqual([]);
+    await next(page).click();
+    await expect(page.locator('#onboarding-title')).toHaveText('Что такое 4К');
+    expect(confirmations().map(command => command.body)).toEqual([
+      { answers: updated, confirm: true, expected_answers_revision: newRevision },
+    ]);
+  });
+}
+
 test('W02 native paste keeps overflow visible in the question and the shared editor', async ({ context, page }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const run = await fixture(page);
