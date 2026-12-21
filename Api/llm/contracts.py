@@ -25,6 +25,10 @@ class LlmGatewayError(RuntimeError):
         self.response_content = response_content
 
 
+class LlmInputRejected(LlmGatewayError):
+    """The provider confirmed a permanent rejection of the submitted input."""
+
+
 class LlmCapacityError(LlmGatewayError):
     """No provider request was sent because a local slot was unavailable."""
 

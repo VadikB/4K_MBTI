@@ -201,8 +201,8 @@ def test_unknown_position_does_not_inherit_the_current_situation_number(assigned
         assert detail['diagnosis']['http_status'] is None and _PROTECTED not in json.dumps(detail)
 
 
-@pytest.mark.parametrize("overflow", [True, False], ids=["input-limit", "temporary"])
-def test_m8_report_worker_retry_and_superadmin_diagnostics(assigned, monkeypatch, overflow):
+@pytest.mark.parametrize("historical_limit", [True, False], ids=["historical-limit", "temporary"])
+def test_m8_report_worker_retry_and_superadmin_diagnostics(assigned, monkeypatch, historical_limit):
     from datetime import UTC, datetime
     from pathlib import Path
 
@@ -224,10 +224,6 @@ def test_m8_report_worker_retry_and_superadmin_diagnostics(assigned, monkeypatch
 
     def describe(*args, **kwargs):
         generation_attempts.append(True)
-        if overflow:
-            return {"status": "failed", "failure_code": error_code,
-                    "failure_stage": "semantic_validation", "request_size": size,
-                    "summary": [], "claims": [], "input": _PROTECTED}
         return {"status": "failed", "failure_code": "LlmGatewayError", "summary": [], "claims": []}
 
     monkeypatch.setattr(m8_descriptive_report, "generate", describe)
@@ -236,22 +232,28 @@ def test_m8_report_worker_retry_and_superadmin_diagnostics(assigned, monkeypatch
         organization = row["organization_id"]
         work = db.enqueue(connection, row, kind="report", key=f"synthetic-report:{revision}",
                           payload={"results_revision_id": revision})
-    states = ("failed",) if overflow else ("queued", "queued", "failed")
+    states = ("failed",) if historical_limit else ("queued", "queued", "failed")
     for number, expected in enumerate(states, 1):
         with connect() as connection:
             claimed = worker.claim(connection, work["id"], at=datetime.now(UTC))
         assert claimed is not None
-        report.process(connect, claimed)
+        if historical_limit:
+            with connect() as connection:
+                connection.execute("UPDATE assessment_work SET state='failed',error_code=%s,lease_until=NULL WHERE id=%s",
+                                   (error_code, work["id"]))
+                incidents.work_state(connection, claimed, "failed", code=error_code, request_size=size)
+        else:
+            report.process(connect, claimed)
         with connect() as connection:
             row = connection.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s",
                                      (work["id"],)).fetchone()
-            expected_error = error_code if overflow else "M8_REPORT_CONTENT_NOT_PUBLISHABLE"
+            expected_error = error_code if historical_limit else "M8_REPORT_CONTENT_NOT_PUBLISHABLE"
             assert row == {"state": expected, "attempt": number, "error_code": expected_error}
     with connect() as connection:
         assert worker.claim(connection, work["id"], at=datetime.now(UTC)) is None
         assert connection.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
         incidents.deliver(connection)
-    assert len(generation_attempts) == len(states)
+    assert len(generation_attempts) == (0 if historical_limit else len(states))
 
     monkeypatch.setattr(routes, "get_connection", connect)
     users = {"platform": SimpleNamespace(id=platform, email=routes.ADMIN_EMAIL),
@@ -269,7 +271,7 @@ def test_m8_report_worker_retry_and_superadmin_diagnostics(assigned, monkeypatch
         assert detail.status_code == 200 and _PROTECTED not in detail.text
         display = detail.json()
         diagnosis = display["diagnosis"]
-        if overflow:
+        if historical_limit:
             assert diagnosis["error_code"] == error_code
             assert diagnosis["request_size"] == size
             assert "рецензирование" in diagnosis["reason"]

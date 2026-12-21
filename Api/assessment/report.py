@@ -1,15 +1,15 @@
 """Доставка зарегистрированной ревизии в существующий сервис отчёта."""
-from uuid import UUID
+from uuid import uuid4
 from Api.assessment import incidents, storage as db
 from Api.assessment.validation import require
+from Api.m8_input_policy import PERMANENT_REJECTIONS, POLICY
 
 
 def process(connect,job,*,gateway=None):
-    from Api.m8_descriptive_report import DescriptionInputTooLarge
     from Api.m8_results import create_report_detached
 
     error = None
-    request_size = None
+    receipts = []
     try:
         with connect() as c:
             row=db.assessment(c,job['assessment_id'],lock=False)
@@ -17,26 +17,45 @@ def process(connect,job,*,gateway=None):
             key=f"assessment-report:{job['payload']['results_revision_id']}",target_profile=None,
             created_by=row['owner_user_id'],gateway=gateway,connection_factory=connect,
             claim_work_id=job['id'],claim_work_token=job['attempt_token'],
-            expected_assessment_id=job['assessment_id'])
-    except DescriptionInputTooLarge as exc:
-        error = str(exc)
-        request_size = exc.request_size
+            expected_assessment_id=job['assessment_id'],receipts=receipts)
     except Exception as exc:
         error=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
     with connect() as c:
         c.execute('SELECT 1 FROM assessments WHERE assessment_id=%s FOR UPDATE',(job['assessment_id'],))
         if error is None:
             state = 'completed'
-        elif request_size is not None or job['attempt'] >= job['payload'].get('max_attempts', 3):
+        elif error in PERMANENT_REJECTIONS or job['attempt'] >= job['payload'].get('max_attempts', 3):
             state = 'failed'
         else:
             state = 'queued'
         applied = c.execute('''UPDATE assessment_work SET state=%s,error_code=%s,finished_at=clock_timestamp(),lease_until=NULL
             WHERE id=%s AND state='running' AND attempt_token=%s RETURNING id''',
             (state,error,job['id'],job['attempt_token'])).fetchone()
-        if applied and state!='queued':
+        if not applied:
+            return
+        if receipts:
+            record = {'policy': POLICY, 'results_revision_id': job['payload']['results_revision_id'],
+                      'work_attempt': job['attempt'], 'requests': receipts}
+            c.execute("""INSERT INTO assessment_llm_attempts
+                (id,work_id,attempt_token,messages_json,response_json,error_code,disposition)
+                VALUES(%s,%s,%s,'[]'::jsonb,%s::jsonb,%s,%s)""",
+                (uuid4(), job['id'], job['attempt_token'], db.dump(record),
+                 error if error in PERMANENT_REJECTIONS else None, 'report_transport'))
+        if state != 'queued':
+            status = None
+            if error in PERMANENT_REJECTIONS and receipts and receipts[-1]['transport_attempts']:
+                status = receipts[-1]['transport_attempts'][-1].get('http_status')
             incidents.work_state(c, job, 'failed' if state == 'failed' else 'resolved',
-                                 code=error, request_size=request_size)
+                                 code=error, http_status=status)
+
+
+def transport_receipts(c, identity):
+    """Квитанции обработчика, доступные через операторский маршрут."""
+    rows = c.execute("""SELECT a.response_json, a.error_code FROM assessment_llm_attempts a
+        JOIN assessment_work w ON w.id=a.work_id
+        WHERE w.assessment_id=%s AND w.kind='report' AND a.disposition='report_transport'
+        ORDER BY a.created_at,a.id""", (identity,)).fetchall()
+    return [{**row['response_json'], 'error_code': row['error_code']} for row in rows]
 
 
 def retry(c,identity):

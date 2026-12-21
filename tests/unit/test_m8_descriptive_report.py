@@ -767,7 +767,7 @@ def test_frozen_w02_projection_sends_same_normalized_context_in_both_requests(si
         assert previous == current
 
 
-def test_new_context_limit_measures_real_gateway_payload_and_does_not_retry_overflow(monkeypatch):
+def test_new_context_wire_measures_both_http_requests_even_above_reference_size(monkeypatch):
     from Api import m8_descriptive_report as description
     from tests.assessment_report_fixture import ControlledReportGateway
 
@@ -802,13 +802,13 @@ def test_new_context_limit_measures_real_gateway_payload_and_does_not_retry_over
     assert generate(results, resolved, gateway=gateway, wire_package=wire)['status'] == 'ready'
     assert len(payload_sizes) == 2 and max(payload_sizes) < 160_000
     print('W02 4000 UTF-16 wire bytes', payload_sizes)
-    # Переполнение должно сохраняться и после перехода внешнего JSON на UTF-8.
     results['results']['assessed_skill_profile'][0]['skill_description'] = 'Ж' * 80_000
     payload_sizes.clear()
-    report = generate(results, resolved, gateway=gateway, wire_package=wire)
-    assert report['failure_code'] == 'M8_DESCRIPTION_INPUT_TOO_LARGE'
-    assert report['claims'] == report['summary'] == []
-    assert payload_sizes == []
+    receipts = []
+    report = generate(results, resolved, gateway=gateway, wire_package=wire, receipts=receipts)
+    assert report['status'] == 'ready'
+    assert len(payload_sizes) == 2 and min(payload_sizes) > 160_000
+    assert [receipt['actual_bytes'] for receipt in receipts] == payload_sizes
 
 
 def _full_m8_wire_fixture():
@@ -903,7 +903,10 @@ def test_m8_wire_compacts_full_fixture_for_both_stages(monkeypatch, corrective):
 
     gateway, captured, logical = _offline_m8_wire(monkeypatch, response)
     package = m8.load_wire_package(m8.WIRE_FULL_W02_PACKAGE)
-    result = generate(results, resolved, gateway=gateway, wire_package=package)
+    receipts = []
+    result = generate(results, resolved, gateway=gateway, wire_package=package, receipts=receipts)
+    assert [item["actual_bytes"] for item in receipts] == list(map(len, captured))
+    assert all(item["dispatched"] == 1 for item in receipts)
     assert result["status"] == "ready", (result.get("failure_code"), len(captured))
     assert stages == dict.fromkeys(stages, 2 if corrective else 1)
     assert len(captured) == len(logical)
@@ -929,50 +932,134 @@ def test_m8_wire_compacts_full_fixture_for_both_stages(monkeypatch, corrective):
 
 
 @pytest.mark.parametrize("stage", ["generation", "semantic_validation"])
-def test_m8_wire_refuses_oversize_at_each_stage_before_transport(monkeypatch, stage):
+@pytest.mark.parametrize("actual_bytes", [159_999, 160_000, 160_001])
+def test_m8_boundary_and_correction_use_exact_body(monkeypatch, stage, actual_bytes):
+    from Api import m8_descriptive_report as m8
+
+    def reply(messages):
+        return "{}" if "Техническое уточнение" in messages[0]["content"] else '{"retry":true}'
+
+    gateway, captured, _ = _offline_m8_wire(monkeypatch, reply)
+    prompt, schema = "Проверка", {"type": "object"}
+    parameters = {"temperature": 0, "max_tokens": 1,
+                  "thinking": deepseek_gateway.load_provider_contract()["thinking"],
+                  "response_format": {"type": "json_object"}}
+    empty = deepseek_gateway.completion_payload(gateway.model, [
+        {"role": "system", "content": m8._with_output_schema(prompt, schema)},
+        {"role": "user", "content": '{"text":""}'},
+    ], parameters)
+    overhead = len(json.dumps(empty, ensure_ascii=False, separators=(",", ":")).encode())
+    body = json.dumps({"text": "a" * (actual_bytes - overhead)}, separators=(",", ":"))
+    receipts = []
+
+    def validate(raw):
+        parsed = json.loads(raw)
+        if parsed.get("retry"):
+            raise ValueError("M8_DESCRIPTION_OUTPUT_INVALID")
+        return parsed
+
+    assert m8._validated_response(gateway, prompt=prompt, body=body, schema=schema,
+        execution={"timeout_seconds": 1, "max_tokens": 1, "max_attempts": 2},
+        routing_key="m8-description:boundary", stage=stage, validate=validate,
+        corrections={"M8_DESCRIPTION_OUTPUT_INVALID": "Исправь JSON."}, receipts=receipts) == {}
+    assert len(captured) == 2 and len(captured[0]) == actual_bytes and len(captured[1]) > 160_000
+    assert [item["stage"] for item in receipts] == [stage, stage]
+    assert [item["attempt"] for item in receipts] == [1, 2]
+    assert [item["actual_bytes"] for item in receipts] == list(map(len, captured))
+
+
+def test_m8_does_not_expand_duplicate_source_claims_for_review(monkeypatch):
     from Api import m8_descriptive_report as m8
     from tests.assessment_report_fixture import ControlledReportGateway
 
     results, resolved = _full_m8_wire_fixture()
-    if stage == "generation":
-        results["results"]["assessed_skill_profile"][0]["skill_description"] = "Ж" * 80_000
-    else:
-        resolved["projections"][0]["traces"][0]["fragments"][0]["quote"] = "Ж" * 30_000
-    gateway, captured, logical = _offline_m8_wire(monkeypatch, ControlledReportGateway().chat)
+    answers = ControlledReportGateway()
+
+    def duplicate(messages):
+        output = json.loads(answers.chat(messages))
+        output["claims"] *= 80
+        return json.dumps(output)
+
+    gateway, captured, _ = _offline_m8_wire(monkeypatch, duplicate)
     outcome = generate(results, resolved, gateway=gateway, wire_package=m8.load_wire_package(m8.WIRE_FULL_W02_PACKAGE))
-    assert outcome["failure_stage"] == stage
-    assert outcome["failure_code"] == "M8_DESCRIPTION_INPUT_TOO_LARGE"
-    assert len(captured) == (0 if stage == "generation" else 1)
-    assert len(logical) == len(captured) + 1
-    rejected_size = len(json.dumps(logical[-1], ensure_ascii=False, separators=(",", ":")).encode())
-    assert outcome["request_size"] == {"stage": stage, "actual_bytes": rejected_size, "limit_bytes": 160_000}
-    assert rejected_size > 160_000
+    assert outcome["failure_code"] == "M8_DESCRIPTION_CLAIM_INVALID"
+    assert outcome["failure_stage"] == "generation"
+    assert len(captured) == 2 and all(b"candidate" not in request for request in captured)
 
 
-@pytest.mark.parametrize("actual_bytes", [160_000, 160_001])
-def test_m8_wire_guard_uses_exact_http_body_boundary(monkeypatch, actual_bytes):
+@pytest.mark.parametrize("kind,repeat_count,expected", [
+    (429, 2, "http_error"), (503, 2, "http_error"), (400, 2, "http_error"),
+    ("temporary_413", 2, "http_error"), ("timeout", 2, "timeout"),
+    ("truncated", 1, "truncated"), ("empty", 1, "empty_response"),
+    ("unicode", 0, None),
+])
+def test_m8_temporary_and_preparation_failures_release_only_own_slot(monkeypatch, kind, repeat_count, expected):
+    from threading import BoundedSemaphore
+    from urllib.error import HTTPError
+
     from Api import m8_descriptive_report as m8
+    from Api.llm.priority import reserved_slot
 
-    gateway, captured, _ = _offline_m8_wire(monkeypatch, lambda messages: "{}")
-    model = gateway.model
-    limit = 160_000
-    response_format = {"type": "json_object"}
-    empty = deepseek_gateway.completion_payload(model, [
-        {"role": "system", "content": "Проверка"},
-        {"role": "user", "content": '{"text":""}'},
-    ], {"temperature": 0, "max_tokens": 1, "thinking": deepseek_gateway.load_provider_contract()["thinking"],
-        "response_format": response_format})
-    overhead = len(json.dumps(empty, ensure_ascii=False, separators=(",", ":")).encode())
-    body = json.dumps({"text": "a" * (actual_bytes - overhead)}, separators=(",", ":"))
-    kwargs = dict(prompt="Проверка", body=body, schema=None,
+    monkeypatch.delenv("AGENT4K_SYNTHETIC_ONLY", raising=False)
+    monkeypatch.setattr(deepseek_gateway, "pause_thread_connections_for_external_io", lambda: 0)
+    sent = []
+    failure = True
+
+    def send(request, *, timeout):
+        sent.append(len(request.data))
+        if failure:
+            if kind == "timeout":
+                raise TimeoutError()
+            if kind == "temporary_413":
+                raise HTTPError(request.full_url, 413, "stub", {"Retry-After": "3"}, None)
+            if isinstance(kind, int):
+                raise HTTPError(request.full_url, kind, "stub", {}, BytesIO(b'{"error":{"code":"invalid_request_error"}}'))
+        finish = "length" if failure and kind == "truncated" else "stop"
+        content = "" if failure and kind == "empty" else "{}"
+        return BytesIO(json.dumps({"choices": [{"message": {"content": content}, "finish_reason": finish}]}).encode())
+
+    monkeypatch.setattr(deepseek_gateway.request, "urlopen", send)
+    gateway = deepseek_gateway.DeepSeekGateway(api_keys=["one", "two"])
+    gateway.request_slots = BoundedSemaphore(1)
+    receipts = []
+    kwargs = dict(prompt="Проверка", stage="generation", schema=None, routing_key="m8-offline",
                   execution={"timeout_seconds": 1, "max_tokens": 1, "max_attempts": 2},
-                  routing_key="m8-description:boundary", stage="generation",
-                  validate=json.loads, corrections={}, max_input_bytes=limit)
-    if actual_bytes == limit:
-        assert m8._validated_response(gateway, **kwargs) == {}
-        assert [len(sent) for sent in captured] == [limit]
-    else:
-        with pytest.raises(m8.DescriptionInputTooLarge) as rejected:
-            m8._validated_response(gateway, **kwargs)
-        assert rejected.value.request_size["actual_bytes"] == actual_bytes
-        assert captured == []
+                  validate=json.loads, corrections={}, receipts=receipts)
+    with pytest.raises((deepseek_gateway.LlmGatewayError, UnicodeEncodeError)):
+        m8._validated_response(gateway, body="\ud800" if kind == "unicode" else "{}", **kwargs)
+    assert len(sent) == repeat_count
+    assert receipts[0]["dispatched"] == repeat_count
+    assert receipts[0]["actual_bytes"] == (sent[0] if sent else None)
+    assert [item["outcome"] for item in receipts[0]["transport_attempts"]] == [expected] * repeat_count
+    failure = False
+    assert m8._validated_response(gateway, body="{}", **kwargs) == {}
+    assert gateway.request_slots.acquire(blocking=False)
+    try:
+        with reserved_slot(gateway.request_slots):
+            assert m8._validated_response(gateway, body="{}", **kwargs) == {}
+            assert not gateway.request_slots.acquire(blocking=False)
+    finally:
+        gateway.request_slots.release()
+
+
+@pytest.mark.parametrize("size,expected", [(8191, True), (8192, True), (8193, False)])
+def test_context_error_envelope_read_boundary(size, expected):
+    from urllib.error import HTTPError
+    from Api.m8_input_policy import PROVIDER_CONTEXT_LIMIT, provider_input_error
+
+    value = b'{"error":{"code":"context_length_exceeded"}}'
+    error = HTTPError("https://offline.invalid/", 400, "stub", {}, BytesIO(value.ljust(size)))
+    with error:
+        assert provider_input_error(error) == (PROVIDER_CONTEXT_LIMIT if expected else None)
+        assert error.fp.tell() == size
+
+
+def test_unavailable_m8_provider_has_preparation_receipt_without_body_size():
+    from types import SimpleNamespace
+
+    results, resolved = inputs()
+    receipts = []
+    outcome = generate(results, resolved, gateway=SimpleNamespace(enabled=False), receipts=receipts)
+    assert outcome['status'] == 'failed' and outcome['failure_stage'] == 'generation'
+    assert receipts == [{'stage': 'generation', 'attempt': 1, 'actual_bytes': None,
+                         'dispatched': 0, 'transport_attempts': [], 'result': 'RuntimeError'}]

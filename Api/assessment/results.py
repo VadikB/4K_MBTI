@@ -428,7 +428,7 @@ def cabinet_outcome(row):
         "latest_results_revision_id": str(row["latest_results_revision_id"]) if row["latest_results_revision_id"] else None,
         "latest_results_revision_no": row["latest_results_revision_no"],
         "failure_stage": row["failure_stage"] if failed else None,
-        "processing_error": row["processing_error"] if failed else None,
+        "processing_error": row["processing_error"] if failed and row["failure_stage"] != "report" else None,
         "result_summary": summary,
     }
 

@@ -310,6 +310,16 @@ def retry_m6(assessment_id:UUID,work_id:UUID,request:Request):
     except ValueError as exc:raise HTTPException(409,detail=str(exc)) from exc
 
 
+@router.get('/{assessment_id}/report/receipts')
+def report_receipts(assessment_id: UUID, request: Request):
+    from Api.routes import _require_superadmin
+    from Api.assessment import report
+    user = owner(request)
+    with database.get_connection() as c:
+        _require_superadmin(c, user)
+        return {'receipts': report.transport_receipts(c, assessment_id)}
+
+
 @router.post('/{assessment_id}/report/retry')
 def retry_report(assessment_id:UUID,request:Request):
     from Api.routes import _require_superadmin

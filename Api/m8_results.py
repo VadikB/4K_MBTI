@@ -352,12 +352,13 @@ def _require_assessment_report_claim(connection, results, work_id, token):
 def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                            target_profile: dict | None, created_by: int, gateway=None,
                            claim_work_id, claim_work_token, expected_assessment_id,
-                           connection_factory=None) -> dict:
+                           connection_factory=None, receipts: list | None = None) -> dict:
     """Сформировать отчёт Assessment по квитанции работы, с повторной проверкой lease перед публикацией."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
     from Api.assessment import results as assessment_results
-    from Api.m8_descriptive_report import INPUT_TOO_LARGE, DescriptionInputTooLarge, generate
+    from Api.m8_descriptive_report import generate
+    from Api.m8_input_policy import PERMANENT_REJECTIONS
     with connection_factory() as connection:
         results = assessment_results.read(connection, results_revision_id)
         if results["assessment_id"] != str(expected_assessment_id):
@@ -390,9 +391,10 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         resolved = assessment_results.resolve_basis(connection, results)
         frozen_checksum = checksum({"revision_id": results["revision_id"], "results": results["results"]})
         connection.commit()
-    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, wire_package=wire_package)
-    if descriptive.get("failure_code") == INPUT_TOO_LARGE:
-        raise DescriptionInputTooLarge(**descriptive["request_size"])
+    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path,
+                           wire_package=wire_package, receipts=receipts)
+    if descriptive.get("failure_code") in PERMANENT_REJECTIONS:
+        raise ValueError(descriptive["failure_code"])
     if audience == "assessee" and (descriptive.get("status") != "ready"
                                   or not (descriptive.get("summary") or descriptive.get("claims"))):
         raise ValueError("M8_REPORT_CONTENT_NOT_PUBLISHABLE")

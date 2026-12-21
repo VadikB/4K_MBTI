@@ -62,6 +62,8 @@ _REASONS = {
     'ASSESSMENT_RESULT_CHECKSUM_MISMATCH': 'Нарушена целостность результата оценки',
     'M8_REPORT_SOURCE_CHANGED': 'Закреплённые данные для отчёта изменились во время обработки',
     'M8_DESCRIPTION_INPUT_TOO_LARGE': 'Размер запроса М8 превышает допустимый предел',
+    'M8_DESCRIPTION_PROVIDER_BODY_LIMIT': 'Поставщик отклонил размер тела запроса М8',
+    'M8_DESCRIPTION_PROVIDER_CONTEXT_LIMIT': 'Поставщик подтвердил превышение контекста модели М8',
     'ASSESSMENT_LEASE_EXPIRED': 'Истёк срок обработки работы в очереди',
     'ASSESSMENT_WORK_DELAYED': 'Работа не запустилась в пределах срока ожидания',
     'ASSESSMENT_WORK_MISSING': 'Для текущего этапа не найдена обязательная работа',
