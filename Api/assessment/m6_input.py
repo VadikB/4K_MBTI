@@ -306,5 +306,8 @@ def messages(source, *, repair=None, previous=None):
                 feedback['previous_decision'] = repair.get('previous_decision')
         else:
             feedback['previous_output'] = (previous or '')[:96000]
-        messages.append({'role':'user','content':files[template]+'\n'+json.dumps(feedback,ensure_ascii=False)})
+        # Новые квитанции должны воспроизводить тот же запрос после записи в JSONB.
+        sort_keys = 'opportunity' in (feedback.get('previous_decision') or {})
+        messages.append({'role':'user','content':files[template]+'\n'+json.dumps(
+            feedback, ensure_ascii=False, sort_keys=sort_keys)})
     return messages

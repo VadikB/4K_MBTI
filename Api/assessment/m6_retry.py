@@ -3,7 +3,10 @@ from hashlib import sha256
 from json import JSONDecodeError, loads
 
 from pydantic import ValidationError
-from Api.assessment.m6_result import ResponseIssue, canonicalize, decision_fields, DECISION_VERSIONS, RECOVERY_VERSIONS
+from Api.assessment.m6_result import (
+    DECISION_VERSIONS, RECOVERY_VERSIONS, ResponseIssue, VerifiedRepairDecision, canonicalize, decision_fields,
+)
+from Api.assessment.validation import require
 from Api.assessment.llm_retry import next_attempt, provider_failure_kind
 
 _MAX_DIAGNOSTICS = 32
@@ -56,7 +59,14 @@ def previous_wire(source, repair, value):
     if feedback['class'] == 'reassessment':
         return None
     if 'previous_decision' in feedback:
-        return feedback['previous_decision']
+        previous = feedback['previous_decision']
+        if 'opportunity' not in previous:
+            # Старые квитанции уже подтверждали уровень и фрагменты, но не содержали опор.
+            verified = _verified_decision(value, source)
+            require(verified is not None and all(verified.get(key) == item for key, item in previous.items()),
+                    'M6_REPAIR_SOURCE_CHANGED')
+            previous = verified
+        return VerifiedRepairDecision(previous)
     if uses_wire_recovery(source):
         return None
     return value
@@ -92,6 +102,32 @@ def response_feedback(exc, content, source=None):
             'previous_response_sha256': sha256((content if isinstance(content, str) else '').encode()).hexdigest()}
 
 
+def _verified_decision(value, source):
+    if not isinstance(value, dict):
+        return None
+    linked = source['mechanism']['ref']['version'] in DECISION_VERSIONS
+    decision = decision_fields(value.get('decision')) if linked and isinstance(value.get('decision'), str) else value
+    if decision.get('outcome') != 'level' or decision.get('level') not in ('L0', 'L1', 'L2', 'L3'):
+        return None
+    allowed = {'opportunity', 'fragments', 'rationale', 'action_proof'}
+    allowed.update({'decision'} if linked else {'outcome', 'level'})
+    projected = {key: item for key, item in value.items() if key in allowed}
+    try:
+        accepted = canonicalize(projected, source)
+    except ValueError:
+        return None
+
+    previous = {
+        'outcome': accepted['outcome'],
+        'level': accepted['level'],
+        'fragments': projected['fragments'],
+        'opportunity': {'history_ids': accepted['opportunity']['history_ids']},
+    }
+    if accepted['level'] == 'L0' and 'action_proof' in projected:
+        previous['action_proof'] = {'manifestation': projected['action_proof']['manifestation']}
+    return previous
+
+
 def factual_feedback(feedback, content, source):
     """Only keep the previous decision when the defect does not challenge its evidence."""
     if not feedback or feedback['class'] != 'response':
@@ -100,27 +136,11 @@ def factual_feedback(feedback, content, source):
         value = loads(content or '')
     except (ValueError, TypeError):
         value = None
-    outcome = value.get('outcome') if isinstance(value, dict) else None
-    level = value.get('level') if isinstance(value, dict) else None
-    linked_decision = source['mechanism']['ref']['version'] in DECISION_VERSIONS
-    if linked_decision and isinstance(value, dict) and isinstance(value.get('decision'),str):
-        decision = decision_fields(value['decision'])
-        outcome, level = decision['outcome'], decision['level']
-    # Invalid evidence, opportunity or assessment fields need an independent decision.
-    technical = outcome == 'level' and level in ('L0', 'L1', 'L2', 'L3') and (
-        feedback['code'] == 'M6_OUTPUT_SCHEMA_INVALID'
-        and all(issue['code'] == 'extra_forbidden' for issue in feedback['issues'])
-    )
-    if technical:
-        allowed = {'opportunity', 'fragments', 'rationale', 'action_proof'}
-        allowed.update({'decision'} if linked_decision else {'outcome', 'level'})
-        projected = {key: item for key, item in value.items() if key in allowed}
-        try:
-            canonicalize(projected, source)
-        except ValueError:
-            pass
-        else:
-            previous = {'outcome': outcome, 'level': level, 'fragments': projected['fragments']}
+    if feedback['code'] == 'M6_OUTPUT_SCHEMA_INVALID' and all(
+        issue['code'] == 'extra_forbidden' for issue in feedback['issues']
+    ):
+        previous = _verified_decision(value, source)
+        if previous is not None:
             return {**feedback, 'previous_decision': previous}
     if uses_wire_recovery(source):
         if feedback['code'] == 'M6_OUTPUT_JSON_INVALID':

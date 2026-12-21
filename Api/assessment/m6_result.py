@@ -223,6 +223,10 @@ def episode_fragments(result, source, index):
     return fragments
 
 
+class VerifiedRepairDecision(dict):
+    """Серверная опора для repair, проверенная по исходному ответу."""
+
+
 class ResponseIssue(ValueError):
     def __init__(self, code, path, expected, *, allowed_refs=None):
         super().__init__(code)
@@ -328,6 +332,12 @@ def canonicalize(value, source, previous=None):
         prior = (previous.get('outcome'), previous.get('level'))
         if prior[0] == 'level' and prior[1] in ('L0', 'L1', 'L2', 'L3') and prior != (result.outcome, result.level):
             raise ResponseIssue('M6_REPAIR_CHANGED_LEVEL', ['level'], 'preserve the original level claim during technical repair')
+        if isinstance(previous, VerifiedRepairDecision) and 'action_proof' in previous:
+            absent = 'absent_in_complete_episode'
+            prior_absent = previous['action_proof']['manifestation'] == absent
+            if prior_absent != (result.action_proof.manifestation == absent):
+                raise ResponseIssue('M6_REPAIR_CHANGED_L0_BASIS', ['action_proof', 'manifestation'],
+                                    'preserve whether the verified L0 is based on complete absence of action')
         prior_fragments = previous.get('fragments')
         if linked and isinstance(prior_fragments,list):
             old_refs = [EvidenceReference.model_validate(item) for item in prior_fragments]
@@ -363,8 +373,8 @@ def canonicalize(value, source, previous=None):
         raise ResponseIssue('M6_NO_OPPORTUNITY_INCONSISTENT', ['opportunity', 'history_ids'],
                             'cite checked events and use an empty fragments array', allowed_refs=[h['id'] for h in history])
     try:
-        return validate({**result.model_dump(exclude={'action_proof'}), 'fragments': fragments,
-                         **{k: source['target'][k] for k in ('indicator_id', 'm2_version')}}, source)
+        accepted = validate({**result.model_dump(exclude={'action_proof'}), 'fragments': fragments,
+                             **{k: source['target'][k] for k in ('indicator_id', 'm2_version')}}, source)
     except ValueError as exc:
         fields = {
             'M6_OPPORTUNITY_REFERENCE_INVALID': (['opportunity', 'history_ids'], 'use unique event IDs from this AS'),
@@ -383,3 +393,9 @@ def canonicalize(value, source, previous=None):
         path, expected = fields[code]
         refs = [h['id'] for h in history] if path == ['opportunity', 'history_ids'] else None
         raise ResponseIssue(code, path, expected, allowed_refs=refs) from exc
+    if isinstance(previous, VerifiedRepairDecision):
+        old_ids = set(previous['opportunity']['history_ids'])
+        if not old_ids.issubset(accepted['opportunity']['history_ids']):
+            raise ResponseIssue('M6_REPAIR_DROPPED_OPPORTUNITY_REFERENCE', ['opportunity', 'history_ids'],
+                                'preserve all verified opportunity references during technical repair')
+    return accepted
