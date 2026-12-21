@@ -23,6 +23,7 @@ LEGACY_SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/1"
 SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/2"
 logger = logging.getLogger(__name__)
 FAILURE_CODE = re.compile(r"M8_DESCRIPTION_[A-Z0-9_]{1,64}")
+INPUT_TOO_LARGE = "M8_DESCRIPTION_INPUT_TOO_LARGE"
 FORBIDDEN = re.compile(
     r"\b(рекоменду(?:ем|ется|ю)|совету(?:ем|ю)|попробуйте|вам следует|"
     r"упражнени[ея]|план развития|диагноз|профпригодност)\b", re.IGNORECASE,
@@ -40,6 +41,13 @@ SUMMARY_INSTRUCTION = (
     "Каждый элемент summary скопируй дословно из text уже включённого утверждения вида, отличного от quote. "
     "Сохрани слова и пунктуацию, не добавляй новых формулировок. Верни не более четырёх элементов summary."
 )
+
+
+class DescriptionInputTooLarge(ValueError):
+    def __init__(self, *, stage: str, actual_bytes: int, limit_bytes: int):
+        super().__init__(INPUT_TOO_LARGE)
+        self.request_size = {"stage": stage, "actual_bytes": actual_bytes, "limit_bytes": limit_bytes}
+
 
 def _checked_artifacts(package: Path, manifest: dict, names: tuple[str, ...]) -> tuple[dict, str]:
     files = {name: (package / name).read_bytes() for name in names}
@@ -357,24 +365,24 @@ def _gateway_output_failure(error: LlmGatewayError) -> str | None:
     return None
 
 
-def _validated_response(gateway, *, prompt, body, schema, execution, routing_key, validate,
+def _validated_response(gateway, *, prompt, body, schema, execution, routing_key, stage, validate,
                         corrections: dict[str, str], max_input_bytes: int | None = None) -> dict:
+    from Api.llm.deepseek_gateway import DeepSeekGateway
+
+    def inspect(payload):
+        actual_bytes = len(payload)
+        if actual_bytes > max_input_bytes:
+            raise DescriptionInputTooLarge(stage=stage, actual_bytes=actual_bytes, limit_bytes=max_input_bytes)
+        return {"status": "verified", "bytes": actual_bytes}
+
     def receive(instruction, route):
         system = _with_output_schema(instruction, schema) if schema is not None else instruction
         messages = [{"role": "system", "content": system}, {"role": "user", "content": body}]
         options = {}
-        if max_input_bytes is not None:
-            from Api.llm.deepseek_gateway import DeepSeekGateway
-
-            def inspect(payload):
-                if len(payload) > max_input_bytes:
-                    raise ValueError("M8_DESCRIPTION_INPUT_TOO_LARGE")
-                return {"status": "verified", "bytes": len(payload)}
-
-            if isinstance(gateway, DeepSeekGateway):
+        if isinstance(gateway, DeepSeekGateway):
+            options["compact_json"] = True
+            if max_input_bytes is not None:
                 options["inspect_request"] = inspect
-            else:
-                inspect(json.dumps(messages).encode("utf-8"))
         traced = hasattr(gateway, "chat_with_trace")
         call = gateway.chat_with_trace if traced else gateway.chat
         response = call(
@@ -514,7 +522,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         output = _validated_response(
             gateway, prompt=prompt, body=json.dumps(request_input, ensure_ascii=False),
             schema=schema, execution=generation_execution,
-            routing_key=f"m8-description:{results['revision_id']}",
+            routing_key=f"m8-description:{results['revision_id']}", stage=failure_stage,
             validate=validate_generation, corrections=corrections, max_input_bytes=execution_limit,
         )
         if not (output["summary"] or output["claims"]):
@@ -540,7 +548,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         semantic = _validated_response(
             gateway, prompt=validator["prompt"], body=json.dumps(semantic_input, ensure_ascii=False, separators=(",", ":")),
             schema=semantic_schema, execution=execution,
-            routing_key=f"m8-description-validation:{results['revision_id']}", validate=validate_semantic,
+            routing_key=f"m8-description-validation:{results['revision_id']}", stage=failure_stage,
+            validate=validate_semantic,
             max_input_bytes=execution_limit,
             corrections={"M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID": (
                 "Повтори независимую проверку того же кандидата и верни полную квитанцию. "
@@ -557,7 +566,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         return {**metadata, "status": "ready", "failure_reason": None,
                 "semantic_validation": semantic, "semantic_validation_trace": semantic_trace, **output}
     except (RuntimeError, ValueError, KeyError, TypeError, OSError) as exc:
-        code = str(exc) if type(exc) is ValueError else ""
+        code = str(exc) if type(exc) is ValueError or isinstance(exc, DescriptionInputTooLarge) else ""
         code = code if FAILURE_CODE.fullmatch(code) else type(exc).__name__
         if isinstance(exc, LlmGatewayError):
             code = _gateway_output_failure(exc) or code
@@ -566,6 +575,8 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
                   "failure_reason": ("DESCRIPTION_GENERATION_FAILED" if failure_stage == "generation"
                                      else "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"),
                   "failure_code": code, "summary": [], "claims": []}
+        if isinstance(exc, DescriptionInputTooLarge):
+            failed["request_size"] = exc.request_size
         if semantic_trace is not None:
             failed["semantic_validation_trace"] = semantic_trace
         return {**metadata, **failed}

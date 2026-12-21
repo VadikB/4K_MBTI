@@ -61,6 +61,7 @@ _REASONS = {
     'TOTAL_INPUT_CHANGED': 'Закреплённый вход расчёта изменился во время обработки',
     'ASSESSMENT_RESULT_CHECKSUM_MISMATCH': 'Нарушена целостность результата оценки',
     'M8_REPORT_SOURCE_CHANGED': 'Закреплённые данные для отчёта изменились во время обработки',
+    'M8_DESCRIPTION_INPUT_TOO_LARGE': 'Размер запроса М8 превышает допустимый предел',
     'ASSESSMENT_LEASE_EXPIRED': 'Истёк срок обработки работы в очереди',
     'ASSESSMENT_WORK_DELAYED': 'Работа не запустилась в пределах срока ожидания',
     'ASSESSMENT_WORK_MISSING': 'Для текущего этапа не найдена обязательная работа',
@@ -80,6 +81,15 @@ def _known_code(value):
 
 def failure_reason(error_code):
     return _REASONS.get(_known_code(error_code), _UNCONFIRMED_REASON)
+
+
+def _report_request_size(stage, code, value):
+    if stage != 'report' or code != 'M8_DESCRIPTION_INPUT_TOO_LARGE' or not isinstance(value, dict):
+        return None
+    phase, actual, limit = value.get('stage'), value.get('actual_bytes'), value.get('limit_bytes')
+    if phase in ('generation', 'semantic_validation') and type(actual) is int and type(limit) is int and 0 < limit < actual:
+        return {'stage': phase, 'actual_bytes': actual, 'limit_bytes': limit}
+    return None
 
 
 def _uuid(value):
@@ -290,7 +300,14 @@ def _failure_diagnosis(c, scope, work, route, history, index):
         attempts = None
     work_scope = diagnostic.get('work_scope')
     saved, consequence = _saved_and_consequence(scope['phase'], diagnostic)
-    return {'reason': failure_reason(code), 'error_code': code,
+    reason = failure_reason(code)
+    request_size = _report_request_size(scope['phase'], code, diagnostic.get('request_size'))
+    if request_size is not None:
+        phase = 'генерация' if request_size['stage'] == 'generation' else 'независимое рецензирование'
+        reason = (f'{reason}. Этап М8 «{phase}». '
+                  f'Запрос {request_size["actual_bytes"]} байт, предел {request_size["limit_bytes"]} байт.')
+    return {'reason': reason, 'error_code': code,
+            **({'request_size': request_size} if request_size is not None else {}),
             'consequence': consequence, 'saved': saved, 'work_id': str(work_id) if work_id else None,
             'package': _package(diagnostic.get('package') or (
                 route.get('package') if scope['phase'] in {'prepare', 'review', 'dialogue', 'character'} else None)),
@@ -412,7 +429,7 @@ def _lock_incident_owner(c, scope, work_id):
 
 
 def transition(c, scope, stage, operation, outcome, *, code=None, situation=None, at=None, work_id=None,
-               attempt=None, http_status=None):
+               attempt=None, http_status=None, request_size=None):
     if not scope:
         return
     when = at or db.now(c)
@@ -447,6 +464,9 @@ def transition(c, scope, stage, operation, outcome, *, code=None, situation=None
     if outcome == 'failed':
         event['diagnostic'], situation = _failure_snapshot(c, scope, stage, situation or {}, work_id,
                                                            attempt, http_status, history, when)
+        request_size = _report_request_size(stage, error, request_size)
+        if request_size is not None:
+            event['diagnostic']['request_size'] = request_size
     else:
         # A retry may be requested from another position. Keep the failed work's coordinates.
         situation = previous
@@ -469,13 +489,13 @@ def transition(c, scope, stage, operation, outcome, *, code=None, situation=None
         WHERE source=%s AND operation_id=%s AND attempt_token='alarm'""", (db.dump(payload),when,_SOURCE,key))
 
 
-def work_state(c, work, outcome, *, at=None, code=None, situation=None, http_status=None):
+def work_state(c, work, outcome, *, at=None, code=None, situation=None, http_status=None, request_size=None):
     if work['kind'] not in _WORK_KINDS:
         return
     scope = assessment_scope(c,work['assessment_id'])
     attempt = (work['attempt'], work['payload'].get('max_attempts', 3), work['attempt_token'])
     transition(c, scope, work['kind'], work['id'], outcome, code=code, situation=situation, at=at,
-               work_id=work['id'], attempt=attempt, http_status=http_status)
+               work_id=work['id'], attempt=attempt, http_status=http_status, request_size=request_size)
 
 
 def supersede_collection(c, identity, at):

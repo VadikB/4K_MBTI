@@ -199,3 +199,83 @@ def test_unknown_position_does_not_inherit_the_current_situation_number(assigned
         assert detail['current_position_number'] == 1 and detail['route_length'] == 9
         assert detail['diagnosis']['error_code'] is None and detail['diagnosis']['work_scope'] == 'unknown'
         assert detail['diagnosis']['http_status'] is None and _PROTECTED not in json.dumps(detail)
+
+
+@pytest.mark.parametrize("overflow", [True, False], ids=["input-limit", "temporary"])
+def test_m8_report_worker_retry_and_superadmin_diagnostics(assigned, monkeypatch, overflow):
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from Api import m8_descriptive_report, m8_report_package
+    from Api.assessment import report, results
+
+    connect, identity, owner, platform = assigned
+    revision = str(uuid4())
+    frozen = {"id": str(uuid4()), "revision_id": revision, "assessment_id": str(identity), "results": {}}
+    source_set = Path.cwd() / "docs/methodology/source-sets/2026-10-01"
+    monkeypatch.setattr(results, "read", lambda c, revision_id: frozen)
+    monkeypatch.setattr(results, "report_packages", lambda c, identity, result: (
+        result, m8_report_package.PACKAGE, m8_descriptive_report.PACKAGE, source_set))
+    monkeypatch.setattr(results, "resolve_basis", lambda c, result: {})
+    monkeypatch.setattr(results, "report_wire_package", lambda result, path: None)
+    generation_attempts = []
+    error_code = "M8_DESCRIPTION_INPUT_TOO_LARGE"
+    size = {"stage": "semantic_validation", "actual_bytes": 160_001, "limit_bytes": 160_000}
+
+    def describe(*args, **kwargs):
+        generation_attempts.append(True)
+        if overflow:
+            return {"status": "failed", "failure_code": error_code,
+                    "failure_stage": "semantic_validation", "request_size": size,
+                    "summary": [], "claims": [], "input": _PROTECTED}
+        return {"status": "failed", "failure_code": "LlmGatewayError", "summary": [], "claims": []}
+
+    monkeypatch.setattr(m8_descriptive_report, "generate", describe)
+    with connect() as connection:
+        row = db.assessment(connection, identity)
+        organization = row["organization_id"]
+        work = db.enqueue(connection, row, kind="report", key=f"synthetic-report:{revision}",
+                          payload={"results_revision_id": revision})
+    states = ("failed",) if overflow else ("queued", "queued", "failed")
+    for number, expected in enumerate(states, 1):
+        with connect() as connection:
+            claimed = worker.claim(connection, work["id"], at=datetime.now(UTC))
+        assert claimed is not None
+        report.process(connect, claimed)
+        with connect() as connection:
+            row = connection.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s",
+                                     (work["id"],)).fetchone()
+            expected_error = error_code if overflow else "M8_REPORT_CONTENT_NOT_PUBLISHABLE"
+            assert row == {"state": expected, "attempt": number, "error_code": expected_error}
+    with connect() as connection:
+        assert worker.claim(connection, work["id"], at=datetime.now(UTC)) is None
+        assert connection.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
+        incidents.deliver(connection)
+    assert len(generation_attempts) == len(states)
+
+    monkeypatch.setattr(routes, "get_connection", connect)
+    users = {"platform": SimpleNamespace(id=platform, email=routes.ADMIN_EMAIL),
+             "owner": SimpleNamespace(id=owner, email="participant@example.test")}
+    monkeypatch.setattr(routes.web_session_service, "get_user_by_token", users.get)
+    app = FastAPI()
+    app.include_router(routes.router)
+    support = "/users/admin/support/preparation"
+    with TestClient(app) as client:
+        client.cookies.set(routes.SESSION_COOKIE_NAME, "platform")
+        listing = client.get(support, params={"organization_id": organization})
+        assert listing.status_code == 200
+        item, = listing.json()["items"]
+        detail = client.get(f"{support}/{item['reference']}")
+        assert detail.status_code == 200 and _PROTECTED not in detail.text
+        display = detail.json()
+        diagnosis = display["diagnosis"]
+        if overflow:
+            assert diagnosis["error_code"] == error_code
+            assert diagnosis["request_size"] == size
+            assert "рецензирование" in diagnosis["reason"]
+            assert "160001" in diagnosis["reason"] and "160000" in diagnosis["reason"]
+            assert display["history"][0]["diagnosis"]["request_size"] == size
+        else:
+            assert "request_size" not in diagnosis
+        client.cookies.set(routes.SESSION_COOKIE_NAME, "owner")
+        assert client.get(f"{support}/{item['reference']}").status_code == 403

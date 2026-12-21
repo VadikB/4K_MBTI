@@ -21,13 +21,14 @@ def test_product_gateway_captures_declared_json_payload_without_secret(monkeypat
     captured = {}
     def urlopen(req, timeout):
         captured.update(json.loads(req.data))
+        assert req.data == json.dumps(captured).encode("utf-8")
         assert req.headers["Authorization"] == "Bearer test-secret"
         return Response({"id":"r1","model":"DeepSeek-V4.1-Flash","system_fingerprint":"rev",
                          "choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],
                          "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}})
     monkeypatch.setattr("Api.llm.deepseek_gateway.request.urlopen", urlopen)
     gateway = DeepSeekGateway(api_keys=["test-secret"], base_url="https://api.deepseek.com", model="deepseek-flash")
-    result = gateway.chat_with_trace([{"role":"system","content":"Return JSON."}], temperature=0,
+    result = gateway.chat_with_trace([{"role":"system","content":"Верни JSON."}], temperature=0,
         max_tokens=100, timeout_seconds=30, thinking={"type":"disabled"},
         response_format={"type":"json_object"})
     assert captured["thinking"] == {"type":"disabled"}

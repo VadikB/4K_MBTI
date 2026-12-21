@@ -802,9 +802,177 @@ def test_new_context_limit_measures_real_gateway_payload_and_does_not_retry_over
     assert generate(results, resolved, gateway=gateway, wire_package=wire)['status'] == 'ready'
     assert len(payload_sizes) == 2 and max(payload_sizes) < 160_000
     print('W02 4000 UTF-16 wire bytes', payload_sizes)
-    results['results']['assessed_skill_profile'][0]['skill_description'] = 'Ж' * 40_000
+    # Переполнение должно сохраняться и после перехода внешнего JSON на UTF-8.
+    results['results']['assessed_skill_profile'][0]['skill_description'] = 'Ж' * 80_000
     payload_sizes.clear()
     report = generate(results, resolved, gateway=gateway, wire_package=wire)
     assert report['failure_code'] == 'M8_DESCRIPTION_INPUT_TOO_LARGE'
     assert report['claims'] == report['summary'] == []
     assert payload_sizes == []
+
+
+def _full_m8_wire_fixture():
+    from copy import deepcopy
+    from uuid import UUID
+
+    results, resolved = inputs()
+    payload = results["results"]
+    context = payload["personalized_profile_snapshot"]["content"]
+    context["user_context"] = {
+        key: (phrase * 200)[:3990] + 'Я"\\\n\x01😀XYZ'
+        for key, phrase in (
+            ("regular_tasks", "Я сверяю сроки и обсуждаю очередность выполнения задач. "),
+            ("decision_situations", "Я уточняю условия, а окончательное решение принимает руководитель. "),
+            ("constraints_and_interactions", "Срок фиксирован. Перед изменением бюджета я согласую документ. "),
+        )
+    }
+    context["role_profile"] = {"card": {"typical_tasks": ["Проверить срок доставки.", "Уточнить бюджет."]}}
+    context["organization_context"] = {"activity_description": "Тестовое описание организационного контекста."}
+    skill = payload["assessed_skill_profile"][0]
+    skills = [
+        dict(skill, skill_id=f"K{index}.1", skill_name=f"Навык {index}",
+             skill_description="Фиксировать ограничения, сроки и выводы по доступным данным.",
+             competency_id=f"K{index}", competency_name=f"Область {index}", completeness={"observed": index})
+        for index in range(1, 5)
+    ]
+    payload["assessed_skill_profile"] = skills
+    template = resolved["projections"][0]
+    projections = []
+    for case, count in enumerate((3, 9, 4, 5, 6, 2, 6, 5), 1):
+        for index in range(1, count + 1):
+            item = deepcopy(template)
+            item["revision_id"] = str(UUID(int=100 * case + index))
+            item["criterion"]["skill_id"] = skills[(case - 1) % len(skills)]["skill_id"]
+            target = item["target"]
+            target["indicator_id"] = f"K{(case - 1) % len(skills) + 1}.I{index:02}"
+            target["rationale"] = (f"В ситуации {case} участник явно указал зависимость срока от решения коллег. " * 5)[:205]
+            target["confidence"] = {
+                "confirmed_features": [("Ограничение указано вместе с условием. " * 4)[:100]],
+                "limitations": ["Данных о следующем этапе не было."],
+            }
+            item["traces"][0]["fragments"] = [{
+                "id": str(UUID(int=2000 + 100 * case + index)),
+                "quote": ("Я согласую дату поставки и уточню условия письменно. " * 4)[:155],
+            }]
+            projections.append(item)
+    resolved["projections"] = projections
+    return results, resolved
+
+
+def _offline_m8_wire(monkeypatch, response):
+    captured = []
+    logical = []
+
+    def send(request, *, timeout):
+        captured.append(request.data)
+        output = response(json.loads(request.data)["messages"])
+        return BytesIO(json.dumps({"choices": [{"message": {"content": output}, "finish_reason": "stop"}]}).encode())
+
+    monkeypatch.delenv("AGENT4K_SYNTHETIC_ONLY", raising=False)
+    monkeypatch.setattr(deepseek_gateway.request, "urlopen", send)
+    monkeypatch.setattr(deepseek_gateway, "pause_thread_connections_for_external_io", lambda: 0)
+
+    class RecordingGateway(deepseek_gateway.DeepSeekGateway):
+        def chat_with_trace(self, messages, **kwargs):
+            payload = deepseek_gateway.completion_payload(self.model, messages, {
+                "temperature": kwargs["temperature"], "max_tokens": kwargs["max_tokens"],
+                "thinking": dict(deepseek_gateway.load_provider_contract()["thinking"]),
+                "response_format": kwargs["response_format"],
+            })
+            logical.append(payload)
+            return super().chat_with_trace(messages, **kwargs)
+
+    return RecordingGateway(api_keys=["offline-fixture"], model="deepseek-flash"), captured, logical
+
+
+@pytest.mark.parametrize("corrective", [False, True])
+def test_m8_wire_compacts_full_fixture_for_both_stages(monkeypatch, corrective):
+    from Api import m8_descriptive_report as m8
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    results, resolved = _full_m8_wire_fixture()
+    answers = ControlledReportGateway()
+    stages = {"generation": 0, "review": 0}
+
+    def response(messages):
+        stage = "review" if "candidate" in json.loads(messages[1]["content"]) else "generation"
+        stages[stage] += 1
+        if corrective and stages[stage] == 1:
+            return "{}" if stage == "generation" else '{"claim_decisions":[],"summary_decisions":[]}'
+        return answers.chat(messages)
+
+    gateway, captured, logical = _offline_m8_wire(monkeypatch, response)
+    package = m8.load_wire_package(m8.WIRE_FULL_W02_PACKAGE)
+    result = generate(results, resolved, gateway=gateway, wire_package=package)
+    assert result["status"] == "ready", (result.get("failure_code"), len(captured))
+    assert stages == dict.fromkeys(stages, 2 if corrective else 1)
+    assert len(captured) == len(logical)
+    expected_quotes = [fragment["quote"] for item in resolved["projections"]
+                       for trace in item["traces"] for fragment in trace["fragments"]]
+    expected_w02 = list(results["results"]["personalized_profile_snapshot"]["content"]["user_context"].values())
+    for received, expected in zip(captured, logical, strict=True):
+        legacy_bytes = json.dumps(expected).encode()
+        assert len(received) <= 160_000 < len(legacy_bytes)
+        assert json.loads(received) == json.loads(legacy_bytes) == expected
+        assert received == json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode()
+        body = json.loads(expected["messages"][1]["content"])
+        evidence = body.get("evidence", body)
+        assert [x["text"] for x in evidence["context"][:3]] == expected_w02
+        assert evidence["bases"] == result["input"]["bases"]
+        assert [f["quote"] for b in evidence["bases"] for f in b["fragments"]] == expected_quotes
+        if "candidate" in body:
+            assert body["candidate"]["claims"] == result["claims"]
+    if corrective:
+        for first, retry in zip(logical[::2], logical[1::2], strict=True):
+            assert first["messages"][1] == retry["messages"][1]
+            assert "Техническое уточнение" in retry["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("stage", ["generation", "semantic_validation"])
+def test_m8_wire_refuses_oversize_at_each_stage_before_transport(monkeypatch, stage):
+    from Api import m8_descriptive_report as m8
+    from tests.assessment_report_fixture import ControlledReportGateway
+
+    results, resolved = _full_m8_wire_fixture()
+    if stage == "generation":
+        results["results"]["assessed_skill_profile"][0]["skill_description"] = "Ж" * 80_000
+    else:
+        resolved["projections"][0]["traces"][0]["fragments"][0]["quote"] = "Ж" * 30_000
+    gateway, captured, logical = _offline_m8_wire(monkeypatch, ControlledReportGateway().chat)
+    outcome = generate(results, resolved, gateway=gateway, wire_package=m8.load_wire_package(m8.WIRE_FULL_W02_PACKAGE))
+    assert outcome["failure_stage"] == stage
+    assert outcome["failure_code"] == "M8_DESCRIPTION_INPUT_TOO_LARGE"
+    assert len(captured) == (0 if stage == "generation" else 1)
+    assert len(logical) == len(captured) + 1
+    rejected_size = len(json.dumps(logical[-1], ensure_ascii=False, separators=(",", ":")).encode())
+    assert outcome["request_size"] == {"stage": stage, "actual_bytes": rejected_size, "limit_bytes": 160_000}
+    assert rejected_size > 160_000
+
+
+@pytest.mark.parametrize("actual_bytes", [160_000, 160_001])
+def test_m8_wire_guard_uses_exact_http_body_boundary(monkeypatch, actual_bytes):
+    from Api import m8_descriptive_report as m8
+
+    gateway, captured, _ = _offline_m8_wire(monkeypatch, lambda messages: "{}")
+    model = gateway.model
+    limit = 160_000
+    response_format = {"type": "json_object"}
+    empty = deepseek_gateway.completion_payload(model, [
+        {"role": "system", "content": "Проверка"},
+        {"role": "user", "content": '{"text":""}'},
+    ], {"temperature": 0, "max_tokens": 1, "thinking": deepseek_gateway.load_provider_contract()["thinking"],
+        "response_format": response_format})
+    overhead = len(json.dumps(empty, ensure_ascii=False, separators=(",", ":")).encode())
+    body = json.dumps({"text": "a" * (actual_bytes - overhead)}, separators=(",", ":"))
+    kwargs = dict(prompt="Проверка", body=body, schema=None,
+                  execution={"timeout_seconds": 1, "max_tokens": 1, "max_attempts": 2},
+                  routing_key="m8-description:boundary", stage="generation",
+                  validate=json.loads, corrections={}, max_input_bytes=limit)
+    if actual_bytes == limit:
+        assert m8._validated_response(gateway, **kwargs) == {}
+        assert [len(sent) for sent in captured] == [limit]
+    else:
+        with pytest.raises(m8.DescriptionInputTooLarge) as rejected:
+            m8._validated_response(gateway, **kwargs)
+        assert rejected.value.request_size["actual_bytes"] == actual_bytes
+        assert captured == []

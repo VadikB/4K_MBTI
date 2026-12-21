@@ -165,6 +165,7 @@ class DeepSeekGateway:
         operation_budget: OperationBudget | None = None,
         transport_attempts_limit: int | None = None,
         inspect_request=None,
+        compact_json: bool = False,
     ) -> LlmResponse:
         if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1":
             raise RuntimeError("SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN")
@@ -210,7 +211,8 @@ class DeepSeekGateway:
             "contract": {"version": contract["version"], "checksum": contract["checksum"]},
         }
         request_payload = completion_payload(self.model, messages, sent["parameters"])
-        payload = json.dumps(request_payload).encode("utf-8")
+        serialization = {"ensure_ascii": False, "separators": (",", ":")} if compact_json else {}
+        payload = json.dumps(request_payload, **serialization).encode("utf-8")
         last_error: Exception | None = None
         transport_attempts: list[dict[str, object]] = []
         request_started_at = time.perf_counter()
