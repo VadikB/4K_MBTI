@@ -159,7 +159,11 @@ def repair_context(c, work_id, repair):
     require(prior is not None, 'M6_REPAIR_SOURCE_MISSING')
     content = prior['response_json'].get('content')
     try:
-        value = decode_json(content) if content else None
+        if content and 'previous_decision' in repair['m6_repair']:
+            from Api.assessment.wire_projection import collapse_identical_json_keys
+            value, _ = collapse_identical_json_keys(content)
+        else:
+            value = decode_json(content) if content else None
     except ValueError:
         value = None
     return content, value
@@ -203,6 +207,8 @@ def process(connect,job,provider):
                 repair = {key: job['payload'][key] for key in ('m6_repair', 'm6_repair_attempt_token')}
             previous_output, previous_value = repair_context(c, job['id'], repair)
             previous_value = m6_retry.previous_wire(source, repair, previous_value)
+            if isinstance(previous_value, m6_result.VerifiedRepairDecision):
+                repair['m6_repair'] = {**repair['m6_repair'], 'previous_decision': dict(previous_value)}
             request = m6_input.messages(source, repair=repair['m6_repair'] if repair else None,
                                         previous=previous_output)
         if job['payload'].get('revalidate_attempt_id'):
