@@ -134,7 +134,8 @@ def recording(final,problems):
 
 
 def _written_recording(final, history):
-    """Сверить каждый выданный материал и границу сдачи до проекции в запрос."""
+    """Проверить прохождение по проекции уже проверенной полной истории AS."""
+    passage = [event for event in history if event['kind'] != 'problem']
     body = final['generated']['body']
     recipient = addressing.fixed_recipient(body)
     reply = body['reply']
@@ -143,26 +144,27 @@ def _written_recording(final, history):
     items = final['generated']['items']
     require(order and len(set(order)) == len(order) and set(order) == items.keys()
             and reply['material_id'] == order[-1], 'M6_OPENING_DELIVERY_UNCONFIRMED')
-    end = history[-1]['payload']
+    end = passage[-1]['payload']
     submitted = final['close_reason'] in {submission.TEXT, submission.EMPTY}
     has_text = end.get('has_text')
     require(end.get('event_id') == body['end_event'] and end.get('reason') == final['close_reason']
             and end.get('submission') is submitted and isinstance(has_text, bool)
             and (not has_text or final['close_reason'] == submission.TEXT), 'M6_SUBMISSION_MISMATCH')
     kinds = ['opened', *(['material'] * len(order)), *(['turn'] if has_text else []), 'closed']
-    require([h['kind'] for h in history] == kinds, 'M6_RECORDING_INCOMPLETE')
+    require([event['kind'] for event in passage] == kinds, 'M6_RECORDING_INCOMPLETE')
     if has_text:
-        turn = history[-2]
+        turn = passage[-2]
         require(turn['author'] == 'participant' and turn['recipients'] == recipient
                 and turn['payload'].get('submission') is True and isinstance(turn['text'], str)
                 and turn['text'].strip(), 'M6_SUBMISSION_MISMATCH')
     visible = []
-    for event in history:
+    cards = iter(materials)
+    for event in passage:
         kind = event['kind']
         projected = {key: event[key] for key in ('id', 'sequence_no', 'kind', 'author', 'recipients')}
         projected['text'] = event['text'] if kind == 'turn' else None
         if kind == 'material':
-            card = materials[event['sequence_no'] - 2]
+            card = next(cards)
             payload = event['payload']
             require(event['recipients'] == ['participant'] and payload.get('complete') is True
                     and payload.get('material_id') == card['id'] and payload.get('text') == items[card['id']]

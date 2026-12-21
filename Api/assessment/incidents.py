@@ -56,6 +56,7 @@ _REASONS = {
     'ASSESSMENT_PLAN_NOT_READY_OR_CHANGED': 'Закреплённый план отсутствует или не прошёл проверку целостности',
     'ASSESSMENT_PROMPT_CHECKSUM_MISMATCH': 'Нарушена целостность закреплённого пакета промптов',
     'AS_INPUT_CHECKSUM_MISMATCH': 'Нарушена целостность закреплённого входа ситуации',
+    'M6_RECORDING_INCOMPLETE': 'Запись прохождения ситуации не прошла проверку состава или порядка событий',
     'TOTAL_COLLECTION_CHANGED': 'Зафиксированный набор ответов изменился во время расчёта',
     'TOTAL_INPUT_CHANGED': 'Закреплённый вход расчёта изменился во время обработки',
     'ASSESSMENT_RESULT_CHECKSUM_MISMATCH': 'Нарушена целостность результата оценки',
@@ -240,6 +241,33 @@ def _saved_and_consequence(stage, diagnostic):
     return saved, consequence
 
 
+def _legacy_calculation_code(c, scope, history, index, when):
+    """Связать общий код старой карточки с единственным сбоем её попытки расчёта."""
+    previous = _event_time(history[index - 1].get('occurred_at')) if index else None
+    if when is None or (index and (previous is None or previous >= when)):
+        return None
+    if not scope.get('plan_checksum') or scope['finding']['evidence'].get('operation') != 'total':
+        return None
+    errors = c.execute("""SELECT error->>'at' AS occurred_at,
+            error->>'error_code'='M6_RECORDING_INCOMPLETE' AS recording_incomplete
+        FROM assessment_result_failures f
+        JOIN assessments a ON a.assessment_id=f.assessment_id
+        JOIN organization_assessment_assignments aa ON aa.id=a.assignment_id
+        CROSS JOIN LATERAL jsonb_array_elements(f.errors_json) AS e(error)
+        WHERE a.assessment_id=%s AND a.plan_checksum=%s AND aa.id=%s AND aa.organization_id=%s""",
+        (scope['assessment_id'], scope['plan_checksum'], scope['assignment_id'], scope['organization_id'])).fetchall()
+    matching = []
+    for error in errors:
+        at = _event_time(error['occurred_at'])
+        if at is None:
+            return None
+        if at <= when and (previous is None or previous < at):
+            matching.append(error)
+    if len(matching) == 1 and matching[0]['recording_incomplete']:
+        return 'M6_RECORDING_INCOMPLETE'
+    return None
+
+
 def _failure_diagnosis(c, scope, work, route, history, index):
     event = history[index]
     diagnostic = event.get('diagnostic')
@@ -248,7 +276,10 @@ def _failure_diagnosis(c, scope, work, route, history, index):
     if not isinstance(diagnostic, dict):
         diagnostic = work or {}
         legacy = _legacy_attempt(c, work, history, index) or {}
-    code = _known_code(event.get('error_code')) or legacy.get('error_code')
+    stored_code = event.get('error_code')
+    code = _known_code(stored_code) or legacy.get('error_code')
+    if scope['phase'] == 'calculation' and stored_code == 'ASSESSMENT_CALCULATION_FAILED':
+        code = _legacy_calculation_code(c, scope, history, index, when)
     coordinates = {field: diagnostic.get(field, scope.get(field)) for field in _COORDINATES}
     work_id = _uuid(diagnostic.get('work_id') or diagnostic.get('id'))
     attempts = diagnostic.get('attempts') or legacy.get('attempts')
