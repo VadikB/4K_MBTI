@@ -52,10 +52,9 @@ const unsavedAnswers = () => Object.fromEntries(Object.entries(answers).filter((
   }
   return value !== saved;
 }));
-const writeDraft = () => {
+const writeDraft = (dirty = unsavedAnswers()) => {
   if (!scopeKey) return;
   const key = draftKey(); draftKeys.add(key);
-  const dirty = unsavedAnswers();
   try {
     if (Object.keys(dirty).length) window.sessionStorage.setItem(key, JSON.stringify(dirty));
     else window.sessionStorage.removeItem(key);
@@ -367,9 +366,13 @@ const openDialog = (kind, trigger) => {
     input.value = isAnswers ? answers[input.name] || '' : issueDraft?.text || '';
     if (!isAnswers) input.addEventListener('input', saveIssueDraft);
   }
-  dialog.querySelector('[data-cancel]').addEventListener('click', closeDialog);
-  dialog.querySelector('.onboarding-dialog-close').addEventListener('click', closeDialog);
-  const cancel = (event) => { event.preventDefault(); if (!dialogState?.pending) closeDialog(); };
+  const discard = () => {
+    if (isAnswers && !optionalAnswers()) writeDraft();
+    closeDialog();
+  };
+  dialog.querySelector('[data-cancel]').addEventListener('click', discard);
+  dialog.querySelector('.onboarding-dialog-close').addEventListener('click', discard);
+  const cancel = (event) => { event.preventDefault(); if (!dialogState?.pending) discard(); };
   dialog.oncancel = cancel;
   dialog.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -408,6 +411,10 @@ const openDialog = (kind, trigger) => {
     dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = true; });
     try {
       if (isAnswers) {
+        if (!optionalAnswers()) writeDraft({ ...unsavedAnswers(), ...changes });
+        const status = dialog.querySelector('[role="status"]');
+        status.textContent = 'Сохраняем ответы. Подтверждение сводки станет доступно после ответа сервера.';
+        status.hidden = false;
         const payload = answersPayload(changes, false, answersRevision);
         const result = await api('/acquaintance/answers', { method: 'PUT', body: JSON.stringify(payload) });
         if (!current()) return;
@@ -466,7 +473,11 @@ const openDialog = (kind, trigger) => {
       }
       if (current()) { errorNode.textContent = acquaintanceErrorMessage(error); errorNode.hidden = false; errorNode.focus(); }
     } finally {
-      if (current() && dialogState) { dialogState.pending = false; dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = false; }); }
+      if (current() && dialogState) {
+        dialogState.pending = false;
+        if (isAnswers) dialog.querySelector('[role="status"]').hidden = true;
+        dialog.querySelectorAll('button, textarea, select').forEach((node) => { node.disabled = false; });
+      }
     }
   });
   dialog.showModal(); (field || inputs[0])?.focus();
@@ -682,7 +693,7 @@ export const goBackInOnboarding = () => {
 };
 
 const advance = async (override = null) => {
-  if (loading || busy || (menuEntry && reviewMode)) return;
+  if (loading || busy || dialogState || (menuEntry && reviewMode)) return;
   const owner = identity(), epoch = state.identityEpoch, run = generation;
   captureInput();
   const step = override || steps()[state.onboardingIndex];

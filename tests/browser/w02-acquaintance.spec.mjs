@@ -140,6 +140,86 @@ for (const [width, version] of [[1440, '2.4.1'], [320, '2.4.1'], [390, '2.4']]) 
   });
 }
 
+test('W02 Specialist waits for the saved edit and confirms only its new revision', async ({ page }, info) => {
+  const run = await specialistFixture(page);
+  const oldRevision = run.model.state.answers_revision;
+  const newRevision = 'e'.repeat(64);
+  const changed = 'Сверяю сроки. '.repeat(88) + 'Окончательное решение принимает руководитель. 🚀';
+  expect(changed.length).toBeGreaterThan(1000);
+  const receipts = [];
+  const sent = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const elapsed = () => Math.round(performance.now());
+  await page.route('**/users/8/acquaintance/answers', async (route) => {
+    const command = route.request().postDataJSON();
+    receipts.push({ event: 'request', confirm: command.confirm, revision: command.expected_answers_revision, at: elapsed() });
+    if (!command.confirm) {
+      expect(command.answers).toEqual({ answer_2: changed });
+      sent.resolve();
+      await release.promise;
+      Object.assign(run.model.state.answers_json, command.answers);
+      run.model.state.answers_revision = newRevision;
+    } else {
+      expect(command.answers).toEqual(run.model.state.answers_json);
+      run.model.state.answers_confirmed_at = 'synthetic';
+      run.model.mandatory_complete = true;
+    }
+    receipts.push({ event: 'response', status: 200, confirm: command.confirm, at: elapsed() });
+    await json(route, run.model.state);
+  });
+  await page.locator('#onboarding-edit-answers').click();
+  const form = dialog(page).locator('form');
+  const save = form.getByRole('button', { name: 'Сохранить', exact: true });
+  await form.locator('#onboarding-edit-1').fill(changed);
+  await save.click();
+  await sent.promise;
+  try {
+    await expect(form.getByRole('status')).toContainText('Сохраняем ответы');
+    await expect(save).toBeDisabled();
+    await form.evaluate(node => node.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await next(page).evaluate(node => node.click());
+    expect(receipts.filter(item => item.event === 'request')).toHaveLength(1);
+    receipts.push({ event: 'saving_visible', at: elapsed() });
+  } finally {
+    release.resolve();
+  }
+  await expect(dialog(page)).not.toBeVisible();
+  await expect(page.locator('#feature-list .onboarding-summary-answer').nth(1)).toHaveText(changed);
+  await expect(next(page)).toBeEnabled();
+  receipts.push({ event: 'confirmation_available', at: elapsed() });
+  await page.reload();
+  await expect(page.locator('#feature-list .onboarding-summary-answer').nth(1)).toHaveText(changed);
+  await next(page).click();
+  await expect(page.locator('#onboarding-title')).toHaveText('Что такое 4К');
+  expect(receipts.filter(item => item.event === 'request').map(item => [item.confirm, item.revision]))
+    .toEqual([[false, oldRevision], [true, newRevision]]);
+  await fs.writeFile(info.outputPath('w02-save-and-confirm.json'), JSON.stringify(receipts, null, 2));
+});
+
+test('W02 Specialist keeps a submitted edit when the response is lost before a reload', async ({ page }) => {
+  const run = await specialistFixture(page);
+  const changed = 'Сверяю сроки и предлагаю план. Изменения утверждает руководитель.';
+  const open = () => page.locator('#onboarding-edit-answers').click();
+  const field = () => dialog(page).locator('#onboarding-edit-1');
+  const save = () => dialog(page).getByRole('button', { name: 'Сохранить', exact: true });
+  await page.route('**/users/8/acquaintance/answers', route => route.abort('connectionreset'), { times: 1 });
+  await open();
+  await field().fill(changed);
+  await save().click();
+  await expect(dialog(page).getByRole('alert')).toBeVisible();
+  await expect(save()).toBeEnabled();
+  expect(run.model.state.answers_json.answer_2).not.toBe(changed);
+  await page.reload();
+  await expect(page.locator('#onboarding-title')).toHaveText('Всё верно?');
+  await open();
+  await expect(field()).toHaveValue(changed);
+  run.model.state.answers_revision = 'e'.repeat(64);
+  await save().click();
+  await expect(dialog(page)).not.toBeVisible();
+  await expect(page.locator('#feature-list .onboarding-summary-answer').nth(1)).toHaveText(changed);
+  expect(run.model.state.answers_json.answer_2).toBe(changed);
+});
+
 test('W02 Specialist reviews changed position before explicitly retrying confirmation', async ({ page }) => {
   const run = await specialistFixture(page);
   const answers = { ...run.model.state.answers_json };
