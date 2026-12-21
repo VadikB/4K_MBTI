@@ -113,7 +113,7 @@ jobs:
           set -euo pipefail
           python -B -m tests.s24_release_ci "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Confirm 12 W02 PostgreSQL scenarios and AS J5/J6
+      - name: Confirm 12 W02 PostgreSQL scenarios and AS J3–J6
         shell: bash
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}

@@ -130,6 +130,17 @@ try {
   page.off('request', observeWrite);
   steps.push('readiness_read_after_http_400');
 
+  expect(failed.retry_target).toBeNull();
+  await expect(panel.getByRole('button', { name: 'Повторить подготовку', exact: true })).toHaveCount(0);
+  writeFileSync(join(input.control, 'review-format-fixed'), 'fixed');
+  const checkedAfterFix = responseFor('GET', runtime);
+  await panel.getByRole('button', { name: 'Проверить готовность', exact: true }).click();
+  const correctedResponse = await checkedAfterFix;
+  expect(correctedResponse.status()).toBe(200);
+  const corrected = await correctedResponse.json();
+  expect(corrected.retry_target).toMatchObject({ situation_id: failed.current_situation.situation_id });
+  steps.push('unchanged_review_blocked_until_fix');
+
   const command = async (label, kind) => {
     const pending = responseFor('POST', runtime + '/commands', kind);
     await panel.getByRole('button', { name: label, exact: true }).click();
@@ -140,7 +151,7 @@ try {
     return view;
   };
   const retry = await command('Повторить подготовку', 'retry');
-  expect(retry.recovery_receipt.work_id).toBe(failed.retry_target.work_id);
+  expect(retry.recovery_receipt.work_id).toBe(corrected.retry_target.work_id);
   const opening = panel.getByRole('button', { name: 'Открыть ситуацию 1', exact: true });
   await expect(opening).toBeVisible({ timeout: 25000 });
   await expect(panel.getByRole('timer')).toHaveCount(0);

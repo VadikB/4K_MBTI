@@ -31,6 +31,12 @@ POSTGRES_CASES = {
     "test_one_reply_program_db": ("test_missing_mandate_then_confirm_before_freeze",),
     "test_one_reply_review_json_db": (
         "test_permanent_400_manual_series_and_restart_of_saved_review",
+        "test_temporary_transport_failure_has_one_delayed_retry[429]",
+        "test_temporary_transport_failure_has_one_delayed_retry[503]",
+        "test_invalid_completion_has_one_json_correction[empty]",
+        "test_invalid_completion_has_one_json_correction[truncated]",
+        "test_invalid_completion_has_one_json_correction[invalid-json]",
+        "test_grounded_conflict_rechecks_and_repairs_only_named_value",
         "test_w02_role_reaches_review_and_safe_diagnostics",
     ),
 }
@@ -40,6 +46,7 @@ BROWSER_STEPS = [
     "delayed_edit_receipt_and_reentry",
     "explicit_confirmation_after_rollback",
     "readiness_read_after_http_400",
+    "unchanged_review_blocked_until_fix",
     "explicit_retry_and_open",
     "first_submission_and_second_ready",
 ]
@@ -80,7 +87,7 @@ def verify_browser(report, pytest_dir):
         raise ValueError("Квитанция не подтверждает обязательные результаты W4/W6.")
     print("\n### W4/W6 · Chromium, HTTP API, PostgreSQL 16 и обработчик\n")
     print("- PASS. Один профиль, одно назначение, одна Assessment и восемь ситуаций в плане.")
-    print("- Подтверждены откат, HTTP 400, чтение готовности и повтор допуска того же кандидата.")
+    print("- Подтверждены откат, HTTP 400 и блокировка неизменённого запроса. После исправления тот же кандидат прошёл рецензию.")
     print("- Участник явно открыл и сдал .01. Следующая ситуация готова. Временная БД удалена.")
 
 
@@ -96,7 +103,7 @@ def main():
         else:
             required = [(module, name) for module, names in POSTGRES_CASES.items() for name in names]
             verify_cases(report, required)
-            print("\n### W02 + AS · PostgreSQL 16, дополнительные 12/12 и J5/J6 2/2 PASS\n")
+            print("\n### W02 + AS · PostgreSQL 16, дополнительные 12/12 и J3–J6 8/8 PASS\n")
             for module, name in required:
                 print(f"- `tests/integration/{module}.py::{name}` PASS")
     except (OSError, ValueError, ElementTree.ParseError) as error:

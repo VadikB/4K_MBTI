@@ -15,7 +15,7 @@ import pytest
 import uvicorn
 
 from Api import routes
-from Api.assessment import assignment, one_reply, one_reply_templates, storage
+from Api.assessment import assignment, one_reply, one_reply_templates, storage, worker
 from Api.llm.contracts import LlmGatewayError
 from Api.m5_case_runtime import checksum
 from tests.assessment_assignment_fixtures import payload
@@ -138,22 +138,41 @@ def test_w02_chromium_postgresql_worker(or_db, monkeypatch, tmp_path):
 
         monkeypatch.setattr(assignment, 'freeze_confirmed', fail_first_freeze)
         reviews = []
+        review_format_fixed = tmp_path / 'review-format-fixed'
+        original_messages = worker.messages
+
+        def review_messages(source, kind, **kwargs):
+            messages = original_messages(source, kind, **kwargs)
+            if kind == 'review' and not review_format_fixed.exists():
+                system = json.loads(messages[0]['content'])
+                system['instruction'] = source['prompts']['texts']['review']
+                system.pop('response_example')
+                messages[0]['content'] = json.dumps(system, ensure_ascii=False)
+            return messages
+
+        monkeypatch.setattr(worker, 'messages', review_messages)
 
         def provider(messages, job):
-            assert one_reply.synthetic() and explicit_json_instruction(messages)
+            assert one_reply.synthetic()
             if job['kind'] == 'review':
                 with s.connect() as c:
                     current = storage.assessment(c, s.identity)
-                    situation = storage.current(c, current)
+                    situation = c.execute('''SELECT position,presented_at,input_json FROM assessment_situations
+                        WHERE assessment_id=%s AND situation_id=%s''', (s.identity, job['situation_id'])).fetchone()
                 if situation['position'] == 0:
-                    assert situation['situation_id'] == job['situation_id']
                     assert current['started_at'] is None and situation['presented_at'] is None
                     reviews.append((job['id'], checksum(job['payload']['candidate']),
                                     current['profile_id'], current['plan_checksum']))
                     if len(reviews) == 1:
-                        raise LlmGatewayError('Synthetic HTTP rejection', sent={}, provider={
+                        assert not explicit_json_instruction(messages)
+                        source = situation['input_json']
+                        contract = source['provider']
+                        sent = {key: contract[key] for key in ('provider', 'endpoint', 'model')}
+                        sent.update(parameters=source['request_parameters'], messages=messages)
+                        raise LlmGatewayError('Synthetic HTTP rejection', sent=sent, provider={
                             'http_status': 400, 'transport_attempts': [{'outcome': 'http_error', 'status': 400}],
                         })
+            assert explicit_json_instruction(messages)
             return controlled_as(messages, job)
 
         browser = run_browser(s, provider, tmp_path)
