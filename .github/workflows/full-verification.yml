@@ -113,6 +113,17 @@ jobs:
           set -euo pipefail
           python -B -m tests.s24_release_ci "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Confirm 12 W02 PostgreSQL scenarios and AS J5/J6
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python -B -m tests.w02_as_ci "$RUNNER_TEMP/integration.xml" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '\nHead `%s` · Base `%s` · Checkout `%s`\n' \
+            "$PR_HEAD" "$PR_BASE" "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check integration run writes
         if: always()
         run: python scripts/check_run_artifacts.py --clean
@@ -217,6 +228,39 @@ jobs:
         env:
           BROWSER_SUITE: fast
         run: node tests/browser/fixtures/run-receipt.mjs
+
+      - name: W02 W4/W6 on one Assessment in Chromium and PostgreSQL
+        id: w02_live
+        if: matrix.lane == 'fast'
+        shell: bash
+        env:
+          TEST_DATABASE_URL: postgresql://pytest:pytest@127.0.0.1:5432/agent4k_pytest
+          PYTHON_DOTENV_DISABLED: "1"
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          proof_dir="$(mktemp -d "$RUNNER_TEMP/w02-live.XXXXXX")"
+          echo "proof_dir=$proof_dir" >> "$GITHUB_OUTPUT"
+          python -B -m pytest -p no:cacheprovider --run-integration --tb=short \
+            --basetemp="$proof_dir/pytest" --junitxml="$proof_dir/results.xml" \
+            tests/integration/w02_live_browser.py::test_w02_chromium_postgresql_worker
+          python -B -m tests.w02_as_ci "$proof_dir/results.xml" --browser-proof "$proof_dir/pytest" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '\nHead `%s` · Base `%s` · Checkout `%s`\n' \
+            "$PR_HEAD" "$PR_BASE" "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: W02 W4/W6 evidence
+        if: matrix.lane == 'fast' && steps.w02_live.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: w02-live-chromium
+          path: |
+            ${{ steps.w02_live.outputs.proof_dir }}/results.xml
+            ${{ steps.w02_live.outputs.proof_dir }}/pytest/*/w02-live.json
+            ${{ steps.w02_live.outputs.proof_dir }}/pytest/*/cleanup.json
+            !${{ steps.w02_live.outputs.proof_dir }}/pytest/*current/**
+          if-no-files-found: error
 
       - name: Assessment draft decisions over HTTP and PostgreSQL
         if: matrix.lane == 'fast'

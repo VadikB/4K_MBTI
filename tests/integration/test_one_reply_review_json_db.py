@@ -242,7 +242,9 @@ def test_permanent_400_manual_series_and_restart_of_saved_review(written_assignm
         for _ in range(2):
             view = payload(scenario.owner.get(scenario.url + "/runtime"))
             assert view["state"] == "ready" and view["elapsed_seconds"] == 0
-            assert view["current_situation"]["history"] == []
+            current = view["current_situation"]
+            assert current["materials"] == [] and current["reply_to"] is None and "presentation" not in current
+        assert _snapshot(scenario) == before
         assert len(bodies) == 5
 
 
