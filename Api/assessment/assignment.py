@@ -336,7 +336,7 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
     }
     if one_reply.selected(program):
         from Api.assessment import submission
-        from Api.assessment.one_reply_templates import W02_ROLE, assigned_role, preflight
+        from Api.assessment.one_reply_templates import W02_ROLE, W02_VERSION, assigned_role, preflight, prompts
 
         plan.update(submission.freeze())
         if submission.enabled(plan):
@@ -362,6 +362,10 @@ def freeze_confirmed(connection, *, assignment_id: int, owner_user_id: int, prof
                     or any(not v.strip() or user.get(k) != v for k, v in values.items())):
                 raise ValueError("ASSESSMENT_PROFILE_SCOPE_MISMATCH")
             plan["one_reply_context"] = W02_ROLE
+            # Новая версия закрепляется только при первой фиксации плана W02.
+            # Базовая привязка опубликованной программы и старые планы остаются прежними.
+            if one_reply.package_version(program) == m5_one_reply_catalog.RELEASE_PACKAGE_VERSION:
+                plan["as_prompt_package"] = prompts(W02_VERSION)["ref"]
         preflight(content, plan["route"], role=assigned_role(plan))
         if one_reply_presentation.FIELD in execution:
             plan[one_reply_presentation.FIELD] = execution[one_reply_presentation.FIELD]

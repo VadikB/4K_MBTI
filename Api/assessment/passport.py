@@ -24,8 +24,8 @@ COMPILED_VERSIONS = {COMPILED_INITIAL_VERSION, COMPILED_PREVIOUS_VERSION, COMPIL
 
 def prompts(version=LEGACY_VERSION):
     from Api.assessment import one_reply_templates
-    if version == one_reply_templates.VERSION:
-        return one_reply_templates.prompts()
+    if version in one_reply_templates.PACKAGES:
+        return one_reply_templates.prompts(version)
     directories = {LEGACY_VERSION: 'v2', CATALOG_LEGACY_VERSION: 'v3', CATALOG_VERSION: 'v4', COMPILED_INITIAL_VERSION: 'v5', COMPILED_PREVIOUS_VERSION: 'v6', COMPILED_CONTENT_VERSION: 'v7', COMPILED_TRANSFER_VERSION: 'v8', COMPILED_SPAN_VERSION: 'v9', substantive_review.PREVIOUS_VERSION: 'v10', COMPILED_VERSION: 'v11'}
     if version not in directories:
         raise ValueError('ASSESSMENT_PROMPT_PACKAGE_INVALID')
