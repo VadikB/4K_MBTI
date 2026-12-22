@@ -25,6 +25,10 @@ class LlmGatewayError(RuntimeError):
         self.response_content = response_content
 
 
+class LlmRequestStopped(LlmGatewayError):
+    """Stop this request and its automatic retries after a terminal HTTP outcome."""
+
+
 class LlmCapacityError(LlmGatewayError):
     """No provider request was sent because a local slot was unavailable."""
 

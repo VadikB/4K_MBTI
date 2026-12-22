@@ -108,7 +108,7 @@ def test_total_waits_for_last_m6_then_reuses_registered_revision_and_existing_re
         assert saved_report['c67']['descriptive']['status']=='ready'
         assert saved_report['c67']['descriptive']['wire']==saved['results']['report_dependencies']['wire_contract']
         assert results.status(c,identity)['report_status']=='ready'
-        assert c.execute('SELECT count(*) AS n FROM assessment_llm_attempts').fetchone()['n']==attempt_count
+        assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts WHERE disposition<>'report_transport'").fetchone()['n']==attempt_count
         assert c.execute("SELECT to_regclass('m5_cycles') AS relation").fetchone()['relation'] is None
         assert m8_results.render_pdf(saved_report).startswith(b'%PDF')
     from types import SimpleNamespace
@@ -398,8 +398,8 @@ def test_full_saved_m6_set_aggregates_repeated_indicator_and_keeps_non_numeric_o
         assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts a JOIN assessment_work w ON w.id=a.work_id WHERE w.kind='m6_indicator'").fetchone()['n']==55
 
 
-@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
-def test_retry_m8_after_validation_limit_publishes_same_results_revision(assessed, monkeypatch):
+@pytest.fixture
+def report_transport_fixture(assessed, monkeypatch, request):
     from datetime import UTC, datetime
     from io import BytesIO
     import json
@@ -408,82 +408,452 @@ def test_retry_m8_after_validation_limit_publishes_same_results_revision(assesse
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from Api import routes, support_preparation
-    from Api.assessment import incidents, routes as runtime_routes, total, worker
+    from Api import routes
+    from Api.assessment import report, routes as runtime_routes, total, worker
     from Api.llm import deepseek_gateway
-    from Api.preparation_observation import reference
     from tests.assessment_report_fixture import process_registered_report
 
-    connect, identity, _, platform, _ = assessed
-    quote = "Сначала проверю записанные предположения и согласую границы." * 26
-    close_current(assessed, text=quote)
+    connect, identity, owner, platform, _ = assessed
+    quote = "Сначала проверю записанные предположения и согласую границы."
+    large = getattr(request, 'param', None) == 'large'
+    if large:
+        from tests.integration.test_assessment_runtime_db import command, drain
+
+        text = quote + " " + ("Проверю материалы, сопоставлю ограничения и запишу вывод. " * 70)[:3650]
+        for position in range(9):
+            drain(connect)
+            close_current(assessed, key=f"m8-size-submit-{position}", text=text)
+            if position < 8:
+                with connect() as c:
+                    command(c, identity, owner, f"m8-size-next-{position}", {"kind": "next"}, at=T)
+    else:
+        close_current(assessed, text=quote)
     fanout(connect)
-    pairs(connect)
+    processed = pairs(connect)
+    assert processed == 55 if large else processed > 0
     with connect() as connection:
-        runtime.close_collection(connection, db.assessment(connection, identity), T, "participant_finish")
+        row = db.assessment(connection, identity)
+        runtime.close_collection(connection, row, T, "participant_finish")
         saved = total.register(connection, identity)
         assert saved["results"]["report_dependencies"]["wire_contract"]["version"] == "1.1.0"
-        work = connection.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()["id"]
+        work_id = connection.execute("SELECT id FROM assessment_work WHERE kind='report'").fetchone()["id"]
         m6_attempts = connection.execute("SELECT count(*) AS n FROM assessment_llm_attempts").fetchone()["n"]
+        customer = connection.execute("INSERT INTO users(email) VALUES('customer@example.test') RETURNING id").fetchone()["id"]
+        connection.execute("""INSERT INTO organization_memberships(organization_id,user_id,role,admission_source)
+            VALUES(%s,%s,'admin','admin_add')""", (row['organization_id'], customer))
 
-    transport = []
+    sent = []
     answers = ControlledReportGateway()
+    transport = SimpleNamespace(on_request=lambda request, stage: None)
 
     def send(request, *, timeout):
         messages = json.loads(request.data)["messages"]
-        transport.append(json.loads(messages[1]["content"]))
-        output = answers.chat(messages)
-        if len(transport) == 1:
-            candidate = json.loads(output)
-            candidate["claims"] *= 80
-            output = json.dumps(candidate)
+        body = json.loads(messages[1]["content"])
+        stage = "semantic_validation" if "candidate" in body else "generation"
+        sent.append((stage, len(request.data)))
+        output = transport.on_request(request, stage)
+        if output is None:
+            output = answers.chat(messages)
         return BytesIO(json.dumps({"choices": [{"message": {"content": output}, "finish_reason": "stop"}]}).encode())
 
     monkeypatch.delenv("AGENT4K_SYNTHETIC_ONLY", raising=False)
     monkeypatch.setattr(deepseek_gateway.request, "urlopen", send)
     monkeypatch.setattr(deepseek_gateway, "pause_thread_connections_for_external_io", lambda: 0)
     monkeypatch.setattr(worker.dispatcher, "notify", lambda: None)
-    gateway = deepseek_gateway.DeepSeekGateway(api_keys=["offline-fixture"])
-
-    process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
-    with connect() as connection:
-        failed = connection.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (work,)).fetchone()
-        assert failed == {"state": "failed", "attempt": 1, "error_code": "M8_DESCRIPTION_INPUT_TOO_LARGE"}
-        with pytest.raises(ValueError, match="M8_REPORT_NOT_FOUND"):
-            results.latest_report(connection, identity)
-        incidents.deliver(connection)
-        issue = connection.execute("SELECT operation_id FROM preparation_observations WHERE source='alarm' AND stage='report'").fetchone()
-        issue_ref = reference("alarm", issue["operation_id"])
-        failure = support_preparation.read(connection, issue_ref)
-        size = failure["diagnosis"]["request_size"]
-        assert size["stage"] == "semantic_validation"
-        assert size["actual_bytes"] > size["limit_bytes"] == 160_000
-    assert len(transport) == 1 and "candidate" not in transport[0]
-
+    gateway = deepseek_gateway.DeepSeekGateway(api_keys=["first-offline-fixture", "second-offline-fixture"])
     monkeypatch.setattr(routes, "get_connection", connect)
-    monkeypatch.setattr(routes.web_session_service, "get_user_by_token",
-                        lambda token: SimpleNamespace(id=platform, email=routes.ADMIN_EMAIL) if token == "platform" else None)
+    users = {"platform": SimpleNamespace(id=platform, email=routes.ADMIN_EMAIL),
+             "owner": SimpleNamespace(id=owner, email="participant@example.test"),
+             "customer": SimpleNamespace(id=customer, email="customer@example.test")}
+    monkeypatch.setattr(routes.web_session_service, "get_user_by_token", users.get)
     app = FastAPI()
     app.include_router(runtime_routes.router)
-    with TestClient(app) as client:
-        client.cookies.set(routes.SESSION_COOKIE_NAME, "platform")
-        queued = client.post(f"/users/assessment/{identity}/report/retry")
-        assert queued.status_code == 200 and queued.json() == {"queued": True, "work_id": str(work)}
+    app.include_router(routes.router)
 
-    process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
-    assert len(transport) == 3 and transport[0] == transport[1]
-    assert transport[2]["candidate"]["claims"][0]["text"] == quote
-    with connect() as connection:
-        completed = connection.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (work,)).fetchone()
-        assert completed == {"state": "completed", "attempt": 2, "error_code": None}
-        assert results.latest(connection, identity) == saved
-        assert connection.execute("SELECT count(*) AS n FROM m8_result_revisions").fetchone()["n"] == 1
-        assert connection.execute("SELECT count(*) AS n FROM assessment_llm_attempts").fetchone()["n"] == m6_attempts
-        assert connection.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
-        published = results.latest_report(connection, identity)
-        assert published["results_revision_id"] == saved["revision_id"]
+    def run_report(job=None):
+        if job is not None:
+            report.process(connect, job, gateway=gateway)
+        else:
+            process_registered_report(connect, saved, at=datetime.now(UTC), gateway=gateway)
+
+    with TestClient(app) as client:
+        yield SimpleNamespace(connect=connect, identity=identity, saved=saved, work_id=work_id, quote=quote,
+            m6_attempts=m6_attempts, sent=sent, transport=transport, run_report=run_report, large=large,
+            client=client, cookie=routes.SESSION_COOKIE_NAME,
+            url=f"/users/assessment/{identity}/report", status=f"/users/assessment/m8/cycles/{identity}/status")
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+@pytest.mark.parametrize("stage,status,corrective,report_transport_fixture,diagnostic_size", [
+    ("generation", 413, False, "small", 0), ("semantic_validation", 413, False, "small", 0),
+    ("generation", 400, False, "small", 0), ("semantic_validation", 400, False, "small", 0),
+    ("semantic_validation", 413, True, "large", 0),
+    ("semantic_validation", 422, True, "small", 8193),
+    ("semantic_validation", 400, False, "small", 65_537),
+], indirect=["report_transport_fixture"])
+def test_permanent_m8_refusal_stops_report_queue(report_transport_fixture, stage, status, corrective, diagnostic_size):
+    from datetime import UTC, datetime
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from Api import support_preparation
+    from Api.assessment import incidents, worker
+    from Api.m8_input_policy import PROVIDER_BODY_LIMIT, PROVIDER_CONTEXT_LIMIT, PROVIDER_DIAGNOSTIC_LIMIT
+    from Api.preparation_observation import reference
+
+    f = report_transport_fixture
+    count = 0
+
+    def reject(request, current):
+        nonlocal count
+        if current == stage:
+            count += 1
+            if corrective and count == 1:
+                return '{"claim_decisions":[],"summary_decisions":[]}'
+            prefix = b'{"error":{"code":"context_length_exceeded","message":"body must never be logged'
+            end = b'"}}'
+            value = prefix + b'x' * (diagnostic_size - len(prefix) - len(end)) + end
+            raise HTTPError(request.full_url, status, "synthetic", {}, BytesIO(value))
+
+    f.transport.on_request = reject
+    f.run_report()
+    code = PROVIDER_BODY_LIMIT if status == 413 else PROVIDER_CONTEXT_LIMIT
+    if diagnostic_size == 65_537:
+        code = PROVIDER_DIAGNOSTIC_LIMIT
+    stages = (["generation"] if stage == "semantic_validation" else []) + [stage] * (1 + corrective)
+    assert [stage for stage, _ in f.sent] == stages
+    if f.large:
+        assert f.sent[-1][1] > 160_000
+    with f.connect() as c:
+        state = c.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()
+        assert state == {"state": "failed", "attempt": 1, "error_code": code}
+        assert all(row['id'] != f.work_id for row in worker.dispatcher.refresh_tickets(c))
+        assert worker.claim(c, f.work_id, at=datetime.now(UTC)) is None
+        assert results.latest(c, f.identity) == f.saved
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
+        incidents.deliver(c)
+        issue = c.execute("SELECT operation_id FROM preparation_observations WHERE source='alarm' AND stage='report'").fetchone()
+        diagnostic = support_preparation.read(c, reference("alarm", issue["operation_id"]))["diagnosis"]
+        assert diagnostic["error_code"] == code and diagnostic["http_status"] == status
+        assert "request_size" not in diagnostic
+    assert len(f.sent) == len(stages)
+    f.client.cookies.set(f.cookie, "owner")
+    participant = f.client.get(f.status)
+    assert participant.status_code == 200 and participant.json()["report_status"] != "ready"
+    assert code not in participant.text and "actual_bytes" not in participant.text
+    assert f.client.get(f.url + "/receipts").status_code == 403
+    f.client.cookies.set(f.cookie, "platform")
+    response = f.client.get(f.url + "/receipts")
+    receipt, = response.json()["receipts"]
+    assert receipt["policy"] == "m8-input-policy/1" and receipt["error_code"] == code
+    assert receipt["results_revision_id"] == f.saved["revision_id"] and receipt["work_attempt"] == 1
+    assert [(item["stage"], item["actual_bytes"]) for item in receipt["requests"]] == f.sent
+    last = receipt["requests"][-1]
+    assert last["attempt"] == (2 if corrective else 1) and last["dispatched"] == 1
+    assert last["transport_attempts"] == [{"attempt": 1, "outcome": "input_rejected", "http_status": status}]
+    assert "body must never be logged" not in response.text and "offline-fixture" not in response.text
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+def test_retry_m8_after_historical_limit_publishes_same_results_revision(report_transport_fixture, monkeypatch):
+    from datetime import UTC, datetime
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    from Api import support_preparation
+    from Api.assessment import incidents, worker
+    from Api.preparation_observation import reference
+
+    f = report_transport_fixture
+    code = "M8_DESCRIPTION_INPUT_TOO_LARGE"
+    size = {"stage": "semantic_validation", "actual_bytes": 160_027, "limit_bytes": 160_000}
+    with f.connect() as c:
+        job = worker.claim(c, f.work_id, at=datetime.now(UTC))
+        c.execute("UPDATE assessment_work SET state='failed',error_code=%s,lease_until=NULL WHERE id=%s", (code, f.work_id))
+        incidents.work_state(c, job, "failed", code=code, request_size=size)
+        incidents.deliver(c)
+        issue = c.execute("SELECT operation_id FROM preparation_observations WHERE source='alarm' AND stage='report'").fetchone()
+        issue_ref = reference("alarm", issue["operation_id"])
+        assert support_preparation.read(c, issue_ref)["diagnosis"]["request_size"] == size
+        with pytest.raises(ValueError, match="M8_REPORT_NOT_FOUND"):
+            results.latest_report(c, f.identity)
+
+    f.client.cookies.set(f.cookie, "platform")
+    queued = f.client.post(f.url + "/retry")
+    assert queued.status_code == 200 and queued.json() == {"queued": True, "work_id": str(f.work_id)}
+    f.run_report()
+    assert [stage for stage, _ in f.sent] == ["generation", "semantic_validation"]
+    with f.connect() as c:
+        state = c.execute("SELECT state, attempt, error_code FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()
+        assert state == {"state": "completed", "attempt": 2, "error_code": None}
+        assert worker.claim(c, f.work_id, at=datetime.now(UTC)) is None
+        assert results.latest(c, f.identity) == f.saved
+        assert c.execute("SELECT count(*) AS n FROM m8_result_revisions").fetchone()["n"] == 1
+        assert c.execute("SELECT count(*) AS n FROM assessment_llm_attempts WHERE disposition<>'report_transport'").fetchone()["n"] == f.m6_attempts
+        published = results.latest_report(c, f.identity)
+        assert published["results_revision_id"] == f.saved["revision_id"]
         assert published["c67"]["descriptive"]["status"] == "ready"
-        incidents.deliver(connection)
-        resolved = support_preparation.read(connection, issue_ref)
-        assert resolved["outcome"] == "resolved"
-        assert resolved["history"][0]["diagnosis"]["request_size"] == size
+        incidents.deliver(c)
+        resolved = support_preparation.read(c, issue_ref)
+        assert resolved["outcome"] == "resolved" and resolved["history"][0]["diagnosis"]["request_size"] == size
+
+    receipt, = f.client.get(f.url + "/receipts").json()["receipts"]
+    assert receipt["work_attempt"] == 2 and receipt["error_code"] is None
+    assert [item["actual_bytes"] for item in receipt["requests"]] == [size for _, size in f.sent]
+    report_id = published["id"]
+    delivered = []
+    pdf_payloads = []
+    render = m8_results.render_typst_report
+
+    def observe_pdf(payload, template):
+        pdf_payloads.append(payload)
+        return render(payload, template)
+
+    monkeypatch.setattr(m8_results, "render_typst_report", observe_pdf)
+    for role, base in (("owner", "/users/assessment/m8/reports"), ("customer", "/users/admin/m8-access/reports")):
+        f.client.cookies.set(f.cookie, role)
+        assert f.client.get(f.url + "/receipts").status_code == 403
+        url = f"{base}/{report_id}"
+        response = f.client.get(url)
+        assert response.status_code == 200, response.text
+        assert (f.quote in response.text) == (role == "owner")
+        assert "actual_bytes" not in response.text and "report_dependencies" not in response.text
+        delivered.append(response.json()["c67"])
+        pdf = f.client.get(url + "/pdf")
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+        pdf_text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf.content)).pages)
+        assert (f.quote in pdf_text) == (role == "owner")
+    for key in ("skills", "coverage", "coverage_context"):
+        assert delivered[0][key] == delivered[1][key]
+    for public, stored in zip(delivered[0]["skills"], published["c67"]["skills"], strict=True):
+        for key in ("skill_id", "outcome", "score", "completeness"):
+            assert public.get(key) == stored.get(key)
+    assert pdf_payloads[0]["radars"] == pdf_payloads[1]["radars"]
+    assert pdf_payloads[0]["coverage"] == pdf_payloads[1]["coverage"]
+    scores = {skill["skill_name"]: (skill.get("score") or {}).get("value") for skill in published["c67"]["skills"]}
+    for axis in (axis for radar in pdf_payloads[0]["radars"] for axis in radar["axes"]):
+        assert axis["current"] == scores[axis["name"]]
+    with f.connect() as c:
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
+        assert results.latest_report(c, f.identity) == published
+    assert len(f.sent) == 2
+
+
+def _m8_receipt_readback(f):
+    f.client.cookies.set(f.cookie, "platform")
+    response = f.client.get(f.url + "/receipts")
+    assert response.status_code == 200 and "offline-fixture" not in response.text
+    receipts = response.json()["receipts"]
+    assert all(receipt["results_revision_id"] == f.saved["revision_id"] for receipt in receipts)
+    observed = [(item["stage"], item["actual_bytes"]) for receipt in receipts for item in receipt["requests"]
+                for _ in range(item["dispatched"])]
+    assert observed == f.sent
+    return receipts
+
+
+def _reoffer_expired_report(f, *, maintenance=False):
+    from Api.assessment import worker
+
+    with f.connect() as c:
+        c.execute("""UPDATE assessment_work SET lease_until=clock_timestamp()-interval '1 second'
+            WHERE id=%s AND state='running'""", (f.work_id,))
+    assert any(row["id"] == f.work_id for row in worker.dispatcher.sync(maintenance=maintenance))
+    ticket = str(f.work_id)
+    assert worker.dispatcher.slots.take(ticket)
+    worker.dispatcher.tickets.discard(ticket)
+    worker.dispatcher.slots.release()
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+def test_published_report_and_transport_receipt_survive_interruption_before_work_completion(report_transport_fixture, monkeypatch):
+    from Api.assessment import worker
+
+    class ProcessStopped(BaseException):
+        pass
+
+    f = report_transport_fixture
+    create = m8_results.create_report_detached
+
+    def stop_after_commit(*args, **kwargs):
+        create(*args, **kwargs)
+        raise ProcessStopped()
+
+    with monkeypatch.context() as monkey:
+        monkey.setattr(m8_results, "create_report_detached", stop_after_commit)
+        with pytest.raises(ProcessStopped):
+            f.run_report()
+    with f.connect() as c:
+        published = results.latest_report(c, f.identity)
+        assert c.execute("SELECT state FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()["state"] == "running"
+    assert len(f.sent) == 2
+    before = _m8_receipt_readback(f)
+    assert [item["work_attempt"] for item in before] == [1]
+    _reoffer_expired_report(f)
+    f.run_report()
+    assert _m8_receipt_readback(f) == before
+    with f.connect() as c:
+        assert c.execute("SELECT state, attempt FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone() == {
+            "state": "completed", "attempt": 2}
+        assert results.latest(c, f.identity) == f.saved
+        assert results.latest_report(c, f.identity) == published
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
+    assert all(row["id"] != f.work_id for row in worker.dispatcher.sync(maintenance=False))
+    assert len(f.sent) == 2
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+@pytest.mark.parametrize("late_outcome", ["terminal_queued", "terminal_reclaimed", "valid_reclaimed"])
+def test_late_review_receipt_is_preserved_without_changing_new_claim(report_transport_fixture, late_outcome):
+    from datetime import UTC, datetime
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from Api.assessment import worker
+    from Api.m8_input_policy import PROVIDER_BODY_LIMIT
+
+    f = report_transport_fixture
+    newer = None
+
+    def review_after_expiration(request, stage):
+        nonlocal newer
+        if stage != "semantic_validation":
+            return
+        _reoffer_expired_report(f)
+        if late_outcome != "terminal_queued":
+            with f.connect() as c:
+                newer = worker.claim(c, f.work_id, at=datetime.now(UTC))
+                assert newer and newer["attempt"] == 2
+        if late_outcome != "valid_reclaimed":
+            raise HTTPError(request.full_url, 413, "stub", {}, BytesIO(b'{}'))
+
+    f.transport.on_request = review_after_expiration
+    f.run_report()
+    assert len(f.sent) == 2
+    first, = _m8_receipt_readback(f)
+    assert first["work_attempt"] == 1
+    assert first["error_code"] == (None if late_outcome == "valid_reclaimed" else PROVIDER_BODY_LIMIT)
+    with f.connect() as c:
+        row = c.execute("SELECT state, attempt, attempt_token, lease_until, error_code FROM assessment_work WHERE id=%s",
+                        (f.work_id,)).fetchone()
+        assert results.latest(c, f.identity) == f.saved
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
+        if newer is None:
+            assert row["state"] == "failed" and row["attempt"] == 1 and row["error_code"] == PROVIDER_BODY_LIMIT
+        else:
+            assert row == {"state": "running", "attempt": 2, "attempt_token": newer["attempt_token"],
+                           "lease_until": newer["lease_until"], "error_code": None}
+    assert all(row["id"] != f.work_id for row in worker.dispatcher.sync(maintenance=False))
+    assert len(f.sent) == 2
+    if newer is not None:
+        f.transport.on_request = lambda request, stage: None
+        f.run_report(newer)
+        old, new = _m8_receipt_readback(f)
+        assert old == first and new["work_attempt"] == 2 and new["error_code"] is None
+        assert len(f.sent) == 4
+        with f.connect() as c:
+            assert c.execute("SELECT state FROM assessment_work WHERE id=%s", (f.work_id,)).fetchone()["state"] == "completed"
+            assert results.latest(c, f.identity) == f.saved
+            assert results.latest_report(c, f.identity)["results_revision_id"] == f.saved["revision_id"]
+            assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 1
+
+
+@pytest.mark.parametrize("assessed", ["report-limit-recovery"], indirect=True)
+@pytest.mark.parametrize("new_claim", [False, True])
+def test_terminal_report_resolves_only_the_queue_alarm_it_owns(report_transport_fixture, monkeypatch, new_claim):
+    from datetime import UTC, datetime
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from Api.assessment import incidents, worker
+    from Api.m8_input_policy import PROVIDER_BODY_LIMIT
+    from Api.preparation_observation import reference
+
+    f = report_transport_fixture
+    dispatcher = worker.dispatcher
+    monkeypatch.setattr(dispatcher, "last_watchdog", None)
+    with f.connect() as c:
+        scope = incidents.assessment_scope(c, f.identity)
+        neighbor = c.execute("""SELECT id FROM assessment_work WHERE assessment_id=%s AND kind='m6_indicator'
+            ORDER BY id LIMIT 1""", (f.identity,)).fetchone()["id"]
+        incidents.transition(c, scope, "queue", neighbor, "failed", code="ASSESSMENT_WORK_DELAYED", work_id=neighbor)
+    support_url = f"/users/admin/support/preparation?organization_id={scope['organization_id']}"
+
+    def queue_reference(c, work_id):
+        row = c.execute("""SELECT operation_id FROM preparation_observations WHERE source='alarm' AND stage='queue'
+            AND scope_json->'finding'->'evidence'->>'operation'=%s""", (str(work_id),)).fetchone()
+        return reference("alarm", row["operation_id"])
+
+    def support_detail(ref):
+        f.client.cookies.set(f.cookie, "platform")
+        response = f.client.get(f"/users/admin/support/preparation/{ref}")
+        assert response.status_code == 200
+        return response.json()
+
+    queue_before = None
+    neighbor_before = None
+    newer = None
+
+    def late_refusal(request, stage):
+        nonlocal queue_before, neighbor_before, newer
+        if stage != "semantic_validation":
+            return
+        _reoffer_expired_report(f, maintenance=True)
+        with f.connect() as c:
+            if new_claim:
+                newer = worker.claim(c, f.work_id, at=datetime.now(UTC))
+                assert newer and newer["attempt"] == 2
+                c.execute("""UPDATE assessment_work SET lease_until=clock_timestamp()-interval '1 second'
+                    WHERE id=%s""", (f.work_id,))
+                incidents.watchdog(c)
+            incidents.deliver(c)
+            work_ref = queue_reference(c, f.work_id)
+            neighbor_ref = queue_reference(c, neighbor)
+        queue_before = support_detail(work_ref)
+        neighbor_before = support_detail(neighbor_ref)
+        assert queue_before["outcome"] == "failed"
+        assert queue_before["history"][-1]["diagnosis"]["error_code"] == "ASSESSMENT_LEASE_EXPIRED"
+        raise HTTPError(request.full_url, 413, "stub", {}, BytesIO(b"{}"))
+
+    f.transport.on_request = late_refusal
+    f.run_report()
+    if not new_claim:
+        for _ in range(2):
+            dispatcher.last_watchdog = None
+            assert all(row["id"] != f.work_id for row in dispatcher.sync(maintenance=True))
+    with f.connect() as c:
+        incidents.deliver(c)
+        row = c.execute("SELECT state, attempt, attempt_token, error_code FROM assessment_work WHERE id=%s",
+                        (f.work_id,)).fetchone()
+        if new_claim:
+            assert row == {"state": "running", "attempt": 2, "attempt_token": newer["attempt_token"], "error_code": None}
+        else:
+            assert row["state"] == "failed" and row["attempt"] == 1 and row["error_code"] == PROVIDER_BODY_LIMIT
+        assert results.latest(c, f.identity) == f.saved
+        assert c.execute("SELECT count(*) AS n FROM m8_reports").fetchone()["n"] == 0
+
+    receipt, = _m8_receipt_readback(f)
+    assert receipt["work_attempt"] == 1 and receipt["error_code"] == PROVIDER_BODY_LIMIT and len(f.sent) == 2
+    queue_ref, neighbor_ref = queue_before["reference"], neighbor_before["reference"]
+    after = support_detail(queue_ref)
+    assert support_detail(neighbor_ref)["history"] == neighbor_before["history"]
+    if new_claim:
+        assert after["outcome"] == "failed" and after["history"] == queue_before["history"]
+    else:
+        assert after["outcome"] == "resolved"
+        assert after["history"][:-1] == queue_before["history"] and after["history"][-1]["outcome"] == "resolved"
+    support = f.client.get(support_url)
+    assert support.status_code == 200
+    active = {item["reference"] for item in support.json()["items"]}
+    if new_claim:
+        assert active == {queue_ref, neighbor_ref}
+        expected = {queue_ref: "queue", neighbor_ref: "queue"}
+    else:
+        report_ref, = active - {neighbor_ref}
+        assert active == {report_ref, neighbor_ref}
+        assert support_detail(report_ref)["diagnosis"]["error_code"] == PROVIDER_BODY_LIMIT
+        expected = {report_ref: "report", neighbor_ref: "queue"}
+    f.client.cookies.set(f.cookie, "owner")
+    owner = f.client.get(f"/users/assessment/{f.identity}/problems")
+    assert owner.status_code == 200 and PROVIDER_BODY_LIMIT not in owner.text
+    assert {item["reference"]: item["stage"] for item in owner.json()["items"]} == expected

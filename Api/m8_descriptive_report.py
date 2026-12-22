@@ -7,7 +7,8 @@ import logging
 import re
 from pathlib import Path
 
-from Api.llm.contracts import LlmGatewayError
+from Api.llm.contracts import LlmGatewayError, LlmRequestStopped
+from Api import m8_input_policy
 from Api.m5_case_runtime import checksum
 from Api.one_reply_profile import decision_answer
 from Api.w02_answers import normalize_newlines, utf16_length
@@ -23,7 +24,6 @@ LEGACY_SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/1"
 SEMANTIC_CONTRACT = "M8.SemanticGroundingDecision/2"
 logger = logging.getLogger(__name__)
 FAILURE_CODE = re.compile(r"M8_DESCRIPTION_[A-Z0-9_]{1,64}")
-INPUT_TOO_LARGE = "M8_DESCRIPTION_INPUT_TOO_LARGE"
 FORBIDDEN = re.compile(
     r"\b(рекоменду(?:ем|ется|ю)|совету(?:ем|ю)|попробуйте|вам следует|"
     r"упражнени[ея]|план развития|диагноз|профпригодност)\b", re.IGNORECASE,
@@ -41,12 +41,6 @@ SUMMARY_INSTRUCTION = (
     "Каждый элемент summary скопируй дословно из text уже включённого утверждения вида, отличного от quote. "
     "Сохрани слова и пунктуацию, не добавляй новых формулировок. Верни не более четырёх элементов summary."
 )
-
-
-class DescriptionInputTooLarge(ValueError):
-    def __init__(self, *, stage: str, actual_bytes: int, limit_bytes: int):
-        super().__init__(INPUT_TOO_LARGE)
-        self.request_size = {"stage": stage, "actual_bytes": actual_bytes, "limit_bytes": limit_bytes}
 
 
 def _checked_artifacts(package: Path, manifest: dict, names: tuple[str, ...]) -> tuple[dict, str]:
@@ -356,6 +350,8 @@ def _with_output_schema(prompt: str, schema: dict) -> str:
 
 
 def _gateway_output_failure(error: LlmGatewayError) -> str | None:
+    if isinstance(error, LlmRequestStopped):
+        return None
     if error.provider.get("finish_reason") == "length":
         return "M8_DESCRIPTION_PROVIDER_LENGTH"
     attempts = error.provider.get("transport_attempts")
@@ -366,34 +362,37 @@ def _gateway_output_failure(error: LlmGatewayError) -> str | None:
 
 
 def _validated_response(gateway, *, prompt, body, schema, execution, routing_key, stage, validate,
-                        corrections: dict[str, str], max_input_bytes: int | None = None) -> dict:
+                        corrections: dict[str, str], receipts: list) -> dict:
     from Api.llm.deepseek_gateway import DeepSeekGateway
 
-    def inspect(payload):
-        actual_bytes = len(payload)
-        if actual_bytes > max_input_bytes:
-            raise DescriptionInputTooLarge(stage=stage, actual_bytes=actual_bytes, limit_bytes=max_input_bytes)
-        return {"status": "verified", "bytes": actual_bytes}
-
-    def receive(instruction, route):
+    def receive(instruction, route, attempt):
         system = _with_output_schema(instruction, schema) if schema is not None else instruction
         messages = [{"role": "system", "content": system}, {"role": "user", "content": body}]
+        transport = {}
         options = {}
         if isinstance(gateway, DeepSeekGateway):
-            options["compact_json"] = True
-            if max_input_bytes is not None:
-                options["inspect_request"] = inspect
+            transport["dispatched"] = 0
+            options = {"compact_json": True, "transport_trace": transport,
+                       "classify_input_rejection": m8_input_policy.provider_input_error}
         traced = hasattr(gateway, "chat_with_trace")
         call = gateway.chat_with_trace if traced else gateway.chat
-        response = call(
-            messages,
-            temperature=0, timeout_seconds=execution["timeout_seconds"],
-            max_tokens=execution["max_tokens"], routing_key=route, response_format={"type": "json_object"}, **options,
-        )
-        return validate(response.content if traced else response)
+        result = "unknown"
+        try:
+            response = call(
+                messages, temperature=0, timeout_seconds=execution["timeout_seconds"],
+                max_tokens=execution["max_tokens"], routing_key=route, response_format={"type": "json_object"}, **options,
+            )
+            output = validate(response.content if traced else response)
+            result = "validated"
+            return output
+        except Exception as exc:
+            result = _failure_code(exc)
+            raise
+        finally:
+            receipts.append(m8_input_policy.receipt(stage=stage, attempt=attempt, transport=transport, result=result))
 
     try:
-        return receive(prompt, routing_key)
+        return receive(prompt, routing_key, 1)
     except LlmGatewayError as error:
         code = _gateway_output_failure(error)
         if code is None or schema is None or execution["max_attempts"] < 2:
@@ -406,8 +405,17 @@ def _validated_response(gateway, *, prompt, body, schema, execution, routing_key
             raise
     logger.info("M8 descriptive response technical correction code=%s", code)
     retry_prompt = f"{prompt.rstrip()}\n\nТехническое уточнение формата ответа\n{instruction}"
-    return receive(retry_prompt, routing_key + ":technical-correction")
+    return receive(retry_prompt, routing_key + ":technical-correction", 2)
 
+
+
+def _failure_code(exc):
+    if isinstance(exc, LlmGatewayError):
+        if isinstance(exc, LlmRequestStopped) and str(exc) in m8_input_policy.TERMINAL_ERRORS:
+            return str(exc)
+        return _gateway_output_failure(exc) or "LlmGatewayError"
+    code = str(exc) if type(exc) is ValueError else ""
+    return code if FAILURE_CODE.fullmatch(code) else type(exc).__name__
 
 
 def _wire_sources(model_input, allowed):
@@ -426,6 +434,7 @@ def _expand_wire(output, quotes, limits, allowed):
             or not isinstance(output["claims"], list) or not isinstance(output["summary_claim_indexes"], list)):
         raise ValueError("M8_DESCRIPTION_OUTPUT_INVALID")
     claims = []
+    seen = set()
     for wire in output["claims"]:
         base = {"kind", "skill_ids", "basis_refs", "limitation_refs", "context_refs"}
         if not isinstance(wire, dict) or not base <= set(wire):
@@ -443,9 +452,18 @@ def _expand_wire(output, quotes, limits, allowed):
         if any(not isinstance(wire[key], list) or any(not isinstance(item, str) for item in wire[key])
                for key in ("skill_ids", "basis_refs", "context_refs")):
             raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
-        claims.append({**{key:wire[key] for key in base - {"limitation_refs"}},
+        ref_fields = ("skill_ids", "basis_refs", "context_refs", "limitation_refs")
+        # Exact duplicates share validity. Keep each distinct ID for _validate,
+        # and compare whole claims independently of reference order or repetition.
+        references = {key: list(dict.fromkeys(wire[key])) for key in ref_fields}
+        signature = (kind, wire[field], *(tuple(sorted(references[key])) for key in ref_fields))
+        if signature in seen:
+            raise ValueError("M8_DESCRIPTION_CLAIM_INVALID")
+        seen.add(signature)
+        claims.append({"kind": kind, "skill_ids": references["skill_ids"],
+                       "basis_refs": references["basis_refs"], "context_refs": references["context_refs"],
                        "text": source[wire[field]] if source is not None else wire[field],
-                       "limitations": [limits[ref] for ref in refs]})
+                       "limitations": [limits[ref] for ref in references["limitation_refs"]]})
     indexes = output["summary_claim_indexes"]
     if (len(indexes) > 4 or any(type(i) is not int or not 0 <= i < len(claims) or claims[i]["kind"] == "quote"
                                for i in indexes) or len(set(indexes)) != len(indexes)):
@@ -455,15 +473,18 @@ def _expand_wire(output, quotes, limits, allowed):
 
 
 def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path = PACKAGE,
-             wire_package: tuple[dict, dict] | None = None) -> dict:
-    package = load_package(package_path)
-    contract_version = f"m8-descriptive-report/{package['manifest']['version']}"
-    policy = _context_policy(wire_package[0]) if wire_package and "context.json" in wire_package[0] else None
-    if policy is not None:
-        execution_limit = package["manifest"]["execution"]["max_input_bytes"]
-    else:
-        execution_limit = None
-    model_input, allowed = build_input(results, resolved, contract_version=contract_version, context_policy=policy)
+             wire_package: tuple[dict, dict] | None = None, receipts: list | None = None) -> dict:
+    if receipts is None:
+        receipts = []
+    try:
+        package = load_package(package_path)
+        contract_version = f"m8-descriptive-report/{package['manifest']['version']}"
+        policy = _context_policy(wire_package[0]) if wire_package and "context.json" in wire_package[0] else None
+        model_input, allowed = build_input(results, resolved, contract_version=contract_version, context_policy=policy)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        receipts.append(m8_input_policy.receipt(stage="generation", attempt=1, transport={"dispatched": 0},
+                                               result=_failure_code(exc)))
+        raise
     metadata = {"contract_version": contract_version, "mechanism": {"id": package["manifest"]["id"],
                 "version": package["manifest"]["version"], "checksum": package["package_checksum"]},
                 "input": model_input, "input_checksum": checksum(model_input)}
@@ -523,7 +544,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             gateway, prompt=prompt, body=json.dumps(request_input, ensure_ascii=False),
             schema=schema, execution=generation_execution,
             routing_key=f"m8-description:{results['revision_id']}", stage=failure_stage,
-            validate=validate_generation, corrections=corrections, max_input_bytes=execution_limit,
+            validate=validate_generation, corrections=corrections, receipts=receipts,
         )
         if not (output["summary"] or output["claims"]):
             logger.warning("M8 descriptive report has no publishable content code=M8_DESCRIPTION_OUTPUT_EMPTY")
@@ -550,7 +571,7 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
             schema=semantic_schema, execution=execution,
             routing_key=f"m8-description-validation:{results['revision_id']}", stage=failure_stage,
             validate=validate_semantic,
-            max_input_bytes=execution_limit,
+            receipts=receipts,
             corrections={"M8_DESCRIPTION_SEMANTIC_COVERAGE_INVALID": (
                 "Повтори независимую проверку того же кандидата и верни полную квитанцию. "
                 "Используй каждый допустимый индекс ровно один раз и не добавляй другие индексы."
@@ -566,17 +587,15 @@ def generate(results: dict, resolved: dict, *, gateway=None, package_path: Path 
         return {**metadata, "status": "ready", "failure_reason": None,
                 "semantic_validation": semantic, "semantic_validation_trace": semantic_trace, **output}
     except (RuntimeError, ValueError, KeyError, TypeError, OSError) as exc:
-        code = str(exc) if type(exc) is ValueError or isinstance(exc, DescriptionInputTooLarge) else ""
-        code = code if FAILURE_CODE.fullmatch(code) else type(exc).__name__
-        if isinstance(exc, LlmGatewayError):
-            code = _gateway_output_failure(exc) or code
+        code = _failure_code(exc)
+        if not receipts or receipts[-1]["stage"] != failure_stage:
+            receipts.append(m8_input_policy.receipt(stage=failure_stage, attempt=1, transport={"dispatched": 0},
+                                                   result=code))
         logger.warning("M8 descriptive report failed code=%s", code)
         failed = {"status": "failed", "failure_stage": failure_stage,
                   "failure_reason": ("DESCRIPTION_GENERATION_FAILED" if failure_stage == "generation"
                                      else "DESCRIPTION_SEMANTIC_VALIDATION_FAILED"),
                   "failure_code": code, "summary": [], "claims": []}
-        if isinstance(exc, DescriptionInputTooLarge):
-            failed["request_size"] = exc.request_size
         if semantic_trace is not None:
             failed["semantic_validation_trace"] = semantic_trace
         return {**metadata, **failed}

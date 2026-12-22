@@ -341,23 +341,26 @@ def create_report(connection, *, results_revision_id: str, audience: str, key: s
 
 
 def _require_assessment_report_claim(connection, results, work_id, token):
-    claimed = connection.execute("""SELECT 1 FROM assessment_work
+    claimed = connection.execute("""SELECT attempt FROM assessment_work
         WHERE id=%s AND assessment_id=%s AND kind='report' AND payload->>'results_revision_id'=%s
           AND state='running' AND attempt_token=%s AND lease_until>clock_timestamp() FOR UPDATE""",
         (work_id, UUID(results["assessment_id"]), results["revision_id"], token)).fetchone()
     if claimed is None:
         raise ValueError("ASSESSMENT_REPORT_CLAIM_LOST")
+    return claimed["attempt"]
 
 
 def create_report_detached(*, results_revision_id: str, audience: str, key: str,
                            target_profile: dict | None, created_by: int, gateway=None,
                            claim_work_id, claim_work_token, expected_assessment_id,
-                           connection_factory=None) -> dict:
+                           connection_factory=None, receipts: list | None = None) -> dict:
     """Сформировать отчёт Assessment по квитанции работы, с повторной проверкой lease перед публикацией."""
     if connection_factory is None:
         from Api.database import get_connection as connection_factory
     from Api.assessment import results as assessment_results
-    from Api.m8_descriptive_report import INPUT_TOO_LARGE, DescriptionInputTooLarge, generate
+    from Api.assessment.report import record_transport
+    from Api.m8_descriptive_report import generate
+    from Api.m8_input_policy import TERMINAL_ERRORS
     with connection_factory() as connection:
         results = assessment_results.read(connection, results_revision_id)
         if results["assessment_id"] != str(expected_assessment_id):
@@ -390,9 +393,12 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         resolved = assessment_results.resolve_basis(connection, results)
         frozen_checksum = checksum({"revision_id": results["revision_id"], "results": results["results"]})
         connection.commit()
-    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path, wire_package=wire_package)
-    if descriptive.get("failure_code") == INPUT_TOO_LARGE:
-        raise DescriptionInputTooLarge(**descriptive["request_size"])
+    if receipts is None:
+        receipts = []
+    descriptive = generate(results, resolved, gateway=gateway, package_path=descriptive_path,
+                           wire_package=wire_package, receipts=receipts)
+    if descriptive.get("failure_code") in TERMINAL_ERRORS:
+        raise ValueError(descriptive["failure_code"])
     if audience == "assessee" and (descriptive.get("status") != "ready"
                                   or not (descriptive.get("summary") or descriptive.get("claims"))):
         raise ValueError("M8_REPORT_CONTENT_NOT_PUBLISHABLE")
@@ -400,7 +406,7 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
         if audience == "assessee":
             connection.execute('SELECT assessment_id FROM assessments WHERE assessment_id=%s FOR UPDATE',
                                (UUID(results['assessment_id']),)).fetchone()
-        _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
+        work_attempt = _require_assessment_report_claim(connection, results, claim_work_id, claim_work_token)
         current = assessment_results.read(connection, results_revision_id)
         if checksum({"revision_id": current["revision_id"], "results": current["results"]}) != frozen_checksum:
             raise ValueError("M8_RESULTS_REVISION_CHANGED")
@@ -418,6 +424,8 @@ def create_report_detached(*, results_revision_id: str, audience: str, key: str,
             target_profile=target_profile, created_by=created_by,
             descriptive_override=descriptive,
         )
+        record_transport(connection, work_id=claim_work_id, attempt_token=claim_work_token,
+                         work_attempt=work_attempt, revision_id=results_revision_id, receipts=receipts)
         connection.commit()
         return saved
 

@@ -22,7 +22,7 @@ def test_repeated_operation_keys_do_not_share_validation():
 
 
 def test_m8_corrects_the_rejected_output_with_one_additional_call():
-    calls = []
+    calls, receipts = [], []
 
     class Gateway:
         def chat_with_trace(self, messages, **options):
@@ -38,10 +38,12 @@ def test_m8_corrects_the_rejected_output_with_one_additional_call():
     result = _validated_response(Gateway(), prompt="instruction", body="{}", schema={},
         execution={"timeout_seconds": 1, "max_tokens": 64, "max_attempts": 2},
         routing_key="m8-description:revision", stage="generation", validate=validate,
-        corrections={"M8_DESCRIPTION_FORMAT_INVALID": "правка"})
+        corrections={"M8_DESCRIPTION_FORMAT_INVALID": "правка"}, receipts=receipts)
     assert result == {"status": "accepted"}
     first, second = calls
     assert first[1]["routing_key"] == "m8-description:revision"
     assert second[1]["routing_key"] == "m8-description:revision:technical-correction"
     assert first[0][1] == second[0][1]
     assert "правка" in second[0][0]["content"]
+    assert [item["attempt"] for item in receipts] == [1, 2]
+    assert all(item["actual_bytes"] is None and item["dispatched"] is None for item in receipts)

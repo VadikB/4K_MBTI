@@ -12,7 +12,7 @@ from urllib import error, request
 
 from Api.config import settings
 from Api.database import pause_thread_connections_for_external_io
-from Api.llm.contracts import LlmCapacityError, LlmGatewayError, LlmMessage, LlmResponse
+from Api.llm.contracts import LlmCapacityError, LlmGatewayError, LlmRequestStopped, LlmMessage, LlmResponse
 from Api.llm.provider_contract import GATEWAY_VERSION, load_provider_contract
 from Api.llm.priority import shared_slots, owns_slot
 
@@ -166,6 +166,8 @@ class DeepSeekGateway:
         transport_attempts_limit: int | None = None,
         inspect_request=None,
         compact_json: bool = False,
+        transport_trace: dict | None = None,
+        classify_input_rejection=None,
     ) -> LlmResponse:
         if os.getenv("AGENT4K_SYNTHETIC_ONLY") == "1":
             raise RuntimeError("SYNTHETIC_PROFILE_EXTERNAL_PROVIDER_FORBIDDEN")
@@ -195,6 +197,9 @@ class DeepSeekGateway:
         serialization = {"ensure_ascii": False, "separators": (",", ":")} if compact_json else {}
         payload = json.dumps(request_payload, **serialization).encode("utf-8")
 
+        transport_attempts: list[dict[str, object]] = []
+        if transport_trace is not None:
+            transport_trace.update(actual_bytes=len(payload), attempts=transport_attempts, dispatched=0)
         paused_connection_count = pause_thread_connections_for_external_io()
         queue_started_at = time.perf_counter()
         queue_timeout = max(0.1, settings.deepseek_queue_timeout_seconds)
@@ -216,7 +221,6 @@ class DeepSeekGateway:
 
         try:
             last_error: Exception | None = None
-            transport_attempts: list[dict[str, object]] = []
             request_started_at = time.perf_counter()
             if inspect_request is not None:
                 audit = inspect_request(payload)
@@ -242,8 +246,13 @@ class DeepSeekGateway:
                     effective_timeout = timeout_seconds
                     if operation_budget is not None:
                         effective_timeout = min(timeout_seconds, operation_budget.reserve())
+                    if transport_trace is not None:
+                        transport_trace["dispatched"] += 1
+                        transport_trace.pop("http_status", None)
                     with request.urlopen(req, timeout=effective_timeout) as response:
                         http_status = getattr(response, "status", None)
+                        if transport_trace is not None:
+                            transport_trace["http_status"] = http_status
                         body, choice = _read_completion(
                             response, sent=sent, transport_attempts=transport_attempts, started_at=attempt_started_at,
                         )
@@ -292,6 +301,13 @@ class DeepSeekGateway:
                     transport_attempts.append({"attempt": len(transport_attempts) + 1,
                                                "outcome": "http_error", "status": exc.code,
                                                "duration_ms": round((time.perf_counter() - attempt_started_at) * 1000, 2)})
+                    if classify_input_rejection is not None:
+                        with exc:
+                            reason = classify_input_rejection(exc)
+                        if reason:
+                            transport_attempts[-1]["outcome"] = "input_rejected"
+                            raise LlmRequestStopped(reason, sent=sent,
+                                provider={"http_status": exc.code, "transport_attempts": transport_attempts}) from None
                 except (error.URLError, RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
                     last_error = RuntimeError(f"DeepSeek request failed: {exc}")
                     transport_attempts.append({"attempt": len(transport_attempts) + 1, "outcome": "network_error",
