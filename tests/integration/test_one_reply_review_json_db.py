@@ -20,7 +20,7 @@ from tests.integration.test_assessment_program_installation_db import sources  #
 from tests.integration.test_assessment_recovery_db import _card, _work
 from tests.one_reply_stand import ANSWERS, issue, organization, prepare
 from tests.one_reply_support import (
-    FUNCTION, REVIEW_FORMAT_EXAMPLE, explicit_json_instruction, http_completion, provider_response,
+    FUNCTION, REVIEW_FORMAT_EXAMPLE, SPEC03_RESOURCE_ONLY, explicit_json_instruction, http_completion, provider_response,
 )
 
 pytestmark = pytest.mark.integration
@@ -405,16 +405,18 @@ def test_corrective_review_400_requires_changed_request(written_assignment, tran
                              (review["id"],)).fetchone()["n"] == 1
 
 
-def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignment, transport):
-    intercept, _ = transport
-    with written_assignment() as scenario:
+@pytest.mark.parametrize("new_w02", [False, True])
+def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignment, transport, new_w02):
+    intercept, bodies = transport
+    with written_assignment(new_w02=new_w02) as scenario:
         with scenario.connect() as connection:
             row = storage.assessment(connection, scenario.identity)
+            assert row["plan_json"]["as_prompt_package"]["version"] == ("2.9.1" if new_w02 else "2.8.0")
             runtime.prepare_position(connection, row, 2, scenario.clock.now)
 
         def inconsistent_value(_endpoint, messages):
             values = provider_response(messages)
-            values["роль_c1"] = values["роль_c3"]
+            values["роль_c1"] = SPEC03_RESOURCE_ONLY
             return http_completion(json.dumps(values, ensure_ascii=False))
 
         intercept(inconsistent_value)
@@ -426,7 +428,8 @@ def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignm
             assert explicit_json_instruction(messages)
             answer = provider_response(messages)
             conflict, = [item for item in answer["answers"] if item["id"] == "relationships"]
-            conflict.update(result="conflict", refs=["V-роль_c1", "P-start", "A-M04"], reason="Перепутана роль автора.")
+            conflict.update(result="conflict", refs=["V-роль_c1", "P-rules", "A-M04"],
+                            reason="Автор M04 должен пересчитать смету, но проверяет только доступность ресурса.")
             return http_completion(json.dumps(answer, ensure_ascii=False))
 
         intercept(find_conflict)
@@ -439,6 +442,10 @@ def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignm
         assert set(original["template"]["values"]) - repair["payload"]["content_patch"].keys() == {"роль_c1"}
         intercept(_controlled_completion)
         _step(scenario, repair)
+        actual = json.loads(bodies[-1]["messages"][0]["content"])
+        assert actual["response_schema"]["required"] == ["роль_c1"]
+        assert actual["retained_values"] == repair["payload"]["content_patch"]
+        assert ("participant_context" in actual) is new_w02
         revised = _work(scenario, 2, "review")
         changes = {name for name, value in revised["payload"]["candidate"]["template"]["values"].items()
                    if value != original["template"]["values"][name]}

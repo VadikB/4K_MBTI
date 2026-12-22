@@ -7,6 +7,7 @@ import re
 from Api import m5_one_reply_catalog as catalog
 
 FUNCTION = "HR-бизнес-партнёр"
+SPEC03_RESOURCE_ONLY = "специалист, который проверяет только доступность ресурса"
 ROOT = Path(__file__).resolve().parents[1]
 # Ключи локальны. Примеры составлены для учебной программы отбора и развития.
 BUNDLES = json.loads((ROOT / "tests/fixtures/one-reply/values.json").read_bytes())

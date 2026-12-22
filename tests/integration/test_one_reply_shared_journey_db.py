@@ -6,7 +6,9 @@ from uuid import uuid4
 import pytest
 from pypdf import PdfReader
 
-from Api.assessment import one_reply, one_reply_confirmation, one_reply_presentation, participant_opening, storage, submission
+from Api.assessment import (
+    one_reply, one_reply_confirmation, one_reply_presentation, participant_opening, passport, storage, submission,
+)
 from Api.m8_descriptive_report import _profile_context, WIRE_FULL_W02_PACKAGE, load_wire_package
 from scripts.release_specialist_test import publish_test_one_reply
 from tests.assessment_assignment_fixtures import payload
@@ -128,6 +130,8 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
         with s.connect() as c:
             plan = storage.assessment(c, s.identity)["plan_json"]
             assert plan["admission"] == "shared_test"
+            assert program["mechanism"]["as_prompt_package"] == passport.prompts("2.8.0")["ref"]
+            assert plan["as_prompt_package"] == passport.prompts("2.9.1")["ref"]
             assert plan[one_reply_presentation.FIELD] == program["material_presentation"]
             assert plan["calculation_rule"] == program["mechanism"]["calculation_rule"]
             assert submission.enabled(plan) and participant_opening.enabled(plan)
@@ -186,6 +190,9 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
                     "regular_tasks": answers["answer_1"], "decision_situations": answers["answer_2"],
                     "constraints_and_interactions": answers["answer_3"],
                 }
+            else:
+                assert job["kind"] == "review"
+                assert body["instruction"].startswith("Проверь только последствия подстановок")
             assert "participant_context" not in body
             assert not any(mark in str((body, request[1:])) for mark in ANSWER_MARKS)
             return controlled_as(request, job)
