@@ -149,7 +149,8 @@ def written(s, provider, neighbor=None, *, background_m6=False):
         assert checksum(plan) == row["plan_checksum"] and counts(plan) == (8, 40, 29)
         assert plan["timing"] == {"time_budget_seconds": 7200, "calendar_window_seconds": 259200}
         assert plan["execution"]["m6_start"] == ("after_as_closed" if background_m6 else "after_collection_closed")
-        assert plan["as_prompt_package"]["version"] == "2.8.0"
+        pilot = plan.get("one_reply_context") == "w02_assigned_role_v1" and plan["program"]["version"] == "2.4.1"
+        assert plan["as_prompt_package"]["version"] == ("2.9.0" if pilot else "2.8.0")
         assert plan["m6_mechanism"]["version"] == ("3.10.0" if background_m6 else "3.9.0")
     for position, entry in enumerate(plan["route"]):
         attempts = drive(s, ["prepare", "review"], provider)

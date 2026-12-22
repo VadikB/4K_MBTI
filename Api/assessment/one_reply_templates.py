@@ -14,32 +14,40 @@ from Api.assessment.validation import decode_json, nonempty, require
 from Api.m5_case_runtime import checksum
 from Api.m5_specialist_passport_preparation import build_specialist_passport_input
 from Api.one_reply_profile import read_mandate
+from Api.w02_contacts import W02_CONTACT
 
 
 VERSION = "2.8.0"
-MANIFEST_SHA256 = "03b6293caf522fd776b5e5adc404318f1345753d3827a996f37a2214ad26734c"
-DIRECTORY = catalog.ROOT / "assessment_definitions/prompts/assessment_case/v12"
+W02_VERSION = "2.9.0"
+PACKAGES = {
+    VERSION: ("v12", "03b6293caf522fd776b5e5adc404318f1345753d3827a996f37a2214ad26734c"),
+    W02_VERSION: ("v13", "0770b4015488fb100c49f74e84880c187ec97c788140f5059bb0604e1d473c84"),
+}
+W02_FIELDS = ("regular_tasks", "decision_situations", "constraints_and_interactions")
 PROFILE_REQUIRED = "ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED"
 FIXED_TEXT_REVIEW = "ONE_REPLY_FIXED_TEXT_REVIEW_REQUIRED"
 
 
-def prompts():
-    raw = (DIRECTORY / "manifest.json").read_bytes()
-    require(catalog.digest(raw) == MANIFEST_SHA256, "ASSESSMENT_PROMPT_CHECKSUM_MISMATCH")
+def prompts(version=VERSION):
+    require(version in PACKAGES, "ASSESSMENT_PROMPT_PACKAGE_INVALID")
+    folder, expected = PACKAGES[version]
+    directory = catalog.ROOT / "assessment_definitions/prompts/assessment_case" / folder
+    raw = (directory / "manifest.json").read_bytes()
+    require(catalog.digest(raw) == expected, "ASSESSMENT_PROMPT_CHECKSUM_MISMATCH")
     manifest = decode_json(raw)
-    require((manifest["id"], manifest["version"]) == ("assessment-case", VERSION),
+    require((manifest["id"], manifest["version"]) == ("assessment-case", version),
             "ASSESSMENT_PROMPT_PACKAGE_INVALID")
     texts = {}
     for item in manifest["artifacts"]:
         name = item["name"]
-        data = (DIRECTORY / name).read_bytes()
+        data = (directory / name).read_bytes()
         require(catalog.digest(data) == item["sha256"], "ASSESSMENT_PROMPT_CHECKSUM_MISMATCH")
         texts[name.removesuffix(".md")] = data.decode() if name.endswith(".md") else decode_json(data)
-    return {"ref": {"id": manifest["id"], "version": VERSION, "checksum": MANIFEST_SHA256}, "texts": texts}
+    return {"ref": {"id": manifest["id"], "version": version, "checksum": expected}, "texts": texts}
 
 
 def enabled(source):
-    return (source.get("prompts", {}).get("ref", {}).get("version") == VERSION
+    return (source.get("prompts", {}).get("ref", {}).get("version") in PACKAGES
             and source.get("execution", {}).get("contract") == "one_reply_v1")
 
 
@@ -128,8 +136,14 @@ def preflight(profile_content, route, *, role=None):
         _context(profile_content, source, role=role)
 
 
+def _participant_context(user):
+    """Только три ответа W02. Они не входят в подтверждённые факты и контекст критика."""
+    require(isinstance(user, dict) and all(nonempty(user.get(key)) for key in W02_FIELDS), PROFILE_REQUIRED)
+    return {key: W02_CONTACT.sub("[контакт скрыт]", user[key]) for key in W02_FIELDS}
+
+
 def prepare_input(plan, position, operation_id):
-    package = prompts()
+    package = prompts(plan["as_prompt_package"].get("version"))
     require(plan["as_prompt_package"] == package["ref"], "ASSESSMENT_PROMPT_CHECKSUM_MISMATCH")
     entry = plan["route"][position]
     version = package_version(plan["program"])
@@ -146,7 +160,12 @@ def prepare_input(plan, position, operation_id):
             and (entry["case"]["id"], entry["case"]["version"]) == (descriptor["case_id"], descriptor["case_version"]),
             "ASSESSMENT_CASE_CHECKSUM_MISMATCH")
     profile = plan["profile"]
-    context, origins = _context(profile["content"], source, role=assigned_role(plan))
+    role = assigned_role(plan)
+    context, origins = _context(profile["content"], source, role=role)
+    generation = {}
+    if package["ref"]["version"] == W02_VERSION:
+        require(role is not None and version == catalog.RELEASE_PACKAGE_VERSION, PROFILE_REQUIRED)
+        generation["participant_context"] = _participant_context(profile["content"]["user_context"])
     field = one_reply_presentation.FIELD
     presentation = {field: one_reply_presentation.snapshot(plan[field], descriptor, source, position)} if field in plan else {}
     return deepcopy({
@@ -157,6 +176,7 @@ def prepare_input(plan, position, operation_id):
         "profile_ref": {"id": profile["id"], "checksum": profile["checksum"], "sources": profile["sources"]},
         "source_ref": source["ref"], "allowed_context": context, "provenance": origins,
         "spec": assembled["generator_input"]["spec"], "prompts": package,
+        **generation,
         **presentation,
     })
 
@@ -194,6 +214,8 @@ def _generation(source, retained, error):
         "response_schema": {"type": "object", "additionalProperties": False,
                             "properties": properties, "required": list(properties)},
     }
+    if source["prompts"]["ref"]["version"] == W02_VERSION:
+        request["participant_context"] = _participant_context(source.get("participant_context"))
     if retained:
         request["retained_values"] = retained
     if error:

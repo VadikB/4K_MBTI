@@ -147,7 +147,13 @@ def test_w02_contact_stays_in_m8_input_and_out_of_api_and_pdf(w02, repeat, sourc
             return json.dumps({**output, "summary_claim_indexes": [0, 1]}, ensure_ascii=False)
 
     monkeypatch.setattr(one_reply_m6, "OneReplyReportGateway", EchoContact)
-    owner_url, report = journey.written(s, controlled_as)
+
+    def check_archived_request(request, job):
+        assert "participant_context" not in json.loads(request[0]["content"])
+        assert source_contact not in str(request)
+        return controlled_as(request, job)
+
+    owner_url, report = journey.written(s, check_archived_request)
     customer_url = "/users/admin/m8-access/reports/" + report["id"]
     with s.connect() as c:
         plan = storage.assessment(c, s.identity)["plan_json"]

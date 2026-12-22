@@ -178,11 +178,16 @@ def test_superadmin_choice_self_confirmation_and_eight_replies(or_db, monkeypatc
             return one_reply_m6.evaluate(request, job)
 
         def verify_preparation(request, job):
-            assert all(value not in str(request) for value in [DUTIES, member_email, *ANSWER_MARKS])
+            assert all(value not in str(request) for value in [DUTIES, member_email])
+            body = json.loads(request[0]["content"])
             if job["kind"] == "prepare":
-                context = json.loads(request[0]["content"])["allowed_context"]
-                assert context["function"] == FUNCTION
-                assert "authority_confirmed" not in context and "confirmed_cases" not in context
+                assert body["allowed_context"] == {"function": FUNCTION, "locked": {"функция": FUNCTION}}
+                assert body.pop("participant_context") == {
+                    "regular_tasks": answers["answer_1"], "decision_situations": answers["answer_2"],
+                    "constraints_and_interactions": answers["answer_3"],
+                }
+            assert "participant_context" not in body
+            assert not any(mark in str((body, request[1:])) for mark in ANSWER_MARKS)
             return controlled_as(request, job)
 
         monkeypatch.setattr(one_reply_m6, "OneReplyReportGateway", VerifyReport)
