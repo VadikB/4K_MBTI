@@ -405,8 +405,16 @@ def test_corrective_review_400_requires_changed_request(written_assignment, tran
                              (review["id"],)).fetchone()["n"] == 1
 
 
-@pytest.mark.parametrize("new_w02", [False, True])
-def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignment, transport, new_w02):
+def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignment, transport):
+    # Имя исторического сценария проверяется в JUnit через tests.w02_as_ci.
+    _check_grounded_conflict(written_assignment, transport, new_w02=False)
+
+
+def test_w02_grounded_conflict_repairs_only_named_value(written_assignment, transport):
+    _check_grounded_conflict(written_assignment, transport, new_w02=True)
+
+
+def _check_grounded_conflict(written_assignment, transport, *, new_w02):
     intercept, bodies = transport
     with written_assignment(new_w02=new_w02) as scenario:
         with scenario.connect() as connection:
