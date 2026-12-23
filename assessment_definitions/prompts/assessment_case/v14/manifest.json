@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "assessment-case",
+  "version": "2.9.1",
+  "status": "draft",
+  "artifacts": [
+    {
+      "name": "generation.md",
+      "sha256": "c9d4ac5cbdaf0c831664b1d988b4084d559c9f186265135a4a7d2a10fd74585d"
+    },
+    {
+      "name": "requests.json",
+      "sha256": "6f234f980c09d42d13ad5a6be4e66cb7386728314ca0a65b104f8f60c76f2eec"
+    },
+    {
+      "name": "review-questions.json",
+      "sha256": "e08c87b33d0a0a967a025f4862e4c164b86b3b42b25290fde0b74f2d38e61a29"
+    },
+    {
+      "name": "review.md",
+      "sha256": "b262c3b85e652d89c1865bc051c6ce542df59b59b05dbac6c04046b93040a428"
+    },
+    {
+      "name": "review.schema.json",
+      "sha256": "ab08226b21dd54a121b087a970b1442ebc870d10ddf6043f3de5b8e806233ae5"
+    }
+  ]
+}

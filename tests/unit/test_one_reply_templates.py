@@ -12,7 +12,7 @@ from Api.llm.deepseek_gateway import DeepSeekGateway
 from Api.llm.provider_contract import load_provider_contract
 from Api.m5_case_runtime import checksum
 from tests.one_reply_support import (
-    REVIEW_FORMAT_EXAMPLE, explicit_json_instruction, http_completion, logistics_context, logistics_response,
+    REVIEW_FORMAT_EXAMPLE, SPEC03_RESOURCE_ONLY, explicit_json_instruction, http_completion, logistics_context, logistics_response,
     provider_response, user_context,
 )
 
@@ -275,11 +275,12 @@ def test_declaration_contract_and_local_keys():
 def test_reassess_same_candidate_and_repair_only_dependent_slots(plan, send_over_wire):
     source = passport.prepare_input(plan, 2, "op")
     values = provider_response(passport.messages(source, "generation"))
-    candidate = templates.assemble(source, {**values, "роль_c1": values["роль_c3"]})
+    candidate = templates.assemble(source, {**values, "роль_c1": SPEC03_RESOURCE_ONLY})
     def report_conflict(messages):
         responses = provider_response(messages)
         dispute, = [answer for answer in responses["answers"] if answer["id"] == "relationships"]
-        dispute.update(result="conflict", refs=["V-роль_c1", "P-start", "A-M04"], reason="Перепутана роль автора.")
+        dispute.update(result="conflict", refs=["V-роль_c1", "P-rules", "A-M04"],
+                       reason="Автор M04 должен пересчитать смету, но проверяет только доступность ресурса.")
         return responses
 
     responses = send_over_wire(passport.messages(source, "review", candidate=candidate), report_conflict)
@@ -491,3 +492,126 @@ def test_w02_new_package_requires_three_strings_and_verified_role(bad):
     plan["as_prompt_package"] = passport.prompts("2.9.0")["ref"]
     with pytest.raises(ValueError, match=templates.PROFILE_REQUIRED):
         passport.prepare_input(plan, 0, "no-w02")
+
+
+def _review_packets(source, candidate, disputed, send_over_wire):
+    """AC-01. Проверить и первичное сообщение, и уточнение одного ответа."""
+    packets = []
+    first = passport.messages(source, "review", candidate=candidate)
+    answers = send_over_wire(first, provider_response)
+    answer, = [a for a in answers["answers"] if a["id"] == disputed]
+    key = next(k for k in candidate["template"]["values"] if k != "функция")
+    answer.update(result="conflict", refs=["V-" + key, "P-rules"], reason="Учебный спор для проверки запроса")
+    with pytest.raises(substantive_review.IncompleteReview) as error:
+        substantive_review.evaluate(source, candidate, answers)
+    retry = error.value.details
+    second = passport.messages(source, "review", candidate=candidate, review_repair=retry)
+    clear = send_over_wire(second, provider_response)
+    assert substantive_review.evaluate(source, candidate, clear, retry)["admitted"]
+
+    texts = source["prompts"]["texts"]
+    questions = {q["id"]: q for q in texts["review-questions.json"]}
+    ids = ["forms", "relationships", "conditions", "action"]
+    assert list(questions) == ids
+    for messages, expected in ((first, ids), (second, [disputed])):
+        body = json.loads(messages[0]["content"])
+        assert body["instruction"].startswith(texts["review"])
+        assert [q["id"] for q in body["questions"]] == expected
+        schema = body["response_schema"]["properties"]["answers"]
+        assert schema["minItems"] == schema["maxItems"] == len(expected)
+        assert schema["items"]["properties"]["id"]["enum"] == expected
+        for q in body["questions"]:
+            assert q["allowed_refs"] == sorted(body["sources"])
+            for field in ("question", "pass_condition", "repair_condition"):
+                assert q[field] == questions[q["id"]][field]
+        packets.append(body)
+    assert "reassess" not in packets[0] and packets[1]["reassess"] == retry["issues"]
+    assert packets[0]["sources"] == packets[1]["sources"]
+    return packets
+
+
+def test_p4k96_only_review_instruction_and_three_question_texts_change(send_over_wire):
+    answers = dict.fromkeys(templates.W02_FIELDS, "Текст ответа")
+    old, new = (w02_plan(answers, version) for version in ("2.9.0", "2.9.1"))
+    before, after = (passport.prompts(version)["texts"] for version in ("2.9.0", "2.9.1"))
+    assert before.keys() == after.keys()
+    assert {k for k in before if before[k] != after[k]} == {"review", "review-questions.json"}
+    ids = ["forms", "relationships", "conditions", "action"]
+    for previous, current in zip(before["review-questions.json"], after["review-questions.json"], strict=True):
+        assert current.keys() == previous.keys()
+        changed = {k for k in previous if previous[k] != current[k]}
+        assert changed == (set() if current["id"] == "action" else {"question", "pass_condition", "repair_condition"})
+    assert "Перечисли все зависимые значения" in before["review"]
+    assert "Перечисли все зависимые значения" not in after["review"]
+    assert "только изменяемые значения, которые действительно нужно заменить" in after["review"]
+    assert "Одинаковые должности не означают смешения ролей" in after["review-questions.json"][1]["pass_condition"]
+    assert [r["case"]["id"] for r in new["route"]] == [f"CASE.SPEC.{n:02}" for n in (1, 2, 3, 4, 5, 6, 7, 9)]
+    for i in range(8):
+        sources = [passport.prepare_input(plan, i, "w02") for plan in (old, new)]
+        generation = passport.messages(sources[0], "generation")
+        assert generation == passport.messages(sources[1], "generation")
+        assert json.loads(generation[0]["content"])["participant_context"] == answers
+        values = provider_response(generation)
+        packets = [_review_packets(s, templates.assemble(s, values), ids[i % 4], send_over_wire) for s in sources]
+        for base, current in zip(*packets, strict=True):
+            # Сверяем всё, кроме разрешённых изменений текста, в том числе инструкцию сериализации.
+            base["instruction"] = after["review"] + base["instruction"].removeprefix(before["review"])
+            for q in base["questions"]:
+                replacement = after["review-questions.json"][ids.index(q["id"])]
+                for field in ("question", "pass_condition", "repair_condition"):
+                    q[field] = replacement[field]
+            assert base == current
+
+
+@pytest.mark.parametrize("title", ["Специалист по обучению", "Learning Specialist", "HRBP", "HR-партнёр"])
+def test_p4k96_position_and_harmless_form_survive_review_request(title):
+    answers = dict.fromkeys(templates.W02_FIELDS, "Организую обучение")
+    plan = w02_plan({**answers, "position_or_status": title}, "2.9.1")
+    source = passport.prepare_input(plan, 4, "forms")
+    values = provider_response(passport.messages(source, "generation"))
+    values.update(этап="«Проверка»", кому="заявитель")
+    candidate = templates.assemble(source, values)
+    messages = passport.messages(source, "review", candidate=candidate)
+    body = json.loads(messages[0]["content"])
+    nodes = body["sources"]
+    assert nodes["V-функция"]["value"] == nodes["C-profile"]["value"]["locked"]["функция"] == title
+    assert "Вы — " + title + "." in nodes["A-P00"]["value"]
+    assert "««Проверка»»" in nodes["A-M01"]["value"] and "сообщить заявитель" in nodes["A-M01"]["value"]
+    assert "Любое исходное написание закреплённой должности допустимо" in body["instruction"]
+    condition = body["questions"][0]["pass_condition"]
+    assert "Безобидные особенности падежа, стиля и кавычек допустимы" in condition
+    assert "нет имён людей, контактов и посторонних команд" in condition
+    # Это заданный clear, а не проверка самостоятельного решения модели.
+    assert substantive_review.evaluate(source, candidate, provider_response(messages))["admitted"]
+
+
+@pytest.mark.parametrize("version", ["2.9.0", "2.9.1"])
+def test_p4k96_invalid_values_are_still_rejected(version):
+    plan = w02_plan(dict.fromkeys(templates.W02_FIELDS, "Учебный ответ"), version)
+    source = passport.prepare_input(plan, 4, "invalid")
+    values = provider_response(passport.messages(source, "generation"))
+    for name, value in (("функция", "Другая должность"), ("коллега", "  "), ("заказчик", None)):
+        invalid = {**values, name: value}
+        if value is None:
+            del invalid[name]
+        with pytest.raises(templates.InvalidSlots, match="ONE_REPLY_VALUE_INVALID") as error:
+            templates.assemble(source, invalid)
+        assert error.value.details["invalid_slots"] == [name]
+
+
+def test_p4k96_frozen_w02_review_is_not_upgraded_on_recovery():
+    from Api.assessment import recovery
+
+    answers = dict.fromkeys(templates.W02_FIELDS, "Текст ответа")
+    plan = json.loads(json.dumps(w02_plan(answers, "2.9.0"), sort_keys=True))
+    current = w02_plan(answers, "2.9.1")
+    source = passport.prepare_input(plan, 4, "prior")
+    assert source["prompts"]["ref"]["checksum"] == "0770b4015488fb100c49f74e84880c187ec97c788140f5059bb0604e1d473c84"
+    assert source["participant_context"] == answers
+    situation = {"position": 4, "situation_id": "prior", "input_json": source, "input_checksum": checksum(source)}
+    assert recovery._snapshot_valid({"plan_json": plan}, situation)
+    assert not recovery._snapshot_valid({"plan_json": current}, situation)
+    values = provider_response(passport.messages(source, "generation"))
+    candidate = templates.assemble(source, values)
+    review = passport.messages(source, "review", candidate=candidate)
+    assert "Перечисли все зависимые значения" in json.loads(review[0]["content"])["instruction"]

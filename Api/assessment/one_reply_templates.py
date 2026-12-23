@@ -18,10 +18,13 @@ from Api.w02_contacts import W02_CONTACT
 
 
 VERSION = "2.8.0"
-W02_VERSION = "2.9.0"
+W02_VERSION = "2.9.1"
+# Уже закреплённые планы 2.9.0 сохраняют три ответа и прежнюю рецензию.
+W02_VERSIONS = frozenset({"2.9.0", W02_VERSION})
 PACKAGES = {
     VERSION: ("v12", "03b6293caf522fd776b5e5adc404318f1345753d3827a996f37a2214ad26734c"),
-    W02_VERSION: ("v13", "0770b4015488fb100c49f74e84880c187ec97c788140f5059bb0604e1d473c84"),
+    "2.9.0": ("v13", "0770b4015488fb100c49f74e84880c187ec97c788140f5059bb0604e1d473c84"),
+    W02_VERSION: ("v14", "6cd94e2a5b31234b563f96f8f186d66df49107256586666049e93d73c2461213"),
 }
 W02_FIELDS = ("regular_tasks", "decision_situations", "constraints_and_interactions")
 PROFILE_REQUIRED = "ONE_REPLY_PROFILE_CONFIRMATION_REQUIRED"
@@ -163,7 +166,7 @@ def prepare_input(plan, position, operation_id):
     role = assigned_role(plan)
     context, origins = _context(profile["content"], source, role=role)
     generation = {}
-    if package["ref"]["version"] == W02_VERSION:
+    if package["ref"]["version"] in W02_VERSIONS:
         require(role is not None and version == catalog.RELEASE_PACKAGE_VERSION, PROFILE_REQUIRED)
         generation["participant_context"] = _participant_context(profile["content"]["user_context"])
     field = one_reply_presentation.FIELD
@@ -214,7 +217,7 @@ def _generation(source, retained, error):
         "response_schema": {"type": "object", "additionalProperties": False,
                             "properties": properties, "required": list(properties)},
     }
-    if source["prompts"]["ref"]["version"] == W02_VERSION:
+    if source["prompts"]["ref"]["version"] in W02_VERSIONS:
         request["participant_context"] = _participant_context(source.get("participant_context"))
     if retained:
         request["retained_values"] = retained

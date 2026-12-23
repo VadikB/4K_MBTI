@@ -20,7 +20,7 @@ from tests.integration.test_assessment_program_installation_db import sources  #
 from tests.integration.test_assessment_recovery_db import _card, _work
 from tests.one_reply_stand import ANSWERS, issue, organization, prepare
 from tests.one_reply_support import (
-    FUNCTION, REVIEW_FORMAT_EXAMPLE, explicit_json_instruction, http_completion, provider_response,
+    FUNCTION, REVIEW_FORMAT_EXAMPLE, SPEC03_RESOURCE_ONLY, explicit_json_instruction, http_completion, provider_response,
 )
 
 pytestmark = pytest.mark.integration
@@ -406,15 +406,25 @@ def test_corrective_review_400_requires_changed_request(written_assignment, tran
 
 
 def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignment, transport):
-    intercept, _ = transport
-    with written_assignment() as scenario:
+    # Имя исторического сценария проверяется в JUnit через tests.w02_as_ci.
+    _check_grounded_conflict(written_assignment, transport, new_w02=False)
+
+
+def test_w02_grounded_conflict_repairs_only_named_value(written_assignment, transport):
+    _check_grounded_conflict(written_assignment, transport, new_w02=True)
+
+
+def _check_grounded_conflict(written_assignment, transport, *, new_w02):
+    intercept, bodies = transport
+    with written_assignment(new_w02=new_w02) as scenario:
         with scenario.connect() as connection:
             row = storage.assessment(connection, scenario.identity)
+            assert row["plan_json"]["as_prompt_package"]["version"] == ("2.9.1" if new_w02 else "2.8.0")
             runtime.prepare_position(connection, row, 2, scenario.clock.now)
 
         def inconsistent_value(_endpoint, messages):
             values = provider_response(messages)
-            values["роль_c1"] = values["роль_c3"]
+            values["роль_c1"] = SPEC03_RESOURCE_ONLY
             return http_completion(json.dumps(values, ensure_ascii=False))
 
         intercept(inconsistent_value)
@@ -426,7 +436,8 @@ def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignm
             assert explicit_json_instruction(messages)
             answer = provider_response(messages)
             conflict, = [item for item in answer["answers"] if item["id"] == "relationships"]
-            conflict.update(result="conflict", refs=["V-роль_c1", "P-start", "A-M04"], reason="Перепутана роль автора.")
+            conflict.update(result="conflict", refs=["V-роль_c1", "P-rules", "A-M04"],
+                            reason="Автор M04 должен пересчитать смету, но проверяет только доступность ресурса.")
             return http_completion(json.dumps(answer, ensure_ascii=False))
 
         intercept(find_conflict)
@@ -439,6 +450,10 @@ def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignm
         assert set(original["template"]["values"]) - repair["payload"]["content_patch"].keys() == {"роль_c1"}
         intercept(_controlled_completion)
         _step(scenario, repair)
+        actual = json.loads(bodies[-1]["messages"][0]["content"])
+        assert actual["response_schema"]["required"] == ["роль_c1"]
+        assert actual["retained_values"] == repair["payload"]["content_patch"]
+        assert ("participant_context" in actual) is new_w02
         revised = _work(scenario, 2, "review")
         changes = {name for name, value in revised["payload"]["candidate"]["template"]["values"].items()
                    if value != original["template"]["values"][name]}
@@ -449,6 +464,70 @@ def test_grounded_conflict_rechecks_and_repairs_only_named_value(written_assignm
                 FROM assessment_situations WHERE situation_id=%s""", (disputed["situation_id"],)).fetchone()
         assert situation["state"] == "ready" and situation["presented_at"] is None
         assert situation["admission_json"]["admitted"]
+
+
+def test_spec05_saved_w02_290_resumes_reassessment_after_upgrade(written_assignment, transport, monkeypatch):
+    """Смена пакета новых планов между рецензиями не меняет сохранённую SPEC.05."""
+    intercept, bodies = transport
+    package = one_reply_templates.prompts("2.9.0")
+
+    def first_pass(_endpoint, messages):
+        response = provider_response(messages)
+        if "answers" in response:
+            answer, = [item for item in response["answers"] if item["id"] == "relationships"]
+            answer.update(result="conflict", refs=["V-коллега", "P-rules", "A-M05"],
+                          reason="Из-за совпадения должностей заказчик ошибочно принят за автора M05.")
+        else:
+            response.update(заказчик="тимлид", коллега="тимлид")
+        return http_completion(json.dumps(response, ensure_ascii=False))
+
+    intercept(first_pass)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(one_reply_templates, "W02_VERSION", "2.9.0")
+        with written_assignment(new_w02=True) as scenario:
+            with scenario.connect() as connection:
+                before = storage.assessment(connection, scenario.identity)
+                assert before["plan_json"]["as_prompt_package"] == package["ref"]
+                runtime.prepare_position(connection, before, 4, scenario.clock.now)
+            _step(scenario, _work(scenario, 4, "prepare"))
+            review = _work(scenario, 4, "review")
+            _step(scenario, review)
+
+            # В очереди уже лежит спорный вопрос. Новый обработчик читает его из БД.
+            legacy.undo()
+            assert one_reply_templates.W02_VERSION == "2.9.1"
+            intercept(_controlled_completion)
+            queued = _work(scenario, 4, "review")
+            assert (queued["id"], queued["state"]) == (review["id"], "queued")
+            assert queued["payload"]["candidate"] == review["payload"]["candidate"]
+            repair = queued["payload"]["review_repair"]
+            assert repair["class"] == "reassessment" and repair["question_ids"] == ["relationships"]
+            assert set(repair["accepted"]) == {"forms", "conditions", "action"}
+            _step(scenario, queued)
+
+            assert len(bodies) == 3
+            first, second = (json.loads(body["messages"][0]["content"]) for body in bodies[1:])
+            assert first["instruction"].startswith(package["texts"]["review"])
+            assert second["instruction"] == first["instruction"]
+            assert second["sources"] == first["sources"]
+            assert [q["id"] for q in first["questions"]] == ["forms", "relationships", "conditions", "action"]
+            assert second["questions"] == [first["questions"][1]]
+            assert [a["disposition"] for a in _attempts(scenario, review)] == ["rejected", "applied"]
+            with scenario.connect() as connection:
+                after = storage.assessment(connection, scenario.identity)
+                situation = connection.execute("""SELECT state,input_json,generated_json,admission_json
+                    FROM assessment_situations WHERE situation_id=%s""", (review["situation_id"],)).fetchone()
+                assert connection.execute("""SELECT count(*) AS n FROM assessment_work
+                    WHERE situation_id=%s AND kind='prepare'""", (review["situation_id"],)).fetchone()["n"] == 1
+            assert after["plan_json"] == before["plan_json"] and after["plan_checksum"] == before["plan_checksum"]
+            assert situation["input_json"]["case"]["id"] == "CASE.SPEC.05"
+            assert situation["input_json"]["prompts"]["ref"] == package["ref"]
+            assert situation["state"] == "ready" and situation["generated_json"] == review["payload"]["candidate"]
+            decision = situation["admission_json"]
+            assert decision["admitted"] and decision["catalog_checksum"] == repair["snapshot"]
+            assert {k: a["result"] for k, a in decision["answers"].items()} == {
+                "forms": "clear", "relationships": "clear", "conditions": "clear", "action": "clear",
+            }
 
 
 @pytest.mark.skipif(not hasattr(one_reply_templates, "W02_ROLE"), reason="Проверка общей копии с W02")
